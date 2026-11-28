@@ -44,7 +44,7 @@ above it on fastatp.com, so `npm run dev` shows the article alone.
 
 | Resource | Folder | What it explains |
 | --- | --- | --- |
-| The repo's tree | `src/merkle-trees/` | Why a repo's records keep their order while the tree's shape differs on every run, and what finding one record costs |
+| The repo's tree | `src/merkle-trees/` | Why a repo's records keep their order while the tree's shape changes with their keys, and what finding one record costs |
 
 `src/lib/mst.js` is the atproto tree rule in JavaScript, following
 `fastatp/repo/mst.py` step for step. If the library's rule ever changes,
@@ -58,8 +58,8 @@ is most likely to want a "why".
 
 - What a CID is: the hash of a block's bytes, and why that makes a block
   impossible to swap.
-- A record key from the clock: what is in a TID, and why two writers never
-  make the same one.
+- A record key from the clock: what is in a TID, and what has to be true
+  for two writers not to make the same one.
 - What a follower checks when a commit arrives, step by step.
 - A delete is a commit: which blocks are rebuilt and which survive.
 - Presence is permission: a capability record, and what removing it does.

@@ -70,9 +70,11 @@
       order so a record can be found without reading everything.
     </p>
     <p>
-      FastATP makes record keys from the clock, so sorted order is the order the notes were
-      written. <strong>This is the part that is constant.</strong> Read the tree left to right and
-      you always get the first note, then the second, then the third.
+      What the tree promises is key order. These notes take their record keys from the clock, so
+      here key order is also the order they were written. A record filed under a key you chose
+      yourself sits wherever that key sorts. <strong>This is the part that is constant.</strong>
+      Read the tree left to right and you always get the first note, then the second, then the
+      third.
     </p>
   </section>
 
@@ -104,8 +106,8 @@
       note says the same thing.
     </p>
     <ul>
-      <li>Entries on the same layer share one tree node.</li>
-      <li>An entry one layer up gets a node of its own, above the others.</li>
+      <li>Neighbouring entries on the same layer share one tree node.</li>
+      <li>An entry one layer up sits in a node above them, and splits them: the entries before it go in one node under it, the entries after it in another.</li>
       <li>If the gap is two layers or more, empty nodes fill it.</li>
     </ul>
   </section>

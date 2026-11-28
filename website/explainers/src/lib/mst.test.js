@@ -46,3 +46,29 @@ test('the same keys give the same tree, and every record is found in key order',
   })(root);
   assert.deepEqual(inOrder, items.map((item) => item.i));
 });
+
+test('every entry sits in a node of its own layer, and a child is one layer down', () => {
+  const items = writeRecords('com.example.tutorial.note', 300);
+  const root = tree(items);
+  assert.equal(root.layer, Math.max(...items.map((item) => item.layer)));
+  let seen = 0;
+  (function check(node, low, high) {
+    assert.equal(node.kids.length, node.entries.length + 1);
+    let floor = low;
+    node.entries.forEach((entry, j) => {
+      assert.equal(entry.layer, node.layer); // the layer the key's own hash gives it
+      assert.equal(layerOf(entry.key), node.layer);
+      assert.ok(entry.i > floor && entry.i < high); // inside the gap its parent left for it
+      floor = entry.i;
+      seen += 1;
+    });
+    node.kids.forEach((kid, j) => {
+      if (!kid) return;
+      assert.equal(kid.layer, node.layer - 1); // never a skipped layer: empty nodes fill a gap
+      const left = j === 0 ? low : node.entries[j - 1].i;
+      const right = j === node.entries.length ? high : node.entries[j].i;
+      check(kid, left, right);
+    });
+  })(root, -1, items.length);
+  assert.equal(seen, items.length);
+});

@@ -13,8 +13,11 @@ uv run python website/build.py --serve   # and serves it on :8000
   renders them with markdown-it-py, and rewrites links: to another page,
   to that page; to code, to GitHub; a picture, copied beside the page at
   its repo path. A link or `#anchor` that leads nowhere fails the build.
-- Every page has its markdown twin beside it (`/philosophy/` and
-  `/philosophy.md`), listed in `llms.txt`.
+- Every page made from markdown has its twin beside it (`/philosophy/`
+  and `/philosophy.md`), listed in `llms.txt`: the source, with its links
+  made absolute so they lead somewhere from the copy. The 404, the search
+  page and an explainer have no twin; `llms.txt` lists an explainer by its
+  own address.
 - The look is the conductor's brand: `tokens.css` and `base.css` are read
   from `tutorials/conductor/src/brand/`, never copied into this folder.
   `header.css` is the header every page has, and `site.css` is the

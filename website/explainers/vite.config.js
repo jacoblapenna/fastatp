@@ -12,5 +12,6 @@ export default defineConfig({
   base: './',
   plugins: [svelte()],
   resolve: { alias: { $brand: `${conductor}/brand`, $theme: `${conductor}/lib/theme.svelte.js` } },
-  server: { fs: { allow: ['../..'] } },
+  // the dev server may read this folder and the conductor's brand files, nothing else in the repo
+  server: { fs: { allow: ['.', conductor] } },
 });

@@ -52,20 +52,31 @@ running.
 
 These are choices, not bugs, and they decide where FastATP fits.
 
-- **Records are never encrypted.** Privacy comes from who can reach a
-  repo, not from ciphertext. A peer you admit can read what it reaches.
+- **FastATP never encrypts a record.** Privacy comes from who can reach a
+  repo, not from ciphertext. A peer you admit can read what it reaches. A
+  builder can encrypt a field of their own records, which
+  [the philosophy](../../PHILOSOPHY.md) allows as a discouraged escape
+  hatch; the library ships nothing for it, and who connects and when
+  stays visible either way.
 - **A host can read what it serves.** People who will not run a server
-  need a host for their repo. That host cannot forge or alter a record,
-  but it can read the repos it holds, see who connects and when, and
-  refuse to serve them. [The design note](../../docs/HOSTED-PEERS.md)
-  works through it.
-- **A `did:web` identity rests on a domain, unless the reader checks its twin.** Whoever controls the domain's DNS and web server controls the
+  need a host for their repo. The host holds no pen, so nothing it makes
+  up or changes passes a reader that verifies the record against its
+  author's key. A reader that skips that check is trusting the host. The
+  host can also read the repos it holds, see who connects and when, and
+  refuse to serve them. That is true of any hosted app today, on atproto
+  or off it, so it is a limit FastATP shares, not one it adds.
+  [The design note](../../docs/HOSTED-PEERS.md) works through it.
+- **A `did:web` identity rests on a domain, unless the reader knows its
+  twin.** Whoever controls the domain's DNS and web server controls the
   DID document it serves. FastATP adds a twin to the document, an "also
   known as" entry bound to a signed history of the keys, and a FastATP
-  peer [checks it](../api/ContinuityResolver.md): to such a reader a
-  thief needs the domain and the pen, not the domain alone. Ordinary
-  atproto software does not check the twin, so to it the domain is still
-  enough.
+  peer [checks it](../api/ContinuityResolver.md). To a reader that already
+  holds the twin, from an earlier visit or because the twin was the name
+  it was given, a thief needs the domain and the pen, not the domain
+  alone. A reader meeting the plain domain name for the first time has
+  nothing to compare, and a thief with the domain can serve it a fresh
+  twin of their own. Ordinary atproto software does not check the twin at
+  all, so to it the domain is still enough.
 - **Private repos need WireGuard.** A machine joins a tunnel with a kernel
   interface, which takes privileges. A browser cannot join one at all, so
   a person in a browser reaches an app's peer, and that peer hosts their

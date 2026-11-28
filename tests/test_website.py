@@ -95,7 +95,7 @@ def test_no_page_needs_javascript_and_no_cue_reaches_one(built: tuple[Path, list
         if any(tool in page.parents for tool in tools):
             continue  # the explainer (build.py checks its article) and the search box
         text = page.read_text()
-        scripts = re.findall(r"<script\b[^>]*>", text)
+        scripts = re.findall(r"<script\b[^>]*>", text, re.IGNORECASE)
         assert all("application/ld+json" in s for s in scripts), page
         assert "<!-- @demo" not in text, page
 
@@ -186,6 +186,30 @@ def test_the_status_page_links_to_what_it_cites(built: tuple[Path, list]) -> Non
     out, _ = built
     site = _site()
     status = (out / "status/index.html").read_text()
-    for cited in ("tests/test_goat_oracle.py", "tests/vectors/PROVENANCE.md", "rust/crates"):
-        assert f"{site.GITHUB}/" in status and cited in status, cited
+    cited = {
+        "tests/test_goat_oracle.py": "blob",
+        "tests/vectors/PROVENANCE.md": "blob",
+        "tests/cross_sdk/test_harvested.py": "blob",
+        "tests/test_sensorthings_interop.py": "blob",
+        "tests/test_wireguard_netns.py": "blob",
+        "rust/crates": "tree",
+    }
+    for path, kind in cited.items():
+        assert (site.ROOT / path).exists(), path
+        assert f'href="{site.GITHUB}/{kind}/main/{path}"' in status, path
     assert 'href="/status/"' in (out / "index.html").read_text()
+
+
+def test_a_markdown_copy_links_to_where_things_are(built: tuple[Path, list]) -> None:
+    """A copy is not where its source was, so a link relative to the source would lead nowhere."""
+    out, pages = built
+    site = _site()
+    landing = (out / "index.md").read_text()
+    assert f"]({site.SITE}/readme.md)" in landing and f"]({site.SITE}/status.md)" in landing
+    assert f"]({site.SITE}/api/peerserver.md)" in (out / "api/peer.md").read_text()
+    assert (
+        f"]({site.GITHUB}/blob/main/tests/test_goat_oracle.py)" in (out / "status.md").read_text()
+    )
+    for page in pages:
+        text = (out / site.twin_url(page.url).lstrip("/")).read_text()
+        assert "](../" not in text and "](./" not in text, page.url

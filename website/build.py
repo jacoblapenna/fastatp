@@ -71,7 +71,8 @@ class Page:
     url: str
     title: str
     description: str
-    markdown: str  # the twin, served beside the page
+    markdown: str  # the page's source
+    twin: str = ""  # the markdown copy served beside the page: the source, links made absolute
     src: str | None = None  # repo path, None for a generated page
     origin: str | None = None  # for an API page: the source file and line it documents
     generated: bool = False  # written by the build, not a file in the repo
@@ -276,6 +277,56 @@ def rewrite_html(chunk: str, link: Linker) -> str:
     return ATTR.sub(sub, chunk)
 
 
+MD_LINK = re.compile(r'(!?)\[((?:[^\]\\]|\\.)*)\]\(([^)\s]+)((?:\s+"[^"]*")?)\)')
+
+
+def twin_text(page: Page, pages: dict[str, str], out: Path) -> str:
+    """The page's markdown with every link made absolute.
+
+    A copy served at /philosophy.md is not where its source was, so a link
+    written relative to the source would lead nowhere from it. A link to
+    another page goes to that page's own markdown copy.
+    """
+    assert page.src is not None
+    link = Linker(page.src, pages, out)  # the page's links were checked when it was rendered
+    urls = set(pages.values())
+
+    def absolute(href: str, picture: bool) -> str:
+        known = len(link.errors)
+        to = link(href, picture=picture)
+        if len(link.errors) > known or to.startswith("#") or not to.startswith("/"):
+            return to  # an anchor on this page, or somewhere else on the web
+        path, sep, frag = to.partition("#")
+        return SITE + (twin_url(path) if path in urls and not picture else path) + sep + frag
+
+    def prose(line: str) -> str:
+        # a link written inside a code span is text about links, not a link
+        spans = [m.span() for m in re.finditer(r"`[^`]*`", line)]
+
+        def outside(m: re.Match[str]) -> bool:
+            return not any(a < m.start() < b for a, b in spans)
+
+        line = MD_LINK.sub(
+            lambda m: f"{m[1]}[{m[2]}]({absolute(m[3], bool(m[1]))}{m[4]})" if outside(m) else m[0],
+            line,
+        )
+        return ATTR.sub(
+            lambda m: (
+                f'{m[1]}="{absolute(html.unescape(m[2]), m[1] != "href")}"' if outside(m) else m[0]
+            ),
+            line,
+        )
+
+    lines, fenced = [], False
+    for line in page.markdown.splitlines(keepends=True):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced:
+            line = prose(line)
+        lines.append(line)
+    return "".join(lines)
+
+
 def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
     # a docstring is text, never markup: `<did>` in one must show, not vanish
     md = MarkdownIt("commonmark", {"html": not page.generated})
@@ -379,11 +430,15 @@ def resources_index(pages: list[Page], live: list[Explainer]) -> Page:
     lines += [f"- [{p.title}]({p.url}): {p.description}" for p in notes]
     text = "\n".join(lines) + "\n"
     body = MarkdownIt("commonmark").render(text)
+    twin = re.sub(r"\]\((/[^)]*?)/\)", lambda m: f"]({SITE}{twin_url(m[1] + '/')})", text)
+    for e in live:  # an explainer has no markdown copy; its link stays the page
+        twin = twin.replace(f"]({SITE}{twin_url(e.url)})", f"]({SITE}{e.url})")
     return Page(
         "/resources/",
         "Resources",
         "Design notes on FastATP and atproto, and comparisons with nearby tools.",
         text,
+        twin=twin,
         body=body,
     )
 
@@ -575,7 +630,7 @@ def tutorials_in_order(pages: list[Page]) -> list[Page]:
     return first + list(by_url.values())
 
 
-def llms_txt(pages: list[Page]) -> str:
+def llms_txt(pages: list[Page], live: list[Explainer]) -> str:
     def row(p: Page) -> str:
         return f"- [{p.title}]({SITE}{twin_url(p.url)}): {p.description}"
 
@@ -595,8 +650,9 @@ def llms_txt(pages: list[Page]) -> str:
             "",
             NOT_FASTAPI,
             "",
-            "Each page on this site has a markdown copy: replace the trailing",
-            "slash of its address with `.md` (the home page is `/index.md`).",
+            "Each document on this site has a markdown copy: replace the trailing",
+            "slash of its address with `.md` (the home page is `/index.md`). The",
+            "search page, the 404 page and the interactive explainers have none.",
             f'The pages under "Start here" are also in one file: {SITE}/llms-full.txt.',
             f"The source is {GITHUB}.",
             "",
@@ -614,6 +670,8 @@ def llms_txt(pages: list[Page]) -> str:
             "",
             "## Resources",
             "",
+            # an explainer is a page with something to press: no markdown copy, so its own address
+            *[f"- [{e.title}]({SITE}{e.url}): {e.description}" for e in live],
             *map(row, resources),
             "",
             "## Decision records",
@@ -636,7 +694,7 @@ def llms_full(pages: list[Page]) -> str:
         if url == "/":
             continue  # the landing page is the maintainer's essay, linked from the others
         page = by_url[url]
-        parts.append(f"---\n\nSource: {SITE}{page.url}\n\n{page.markdown.strip()}\n")
+        parts.append(f"---\n\nSource: {SITE}{page.url}\n\n{page.twin.strip()}\n")
     return "\n".join(parts)
 
 
@@ -699,6 +757,8 @@ def build(out: Path, require_explainers: bool = False) -> list[Page]:
         # watch it.
         if p.src in watched:
             p.body = p.body.replace("</h1>\n", "</h1>\n" + watch_note(watched[p.src]), 1)
+    for p in pages:
+        p.twin = twin_text(p, where, out)
     live = explainers(out, require_explainers)
     pages.insert(1, resources_index(pages, live))
 
@@ -713,7 +773,7 @@ def build(out: Path, require_explainers: bool = False) -> list[Page]:
 
     for p in pages:
         write(out, p.url, layout(p))
-        write(out, twin_url(p.url), p.markdown)
+        write(out, twin_url(p.url), p.twin)
     not_found = Page("/404/", "Not found", "There is no page here.", "", body=NOT_FOUND)
     (out / "404.html").write_text(layout(not_found))
     search = Page("/search/", "Search", "Search every page of fastatp.com.", "", body=SEARCH)
@@ -730,7 +790,7 @@ def build(out: Path, require_explainers: bool = False) -> list[Page]:
     )
     (out / "sitemap.xml").write_text(sitemap(pages, live))
     (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE}/sitemap.xml\n")
-    (out / "llms.txt").write_text(llms_txt(pages))
+    (out / "llms.txt").write_text(llms_txt(pages, live))
     (out / "llms-full.txt").write_text(llms_full(pages))
     (out / "CNAME").write_text("fastatp.com\n")
     (out / ".nojekyll").write_text("")

@@ -32,7 +32,7 @@ body { font-size: 16px; line-height: 1.6; }
 .lab button.primary { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); }
 .lab button[aria-pressed='true'] { border-color: var(--color-primary); }
 .lab button:focus-visible, .lab input:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
-.said { font-size: 14px; color: var(--color-text-muted); min-height: 1.6em; }
+.page .said { font-size: 14px; color: var(--color-text-muted); min-height: 1.6em; }
 .drawing { overflow-x: auto; background: var(--color-bg); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-lg); }
 
 /* How often each outcome came up: a row per outcome. */
