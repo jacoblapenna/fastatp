@@ -111,16 +111,20 @@ work as the default, and applies to any workload.
 | Dimension | MCP | A2A | FastATP |
 |---|---|---|---|
 | Mental model | Client calls a server's tool | Agent calls a remote agent | Peer commits signed records; peers act on their own clock |
-| Interaction | Synchronous RPC | Task RPC (long-running via SSE / push) | Async durable signed records |
+| Interaction | Request and response RPC | Task RPC (streaming, webhooks or polling) | Async durable signed records |
 | Identity | Server URL + OAuth | Agent Card at a URL + declared auth | DID (did:web, did:key) |
-| Trust root | OAuth / token issuer | Web auth (OAuth, API keys) in the card | None: cryptographic keys, per-record signatures |
-| Message verifiable after the fact? | No | No (messages not independently signed) | Yes: by anyone, offline, across hops |
+| Trust root | OAuth / token issuer | Web auth declared in the card (OAuth 2, OpenID Connect, API keys, mutual TLS) | None: cryptographic keys, per-record signatures |
+| Message verifiable after the fact? | No | No (an Agent Card may be signed; messages are not) | Yes: by anyone, offline, across hops |
 | Topology | Host–client–server | Client-agent ↔ remote-agent | Symmetric peers |
 | Authorization / revocation | Server-side token scopes | App logic + web auth | Signed capabilities + WireGuard admission; absence = unreachable; either side can cut the other off |
-| Long-running work | Awkward | Supported (tasks, SSE, webhooks) | Native: no connection held |
-| Discovery | Static config | Agent Cards + registries | User-built, untrusted directory; no privileged registry |
+| Long-running work | An official extension (tasks, polled) | Supported (streaming, webhooks, polling) | Native: no connection held |
+| Discovery | Configured by hand; an optional `server/discover` call | Agent Card at a well-known URL, registries, or direct configuration | User-built, untrusted directory; no privileged registry |
 | Domain | LLM tools / context | AI agents | Any workload: agents, services, IoT |
-| Transport | stdio, HTTP+SSE | HTTP + JSON-RPC + SSE | Transport-agnostic (firehose / HTTP / MQTT / serial) |
+| Transport | stdio, Streamable HTTP | JSON-RPC, gRPC, HTTP+JSON/REST | Transport-agnostic (firehose / HTTP / MQTT / serial) |
+
+Compared in November 2026 against the
+[MCP specification, revision 2026-07-28](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2026-07-28/changelog.mdx),
+and the [A2A specification, version 1.0.0](https://a2a-protocol.org/latest/specification/).
 
 ### When MCP or A2A is the better choice
 
