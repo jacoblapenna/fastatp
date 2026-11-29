@@ -41,7 +41,8 @@ are handled as security issues.
 
 | Version | Supported |
 | --- | --- |
-| 0.1.x | Yes |
+| 0.3.x | Yes |
+| Below 0.3 | No |
 
 Only the latest minor release line receives fixes. Pin a version in production
 and watch the releases page or the changelog.

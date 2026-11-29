@@ -105,6 +105,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
   the app sends that request. Headless, `tutorials/tools/hands.py` takes
   the turns in Chrome, doing what the guide's `<!-- @demo do ... -->` lines
   say, and `lab.sh test` runs it beside the play.
+- The README opens with what FastATP is and that it has no shared
+  secrets. Its comparison with MCP and A2A is checked against their
+  current specifications (MCP revision 2026-07-28, A2A 1.0.0), dated, and
+  linked to those versions, and a new table sets FastATP beside its
+  nearest neighbors: Urbit, UCAN, DIDComm, Nostr, SPIFFE, and Secure
+  Scuttlebutt. It no longer says the `did:web` twin protects a reader on
+  first contact: the twin protects a reader that already knows it.
 
 ## [0.3.0] - 2026-11-20
 
