@@ -1,3 +1,4 @@
+<!-- markdownlint-disable MD033 -->
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jacoblapenna/fastatp/main/brand/lockup-dark.svg">
@@ -20,6 +21,8 @@
 <p align="center">
   <a href="https://fastatp.com">fastatp.com</a>
 </p>
+
+<!-- markdownlint-enable MD033 -->
 
 ---
 
@@ -50,9 +53,9 @@ never opens a socket itself.
 
 Run as a server, a FastATP peer is a personal data server (PDS) you run as a
 library: it serves its own DID document, hosts signed repos, and speaks the
-atproto firehose and sync routes, so relays, mirrors and the `atproto` SDK read
+atproto firehose and sync routes, so relays, mirrors, and the `atproto` SDK read
 it like any other host. It is a PDS at the sync level, by design. It has no
-sessions, no login routes and no `app.bsky`, because the wire is the contract,
+sessions, no login routes, and no `app.bsky`, because the wire is the contract,
 and a login is the thing the wire replaces.
 
 > **[`PHILOSOPHY.md`](https://github.com/jacoblapenna/fastatp/blob/main/PHILOSOPHY.md)
@@ -82,7 +85,7 @@ did.
 | 4 | [`GEESE.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/GEESE.md) | A person reaching an app from a browser tab with no secret on the wire: sign up, log in, and let a second device in and out, while the app keeps the account without holding its key | runs |
 
 To watch the first one as a show, with every machine's terminal, the network
-diagram and the wire on one screen:
+diagram, and the wire on one screen:
 
 ```bash
 cd tutorials/lab
@@ -94,7 +97,7 @@ Open <http://localhost:8080>, pick a chapter and press **Next**. The show is
 four chapters of a few minutes each; a question every handful of presses,
 answered by what the next press shows; a key concept stops the show until
 **Got it**. Every step really runs on the machines, and the engine playing it
-is FastATP too: the score, the code and the pictures are records and blobs in
+is FastATP too: the score, the code, and the pictures are records and blobs in
 the conductor's own repo. `./lab.sh test` plays the same show with nobody
 watching and exits 0 when the whole guide played.
 [`tutorials/README.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/README.md)
@@ -109,9 +112,9 @@ makes every message self-verifying evidence, treats long-running and multi-party
 work as the default, and applies to any workload.
 
 | Dimension | MCP | A2A | FastATP |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Mental model | Client calls a server's tool | Agent calls a remote agent | Peer commits signed records; peers act on their own clock |
-| Interaction | Request and response RPC | Task RPC (streaming, webhooks or polling) | Async durable signed records |
+| Interaction | Request and response RPC | Task RPC (streaming, webhooks, or polling) | Async durable signed records |
 | Identity | Server URL + OAuth | Agent Card at a URL + declared auth | DID (did:web, did:key) |
 | Trust root | OAuth / token issuer | Web auth declared in the card (OAuth 2, OpenID Connect, API keys, mutual TLS) | None: cryptographic keys, per-record signatures |
 | Message verifiable after the fact? | No | No (an Agent Card may be signed; messages are not) | Yes: by anyone, offline, across hops |
@@ -168,14 +171,14 @@ and a FastATP peer serves SDK users like any other host.
 
 The sharpest way to see the difference: with FastATP, a secure multi-tenant
 app needs no login wall. Users sign locally, hosts never hold a secret,
-presence of a signed capability record is authorization and its absence is
+and presence of a signed capability record is authorization, and its absence is
 revocation. To be precise about auth: OAuth is never *in* FastATP, but a
 developer can build OAuth (or any auth UX) on top of it at the edge.
 [`examples/bluesky_signup`](https://github.com/jacoblapenna/fastatp/tree/main/examples/bluesky_signup)
 does exactly that, with the OAuth library as the builder's dependency, never
 FastATP's.
 
-### FastATP and its nearest neighbours
+### FastATP and its nearest neighbors
 
 Other projects also sign data between identities their users own. These are
 the closest: what each shares with FastATP, where FastATP differs, and when the
@@ -188,7 +191,7 @@ in November 2026.
 | [UCAN](https://github.com/ucan-wg/spec) | Capabilities signed by DIDs, with no central issuer | A UCAN travels with each request, and taking one back is a separate revocation step; a FastATP capability is a record in a repo, in force while it is there and gone when it is deleted | You need to hand authority on in chains, to services that take requests |
 | [DIDComm](https://identity.foundation/didcomm-messaging/spec/) | Messages between DIDs, with no login, over any transport | DIDComm signs and encrypts each message; FastATP never encrypts a record, keeps it in a repo others can sync and verify later, and gets privacy from who can reach the repo | You need each message encrypted end to end between the parties |
 | [Nostr](https://github.com/nostr-protocol/nips) | Signed data, not calls, with a key behind every identity | A Nostr identity is the key itself, with no standard way to rotate it, and events go out to relays; a FastATP identity is a DID whose keys can rotate, records have schemas, and a repo can be private | You want to publish to an open network of relays today |
-| [SPIFFE](https://spiffe.io/docs/latest/spiffe-about/overview/) | Identity for workloads, with no shared secrets | A SPIFFE identity is issued by a trust domain's server once it has attested the workload; a FastATP peer makes its own key, and no authority issues anything | Your workloads live inside one organisation that already runs the platform |
+| [SPIFFE](https://spiffe.io/docs/latest/spiffe-about/overview/) | Identity for workloads, with no shared secrets | A SPIFFE identity is issued by a trust domain's server once it has attested the workload; a FastATP peer makes its own key, and no authority issues anything | Your workloads live inside one organization that already runs the platform |
 | [Secure Scuttlebutt](https://ssbc.github.io/scuttlebutt-protocol-guide/) | A signed log per identity, replicated between peers | A Scuttlebutt feed is append-only, and nothing in it can be deleted or changed; a FastATP repo holds the present state, so deleting a record is how access is revoked | You want a log that works offline and never forgets |
 
 ## Install
@@ -294,7 +297,7 @@ exchange a private reply, end to end).
 
 - **Identity:** `did:web` and `did:key`, DID documents, Multikey, low-S compact
   ECDSA (secp256k1 / P-256). The pen is a handle: `Signer` lets a key that
-  never leaves a TPM, HSM or secure element sign commits, and the package
+  never leaves a TPM, HSM, or secure element sign commits, and the package
   normalizes and verifies every signature before it is committed (no adapter
   shipped; `docs/HOSTED-PEERS.md` sketches one). Optional self-certifying
   `did:web` continuity (`Identity.bootstrap`, `ContinuityResolver`): a twin
@@ -324,7 +327,7 @@ exchange a private reply, end to end).
   not ciphertext.
 - **Private-response channels:** ephemeral `did:key` repos + signed attestations
   for one-shot private replies, with a per-repo doorman enforcing isolation.
-- **Storage is one decision:** `Storage` bundles a repo's blocks, head and
+- **Storage is one decision:** `Storage` bundles a repo's blocks, head, and
   blobs. The built-in `SqliteStorage` is what `Identity.bootstrap(state_dir=)`
   uses; bring your own database as a class with the same three stores
   (`docs/HOSTED-PEERS.md`, "Bring your own database"). The head store is a
