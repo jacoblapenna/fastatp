@@ -6,7 +6,7 @@
 </h1>
 
 <p align="center">
-  <strong>Private and public composable atproto PDS via symmetric peers, without shared secrets: signed mail for machines (and humans), not remote procedure calls with a login.</strong>
+  <strong>A private and public composable atproto PDS, and an alternative to MCP and A2A where work travels as signed records, not calls.</strong>
 </p>
 
 <p align="center">
@@ -23,30 +23,37 @@
 
 ---
 
-You drop a signed, content-addressed record — authored by your key, addressed by
-DID, verifiable by anyone, forever — and any peer you have admitted picks it up,
-acts on its own clock, and drops a signed reply. No authority issues a token. No
-connection is held open. No message can be forged, and every hop of provenance
-survives.
+FastATP has no shared secrets. No password, token, or session crosses the
+wire, and a signing key never leaves the device it was made on. A private repo
+is reachable only by the peers its owner admits, and admitting one is a signed
+record that deleting revokes. Work is signed records too, so it needs no call
+held open, and every step can be checked later by anyone.
 
-The difference from MCP/A2A in one line: **a call returns a value and vanishes;
-a FastATP record is durable evidence that exists or doesn't.** There is nothing
-to time out — only a signed record that anyone, anywhere, later, offline, can
-verify came from exactly who it claims. That reframe is the whole product.
+You commit a signed, content-addressed record to your own repo. It is authored
+by your key, addressed by DID, and verifiable by anyone, forever. Any peer you
+have admitted picks it up, acts on its own clock, and commits a signed reply.
+No authority issues a token. No connection is held open. No message can be
+forged, and every hop of provenance survives.
 
-FastATP implements the identity and signing primitives of the AT Protocol for
-use **outside the social web** — it is unaffiliated with Bluesky and avoids
-social-web assumptions. A pressure sensor, a payroll job, and a language model
-are the same kind of peer here: identity and signed records for **agents,
-workloads, and IoT**, not an AI SDK. The signing core is transport-agnostic — it
-turns typed records into signed bytes and back, and never opens a socket itself.
+The difference from MCP and A2A in one line: **a call returns a value and
+vanishes; a FastATP record is durable evidence that exists or doesn't.** There
+is nothing to time out, only a signed record that anyone, anywhere, later,
+offline, can verify came from exactly who it claims.
 
-Run as a server, a FastATP peer is a **personal data server (PDS)** you run as a
+FastATP implements the identity and signing primitives of the AT Protocol
+(atproto) for use outside the social web. It is unaffiliated with Bluesky and
+avoids social-web assumptions. A pressure sensor, a payroll job, and a
+language model are the same kind of peer here: identity and signed records for
+agents, workloads, and IoT, not an AI SDK. The signing core is
+transport-agnostic: it turns typed records into signed bytes and back, and
+never opens a socket itself.
+
+Run as a server, a FastATP peer is a personal data server (PDS) you run as a
 library: it serves its own DID document, hosts signed repos, and speaks the
 atproto firehose and sync routes, so relays, mirrors and the `atproto` SDK read
-it like any other host. It is a PDS at the sync level, by design — no sessions,
-no login routes, no `app.bsky` — because the wire is the contract, and a login
-is the thing the wire replaces.
+it like any other host. It is a PDS at the sync level, by design. It has no
+sessions, no login routes and no `app.bsky`, because the wire is the contract,
+and a login is the thing the wire replaces.
 
 > **[`PHILOSOPHY.md`](https://github.com/jacoblapenna/fastatp/blob/main/PHILOSOPHY.md)
 > is the canonical statement of what this is and what it forbids.** This README
@@ -95,73 +102,72 @@ has the three ways to run a guide and how to write one.
 
 ## How it compares
 
-MCP and A2A are, at heart, **RPC with a login**: reach an endpoint, present a
+MCP and A2A are, at heart, RPC with a login: reach an endpoint, present a
 credential some authority issued you, invoke a method, depend on that authority
 and that connection. They are excellent at that. FastATP removes the authority,
 makes every message self-verifying evidence, treats long-running and multi-party
 work as the default, and applies to any workload.
 
-| Dimension | MCP | A2A | **FastATP** |
+| Dimension | MCP | A2A | FastATP |
 |---|---|---|---|
-| Mental model | Client calls a server's tool | Agent calls a remote agent | **Peer drops signed mail; peers act on their own clock** |
-| Interaction | Synchronous RPC | Task RPC (long-running via SSE / push) | **Async durable signed records** |
-| Identity | Server URL + OAuth | Agent Card at a URL + declared auth | **DID (did:web, did:key)** |
-| Trust root | OAuth / token issuer | Web auth (OAuth, API keys) in the card | **None — cryptographic keys, per-record signatures** |
-| Message verifiable after the fact? | No | No (messages not independently signed) | **Yes — by anyone, offline, across hops** |
-| Topology | Host–client–server | Client-agent ↔ remote-agent | **Symmetric peers** |
-| Authorization / revocation | Server-side token scopes | App logic + web auth | **Signed capabilities + WireGuard admission; absence = unreachable; bilateral kill switch** |
-| Long-running work | Awkward | Supported (tasks, SSE, webhooks) | **Native — no connection held** |
-| Discovery | Static config | Agent Cards + registries | **User-built, untrusted directory; no privileged registry** |
-| Domain | LLM tools / context | AI agents | **Any workload — agents, services, IoT** |
-| Transport | stdio, HTTP+SSE | HTTP + JSON-RPC + SSE | **Transport-agnostic (firehose / HTTP / MQTT / serial)** |
+| Mental model | Client calls a server's tool | Agent calls a remote agent | Peer commits signed records; peers act on their own clock |
+| Interaction | Synchronous RPC | Task RPC (long-running via SSE / push) | Async durable signed records |
+| Identity | Server URL + OAuth | Agent Card at a URL + declared auth | DID (did:web, did:key) |
+| Trust root | OAuth / token issuer | Web auth (OAuth, API keys) in the card | None: cryptographic keys, per-record signatures |
+| Message verifiable after the fact? | No | No (messages not independently signed) | Yes: by anyone, offline, across hops |
+| Topology | Host–client–server | Client-agent ↔ remote-agent | Symmetric peers |
+| Authorization / revocation | Server-side token scopes | App logic + web auth | Signed capabilities + WireGuard admission; absence = unreachable; either side can cut the other off |
+| Long-running work | Awkward | Supported (tasks, SSE, webhooks) | Native: no connection held |
+| Discovery | Static config | Agent Cards + registries | User-built, untrusted directory; no privileged registry |
+| Domain | LLM tools / context | AI agents | Any workload: agents, services, IoT |
+| Transport | stdio, HTTP+SSE | HTTP + JSON-RPC + SSE | Transport-agnostic (firehose / HTTP / MQTT / serial) |
 
 ### When MCP or A2A is the better choice
 
-Credibility comes from not overclaiming. Reach for them instead when:
+Reach for them instead when:
 
-- You want **one model to use local tools right now**, in one session — MCP is
+- You want one model to use local tools right now, in one session. MCP is
   simpler and FastATP is overkill.
-- You are building **AI-agent interop inside existing web-auth infrastructure**
-  and want a turnkey, widely-supported protocol today — A2A is more
+- You are building AI-agent interop inside existing web-auth infrastructure
+  and want a turnkey, widely-supported protocol today. A2A is more
   batteries-included for that narrow case.
 
-FastATP wins decisively when you need **no trusted third party**, **cryptographic
-provenance that composes across hops**, **durable async / long-running work**, a
-**bilateral kill switch**, or **non-AI workloads** — any one of which the others
-cannot give you.
+FastATP wins decisively when you need no trusted third party, cryptographic
+provenance that composes across hops, durable async or long-running work, a
+way for either side to cut the other off, or non-AI workloads. The others
+cannot give you any one of these.
 
 ### FastATP and the atproto SDK
 
 The [`atproto` SDK](https://github.com/MarshalX/atproto)
 ([PyPI](https://pypi.org/project/atproto/), MIT, by MarshalX) is the Python
-ecosystem's standard for AT Protocol — production-grade, battle-tested
+ecosystem's standard for AT Protocol. It is production-grade, battle-tested
 against the live network, and the right choice for building on Bluesky or
-talking to existing PDS hosts. FastATP and the SDK are **complementary
-halves of one wire**: the SDK is a superb *client of hosts*; FastATP is a
-way to *be* a host — a personal data server (PDS) as a library, a sovereign
-peer. An SDK application can read a
-FastATP-hosted repo today (see
+talking to existing PDS hosts. FastATP and the SDK are complementary halves
+of one wire: the SDK is a superb *client of hosts*, and FastATP is a way to
+*be* a host, a personal data server (PDS) as a library. An SDK application
+can read a FastATP-hosted repo today (see
 [`examples/sensorthings_interop`](https://github.com/jacoblapenna/fastatp/tree/main/examples/sensorthings_interop),
 where an independent SDK-based package flattens a FastATP CAR export unmodified),
 and a FastATP peer serves SDK users like any other host.
 
-| Dimension | `atproto` SDK | **FastATP** |
+| Dimension | `atproto` SDK | FastATP |
 | --- | --- | --- |
-| What it is | Client library for AT Protocol services | **Library for being an AT Protocol peer: your own personal data server (PDS)** |
-| Primary use case | Build on Bluesky; talk to PDS hosts; consume the network | **Host your own signed repos; agent↔agent and user↔agent workflows** |
-| Auth model | Sessions / OAuth against a host (as the network's services expect) | **No login surface: keys sign, capability records authorize, absence is revocation** |
-| Lexicon approach | Generated models from the official corpus — batteries included | **User-defined: author any conforming lexicon in Pydantic; export valid lexicon JSON** |
-| Firehose role | Consume (production-hardened client) | **Emit AND consume, with full verification (signatures + MST inversion)** |
-| Repo role | Read via host APIs | **Sign, host, prove, serve: MST repo, commits, CAR, `prove()` record proofs** |
-| Hosting | n/a (clients have hosts) | **PDS-as-a-library: firehose + sync routes on your own box** |
-| Choose it when… | You're building an app or bot on the existing network — it's mature, complete, and maintained by the ecosystem's standard-bearer | **You need to be your own host: no trusted third party, secure SaaS without a login wall, sovereign agents** |
+| What it is | Client library for AT Protocol services | Library for being an AT Protocol peer: your own personal data server (PDS) |
+| Primary use case | Build on Bluesky; talk to PDS hosts; consume the network | Host your own signed repos; agent↔agent and user↔agent workflows |
+| Auth model | Sessions / OAuth against a host (as the network's services expect) | No login surface: keys sign, capability records authorize, absence is revocation |
+| Lexicon approach | Generated models from the official corpus, batteries included | User-defined: author any conforming lexicon in Pydantic; export valid lexicon JSON |
+| Firehose role | Consume (production-hardened client) | Emit and consume, with full verification (signatures + MST inversion) |
+| Repo role | Read via host APIs | Sign, host, prove, serve: MST repo, commits, CAR, `prove()` record proofs |
+| Hosting | n/a (clients have hosts) | PDS-as-a-library: firehose + sync routes on your own box |
+| Choose it when… | You're building an app or bot on the existing network: it's mature, complete, and maintained by the ecosystem's standard-bearer | You need to be your own host: no trusted third party, secure SaaS without a login wall, sovereign agents |
 
-The sharpest way to see the difference: with FastATP, **a secure
-multi-tenant app needs no login wall** — users sign locally, hosts never
-hold a secret, presence of a signed capability record is authorization and
-its absence is revocation. And to be precise about auth: OAuth is never *in*
-FastATP, but a developer can build OAuth (or any auth UX) **on top of** it
-at the edge — [`examples/bluesky_signup`](https://github.com/jacoblapenna/fastatp/tree/main/examples/bluesky_signup)
+The sharpest way to see the difference: with FastATP, a secure multi-tenant
+app needs no login wall. Users sign locally, hosts never hold a secret,
+presence of a signed capability record is authorization and its absence is
+revocation. To be precise about auth: OAuth is never *in* FastATP, but a
+developer can build OAuth (or any auth UX) on top of it at the edge.
+[`examples/bluesky_signup`](https://github.com/jacoblapenna/fastatp/tree/main/examples/bluesky_signup)
 does exactly that, with the OAuth library as the builder's dependency, never
 FastATP's.
 
@@ -182,15 +188,15 @@ pip install fastatp
 > Breaking changes are listed under **Breaking** in the
 > [`CHANGELOG.md`](https://github.com/jacoblapenna/fastatp/blob/main/CHANGELOG.md).
 
-FastATP speaks **one wire format: atproto's**. Records live in a signed,
+FastATP speaks one wire format: atproto's. Records live in a signed,
 present-state repository; a record travels as a *proof slice* (signed commit +
-Merkle path + record) that anyone can verify with nothing but a DID resolver —
+Merkle path + record) that anyone can verify with nothing but a DID resolver,
 over a firehose, HTTP, MQTT, or a serial line.
 
 ## Five-minute prove / verify
 
 A device signs a telemetry record; anyone verifies it later with only a DID
-resolver — no live connection to the device, no shared secret.
+resolver: no live connection to the device, no shared secret.
 
 ```python
 import asyncio
@@ -225,18 +231,18 @@ async def main() -> None:
         return doc if d == did else None
 
     record = await Peer(resolver=resolver).verify(proof, expected_signer=did)
-    print(record.pressure_psi)  # 1450 — proven to come from device-1's key
+    print(record.pressure_psi)  # 1450, proven to come from device-1's key
 
 
 asyncio.run(main())
 ```
 
-## Dispatch, reply, admit — the `PeerApp` framework
+## Dispatch, reply, admit: the `PeerApp` framework
 
 `PeerApp` is a FastAPI-shaped layer over the primitives: route any lexicon to a
-handler, reply with signed records, and admit/evict peers with a bilateral kill
-switch. It ships **mechanism, never application schemas** — you define your own
-request/reply lexicons.
+handler, reply with signed records, and admit or evict peers, where either side
+can cut the other off. It ships mechanism, never application schemas: you
+define your own request/reply lexicons.
 
 ```python
 from fastatp import PeerApp
@@ -246,7 +252,7 @@ app = PeerApp(server)  # a PeerServer for this peer's DID
 
 @app.on(InspectionRequest)  # your lexicon, in your namespace
 async def handle(req, ctx):
-    # work happens on your clock — there is no call waiting on the other side
+    # work happens on your clock: there is no call waiting on the other side
     result = InspectionResult(context_id=req.context_id, finding="within spec")
     await app.emit(InspectionResult.nsid, generate_tid(), result)  # a durable signed reply
 
@@ -257,7 +263,7 @@ async def handle(req, ctx):
 #     reply = await agent.call(tool_did, req, reply_type=InspectionResult, private=True)
 ```
 
-The requester is a sensor, a service, or an agent — the same peer either way.
+The requester is a sensor, a service, or an agent, the same peer either way.
 See [`examples/workorder.py`](https://github.com/jacoblapenna/fastatp/blob/main/examples/workorder.py)
 (public request/reply over a WireGuard-admitted firehose) and
 [`examples/board_rendezvous.py`](https://github.com/jacoblapenna/fastatp/blob/main/examples/board_rendezvous.py)
@@ -266,38 +272,39 @@ exchange a private reply, end to end).
 
 ## What's in the box
 
-- **Identity** — `did:web` and `did:key`, DID documents, Multikey, low-S compact
+- **Identity:** `did:web` and `did:key`, DID documents, Multikey, low-S compact
   ECDSA (secp256k1 / P-256). The pen is a handle: `Signer` lets a key that
   never leaves a TPM, HSM or secure element sign commits, and the package
   normalizes and verifies every signature before it is committed (no adapter
-  shipped; `docs/HOSTED-PEERS.md` sketches one). Optional **self-certifying
-  `did:web` continuity**
-  (`Identity.bootstrap`, `ContinuityResolver`): a hash-anchored twin + rotation-
-  signed chain gives plc-grade first-contact assurance with **no registry**, so
+  shipped; `docs/HOSTED-PEERS.md` sketches one). Optional self-certifying
+  `did:web` continuity (`Identity.bootstrap`, `ContinuityResolver`): a twin
+  named by a hash, with a chain signed at every key rotation, gives a reader
+  the assurance on first contact that a `did:plc` gives, with no registry, so
   identity survives a lapsed or hijacked domain.
-- **Lexicon layer** — define any atproto-conforming schema as a Pydantic model
+- **Lexicon layer:** define any atproto-conforming schema as a Pydantic model
   from a type palette; `to_lexicon_json()` emits a valid `lexicon: 1` document,
   and the bridge round-trips every `com.atproto.*` schema.
-- **Canonical records & repos** — atproto-identical DAG-CBOR + CIDs (checked
+- **Canonical records and repos:** atproto-identical DAG-CBOR + CIDs (checked
   against the interop vectors); `Repo` keeps a signed Merkle Search Tree of the
-  current state (per-commit GC, no history accretion) with CAR export/import.
-- **Hosting and firehose** — `PeerServer` is the personal data server: it
+  current state, with CAR export/import. Blocks a commit no longer needs are
+  removed with it, so a repo holds its present state and no history.
+- **Hosting and firehose:** `PeerServer` is the personal data server: it
   hosts one or many repos (routed by DID) behind a
   `com.atproto.sync.subscribeRepos`-shaped WebSocket with cursor resume;
   `DIDServer`, beside it, serves the peer's DID document;
   `RepoMirror` verifies every commit against the producer's DID. A repo whose
-  pen lives elsewhere is hosted **frozen**: the host serves it and takes the
+  pen lives elsewhere is hosted frozen: the host serves it and takes the
   owner's signed pushes, and can never commit to it itself. Readers still
   verify; frozen is enforced in the host's code, not a property of its disk.
-- **Authorization** — signed **capability** records decide *why* a peer is
-  allowed; a **WireGuard** peer set enforces it physically (absence =
-  cryptographic unreachability). The reconciler keeps them in lock-step — a
-  decentralized replacement for a coordination server, with a bilateral kill
-  switch. Records are never encrypted: confidentiality is reachability +
-  isolation, not ciphertext.
-- **Private-response channels** — ephemeral `did:key` repos + signed attestations
+- **Authorization:** signed capability records decide *why* a peer is
+  allowed; a WireGuard peer set enforces it physically (absence =
+  cryptographic unreachability). The reconciler keeps the two in step, in
+  place of a coordination server, and either side can cut the other off.
+  Records are never encrypted: confidentiality is reachability + isolation,
+  not ciphertext.
+- **Private-response channels:** ephemeral `did:key` repos + signed attestations
   for one-shot private replies, with a per-repo doorman enforcing isolation.
-- **Storage is one decision** — `Storage` bundles a repo's blocks, head and
+- **Storage is one decision:** `Storage` bundles a repo's blocks, head and
   blobs. The built-in `SqliteStorage` is what `Identity.bootstrap(state_dir=)`
   uses; bring your own database as a class with the same three stores
   (`docs/HOSTED-PEERS.md`, "Bring your own database"). The head store is a
@@ -310,8 +317,8 @@ exchange a private reply, end to end).
 
 ## Philosophy
 
-Read [`PHILOSOPHY.md`](https://github.com/jacoblapenna/fastatp/blob/main/PHILOSOPHY.md)
-— it is canonical and governs the package. In one question: *does this make
+Read [`PHILOSOPHY.md`](https://github.com/jacoblapenna/fastatp/blob/main/PHILOSOPHY.md).
+It is canonical and governs the package. In one question: *does this make
 FastATP more like signed mail between sovereign peers, or more like RPC with a
 login?* The former is the direction; the latter is the thing it is deliberately
 not.
@@ -325,8 +332,8 @@ uv run ruff check fastatp tests && uv run mypy fastatp
 ```
 
 Clone to develop; a `pip install` never needs a Rust toolchain (the browser
-peer ships pre-built). Running the full suite — browser/WASM, WireGuard, and
-cross-implementation tests — is covered in
+peer ships pre-built). Running the full suite (browser/WASM, WireGuard, and
+cross-implementation tests) is covered in
 [`docs/TESTING.md`](https://github.com/jacoblapenna/fastatp/blob/main/docs/TESTING.md).
 
 The [tutorials](#tutorials) are tests too: `cd tutorials/lab && ./lab.sh test [GUIDE]`
@@ -346,7 +353,7 @@ to report a vulnerability privately.
 Releases are built in CI from a version tag: the workflow builds the browser
 bundle, runs the full suite, builds the sdist and wheel, verifies their
 contents, and publishes through PyPI trusted publishing. There are no API
-tokens and no shared secrets anywhere in the pipeline — the same rule the
+tokens and no shared secrets anywhere in the pipeline, the same rule the
 library lives by. Release candidates go to TestPyPI first; each publish waits
 for maintainer approval. Changes are recorded in
 [`CHANGELOG.md`](https://github.com/jacoblapenna/fastatp/blob/main/CHANGELOG.md);
