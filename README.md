@@ -171,6 +171,22 @@ developer can build OAuth (or any auth UX) on top of it at the edge.
 does exactly that, with the OAuth library as the builder's dependency, never
 FastATP's.
 
+### FastATP and its nearest neighbours
+
+Other projects also sign data between identities their users own. These are
+the closest: what each shares with FastATP, where FastATP differs, and when the
+other is the better choice. Checked against each project's own documentation
+in November 2026.
+
+| Project | What it shares | Where FastATP differs | Reach for it when |
+| --- | --- | --- | --- |
+| [Urbit](https://docs.urbit.org) | An identity you own, and a personal server that talks peer to peer | An Urbit ID is registered on Ethereum and issued down a fixed hierarchy; a FastATP identity is a DID with no registry and no chain. Urbit is a whole operating system; FastATP is a library | You want a personal computer and its network, not a library |
+| [UCAN](https://github.com/ucan-wg/spec) | Capabilities signed by DIDs, with no central issuer | A UCAN travels with each request, and taking one back is a separate revocation step; a FastATP capability is a record in a repo, in force while it is there and gone when it is deleted | You need to hand authority on in chains, to services that take requests |
+| [DIDComm](https://identity.foundation/didcomm-messaging/spec/) | Messages between DIDs, with no login, over any transport | DIDComm signs and encrypts each message; FastATP never encrypts a record, keeps it in a repo others can sync and verify later, and gets privacy from who can reach the repo | You need each message encrypted end to end between the parties |
+| [Nostr](https://github.com/nostr-protocol/nips) | Signed data, not calls, with a key behind every identity | A Nostr identity is the key itself, with no standard way to rotate it, and events go out to relays; a FastATP identity is a DID whose keys can rotate, records have schemas, and a repo can be private | You want to publish to an open network of relays today |
+| [SPIFFE](https://spiffe.io/docs/latest/spiffe-about/overview/) | Identity for workloads, with no shared secrets | A SPIFFE identity is issued by a trust domain's server once it has attested the workload; a FastATP peer makes its own key, and no authority issues anything | Your workloads live inside one organisation that already runs the platform |
+| [Secure Scuttlebutt](https://ssbc.github.io/scuttlebutt-protocol-guide/) | A signed log per identity, replicated between peers | A Scuttlebutt feed is append-only, and nothing in it can be deleted or changed; a FastATP repo holds the present state, so deleting a record is how access is revoked | You want a log that works offline and never forgets |
+
 ## Install
 
 ```bash
