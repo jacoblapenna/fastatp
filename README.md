@@ -117,7 +117,7 @@ work as the default, and applies to any workload.
 | Interaction | Request and response RPC | Task RPC (streaming, webhooks, or polling) | Async durable signed records |
 | Identity | Server URL + OAuth | Agent Card at a URL + declared auth | DID (did:web, did:key) |
 | Trust root | OAuth / token issuer | Web auth declared in the card (OAuth 2, OpenID Connect, API keys, mutual TLS) | None: cryptographic keys, per-record signatures |
-| Message verifiable after the fact? | No | No (an Agent Card may be signed; messages are not) | Yes: by anyone, offline, across hops |
+| Message verifiable after the fact? | No built-in message signatures | No built-in message signatures (an Agent Card may be signed) | Yes: by anyone, offline, across hops |
 | Topology | Host–client–server | Client-agent ↔ remote-agent | Symmetric peers |
 | Authorization / revocation | Server-side token scopes | App logic + web auth | Signed capabilities + WireGuard admission; absence = unreachable; either side can cut the other off |
 | Long-running work | An official extension (tasks, polled) | Supported (streaming, webhooks, polling) | Native: no connection held |
@@ -126,8 +126,8 @@ work as the default, and applies to any workload.
 | Transport | stdio, Streamable HTTP | JSON-RPC, gRPC, HTTP+JSON/REST | Transport-agnostic (firehose / HTTP / MQTT / serial) |
 
 Compared in November 2026 against the
-[MCP specification, revision 2026-07-28](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2026-07-28/changelog.mdx),
-and the [A2A specification, version 1.0.0](https://a2a-protocol.org/latest/specification/).
+[MCP specification, revision 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28),
+and the [A2A specification, version 1.0.0](https://a2a-protocol.org/v1.0.0/specification/).
 
 ### When MCP or A2A is the better choice
 
@@ -141,8 +141,8 @@ Reach for them instead when:
 
 FastATP wins decisively when you need no trusted third party, cryptographic
 provenance that composes across hops, durable async or long-running work, a
-way for either side to cut the other off, or non-AI workloads. The others
-cannot give you any one of these.
+way for either side to cut the other off, or non-AI workloads. MCP and A2A
+do not give you all of these together.
 
 ### FastATP and the atproto SDK
 
@@ -301,9 +301,11 @@ exchange a private reply, end to end).
   normalizes and verifies every signature before it is committed (no adapter
   shipped; `docs/HOSTED-PEERS.md` sketches one). Optional self-certifying
   `did:web` continuity (`Identity.bootstrap`, `ContinuityResolver`): a twin
-  named by a hash, with a chain signed at every key rotation, gives a reader
-  the assurance on first contact that a `did:plc` gives, with no registry, so
-  identity survives a lapsed or hijacked domain.
+  named by a hash, with a chain signed at every key rotation, lets a reader
+  that already knows the twin reject a key swapped in by someone who holds
+  only the domain, with no registry. It does not vouch for an identity on
+  first contact: a reader meeting the plain domain name for the first time
+  has nothing to compare.
 - **Lexicon layer:** define any atproto-conforming schema as a Pydantic model
   from a type palette; `to_lexicon_json()` emits a valid `lexicon: 1` document,
   and the bridge round-trips every `com.atproto.*` schema.
