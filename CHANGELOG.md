@@ -15,6 +15,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-29
+
 ### Changed
 - Developing with an older uv than CI's is refused (`[tool.uv]
   required-version` in `pyproject.toml`), so a local `uv lock` can no
@@ -464,7 +466,8 @@ First release.
 - A WebAssembly build of the wire-format core (Rust) ships pre-built inside
   the package. Installing never needs a Rust toolchain.
 
-[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/jacoblapenna/fastatp/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/jacoblapenna/fastatp/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jacoblapenna/fastatp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jacoblapenna/fastatp/releases/tag/v0.1.0
