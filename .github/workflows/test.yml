@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python }}
@@ -140,7 +140,7 @@ jobs:
           # bumped by hand (Dependabot can't update it)
           node-version: "22.23.4"
       - run: node rust/crates/fastatp-wasm/smoke.mjs
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.12"
@@ -176,7 +176,7 @@ jobs:
         run: |
           scripts/install-goat.sh "$RUNNER_TEMP/goat"
           echo "$RUNNER_TEMP/goat" >> "$GITHUB_PATH"
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.12"
@@ -252,7 +252,7 @@ jobs:
         run: |
           unshare --user --net --map-root-user bash -c \
             'ip link add wgci type wireguard && wg show wgci && ip link del wgci'
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.12"
@@ -364,7 +364,7 @@ jobs:
           # the build wrote the layers it used beside the old folder: keep only those
           rm -rf "$LAB_CACHE"
           mv "$LAB_CACHE-new" "$LAB_CACHE"
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.12"
@@ -422,7 +422,7 @@ jobs:
           pattern: junit-*
           merge-multiple: true
           path: ${{ runner.temp }}/junit/
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.12"
