@@ -702,3 +702,21 @@ def test_a_viewer_takes_a_turn_in_the_app():
             "<!-- @demo machines geese -->\n<!-- @demo start -->\n"
             "Go.\n<!-- @demo you app POST /signup -->\n"
         )
+
+
+def test_the_lab_starts_from_the_rust_rust_toolchain_toml_pins():
+    # The lab's wasm stage starts from a rust image and copies rust-toolchain.toml
+    # in. If the two name different versions, rustup quietly downloads a second
+    # toolchain on every cold build; Dependabot bumps them in separate pull
+    # requests, so this is what keeps them together.
+    import tomllib
+
+    root = TUTORIALS.parent
+    channel = tomllib.loads((root / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+    dockerfile = (TUTORIALS / "lab" / "Dockerfile").read_text()
+    images = re.findall(r"^FROM\s+(?:--platform=\S+\s+)?rust:([0-9.]+)-", dockerfile, re.MULTILINE)
+    assert images, "tutorials/lab/Dockerfile has no FROM rust: stage"
+    assert images == [channel] * len(images), (
+        f"tutorials/lab/Dockerfile starts from rust {images}, "
+        f"but rust-toolchain.toml names {channel}"
+    )

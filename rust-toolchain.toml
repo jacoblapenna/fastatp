@@ -4,7 +4,7 @@
 # The minimum *supported* Rust version is separate: rust-version in
 # rust/Cargo.toml.
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
 targets = ["wasm32-unknown-unknown"]
