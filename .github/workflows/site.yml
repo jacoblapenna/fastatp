@@ -2,9 +2,11 @@
 # publishes it to GitHub Pages on every merge to main. Whether the pages
 # build is checked before that: tests/test_website.py builds them in the test
 # workflow, so a broken link fails the pull request, not this deploy. The
-# explainers (website/explainers, a Svelte page) need Node, so they are built
-# and tested here, on pull requests too; only main deploys, by a push or a
-# manual run on it.
+# explainers' live parts (website/explainers, Svelte) need Node, so they are
+# built and tested here, on pull requests too; only main deploys, by a push or a
+# manual run on it. The share cards are drawn by the Chrome the runner image
+# ships with, and --require-cards fails the deploy rather than publish pages
+# whose links show no picture.
 #
 # Pinned like test.yml: actions by commit SHA, dependencies by uv.lock and
 # package-lock.json, uv and Node by version below.
@@ -58,7 +60,7 @@ jobs:
       - name: Build the site
         run: >
           uv run --no-sync python website/build.py
-          --require-explainers --out "$RUNNER_TEMP/site"
+          --require-explainers --require-cards --out "$RUNNER_TEMP/site"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ${{ runner.temp }}/site
