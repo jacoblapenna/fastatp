@@ -9,7 +9,7 @@
 # Docker and nothing else. The tools are published for x86_64, and the bundle
 # is the same bytes on any machine, so this one stage is built as amd64 (on an
 # arm64 computer, Docker emulates it).
-FROM --platform=linux/amd64 rust:1.99.1-slim-bookworm AS wasm
+FROM --platform=linux/amd64 rust:1.100.1-slim-bookworm AS wasm
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates python3 \
  && rm -rf /var/lib/apt/lists/*
