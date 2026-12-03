@@ -38,19 +38,19 @@ updates:
     cooldown:
       default-days: 7
   - package-ecosystem: docker
-    # the lab's base images (tutorials/lab/Dockerfile); the rust image should
-    # name the same version as rust-toolchain.toml, so merge the two together
+    # the lab's base images (tutorials/lab/Dockerfile), one pull request each,
+    # so a bump that needs work (a new Python) never holds up the others. The
+    # rust image must name the same version as rust-toolchain.toml: a test
+    # fails on either pull request alone, so push the other bump onto it
     directory: /tutorials/lab
     schedule:
       interval: monthly
     cooldown:
       default-days: 7
     ignore:
-      # bumped by hand with node-version in the workflows
+      # bumped by hand with node-version and UV_VERSION in the workflows
       - dependency-name: node
-    groups:
-      lab:
-        patterns: ["*"]
+      - dependency-name: "*astral-sh/uv"
   - package-ecosystem: github-actions
     directory: /
     schedule:
