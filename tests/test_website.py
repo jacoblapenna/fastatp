@@ -233,5 +233,8 @@ def test_a_shared_link_shows_a_card(built: tuple[Path, list]) -> None:
         assert png[:8] == b"\x89PNG\r\n\x1a\n", page.url
         assert (int.from_bytes(png[16:20]), int.from_bytes(png[20:24])) == (1200, 630), page.url
         assert 'name="twitter:card" content="summary_large_image"' in text, page.url
+    explainer = out / "resources/merkle-trees/index.html"  # its own build, when npm has made it
+    if explainer.is_file():
+        assert "https://fastatp.com/cards/site.png" in explainer.read_text()
     essay = next(p for p in pages if p.url == "/essays/spotify-wrapped-authenticity/")
     assert essay.card == "/cards/spotify-wrapped-authenticity.png"  # its own title, not the site's

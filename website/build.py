@@ -486,6 +486,7 @@ def api_pages(where: dict[str, str]) -> list[Page]:
 CARD_SIZE = (1200, 630)
 SITE_CARD = "/cards/site.png"
 CHROMES = ("google-chrome", "chromium", "chromium-browser")
+CARD_TIMEOUT = 60  # seconds; one card takes under one, so a hung Chrome fails the build
 
 
 def is_essay(page: Page) -> bool:
@@ -511,7 +512,7 @@ p {{ font-size: 30px; margin: 0; color: var(--color-text-muted); }}
 </body></html>"""
 
 
-def cards(out: Path, pages: list[Page], required: bool) -> None:
+def cards(out: Path, pages: list[Page], live: list[Explainer], required: bool) -> None:
     """Draw the share cards and point each page at its own, if a Chrome is installed."""
     chrome = next((c for c in CHROMES if shutil.which(c)), None)
     if chrome is None:
@@ -529,27 +530,37 @@ def cards(out: Path, pages: list[Page], required: bool) -> None:
         png.parent.mkdir(parents=True, exist_ok=True)
         source = png.with_suffix(".html")
         source.write_text(page)
-        done = subprocess.run(
-            [
-                chrome,
-                "--headless=new",
-                "--disable-gpu",
-                "--no-sandbox",
-                "--hide-scrollbars",
-                f"--window-size={w},{h}",
-                f"--screenshot={png}",
-                source.resolve().as_uri(),
-            ],
-            check=False,
-            capture_output=True,
-        )
-        source.unlink()
+        try:
+            done = subprocess.run(
+                [
+                    chrome,
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--hide-scrollbars",
+                    f"--window-size={w},{h}",
+                    f"--screenshot={png}",
+                    source.resolve().as_uri(),
+                ],
+                check=False,
+                capture_output=True,
+                timeout=CARD_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired as hung:
+            raise BuildError(f"{url}: Chrome drew no card in {CARD_TIMEOUT} seconds") from hung
+        finally:
+            source.unlink()
         if done.returncode != 0 or not png.is_file():
             raise BuildError(
                 f"{url}: Chrome drew no card ({done.stderr.decode(errors='replace')[-200:]})"
             )
     for p in pages:
         p.card = p.card or SITE_CARD
+    # An explainer is its own build, so its share tags go into its page here.
+    for e in live:
+        index = out / e.url.strip("/") / "index.html"
+        shown = Page(e.url, e.title, e.description, "", card=SITE_CARD)
+        index.write_text(index.read_text().replace("</head>", share_meta(shown) + "</head>", 1))
 
 
 TAGLINE = "Signed AT Protocol (atproto) records for Python peers"
@@ -591,6 +602,18 @@ def header(url: str) -> str:
 </header>"""
 
 
+def share_meta(page: Page) -> str:
+    """What a link to the page shows when it is shared: title, description, card."""
+    esc = html.escape
+    return (
+        f'<meta property="og:type" content="{"article" if is_essay(page) else "website"}">\n'
+        '<meta property="og:site_name" content="FastATP">\n'
+        f'<meta property="og:title" content="{esc(page_title(page))}">\n'
+        f'<meta property="og:description" content="{esc(page.description)}">\n'
+        f'<meta property="og:url" content="{SITE}{page.url}">\n' + card_meta(page)
+    )
+
+
 def card_meta(page: Page) -> str:
     if not page.card:
         return '<meta name="twitter:card" content="summary">\n'
@@ -627,12 +650,7 @@ def layout(page: Page) -> str:
 <link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/header.css">
 <link rel="stylesheet" href="/site.css">
-<meta property="og:type" content="{"article" if is_essay(page) else "website"}">
-<meta property="og:site_name" content="FastATP">
-<meta property="og:title" content="{esc(page_title(page))}">
-<meta property="og:description" content="{esc(page.description)}">
-<meta property="og:url" content="{SITE}{page.url}">
-{card_meta(page)}{json_ld() if page.url == "/" else ""}
+{share_meta(page)}{json_ld() if page.url == "/" else ""}
 </head>
 <body>
 {header(page.url)}
@@ -878,7 +896,7 @@ def build(out: Path, require_explainers: bool = False, require_cards: bool = Fal
     if errors:
         raise BuildError("\n".join(sorted(set(errors))))
 
-    cards(out, pages, require_cards)
+    cards(out, pages, live, require_cards)
     for p in pages:
         write(out, p.url, layout(p))
         write(out, twin_url(p.url), p.twin)
