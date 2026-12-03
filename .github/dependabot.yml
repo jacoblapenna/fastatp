@@ -4,7 +4,8 @@ version: 2
 # and yanked first. Security updates ignore both and still arrive right away.
 #
 # Not covered by Dependabot, bumped by hand: uv and Node (UV_VERSION and
-# node-version in the workflows), the wasm build tools
+# node-version in the workflows, and the uv and node images in
+# tutorials/lab/Dockerfile, kept equal to them), the wasm build tools
 # (scripts/wasm-tools.env) and goat (scripts/install-goat.sh).
 updates:
   - package-ecosystem: pip
@@ -36,6 +37,20 @@ updates:
       interval: monthly
     cooldown:
       default-days: 7
+  - package-ecosystem: docker
+    # the lab's base images (tutorials/lab/Dockerfile); the rust image should
+    # name the same version as rust-toolchain.toml, so merge the two together
+    directory: /tutorials/lab
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    ignore:
+      # bumped by hand with node-version in the workflows
+      - dependency-name: node
+    groups:
+      lab:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
