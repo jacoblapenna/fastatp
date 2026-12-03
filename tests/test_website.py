@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -213,3 +214,24 @@ def test_a_markdown_copy_links_to_where_things_are(built: tuple[Path, list]) -> 
     for page in pages:
         text = (out / site.twin_url(page.url).lstrip("/")).read_text()
         assert "](../" not in text and "](./" not in text, page.url
+
+
+@pytest.mark.skipif(
+    not any(shutil.which(c) for c in ("google-chrome", "chromium", "chromium-browser")),
+    reason="the share cards are drawn by a headless Chrome",
+)
+def test_a_shared_link_shows_a_card(built: tuple[Path, list]) -> None:
+    """Slack and LinkedIn show a picture only when a page names a PNG by its full address."""
+    out, pages = built
+    for page in pages:
+        text = (out / page.url.strip("/") / "index.html").read_text()
+        image = re.search(
+            r'<meta property="og:image" content="https://fastatp\.com(/cards/[^"]+\.png)"', text
+        )
+        assert image, page.url
+        png = (out / image.group(1).lstrip("/")).read_bytes()
+        assert png[:8] == b"\x89PNG\r\n\x1a\n", page.url
+        assert (int.from_bytes(png[16:20]), int.from_bytes(png[20:24])) == (1200, 630), page.url
+        assert 'name="twitter:card" content="summary_large_image"' in text, page.url
+    essay = next(p for p in pages if p.url == "/essays/spotify-wrapped-authenticity/")
+    assert essay.card == "/cards/spotify-wrapped-authenticity.png"  # its own title, not the site's

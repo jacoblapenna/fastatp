@@ -77,6 +77,7 @@ class Page:
     src: str | None = None  # repo path, None for a generated page
     origin: str | None = None  # for an API page: the source file and line it documents
     generated: bool = False  # written by the build, not a file in the repo
+    card: str = ""  # the picture a link to this page shows when it is shared
     body: str = ""
     ids: set[str] = field(default_factory=set)
 
@@ -478,9 +479,85 @@ def api_pages(where: dict[str, str]) -> list[Page]:
     return made
 
 
+# The picture Slack, LinkedIn and the rest show under a shared link. They
+# ignore SVG, so the build draws a PNG at the size they all crop well (1200
+# by 630) with a headless Chrome. An essay gets its own card, with its title,
+# because an essay is what gets shared; every other page shows the site's.
+CARD_SIZE = (1200, 630)
+SITE_CARD = "/cards/site.png"
+CHROMES = ("google-chrome", "chromium", "chromium-browser")
+
+
+def is_essay(page: Page) -> bool:
+    return page.url.startswith("/essays/") and page.url != "/essays/"
+
+
+def card_html(title: str, line: str) -> str:
+    lockup = (ROOT / "brand/lockup-dark.svg").read_text()
+    w, h = CARD_SIZE
+    return f"""<!doctype html><html data-theme="dark"><head><meta charset="utf-8"><style>
+{(BRAND_SRC / "tokens.css").read_text()}
+html, body {{ margin: 0; width: {w}px; height: {h}px; overflow: hidden; }}
+body {{ background: var(--color-bg); color: var(--color-text); font-family: var(--font-sans);
+  box-sizing: border-box; padding: 64px 80px; display: flex; flex-direction: column; }}
+.lockup svg {{ width: 300px; height: auto; display: block; }}
+h1 {{ font-size: 64px; line-height: 1.15; font-weight: 700; margin: auto 0;
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }}
+p {{ font-size: 30px; margin: 0; color: var(--color-text-muted); }}
+</style></head><body>
+<div class="lockup">{lockup}</div>
+<h1>{html.escape(title)}</h1>
+<p>{html.escape(line)}</p>
+</body></html>"""
+
+
+def cards(out: Path, pages: list[Page], required: bool) -> None:
+    """Draw the share cards and point each page at its own, if a Chrome is installed."""
+    chrome = next((c for c in CHROMES if shutil.which(c)), None)
+    if chrome is None:
+        if required:
+            raise BuildError("no headless Chrome to draw the share cards: install Chrome")
+        return
+    essays = [p for p in pages if is_essay(p)]
+    wanted = {SITE_CARD: card_html(TAGLINE, "fastatp.com")}
+    for p in essays:
+        p.card = f"/cards/{p.url.strip('/').split('/')[-1]}.png"
+        wanted[p.card] = card_html(p.title, "An essay · fastatp.com")
+    w, h = CARD_SIZE
+    for url, page in wanted.items():
+        png = out / url.lstrip("/")
+        png.parent.mkdir(parents=True, exist_ok=True)
+        source = png.with_suffix(".html")
+        source.write_text(page)
+        done = subprocess.run(
+            [
+                chrome,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--hide-scrollbars",
+                f"--window-size={w},{h}",
+                f"--screenshot={png}",
+                source.resolve().as_uri(),
+            ],
+            check=False,
+            capture_output=True,
+        )
+        source.unlink()
+        if done.returncode != 0 or not png.is_file():
+            raise BuildError(
+                f"{url}: Chrome drew no card ({done.stderr.decode(errors='replace')[-200:]})"
+            )
+    for p in pages:
+        p.card = p.card or SITE_CARD
+
+
+TAGLINE = "Signed AT Protocol (atproto) records for Python peers"
+
+
 def page_title(page: Page) -> str:
     if page.url == "/":
-        return "FastATP: signed AT Protocol (atproto) records for Python peers"
+        return f"FastATP: {TAGLINE[0].lower()}{TAGLINE[1:]}"
     return f"{page.title} · FastATP"
 
 
@@ -514,6 +591,20 @@ def header(url: str) -> str:
 </header>"""
 
 
+def card_meta(page: Page) -> str:
+    if not page.card:
+        return '<meta name="twitter:card" content="summary">\n'
+    w, h = CARD_SIZE
+    alt = html.escape(f"{page.title}, on fastatp.com", quote=True)
+    return (
+        f'<meta property="og:image" content="{SITE}{page.card}">\n'
+        f'<meta property="og:image:width" content="{w}">\n'
+        f'<meta property="og:image:height" content="{h}">\n'
+        f'<meta property="og:image:alt" content="{alt}">\n'
+        '<meta name="twitter:card" content="summary_large_image">\n'
+    )
+
+
 def layout(page: Page) -> str:
     esc = html.escape
     origin = page.origin if page.generated else page.src
@@ -536,11 +627,12 @@ def layout(page: Page) -> str:
 <link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/header.css">
 <link rel="stylesheet" href="/site.css">
-<meta property="og:type" content="website">
+<meta property="og:type" content="{"article" if is_essay(page) else "website"}">
+<meta property="og:site_name" content="FastATP">
 <meta property="og:title" content="{esc(page_title(page))}">
 <meta property="og:description" content="{esc(page.description)}">
 <meta property="og:url" content="{SITE}{page.url}">
-{json_ld() if page.url == "/" else ""}
+{card_meta(page)}{json_ld() if page.url == "/" else ""}
 </head>
 <body>
 {header(page.url)}
@@ -741,7 +833,7 @@ def decision_list() -> str:
     return "\n## The records\n\n" + "\n".join(rows) + "\n"
 
 
-def build(out: Path, require_explainers: bool = False) -> list[Page]:
+def build(out: Path, require_explainers: bool = False, require_cards: bool = False) -> list[Page]:
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -786,6 +878,7 @@ def build(out: Path, require_explainers: bool = False) -> list[Page]:
     if errors:
         raise BuildError("\n".join(sorted(set(errors))))
 
+    cards(out, pages, require_cards)
     for p in pages:
         write(out, p.url, layout(p))
         write(out, twin_url(p.url), p.twin)
@@ -822,9 +915,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="fail when website/explainers has not been built (the deploy passes this)",
     )
+    parser.add_argument(
+        "--require-cards",
+        action="store_true",
+        help="fail when there is no Chrome to draw the share cards (the deploy passes this)",
+    )
     args = parser.parse_args(argv)
     try:
-        pages = build(args.out, args.require_explainers)
+        pages = build(args.out, args.require_explainers, args.require_cards)
     except BuildError as e:
         print(f"build failed:\n{e}", file=sys.stderr)
         return 1

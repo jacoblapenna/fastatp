@@ -29,6 +29,11 @@ uv run python website/build.py --serve   # and serves it on :8000
 - `tests/test_website.py` builds the site in the test suite, so a broken
   link fails a pull request. `.github/workflows/site.yml` publishes the
   build to GitHub Pages on every merge to `main`.
+- A shared link shows a card: the build draws `/cards/site.png`, and one
+  per essay with its title, as 1200×630 PNGs with a headless Chrome (Slack
+  and LinkedIn ignore SVG), and every page names its card in `og:image`.
+  With no Chrome installed the pages are built without cards;
+  `--require-cards`, which the deploy passes, fails the build instead.
 - `explainers/` is a Svelte page built with npm (its README says how).
   `build.py` carries its `dist/` to `/resources/merkle-trees/` when it has
   been built, puts the site's header into it, and with
