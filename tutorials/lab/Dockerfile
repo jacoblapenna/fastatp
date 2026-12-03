@@ -26,7 +26,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/rust/target \
     mkdir -p fastatp/browser && PATH="/opt/wasm-tools:$PATH" scripts/build-wasm.sh
 
-FROM python:3.12-slim AS machine
+FROM python:3.15-slim AS machine
 RUN apt-get update \
  && apt-get install -y --no-install-recommends wireguard-tools iproute2 iputils-ping curl tcpdump procps \
  && rm -rf /var/lib/apt/lists/*
