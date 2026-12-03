@@ -9,7 +9,8 @@ uv run python website/build.py --serve   # and serves it on :8000
 ```
 
 - `build.py` finds the pages (`FIXED`, plus every `docs/*.md` under
-  `/resources/`, every ADR and every guide),
+  `/resources/`, every ADR, every guide and every essay in `essays/`
+  under `/essays/`),
   renders them with markdown-it-py, and rewrites links: to another page,
   to that page; to code, to GitHub; a picture, copied beside the page at
   its repo path. A link or `#anchor` that leads nowhere fails the build.

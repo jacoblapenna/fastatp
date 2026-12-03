@@ -60,6 +60,7 @@ NAV = (
     ("Philosophy", "/philosophy/"),
     ("API", "/api/"),
     ("Resources", "/resources/"),
+    ("Essays", "/essays/"),
     ("Decisions", "/decisions/"),
     ("Changelog", "/changelog/"),
     ("Search", "/search/"),
@@ -128,6 +129,8 @@ def source_pages() -> dict[str, str]:
         found[f"docs/decisions/{p.name}"] = f"/decisions/{name}"
     for p in sorted((ROOT / "tutorials").glob("*.md")):
         found[f"tutorials/{p.name}"] = f"/tutorials/{slug(p.stem)}/"
+    for p in sorted((HERE / "essays").glob("*.md")):
+        found[f"website/essays/{p.name}"] = f"/essays/{slug(p.stem)}/"
     # Pages the site writes itself, such as the tutorials' front page.
     for p in sorted((HERE / "pages").glob("*.md")):
         url = "/" if p.stem == "index" else f"/{slug(p.stem)}/"
@@ -614,6 +617,11 @@ DESCRIPTIONS = {
     ),
     "/changelog/": "Every release, with breaking changes listed under their own heading.",
     "/decisions/": "The architecture decision records: one design call per file.",
+    "/essays/": "The maintainer's opinions, one essay per page.",
+    "/essays/spotify-wrapped-authenticity/": (
+        "Spotify's listening twins and the sites built to find them: authenticity bought "
+        "with privacy, and what signed records and searchable lexicons could do instead."
+    ),
 }
 
 # The pages a model should read first, and the ones llms-full.txt carries whole.
@@ -640,7 +648,10 @@ def llms_txt(pages: list[Page], live: list[Explainer]) -> str:
     resources = [p for p in pages if p.url.startswith("/resources/")]
     decisions = [p for p in pages if p.url.startswith("/decisions/")]
     reference = [p for p in pages if p.url.startswith("/api/")]
-    listed = main + decisions + tutorials + reference + resources
+    essays = sorted(
+        (p for p in pages if p.url.startswith("/essays/")), key=lambda p: p.url != "/essays/"
+    )
+    listed = main + decisions + tutorials + reference + resources + essays
     rest = [p for p in pages if p not in listed]
     return "\n".join(
         [
@@ -677,6 +688,10 @@ def llms_txt(pages: list[Page], live: list[Explainer]) -> str:
             "## Decision records",
             "",
             *map(row, decisions),
+            "",
+            "## Essays",
+            "",
+            *map(row, essays),
             "",
             "## Optional",
             "",

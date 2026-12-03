@@ -49,7 +49,7 @@ If you're interested in learning more, [start with the
 tutorials](#start-with-the-tutorials), or [hand it to your
 agent](#hand-it-to-your-agent). If you want to dive right in, check out
 [the README, the philosophy, and the GitHub repo](#dive-in). To hear more
-about my vision of the future, [read my writing](#writing). To learn about
+about my vision of the future, [read my writing](essays.md). To learn about
 the interesting and technical sides of FastATP and atproto, [check out the
 resources](#resources).
 
@@ -90,7 +90,7 @@ built for one. Give yours either of these:
 
 ## Writing
 
-Under construction. Essays on the beliefs above are on their way: why
+[Read the essays](essays.md). Essays on the beliefs above are on their way: why
 authenticity gains value as code gets cheap, a browser that is a peer and
 renders the lexicons it chooses, and how good behavior can emerge from
 incentives.
