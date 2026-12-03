@@ -121,16 +121,18 @@ be a release it isn't:
    `v0.2.0` for PyPI. If the rc turns up a problem, fix it in a normal PR
    that leaves the version at `0.2.0` (it isn't released yet, so no dev
    bump), then tag the new merge commit `v0.2.0rc2`. Tags are never moved.
-2. **The next PR that changes what ships moves `main` to dev, in its own
-   first commit.** If the version in `pyproject.toml` has already been
-   released (its `vX.Y.Z` tag exists), that PR's first commit bumps it to
-   the next patch's dev release, `0.2.1.dev0` (crates and locks too), and
-   nothing else. A PR that only touches what the sdist leaves out
-   (`tutorials/`, `brand/`, `website/`; see `[tool.hatch.build.targets.sdist]`
-   in `pyproject.toml`) leaves the version alone, and neither is there a PR
-   whose only change is the dev bump: until something that ships changes,
-   `main` really is the release. (A dev release sorts before its release,
-   so `0.2.0.dev0` would mean "before 0.2.0".)
+2. **The next PR that changes what a user installs moves `main` to dev,
+   in its own first commit.** What a user installs is the package code
+   under `fastatp/`, the dependencies and metadata in `pyproject.toml`,
+   and `README.md` (the package's page on PyPI). If the version in
+   `pyproject.toml` has already been released (its `vX.Y.Z` tag exists),
+   that PR's first commit bumps it to the next patch's dev release,
+   `0.2.1.dev0` (crates and locks too), and nothing else. A PR that only
+   touches docs, tests, CI, `tutorials/`, `brand/` or `website/` leaves the
+   version alone, and neither is there a PR whose only change is the dev
+   bump: until something a user installs changes, `main` really is the
+   release. (A dev release sorts before its release, so `0.2.0.dev0` would
+   mean "before 0.2.0".)
 3. **A breaking PR raises the dev version** to the next minor, `0.3.0.dev0`,
    if it isn't there already, in the same kind of dedicated first commit.
 4. **The next release PR drops the `.devN`.**
