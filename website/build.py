@@ -405,12 +405,20 @@ def live_markup(page: Page) -> str:
     )
 
 
+def live_names(source: str) -> set[str]:
+    """The keys of `parts = {...}` in islands.js, however they are quoted or spaced."""
+    found = re.search(r"\bparts\s*=\s*\{(.*?)\}", source, re.S)
+    if not found:
+        raise BuildError(f"{LIVE_PARTS.relative_to(ROOT)} has no `parts = {{...}}`")
+    return set(re.findall(r"""(?:^|[{,\s])['"`]?([A-Za-z0-9_-]+)['"`]?\s*:""", found[1]))
+
+
 def live_parts(out: Path, pages: list[Page], required: bool) -> list[str]:
     """Carry the live parts' build into the site, if npm has made it; errors otherwise."""
     marked = [p for p in pages if p.live]
     if not marked:
         return []
-    known = set(re.findall(r"'([a-z0-9-]+)':", LIVE_PARTS.read_text()))
+    known = live_names(LIVE_PARTS.read_text())
     errors = [
         f"{p.src}: no live part named {name!r} (the parts are in {LIVE_PARTS.relative_to(ROOT)})"
         for p in marked

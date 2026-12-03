@@ -263,3 +263,14 @@ def test_a_marker_naming_no_live_part_stops_the_build(tmp_path: Path) -> None:
         "website/explainers/x.md: no live part named 'no-such-part' "
         "(the parts are in website/explainers/src/islands.js)"
     ]
+
+
+def test_a_live_part_is_known_however_its_key_is_written() -> None:
+    site = _site()
+    source = """export const parts = {
+      'hash-chain': HashChain, "roll-tree" : RollTree,
+      walkTree: WalkTree,
+    };"""
+    assert site.live_names(source) == {"hash-chain", "roll-tree", "walkTree"}
+    real = site.live_names(site.LIVE_PARTS.read_text())
+    assert real == {"hash-chain", "roll-tree", "walk-tree"}

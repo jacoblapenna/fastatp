@@ -22,7 +22,7 @@ JavaScript and a crawler sees all of its text.
 ```bash
 cd website/explainers
 npm ci           # the same pinned Svelte and Vite as tutorials/conductor
-npm run dev      # each live part on its own page, with hot reload
+npm run dev      # the live parts together on one page, with hot reload
 npm test         # the tree logic, checked against node's own SHA-256
 npm run build    # the live parts: dist/islands.js and dist/islands.css
 ```
@@ -38,8 +38,9 @@ the site the theme follows the reader's system, as on every page.
 ## How it is put together
 
 - **The page is the site's.** The prose, headings and tables are in
-  `<name>.md` here, served at `/resources/<name>/`. Edit the words there;
-  nothing in `src/` holds any prose.
+  `<name>.md` here, served at `/resources/<name>/`. Edit the article's
+  words there; only the labels and notes inside a live part (a caption,
+  a button, what a step shows) are in its component in `src/`.
 - **`src/islands.js`** is the whole build: `parts` maps each marker's name
   to its component, and the script mounts each one where its marker is. A
   marker that names no part fails the site build.
