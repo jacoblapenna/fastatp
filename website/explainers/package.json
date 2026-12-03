@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && vite build --ssr src/entry-server.js --outDir dist-ssr && node prerender.js",
+    "build": "vite build",
     "preview": "vite preview",
     "test": "node --test src/lib/mst.test.js"
   },

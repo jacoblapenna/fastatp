@@ -78,6 +78,8 @@ class Page:
     origin: str | None = None  # for an API page: the source file and line it documents
     generated: bool = False  # written by the build, not a file in the repo
     card: str = ""  # the picture a link to this page shows when it is shared
+    live: list[str] = field(default_factory=list)  # the live parts its markers name, in order
+    mounted: bool = False  # the live parts' script is in the site, so the page links it
     body: str = ""
     ids: set[str] = field(default_factory=set)
 
@@ -130,6 +132,10 @@ def source_pages() -> dict[str, str]:
         found[f"docs/decisions/{p.name}"] = f"/decisions/{name}"
     for p in sorted((ROOT / "tutorials").glob("*.md")):
         found[f"tutorials/{p.name}"] = f"/tutorials/{slug(p.stem)}/"
+    # An explainer is a resource with live parts: markdown, read like any page.
+    for p in sorted((HERE / "explainers").glob("*.md")):
+        if p.stem != "README":
+            found[f"website/explainers/{p.name}"] = f"/resources/{slug(p.stem)}/"
     for p in sorted((HERE / "essays").glob("*.md")):
         found[f"website/essays/{p.name}"] = f"/essays/{slug(p.stem)}/"
     # Pages the site writes itself, such as the tutorials' front page.
@@ -337,7 +343,7 @@ def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
     md.enable(["table", "strikethrough"])
     assert page.src is not None
     link = Linker(page.src, pages, out)
-    tokens = md.parse(page.markdown)
+    tokens = md.parse(live_markup(page))
     seen: dict[str, int] = {}
     title = description = ""
     for i, tok in enumerate(tokens):
@@ -378,65 +384,70 @@ def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
 RESOURCES = "website/resources/README.md"
 
 
-# The explainers are a Svelte page built by npm (website/explainers); the
-# site carries what that build left in dist/, at this address.
-EXPLAINER_DIST = HERE / "explainers" / "dist"
-EXPLAINER_URL = "/resources/merkle-trees/"
+# An explainer's live parts are Svelte, built by npm (website/explainers) into
+# one script and one stylesheet. The page around them is markdown like any
+# other; a `<!-- @live name -->` line in it marks where a part goes.
+LIVE_DIST = HERE / "explainers" / "dist"
+LIVE_PARTS = HERE / "explainers" / "src" / "islands.js"  # its `parts` names every part
+LIVE_MARKER = re.compile(r"^<!-- @live ([a-z0-9-]+) -->[ \t]*$", re.M)
+LIVE_FILES = ("islands.js", "islands.css")
+NEEDS_JS = "This part is live and needs JavaScript."
 
 
-@dataclass
-class Explainer:
-    url: str
-    title: str
-    description: str
+def live_markup(page: Page) -> str:
+    """The page's markdown with each marker made the spot its part mounts in."""
+    if page.generated:
+        return page.markdown
+    page.live = LIVE_MARKER.findall(page.markdown)
+    return LIVE_MARKER.sub(
+        lambda m: f'<div class="live" data-live="{m[1]}"><p class="said">{NEEDS_JS}</p></div>',
+        page.markdown,
+    )
 
 
-def explainers(out: Path, required: bool) -> list[Explainer]:
-    """Copy the built explainer into the site, if `npm run build` has made one."""
-    index = EXPLAINER_DIST / "index.html"
-    if not index.is_file():
-        if required:
-            raise BuildError(
-                "no built explainer: run `npm ci && npm run build` in website/explainers"
-            )
+def live_parts(out: Path, pages: list[Page], required: bool) -> list[str]:
+    """Carry the live parts' build into the site, if npm has made it; errors otherwise."""
+    marked = [p for p in pages if p.live]
+    if not marked:
         return []
-    text = index.read_text()
-    title = re.search(r"<title>(.*?)</title>", text, re.S)
-    described = re.search(r'<meta name="description" content="([^"]*)"', text)
-    if not title or not described:
-        raise BuildError("the explainer's index.html needs a <title> and a description")
-    if "<article" not in text or "<h1" not in text:
-        # prerender.js writes the article into the page; without it the page
-        # is blank until its script runs, and blank to a crawler
-        raise BuildError("the explainer was built without its article: use `npm run build`")
-    if "</head>" not in text or '<div id="app">' not in text:
-        raise BuildError("the explainer's index.html has no </head> or #app to put the header by")
-    dest = out / EXPLAINER_URL.strip("/")
-    shutil.copytree(EXPLAINER_DIST, dest)
-    text = text.replace("<article", "<article data-pagefind-body", 1)  # searched like any page
-    # the page is its own build, so the site's header is put into it here
-    text = text.replace("</head>", '<link rel="stylesheet" href="/header.css">\n</head>', 1)
-    text = text.replace('<div id="app">', header(EXPLAINER_URL) + '\n<div id="app">', 1)
-    (dest / "index.html").write_text(text)
-    name = html.unescape(title.group(1)).split("|")[0].strip()
-    return [Explainer(EXPLAINER_URL, name, html.unescape(described.group(1)))]
+    known = set(re.findall(r"'([a-z0-9-]+)':", LIVE_PARTS.read_text()))
+    errors = [
+        f"{p.src}: no live part named {name!r} (the parts are in {LIVE_PARTS.relative_to(ROOT)})"
+        for p in marked
+        for name in p.live
+        if name not in known
+    ]
+    if errors:
+        return errors
+    if not all((LIVE_DIST / name).is_file() for name in LIVE_FILES):
+        if required:
+            return [
+                "the live parts are not built: run `npm ci && npm run build` in website/explainers"
+            ]
+        return []  # the pages still read; each part shows its line until it is built
+    (out / "live").mkdir(exist_ok=True)
+    for name in LIVE_FILES:
+        shutil.copyfile(LIVE_DIST / name, out / "live" / name)
+    for p in marked:
+        p.mounted = True
+    return []
 
 
-def resources_index(pages: list[Page], live: list[Explainer]) -> Page:
-    notes = [p for p in pages if p.url.startswith("/resources/")]
+def resources_index(pages: list[Page]) -> Page:
+    resources = [p for p in pages if p.url.startswith("/resources/")]
+    live = [p for p in resources if p.live]
+    notes = [p for p in resources if not p.live]
     lines = ["# Resources", ""]
     lines += ["Background on FastATP and atproto: how it is designed, and how it"]
     lines += ["compares with the tools nearest to it.", ""]
     if live:
         lines += ["## Explainers", "", "One idea each, with something to press.", ""]
-        lines += [f"- [{e.title}]({e.url}): {e.description}" for e in live]
+        lines += [f"- [{p.title}]({p.url}): {p.description}" for p in live]
         lines += ["", "## Design notes", ""]
     lines += [f"- [{p.title}]({p.url}): {p.description}" for p in notes]
     text = "\n".join(lines) + "\n"
     body = MarkdownIt("commonmark").render(text)
     twin = re.sub(r"\]\((/[^)]*?)/\)", lambda m: f"]({SITE}{twin_url(m[1] + '/')})", text)
-    for e in live:  # an explainer has no markdown copy; its link stays the page
-        twin = twin.replace(f"]({SITE}{twin_url(e.url)})", f"]({SITE}{e.url})")
     return Page(
         "/resources/",
         "Resources",
@@ -512,7 +523,7 @@ p {{ font-size: 30px; margin: 0; color: var(--color-text-muted); }}
 </body></html>"""
 
 
-def cards(out: Path, pages: list[Page], live: list[Explainer], required: bool) -> None:
+def cards(out: Path, pages: list[Page], required: bool) -> None:
     """Draw the share cards and point each page at its own, if a Chrome is installed."""
     chrome = next((c for c in CHROMES if shutil.which(c)), None)
     if chrome is None:
@@ -556,11 +567,6 @@ def cards(out: Path, pages: list[Page], live: list[Explainer], required: bool) -
             )
     for p in pages:
         p.card = p.card or SITE_CARD
-    # An explainer is its own build, so its share tags go into its page here.
-    for e in live:
-        index = out / e.url.strip("/") / "index.html"
-        shown = Page(e.url, e.title, e.description, "", card=SITE_CARD)
-        index.write_text(index.read_text().replace("</head>", share_meta(shown) + "</head>", 1))
 
 
 TAGLINE = "Signed AT Protocol (atproto) records for Python peers"
@@ -628,6 +634,10 @@ def card_meta(page: Page) -> str:
     )
 
 
+LIVE_HEAD = '<link rel="stylesheet" href="/live/islands.css">\n'
+LIVE_SCRIPT = '<script type="module" src="/live/islands.js"></script>\n'
+
+
 def layout(page: Page) -> str:
     esc = html.escape
     origin = page.origin if page.generated else page.src
@@ -650,7 +660,7 @@ def layout(page: Page) -> str:
 <link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/header.css">
 <link rel="stylesheet" href="/site.css">
-{share_meta(page)}{json_ld() if page.url == "/" else ""}
+{share_meta(page)}{json_ld() if page.url == "/" else ""}{LIVE_HEAD if page.mounted else ""}
 </head>
 <body>
 {header(page.url)}
@@ -659,7 +669,7 @@ def layout(page: Page) -> str:
 {page.body}</article>
 <footer>{footer}</footer>
 </main>
-</body>
+{LIVE_SCRIPT if page.mounted else ""}</body>
 </html>
 """
 
@@ -690,8 +700,8 @@ def last_changed(src: str) -> str | None:
     return done.stdout.strip() or None
 
 
-def sitemap(pages: list[Page], live: list[Explainer]) -> str:
-    rows = [f"  <url><loc>{SITE}{e.url}</loc></url>" for e in live]
+def sitemap(pages: list[Page]) -> str:
+    rows = []
     for p in pages:
         origin = p.origin.partition("#")[0] if p.origin else None
         dated = origin if p.generated else p.src
@@ -728,6 +738,10 @@ DESCRIPTIONS = {
     "/changelog/": "Every release, with breaking changes listed under their own heading.",
     "/decisions/": "The architecture decision records: one design call per file.",
     "/essays/": "The maintainer's opinions, one essay per page.",
+    "/resources/merkle-trees/": (
+        "How an atproto repo's Merkle search tree keeps records in order while its shape "
+        "changes with their keys, with a live tree to re-roll and walk."
+    ),
     "/essays/spotify-wrapped-authenticity/": (
         "Spotify's listening twins and the sites built to find them: authenticity bought "
         "with privacy, and what signed records and searchable lexicons could do instead."
@@ -748,7 +762,7 @@ def tutorials_in_order(pages: list[Page]) -> list[Page]:
     return first + list(by_url.values())
 
 
-def llms_txt(pages: list[Page], live: list[Explainer]) -> str:
+def llms_txt(pages: list[Page]) -> str:
     def row(p: Page) -> str:
         return f"- [{p.title}]({SITE}{twin_url(p.url)}): {p.description}"
 
@@ -773,7 +787,7 @@ def llms_txt(pages: list[Page], live: list[Explainer]) -> str:
             "",
             "Each document on this site has a markdown copy: replace the trailing",
             "slash of its address with `.md` (the home page is `/index.md`). The",
-            "search page, the 404 page and the interactive explainers have none.",
+            "search page and the 404 page have none.",
             f'The pages under "Start here" are also in one file: {SITE}/llms-full.txt.',
             f"The source is {GITHUB}.",
             "",
@@ -791,8 +805,6 @@ def llms_txt(pages: list[Page], live: list[Explainer]) -> str:
             "",
             "## Resources",
             "",
-            # an explainer is a page with something to press: no markdown copy, so its own address
-            *[f"- [{e.title}]({SITE}{e.url}): {e.description}" for e in live],
             *map(row, resources),
             "",
             "## Decision records",
@@ -884,8 +896,8 @@ def build(out: Path, require_explainers: bool = False, require_cards: bool = Fal
             p.body = p.body.replace("</h1>\n", "</h1>\n" + watch_note(watched[p.src]), 1)
     for p in pages:
         p.twin = twin_text(p, where, out)
-    live = explainers(out, require_explainers)
-    pages.insert(1, resources_index(pages, live))
+    errors += live_parts(out, pages, require_explainers)
+    pages.insert(1, resources_index(pages))
 
     ids = {p.url: p.ids for p in pages}
     errors += [
@@ -896,7 +908,7 @@ def build(out: Path, require_explainers: bool = False, require_cards: bool = Fal
     if errors:
         raise BuildError("\n".join(sorted(set(errors))))
 
-    cards(out, pages, live, require_cards)
+    cards(out, pages, require_cards)
     for p in pages:
         write(out, p.url, layout(p))
         write(out, twin_url(p.url), p.twin)
@@ -914,9 +926,9 @@ def build(out: Path, require_explainers: bool = False, require_cards: bool = Fal
     (out / "site.css").write_text(
         (BRAND_SRC / "base.css").read_text() + (HERE / "site.css").read_text()
     )
-    (out / "sitemap.xml").write_text(sitemap(pages, live))
+    (out / "sitemap.xml").write_text(sitemap(pages))
     (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE}/sitemap.xml\n")
-    (out / "llms.txt").write_text(llms_txt(pages, live))
+    (out / "llms.txt").write_text(llms_txt(pages))
     (out / "llms-full.txt").write_text(llms_full(pages))
     (out / "CNAME").write_text("fastatp.com\n")
     (out / ".nojekyll").write_text("")
@@ -931,7 +943,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--require-explainers",
         action="store_true",
-        help="fail when website/explainers has not been built (the deploy passes this)",
+        help="fail when an explainer's live parts have not been built (the deploy passes this)",
     )
     parser.add_argument(
         "--require-cards",

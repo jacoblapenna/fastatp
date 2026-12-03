@@ -88,17 +88,18 @@ def test_every_guide_in_the_series_has_a_page(built: tuple[Path, list]) -> None:
 
 
 def test_no_page_needs_javascript_and_no_cue_reaches_one(built: tuple[Path, list]) -> None:
+    """A page reads without scripts: only an explainer's live parts load one, beside the text."""
     out, _ = built
-    site = _site()
-    explainer = out / site.EXPLAINER_URL.strip("/")
-    tools = (explainer, out / "search", out / "pagefind")
+    tools = (out / "search", out / "pagefind")
     for page in out.rglob("*.html"):
         if any(tool in page.parents for tool in tools):
-            continue  # the explainer (build.py checks its article) and the search box
+            continue  # the search box
         text = page.read_text()
         scripts = re.findall(r"<script\b[^>]*>", text, re.IGNORECASE)
-        assert all("application/ld+json" in s for s in scripts), page
-        assert "<!-- @demo" not in text, page
+        live = 'src="/live/islands.js"'
+        assert all("application/ld+json" in s or live in s for s in scripts), page
+        assert (live in text) <= ("data-live=" in text), page  # the script only where a part goes
+        assert "<!-- @demo" not in text and "<!-- @live" not in text, page
 
 
 def test_a_link_that_leads_nowhere_is_an_error(tmp_path: Path) -> None:
@@ -134,7 +135,7 @@ def test_a_docstring_is_text_and_links_to_the_names_it_mentions(built: tuple[Pat
 
 
 def test_every_page_carries_the_site_header(built: tuple[Path, list]) -> None:
-    """Explainers included: they are their own build, and the header is put into them."""
+    """Explainers included: they are markdown pages like any other."""
     out, _ = built
     assert (out / "header.css").is_file()
     for page in out.rglob("index.html"):
@@ -233,8 +234,32 @@ def test_a_shared_link_shows_a_card(built: tuple[Path, list]) -> None:
         assert png[:8] == b"\x89PNG\r\n\x1a\n", page.url
         assert (int.from_bytes(png[16:20]), int.from_bytes(png[20:24])) == (1200, 630), page.url
         assert 'name="twitter:card" content="summary_large_image"' in text, page.url
-    explainer = out / "resources/merkle-trees/index.html"  # its own build, when npm has made it
-    if explainer.is_file():
-        assert "https://fastatp.com/cards/site.png" in explainer.read_text()
     essay = next(p for p in pages if p.url == "/essays/spotify-wrapped-authenticity/")
     assert essay.card == "/cards/spotify-wrapped-authenticity.png"  # its own title, not the site's
+
+
+def test_an_explainer_is_a_page_with_live_parts(built: tuple[Path, list]) -> None:
+    """Its prose is markdown the site renders; npm builds only the parts that move."""
+    out, pages = built
+    explainer = next(p for p in pages if p.url == "/resources/merkle-trees/")
+    assert explainer.src == "website/explainers/merkle-trees.md"
+    assert explainer.live == ["hash-chain", "roll-tree", "walk-tree"]
+    text = (out / "resources/merkle-trees/index.html").read_text()
+    for name in explainer.live:  # each spot reads without JavaScript until its part mounts
+        assert f'data-live="{name}"><p class="said">This part is live' in text, name
+    for frame in ('rel="canonical"', "<footer>", '<header class="top">', "data-pagefind-body"):
+        assert frame in text, frame
+    assert (out / "resources/merkle-trees.md").is_file()  # its markdown copy, for llms.txt
+    assert "https://fastatp.com/resources/merkle-trees.md" in (out / "llms.txt").read_text()
+    resources = (out / "resources/index.html").read_text()
+    assert resources.index("Explainers") < resources.index('href="/resources/merkle-trees/"')
+
+
+def test_a_marker_naming_no_live_part_stops_the_build(tmp_path: Path) -> None:
+    site = _site()
+    page = site.Page("/x/", "", "", "<!-- @live no-such-part -->\n", src="website/explainers/x.md")
+    site.live_markup(page)
+    assert site.live_parts(tmp_path, [page], False) == [
+        "website/explainers/x.md: no live part named 'no-such-part' "
+        "(the parts are in website/explainers/src/islands.js)"
+    ]

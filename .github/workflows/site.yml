@@ -2,8 +2,8 @@
 # publishes it to GitHub Pages on every merge to main. Whether the pages
 # build is checked before that: tests/test_website.py builds them in the test
 # workflow, so a broken link fails the pull request, not this deploy. The
-# explainers (website/explainers, a Svelte page) need Node, so they are built
-# and tested here, on pull requests too; only main deploys, by a push or a
+# explainers' live parts (website/explainers, Svelte) need Node, so they are
+# built and tested here, on pull requests too; only main deploys, by a push or a
 # manual run on it. The share cards are drawn by the Chrome the runner image
 # ships with, and --require-cards fails the deploy rather than publish pages
 # whose links show no picture.

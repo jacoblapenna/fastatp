@@ -8,9 +8,16 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 const conductor = fileURLToPath(new URL('../../tutorials/conductor/src', import.meta.url));
 
 export default defineConfig({
-  // served from a folder of the site (/resources/merkle-trees/), so its files are found beside it
-  base: './',
   plugins: [svelte()],
+  // The build is the live parts only: one script and one stylesheet with fixed
+  // names, which website/build.py carries to /live/ and links from every page
+  // with a <!-- @live --> marker. The page itself is the site's, from markdown.
+  build: {
+    rollupOptions: {
+      input: 'src/islands.js',
+      output: { entryFileNames: 'islands.js', assetFileNames: 'islands[extname]' },
+    },
+  },
   resolve: { alias: { $brand: `${conductor}/brand`, $theme: `${conductor}/lib/theme.svelte.js` } },
   // the dev server may read this folder and the conductor's brand files, nothing else in the repo
   server: { fs: { allow: ['.', conductor] } },

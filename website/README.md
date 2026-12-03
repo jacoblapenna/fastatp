@@ -9,16 +9,15 @@ uv run python website/build.py --serve   # and serves it on :8000
 ```
 
 - `build.py` finds the pages (`FIXED`, plus every `docs/*.md` under
-  `/resources/`, every ADR, every guide and every essay in `essays/`
-  under `/essays/`),
+  `/resources/`, every explainer in `explainers/*.md` beside them, every
+  ADR, every guide and every essay in `essays/` under `/essays/`),
   renders them with markdown-it-py, and rewrites links: to another page,
   to that page; to code, to GitHub; a picture, copied beside the page at
   its repo path. A link or `#anchor` that leads nowhere fails the build.
 - Every page made from markdown has its twin beside it (`/philosophy/`
   and `/philosophy.md`), listed in `llms.txt`: the source, with its links
-  made absolute so they lead somewhere from the copy. The 404, the search
-  page and an explainer have no twin; `llms.txt` lists an explainer by its
-  own address.
+  made absolute so they lead somewhere from the copy. The 404 and the
+  search page have no twin.
 - The look is the conductor's brand: `tokens.css` and `base.css` are read
   from `tutorials/conductor/src/brand/`, never copied into this folder.
   `header.css` is the header every page has, and `site.css` is the
@@ -34,10 +33,15 @@ uv run python website/build.py --serve   # and serves it on :8000
   and LinkedIn ignore SVG), and every page names its card in `og:image`.
   With no Chrome installed the pages are built without cards;
   `--require-cards`, which the deploy passes, fails the build instead.
-- `explainers/` is a Svelte page built with npm (its README says how).
-  `build.py` carries its `dist/` to `/resources/merkle-trees/` when it has
-  been built, puts the site's header into it, and with
-  `--require-explainers` fails the build when it has not been built.
+- An explainer is a markdown page in `explainers/` with live parts: a
+  `<!-- @live name -->` line marks where one goes, and `build.py` writes a
+  spot there that reads "This part is live and needs JavaScript" until the
+  part mounts. The parts are Svelte, built with npm into one script and one
+  stylesheet (`explainers/README.md` says how); `build.py` carries them to
+  `/live/` and links them only from pages with a marker. Without that build
+  the pages are made with the spots alone; `--require-explainers`, which
+  the deploy passes, fails the build instead, as does a marker that names
+  no part. The Resources page lists explainers apart from the notes.
 - The Decisions page lists every record in `docs/decisions/` under the
   README's own words.
 - `site_api.py` writes the API reference: griffe reads each name in
