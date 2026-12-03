@@ -90,13 +90,13 @@ built for one. Give yours either of these:
 
 ## Writing
 
-[Read the essays](essays.md). Essays on the beliefs above are on their way: why
-authenticity gains value as code gets cheap, a browser that is a peer and
-renders the lexicons it chooses, and how good behavior can emerge from
-incentives.
+[Read the essays](essays.md). The first is on why authenticity gains value
+as software gets cheap. More on the beliefs above will follow.
 
 ## Resources
 
-[The resources](../resources/README.md): interactive explainers, starting
-with how a repo's tree keeps its records in order, and design notes on how
-FastATP is built and how it differs from the tools nearest to it.
+[The resources](../resources/README.md): an interactive explainer of how a
+repo's tree keeps its records in order, and design notes on PeerApp (the
+framework you build tools, agents and workloads with), hosted peers that
+never hold your key, running the tests, and how FastATP differs from the
+`atproto` Python SDK and the Python WireGuard tools.
