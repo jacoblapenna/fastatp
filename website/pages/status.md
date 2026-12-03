@@ -34,7 +34,7 @@ does it.
   order on real machines in Docker, and a command that should be refused
   must be refused. [How the tests run](../../docs/TESTING.md).
 
-The suite runs on Python 3.11 to 3.14 and fails under 85% coverage. A test
+The suite runs on Python 3.11 to 3.15 and fails under 85% coverage. A test
 that is skipped in every job fails the build, so none can quietly stop
 running.
 

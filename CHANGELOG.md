@@ -15,6 +15,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Added
+- Python 3.15 is supported: the test suite runs on it in CI, and the
+  package lists it in its classifiers.
+
 ## [0.3.1] - 2026-11-29
 
 ### Changed

@@ -32,7 +32,7 @@ body:
     id: python
     attributes:
       label: Python version and platform
-      placeholder: "3.12 on Linux"
+      placeholder: "3.15 on Linux"
     validations:
       required: true
   - type: textarea
