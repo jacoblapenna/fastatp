@@ -71,10 +71,38 @@ impl Curve {
             Self::P256 => [0x80, 0x24], // p256-pub (0x1200)
         }
     }
+}
+
+/// Any algorithm a key can use: an ECDSA curve, or ML-DSA-87 (FIPS 204).
+///
+/// Signing keys are always ECDSA, because atproto verifies them; rotation
+/// keys may be either, because the continuity chain is FastATP's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Algorithm {
+    Ecdsa(Curve),
+    MlDsa87,
+}
+
+impl Algorithm {
+    /// Parse an algorithm name: a curve name, or "mldsa-87".
+    pub fn parse(name: &str) -> Result<Self, CryptoError> {
+        if name.eq_ignore_ascii_case("mldsa-87") {
+            return Ok(Self::MlDsa87);
+        }
+        Curve::parse(name).map(Self::Ecdsa)
+    }
+
+    /// The canonical name: "k256", "p256" or "mldsa-87".
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ecdsa(curve) => curve.name(),
+            Self::MlDsa87 => "mldsa-87",
+        }
+    }
 
     /// The algorithm that replaces this one, if it is on its way out
     /// (see [`DEPRECATED`]).
-    pub fn deprecated_successor(self) -> Option<Curve> {
+    pub fn deprecated_successor(self) -> Option<Algorithm> {
         successor_in(DEPRECATED, self)
     }
 }
@@ -99,14 +127,14 @@ pub const ROTATION_ALGORITHM: Curve = Curve::K256;
 
 /// Algorithms on their way out, each paired with the one that replaces it.
 /// Nothing is refused. Rust has no warning channel, so a caller that loads or
-/// verifies a key asks [`Curve::deprecated_successor`] and tells its user to
-/// rotate; Python raises a `DeprecationWarning` from the same rule.
-pub const DEPRECATED: &[(Curve, Curve)] = &[];
+/// verifies a key asks [`Algorithm::deprecated_successor`] and tells its user
+/// to rotate; Python raises a `DeprecationWarning` from the same rule.
+pub const DEPRECATED: &[(Algorithm, Algorithm)] = &[];
 
-fn successor_in(table: &[(Curve, Curve)], curve: Curve) -> Option<Curve> {
+fn successor_in(table: &[(Algorithm, Algorithm)], algorithm: Algorithm) -> Option<Algorithm> {
     table
         .iter()
-        .find(|(old, _)| *old == curve)
+        .find(|(old, _)| *old == algorithm)
         .map(|(_, successor)| *successor)
 }
 
@@ -209,6 +237,11 @@ pub fn decode_multikey(multikey: &str) -> Result<PublicKey, CryptoError> {
     let data = bs58::decode(rest)
         .into_vec()
         .map_err(|e| CryptoError::BadMultikey(e.to_string()))?;
+    if data.starts_with(&MLDSA87_PREFIX) {
+        return Err(CryptoError::BadMultikey(
+            "an ML-DSA key where an ECDSA key is required".into(),
+        ));
+    }
     for curve in [Curve::K256, Curve::P256] {
         let prefix = curve.multicodec_prefix();
         if let Some(point) = data.strip_prefix(prefix.as_slice()) {
@@ -229,6 +262,170 @@ pub fn decode_did_key(did_key: &str) -> Result<PublicKey, CryptoError> {
         .strip_prefix("did:key:")
         .ok_or_else(|| CryptoError::BadMultikey("not a did:key".into()))?;
     decode_multikey(multikey)
+}
+
+// --- keys of any algorithm ----------------------------------------------------
+//
+// Rotation keys may be ECDSA or ML-DSA-87 (mirrors the same section of
+// `fastatp/crypto.py`). The ECDSA-only functions above stay what signing keys
+// go through, so a post-quantum key never stands in for one atproto verifies.
+
+use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa87};
+
+/// mldsa-87-pub (0x1212) as an unsigned varint.
+const MLDSA87_PREFIX: [u8; 2] = [0x92, 0x24];
+/// The raw size of an ML-DSA-87 public key.
+pub const MLDSA87_PUBLIC_KEY_LEN: usize = 2592;
+/// The size of an ML-DSA-87 signature.
+pub const MLDSA87_SIGNATURE_LEN: usize = 4627;
+
+/// A public key of any algorithm FastATP knows.
+#[derive(Clone)]
+pub enum AnyPublicKey {
+    Ecdsa(PublicKey),
+    MlDsa87(Box<ml_dsa::VerifyingKey<MlDsa87>>),
+}
+
+impl AnyPublicKey {
+    pub fn algorithm(&self) -> Algorithm {
+        match self {
+            Self::Ecdsa(key) => Algorithm::Ecdsa(key.curve()),
+            Self::MlDsa87(_) => Algorithm::MlDsa87,
+        }
+    }
+}
+
+/// A private key of any algorithm FastATP knows. Both kinds wipe themselves
+/// when dropped.
+pub enum AnyPrivateKey {
+    Ecdsa(PrivateKey),
+    MlDsa87(Box<ml_dsa::SigningKey<MlDsa87>>),
+}
+
+impl AnyPrivateKey {
+    /// Load the 32 bytes a private key is kept as: an ML-DSA seed, or an
+    /// ECDSA scalar (mirrors `load_key`).
+    pub fn from_secret_bytes(data: &[u8], algorithm: Algorithm) -> Result<Self, CryptoError> {
+        match algorithm {
+            Algorithm::Ecdsa(curve) => PrivateKey::from_secret_bytes(data, curve).map(Self::Ecdsa),
+            Algorithm::MlDsa87 => {
+                let seed =
+                    ml_dsa::Seed::try_from(data).map_err(|_| CryptoError::BadPrivateKeyLength)?;
+                Ok(Self::MlDsa87(Box::new(
+                    ml_dsa::SigningKey::<MlDsa87>::from_seed(&seed),
+                )))
+            }
+        }
+    }
+
+    pub fn algorithm(&self) -> Algorithm {
+        match self {
+            Self::Ecdsa(key) => Algorithm::Ecdsa(key.curve()),
+            Self::MlDsa87(_) => Algorithm::MlDsa87,
+        }
+    }
+
+    pub fn public_key(&self) -> AnyPublicKey {
+        match self {
+            Self::Ecdsa(key) => AnyPublicKey::Ecdsa(key.public_key()),
+            Self::MlDsa87(key) => {
+                AnyPublicKey::MlDsa87(Box::new(key.expanded_key().verifying_key()))
+            }
+        }
+    }
+}
+
+/// Multibase (base58btc) multicodec-prefixed public key of any algorithm.
+pub fn encode_any_multikey(public_key: &AnyPublicKey) -> String {
+    match public_key {
+        AnyPublicKey::Ecdsa(key) => encode_multikey(key),
+        AnyPublicKey::MlDsa87(key) => {
+            let mut data = MLDSA87_PREFIX.to_vec();
+            data.extend_from_slice(&key.encode());
+            format!("z{}", bs58::encode(data).into_string())
+        }
+    }
+}
+
+/// Decode a Multikey of any algorithm FastATP knows.
+pub fn decode_any_multikey(multikey: &str) -> Result<AnyPublicKey, CryptoError> {
+    let rest = multikey
+        .strip_prefix('z')
+        .ok_or_else(|| CryptoError::BadMultikey("must be base58btc ('z' prefix)".into()))?;
+    let data = bs58::decode(rest)
+        .into_vec()
+        .map_err(|e| CryptoError::BadMultikey(e.to_string()))?;
+    let Some(raw) = data.strip_prefix(MLDSA87_PREFIX.as_slice()) else {
+        return decode_multikey(multikey).map(AnyPublicKey::Ecdsa);
+    };
+    let encoded = EncodedVerifyingKey::<MlDsa87>::try_from(raw).map_err(|_| {
+        CryptoError::BadMultikey(format!(
+            "an ML-DSA-87 public key is {MLDSA87_PUBLIC_KEY_LEN} bytes, not {}",
+            raw.len()
+        ))
+    })?;
+    Ok(AnyPublicKey::MlDsa87(Box::new(
+        ml_dsa::VerifyingKey::decode(&encoded),
+    )))
+}
+
+pub fn encode_any_did_key(public_key: &AnyPublicKey) -> String {
+    format!("did:key:{}", encode_any_multikey(public_key))
+}
+
+pub fn decode_any_did_key(did_key: &str) -> Result<AnyPublicKey, CryptoError> {
+    let multikey = did_key
+        .strip_prefix("did:key:")
+        .ok_or_else(|| CryptoError::BadMultikey("not a did:key".into()))?;
+    decode_any_multikey(multikey)
+}
+
+/// Sign with a key of any algorithm. ML-DSA signs deterministically with
+/// `context` (FIPS 204 domain separation, at most 255 bytes); an ECDSA
+/// signature has no context, so a non-empty one is refused rather than
+/// silently dropped.
+pub fn sign_any(
+    private_key: &AnyPrivateKey,
+    message: &[u8],
+    context: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    match private_key {
+        AnyPrivateKey::Ecdsa(key) => {
+            if !context.is_empty() {
+                return Err(CryptoError::SigningFailed(
+                    "an ECDSA signature carries no context".into(),
+                ));
+            }
+            Ok(sign_message(key, message).to_vec())
+        }
+        AnyPrivateKey::MlDsa87(key) => key
+            .expanded_key()
+            .sign_deterministic(message, context)
+            .map(|signature| signature.encode().to_vec())
+            .map_err(|_| CryptoError::SigningFailed("ML-DSA context longer than 255 bytes".into())),
+    }
+}
+
+/// Verify a signature from a key of any algorithm, under the same `context`
+/// it was signed with. ECDSA signatures must be compact low-S.
+pub fn verify_any(
+    public_key: &AnyPublicKey,
+    message: &[u8],
+    signature: &[u8],
+    context: &[u8],
+) -> bool {
+    match public_key {
+        AnyPublicKey::Ecdsa(key) => context.is_empty() && verify_signature(key, message, signature),
+        AnyPublicKey::MlDsa87(key) => {
+            let Ok(encoded) = EncodedSignature::<MlDsa87>::try_from(signature) else {
+                return false;
+            };
+            let Some(signature) = ml_dsa::Signature::decode(&encoded) else {
+                return false;
+            };
+            key.verify_with_context(message, context, &signature)
+        }
+    }
 }
 
 // --- compact low-S ECDSA ------------------------------------------------------
@@ -386,24 +583,107 @@ impl Signer for SoftwareSigner {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    const K256: Algorithm = Algorithm::Ecdsa(Curve::K256);
+    const P256: Algorithm = Algorithm::Ecdsa(Curve::P256);
+
     #[test]
     fn nothing_is_deprecated_today() {
-        assert_eq!(super::Curve::K256.deprecated_successor(), None);
-        assert_eq!(super::Curve::P256.deprecated_successor(), None);
+        for algorithm in [K256, P256, Algorithm::MlDsa87] {
+            assert_eq!(algorithm.deprecated_successor(), None);
+        }
     }
 
     #[test]
     fn a_deprecated_algorithm_names_its_successor() {
-        // a dummy retirement: p256 on its way out, k256 its successor
-        let table = [(super::Curve::P256, super::Curve::K256)];
-        assert_eq!(
-            super::successor_in(&table, super::Curve::P256),
-            Some(super::Curve::K256)
-        );
-        assert_eq!(super::successor_in(&table, super::Curve::K256), None);
+        // a dummy retirement: p256 on its way out, ML-DSA-87 its successor
+        let table = [(P256, Algorithm::MlDsa87)];
+        assert_eq!(successor_in(&table, P256), Some(Algorithm::MlDsa87));
+        assert_eq!(successor_in(&table, K256), None);
     }
 
-    use super::*;
+    #[test]
+    fn algorithm_names_round_trip() {
+        for algorithm in [K256, P256, Algorithm::MlDsa87] {
+            assert_eq!(Algorithm::parse(algorithm.name()).unwrap(), algorithm);
+        }
+    }
+
+    fn any_keys() -> Vec<AnyPrivateKey> {
+        [K256, P256, Algorithm::MlDsa87]
+            .into_iter()
+            .map(|algorithm| AnyPrivateKey::from_secret_bytes(&[7u8; 32], algorithm).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn any_key_did_key_round_trip() {
+        for key in any_keys() {
+            let did = encode_any_did_key(&key.public_key());
+            let decoded = decode_any_did_key(&did).unwrap();
+            assert_eq!(decoded.algorithm(), key.algorithm());
+            assert_eq!(encode_any_did_key(&decoded), did);
+        }
+    }
+
+    #[test]
+    fn an_mldsa_key_is_refused_where_an_ecdsa_key_is_required() {
+        let key = AnyPrivateKey::from_secret_bytes(&[7u8; 32], Algorithm::MlDsa87).unwrap();
+        let did = encode_any_did_key(&key.public_key());
+        assert!(decode_did_key(&did).is_err());
+    }
+
+    #[test]
+    fn mldsa_signs_and_verifies_under_its_context() {
+        let key = AnyPrivateKey::from_secret_bytes(&[7u8; 32], Algorithm::MlDsa87).unwrap();
+        let public = key.public_key();
+        let signature = sign_any(&key, b"page", b"fastatp/continuity").unwrap();
+        assert_eq!(signature.len(), MLDSA87_SIGNATURE_LEN);
+        assert!(verify_any(
+            &public,
+            b"page",
+            &signature,
+            b"fastatp/continuity"
+        ));
+        assert!(!verify_any(
+            &public,
+            b"page",
+            &signature,
+            b"another/context"
+        ));
+        assert!(!verify_any(
+            &public,
+            b"tampered",
+            &signature,
+            b"fastatp/continuity"
+        ));
+        assert!(!verify_any(
+            &public,
+            b"page",
+            &signature[1..],
+            b"fastatp/continuity"
+        ));
+    }
+
+    #[test]
+    fn an_ecdsa_key_refuses_a_context() {
+        let key = AnyPrivateKey::from_secret_bytes(&[7u8; 32], K256).unwrap();
+        assert!(sign_any(&key, b"page", b"fastatp/continuity").is_err());
+        let signature = sign_any(&key, b"page", b"").unwrap();
+        assert!(verify_any(&key.public_key(), b"page", &signature, b""));
+        assert!(!verify_any(
+            &key.public_key(),
+            b"page",
+            &signature,
+            b"fastatp/continuity"
+        ));
+    }
+
+    #[test]
+    fn an_mldsa_seed_must_be_32_bytes() {
+        assert!(AnyPrivateKey::from_secret_bytes(&[7u8; 31], Algorithm::MlDsa87).is_err());
+    }
 
     fn keys() -> Vec<PrivateKey> {
         vec![

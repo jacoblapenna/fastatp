@@ -13,13 +13,21 @@
 //!       any refusal.
 //!   import-car <car_path> <did_or_multikey>
 //!       Load a full repo CAR (commit signature verified); print a summary.
+//!   any-did-key <algorithm> <secret_hex>
+//!       Print the did:key of a private key of any algorithm (an ML-DSA seed
+//!       or an ECDSA scalar).
+//!   sign-any <algorithm> <secret_hex> <context> <message_hex>
+//!       Sign with a key of any algorithm; print the signature as hex.
+//!   verify-any <did_key> <context> <message_hex> <signature_hex>
+//!       Exit 1 unless the signature verifies under that key and context.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use fastatp_core::continuity::{self, Chain};
 use fastatp_core::crypto::{
-    decode_did_key, decode_multikey, encode_did_key, encode_multikey, Curve, PrivateKey, PublicKey,
+    decode_any_did_key, decode_did_key, decode_multikey, encode_any_did_key, encode_did_key,
+    encode_multikey, sign_any, verify_any, Algorithm, AnyPrivateKey, Curve, PrivateKey, PublicKey,
     SoftwareSigner,
 };
 use fastatp_core::dagcbor::Value;
@@ -33,8 +41,12 @@ fn main() -> ExitCode {
         Some("import-car") => import_car(&args[1..]),
         Some("make-genesis") => make_genesis(&args[1..]),
         Some("verify-chain") => verify_chain(&args[1..]),
+        Some("any-did-key") => any_did_key(&args[1..]),
+        Some("sign-any") => sign_any_command(&args[1..]),
+        Some("verify-any") => verify_any_command(&args[1..]),
         _ => Err(
-            "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|verify-chain> ..."
+            "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
+                  verify-chain|any-did-key|sign-any|verify-any> ..."
                 .into(),
         ),
     };
@@ -236,6 +248,54 @@ fn verify_chain(args: &[String]) -> Result<(), String> {
 
 // --- JSON <-> data model (records in the bridge use the dollar-forms the
 // --- Python side emits; floats are refused exactly as the data model does)
+
+fn hex(text: &str) -> Result<Vec<u8>, String> {
+    data_encoding::HEXLOWER_PERMISSIVE
+        .decode(text.as_bytes())
+        .map_err(|e| format!("bad hex {text:?}: {e}"))
+}
+
+fn any_private_key(algorithm: &str, secret_hex: &str) -> Result<AnyPrivateKey, String> {
+    let algorithm = Algorithm::parse(algorithm).map_err(|e| e.to_string())?;
+    AnyPrivateKey::from_secret_bytes(&hex(secret_hex)?, algorithm).map_err(|e| e.to_string())
+}
+
+fn any_did_key(args: &[String]) -> Result<(), String> {
+    let [algorithm, secret_hex] = args else {
+        return Err("any-did-key <algorithm> <secret_hex>".into());
+    };
+    let key = any_private_key(algorithm, secret_hex)?;
+    println!("{}", encode_any_did_key(&key.public_key()));
+    Ok(())
+}
+
+fn sign_any_command(args: &[String]) -> Result<(), String> {
+    let [algorithm, secret_hex, context, message_hex] = args else {
+        return Err("sign-any <algorithm> <secret_hex> <context> <message_hex>".into());
+    };
+    let key = any_private_key(algorithm, secret_hex)?;
+    let signature =
+        sign_any(&key, &hex(message_hex)?, context.as_bytes()).map_err(|e| e.to_string())?;
+    println!("{}", data_encoding::HEXLOWER.encode(&signature));
+    Ok(())
+}
+
+fn verify_any_command(args: &[String]) -> Result<(), String> {
+    let [did_key, context, message_hex, signature_hex] = args else {
+        return Err("verify-any <did_key> <context> <message_hex> <signature_hex>".into());
+    };
+    let key = decode_any_did_key(did_key).map_err(|e| e.to_string())?;
+    if verify_any(
+        &key,
+        &hex(message_hex)?,
+        &hex(signature_hex)?,
+        context.as_bytes(),
+    ) {
+        Ok(())
+    } else {
+        Err("signature does not verify".into())
+    }
+}
 
 fn json_to_value(json: &serde_json::Value) -> Result<Value, String> {
     Ok(match json {

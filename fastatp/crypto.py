@@ -28,7 +28,7 @@ from typing import Protocol, runtime_checkable
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa
 from cryptography.hazmat.primitives.asymmetric.utils import (
     decode_dss_signature,
     encode_dss_signature,
@@ -38,26 +38,50 @@ from fastatp.exceptions import CryptoError
 from fastatp.lex.types import base58btc_decode, base58btc_encode
 
 __all__ = [
+    "MLDSA87",
     "SIGNING_ALGORITHM",
+    "AnyPrivateKey",
+    "AnyPublicKey",
     "Signer",
     "SoftwareSigner",
+    "algorithm_of",
     "as_signer",
     "curve_name",
     "curve_order",
+    "decode_any_did_key",
+    "decode_any_multikey",
     "decode_did_key",
     "decode_multikey",
+    "encode_any_did_key",
+    "encode_any_multikey",
     "encode_did_key",
     "encode_multikey",
+    "generate_key",
     "generate_keypair",
+    "load_key",
     "load_private_key_bytes",
     "normalize_signature",
+    "private_key_bytes",
+    "sign_any",
     "sign_message",
     "sign_with",
+    "verify_any",
     "verify_signature",
 ]
 
+#: An ECDSA key: what signs commits, pens and delegations (atproto's curves).
 PrivateKey = ec.EllipticCurvePrivateKey
 PublicKey = ec.EllipticCurvePublicKey
+
+#: ML-DSA-87 (FIPS 204), the post-quantum algorithm of rotation keys.
+MLDSA87 = "mldsa-87"
+
+#: A key of any algorithm FastATP knows: an ECDSA key or an ML-DSA-87 key.
+#: Rotation keys are typed this way, because the chain is FastATP's own and
+#: its algorithm can change; signing keys stay :data:`PrivateKey`, because
+#: atproto verifies them.
+AnyPrivateKey = ec.EllipticCurvePrivateKey | mldsa.MLDSA87PrivateKey
+AnyPublicKey = ec.EllipticCurvePublicKey | mldsa.MLDSA87PublicKey
 
 # --- the algorithm seam ------------------------------------------------------
 #
@@ -98,6 +122,11 @@ _CURVE_ORDERS = {
     "k256": 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141,
     "p256": 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551,
 }
+
+# mldsa-87-pub (0x1212) as an unsigned varint, over the 2,592-byte raw key
+_MLDSA87_PREFIX = b"\x92\x24"
+_MLDSA87_PUBLIC_KEY_LEN = 2592
+_SEED_LEN = 32
 
 # multicodec prefixes (as unsigned varint bytes) for compressed public keys
 _MULTICODEC_PREFIX = {
@@ -163,6 +192,8 @@ def decode_multikey(multikey: str) -> PublicKey:
         data = base58btc_decode(multikey[1:])
     except ValueError as e:
         raise CryptoError(f"invalid multikey: {e}") from None
+    if data.startswith(_MLDSA87_PREFIX):
+        raise CryptoError("an ML-DSA key where an ECDSA key is required")
     for name, prefix in _MULTICODEC_PREFIX.items():
         if data.startswith(prefix):
             _warn_if_deprecated(name)
@@ -182,6 +213,113 @@ def decode_did_key(did_key: str) -> PublicKey:
     if not did_key.startswith("did:key:"):
         raise CryptoError("not a did:key")
     return decode_multikey(did_key[len("did:key:") :])
+
+
+# --- keys of any algorithm ---------------------------------------------------
+#
+# Rotation keys may be ECDSA or ML-DSA-87. These functions take and return
+# either; the ECDSA-only functions above stay what signing keys go through, so
+# a post-quantum key can never stand in for one atproto has to verify.
+
+
+def algorithm_of(key: AnyPrivateKey | AnyPublicKey) -> str:
+    """The algorithm name of any key: "k256", "p256" or "mldsa-87"."""
+    if isinstance(key, mldsa.MLDSA87PrivateKey | mldsa.MLDSA87PublicKey):
+        return MLDSA87
+    return curve_name(key.curve)
+
+
+def generate_key(algorithm: str) -> AnyPrivateKey:
+    """Generate a new private key of any algorithm FastATP knows."""
+    if algorithm == MLDSA87:
+        _warn_if_deprecated(MLDSA87)
+        return mldsa.MLDSA87PrivateKey.generate()
+    return generate_keypair(algorithm)
+
+
+def load_key(data: bytes, algorithm: str) -> AnyPrivateKey:
+    """Load a 32-byte private key of any algorithm: an ML-DSA seed or an
+    ECDSA scalar (the bytes :func:`private_key_bytes` gives back)."""
+    if algorithm != MLDSA87:
+        return load_private_key_bytes(data, algorithm)
+    if len(data) != _SEED_LEN:
+        raise CryptoError("an ML-DSA-87 seed must be 32 bytes")
+    _warn_if_deprecated(MLDSA87)
+    return mldsa.MLDSA87PrivateKey.from_seed_bytes(data)
+
+
+def private_key_bytes(private_key: AnyPrivateKey) -> bytes:
+    """The 32 bytes a private key is kept as: an ML-DSA seed, or an ECDSA
+    scalar. :func:`load_key` with :func:`algorithm_of` reverses it."""
+    if isinstance(private_key, mldsa.MLDSA87PrivateKey):
+        return private_key.private_bytes_raw()
+    return private_key.private_numbers().private_value.to_bytes(32, "big")
+
+
+def encode_any_multikey(public_key: AnyPublicKey) -> str:
+    """Multibase (base58btc) multicodec-prefixed public key of any algorithm."""
+    if isinstance(public_key, mldsa.MLDSA87PublicKey):
+        return "z" + base58btc_encode(_MLDSA87_PREFIX + public_key.public_bytes_raw())
+    return encode_multikey(public_key)
+
+
+def decode_any_multikey(multikey: str) -> AnyPublicKey:
+    """Decode a Multikey of any algorithm FastATP knows."""
+    if not multikey.startswith("z"):
+        raise CryptoError("multikey must be base58btc ('z' prefix)")
+    try:
+        data = base58btc_decode(multikey[1:])
+    except ValueError as e:
+        raise CryptoError(f"invalid multikey: {e}") from None
+    if not data.startswith(_MLDSA87_PREFIX):
+        return decode_multikey(multikey)
+    raw = data[len(_MLDSA87_PREFIX) :]
+    if len(raw) != _MLDSA87_PUBLIC_KEY_LEN:
+        raise CryptoError(
+            f"an ML-DSA-87 public key is {_MLDSA87_PUBLIC_KEY_LEN} bytes, not {len(raw)}"
+        )
+    _warn_if_deprecated(MLDSA87)
+    return mldsa.MLDSA87PublicKey.from_public_bytes(raw)
+
+
+def encode_any_did_key(public_key: AnyPublicKey) -> str:
+    return "did:key:" + encode_any_multikey(public_key)
+
+
+def decode_any_did_key(did_key: str) -> AnyPublicKey:
+    if not did_key.startswith("did:key:"):
+        raise CryptoError("not a did:key")
+    return decode_any_multikey(did_key[len("did:key:") :])
+
+
+def sign_any(private_key: AnyPrivateKey, message: bytes, *, context: bytes = b"") -> bytes:
+    """Sign with a key of any algorithm. ML-DSA signs with ``context`` (FIPS
+    204 domain separation, at most 255 bytes); an ECDSA signature has no
+    context, so a non-empty one is refused rather than silently dropped."""
+    if isinstance(private_key, mldsa.MLDSA87PrivateKey):
+        if len(context) > 255:
+            raise CryptoError("an ML-DSA context is at most 255 bytes")
+        return private_key.sign(message, context)
+    if context:
+        raise CryptoError("an ECDSA signature carries no context")
+    return sign_message(private_key, message)
+
+
+def verify_any(
+    public_key: AnyPublicKey, message: bytes, signature: bytes, *, context: bytes = b""
+) -> bool:
+    """Verify a signature from a key of any algorithm, under the same
+    ``context`` it was signed with. ECDSA signatures must be compact low-S."""
+    if isinstance(public_key, mldsa.MLDSA87PublicKey):
+        _warn_if_deprecated(MLDSA87)
+        try:
+            public_key.verify(signature, message, context)
+            return True
+        except (InvalidSignature, ValueError):
+            return False
+    if context:
+        return False
+    return verify_signature(public_key, message, signature)
 
 
 # --- compact low-S ECDSA ------------------------------------------------------
