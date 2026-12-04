@@ -23,6 +23,7 @@ the Python half of the Rust ``Signer`` trait in ``fastatp-core``.
 
 from __future__ import annotations
 
+import warnings
 from typing import Protocol, runtime_checkable
 
 from cryptography.exceptions import InvalidSignature
@@ -37,6 +38,7 @@ from fastatp.exceptions import CryptoError
 from fastatp.lex.types import base58btc_decode, base58btc_encode
 
 __all__ = [
+    "SIGNING_ALGORITHM",
     "Signer",
     "SoftwareSigner",
     "as_signer",
@@ -56,6 +58,36 @@ __all__ = [
 
 PrivateKey = ec.EllipticCurvePrivateKey
 PublicKey = ec.EllipticCurvePublicKey
+
+# --- the algorithm seam ------------------------------------------------------
+#
+# Every algorithm FastATP signs with is chosen in this section, and nowhere
+# else (ADR 0004). Outside it, only two places name a curve: the browser's
+# WebCrypto key (P-256, the one atproto curve WebCrypto offers) and the reader
+# for 2019-style verification methods in did/document.py, which is history.
+
+#: The algorithm of a peer's signing key: the key that signs every commit and
+#: sits in did.json as ``#atproto``. atproto accepts only "k256" and "p256",
+#: so this follows atproto, never FastATP's own choice.
+# Replace here when atproto moves to post-quantum signing.
+SIGNING_ALGORITHM = "k256"
+
+#: Algorithms on their way out, each mapped to the one that replaces it.
+#: Loading, generating or verifying a key of a deprecated algorithm warns and
+#: says to rotate; nothing is refused. Retiring an algorithm is a release that
+#: adds it here, then each operator's next rotation (ADR 0004, decision 4).
+_DEPRECATED: dict[str, str] = {}
+
+
+def _warn_if_deprecated(algorithm: str) -> None:
+    successor = _DEPRECATED.get(algorithm)
+    if successor is not None:
+        warnings.warn(
+            f"{algorithm} keys are deprecated: rotate onto a {successor} key",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+
 
 _CURVES: dict[str, type[ec.EllipticCurve]] = {
     "k256": ec.SECP256K1,
@@ -94,16 +126,21 @@ def curve_order(curve: ec.EllipticCurve | str) -> int:
     return _CURVE_ORDERS[curve_name(curve)]
 
 
-def generate_keypair(curve: str = "k256") -> PrivateKey:
-    """Generate a new private key on "k256" (default) or "p256"."""
-    return ec.generate_private_key(_CURVES[curve_name(curve)]())
+def generate_keypair(curve: str | None = None) -> PrivateKey:
+    """Generate a new private key on "k256" or "p256" (default:
+    :data:`SIGNING_ALGORITHM`)."""
+    name = curve_name(curve or SIGNING_ALGORITHM)
+    _warn_if_deprecated(name)
+    return ec.generate_private_key(_CURVES[name]())
 
 
 def load_private_key_bytes(data: bytes, curve: str) -> PrivateKey:
     """Load a raw 32-byte private scalar."""
     if len(data) != 32:
         raise CryptoError("private key must be 32 bytes")
-    return ec.derive_private_key(int.from_bytes(data, "big"), _CURVES[curve_name(curve)]())
+    name = curve_name(curve)
+    _warn_if_deprecated(name)
+    return ec.derive_private_key(int.from_bytes(data, "big"), _CURVES[name]())
 
 
 # --- Multikey / did:key -------------------------------------------------------
@@ -128,6 +165,7 @@ def decode_multikey(multikey: str) -> PublicKey:
         raise CryptoError(f"invalid multikey: {e}") from None
     for name, prefix in _MULTICODEC_PREFIX.items():
         if data.startswith(prefix):
+            _warn_if_deprecated(name)
             point = data[len(prefix) :]
             try:
                 return ec.EllipticCurvePublicKey.from_encoded_point(_CURVES[name](), point)
@@ -192,7 +230,9 @@ def verify_signature(public_key: PublicKey, message: bytes, signature: bytes) ->
         return False
     r = int.from_bytes(signature[:32], "big")
     s = int.from_bytes(signature[32:], "big")
-    n = curve_order(public_key.curve)
+    name = curve_name(public_key.curve)
+    _warn_if_deprecated(name)
+    n = curve_order(name)
     if not 0 < r < n or not 0 < s <= n // 2:
         return False
     try:

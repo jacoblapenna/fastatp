@@ -172,7 +172,9 @@ rotation equivalent). Nothing else in the code names a curve, except:
   in `did/document.py`. These older DID documents name the curve in the
   method's type instead of tagging the key bytes. FastATP reads them for
   compatibility and never writes them, so the list is fixed history, not
-  a choice that will change.
+  a choice that will change;
+- `identity.json` files written before the curve was recorded, which were
+  all k256. Loading one stays k256 whatever the signing algorithm becomes.
 
 An algorithm can be marked **deprecated**. Loading or verifying a key that
 uses it raises a `DeprecationWarning` that names its successor and says to

@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastatp.cid import CID
 from fastatp.crypto import (
+    SIGNING_ALGORITHM,
     PrivateKey,
     Signer,
     as_signer,
@@ -72,6 +73,9 @@ if TYPE_CHECKING:
 
 _META = "identity.json"
 _SIGNING_KEY = "signing.key"
+# identity.json files written before the curve was recorded were all k256.
+# This is history, not a default: it never follows SIGNING_ALGORITHM.
+_UNRECORDED_CURVE = "k256"
 _ROTATION_KEY = "rotation.key"
 _CHAIN = "chain.json"
 _HEAD = "repo_head"  # pre-0.3 head file, folded into the head store on first load
@@ -146,7 +150,7 @@ class Identity:
     domain: str | None = None
     chain: ContinuityChain | None = None
     state_dir: Path | None = None
-    curve: str = "k256"
+    curve: str = field(default_factory=lambda: SIGNING_ALGORITHM)
     #: the freshly generated rotation PRIVATE key, returned exactly once at mint
     #: (store it cold — the recovery pen); None when supplied externally or loaded
     rotation_private_key: PrivateKey | None = field(default=None, repr=False)
@@ -299,7 +303,7 @@ class Identity:
         ephemeral_ok: bool = False,
         rotation_public_keys: list[str] | None = None,
         persist_rotation_key: bool = False,
-        curve: str = "k256",
+        curve: str | None = None,
         signer: Signer | None = None,
         storage: Storage | None = None,
     ) -> Identity:
@@ -351,7 +355,7 @@ class Identity:
 
     @classmethod
     async def _bootstrap_did_key(
-        cls, sdir: Path | None, curve: str, signer: Signer | None, storage: Storage | None
+        cls, sdir: Path | None, curve: str | None, signer: Signer | None, storage: Storage | None
     ) -> Identity:
         if sdir is not None and (sdir / _META).exists():
             return await cls._load(sdir, signer, storage)
@@ -396,7 +400,7 @@ class Identity:
         sdir: Path | None,
         rotation_public_keys: list[str] | None,
         persist_rotation_key: bool,
-        curve: str,
+        curve: str | None,
         *,
         signing_key: PrivateKey | Signer | None = None,  # imported or hardware; else minted
         storage: Storage | None = None,
@@ -463,7 +467,7 @@ class Identity:
         cls, sdir: Path, signer: Signer | None = None, storage: Storage | None = None
     ) -> Identity:
         meta = json.loads((sdir / _META).read_text())
-        curve = meta.get("curve", "k256")
+        curve = meta.get("curve", _UNRECORDED_CURVE)
         did = meta["did"]
         recorded = meta.get("public_key")
         chain = None
