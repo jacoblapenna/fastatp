@@ -20,7 +20,8 @@ use zeroize::{Zeroize, Zeroizing};
 use fastatp_core::challenge::{challenge_message, is_valid_did_syntax};
 use fastatp_core::continuity::{build_document, Chain};
 use fastatp_core::crypto::{
-    decode_did_key, decode_multikey, encode_did_key, Curve, PrivateKey, PublicKey, Signer as _,
+    decode_did_key, decode_multikey, encode_did_key, PrivateKey, PublicKey, Signer as _,
+    ROTATION_ALGORITHM,
 };
 use fastatp_core::mst::MemoryBlockStore;
 use fastatp_core::repo::{ExternalClock, Repo};
@@ -140,14 +141,14 @@ pub struct BrowserPeer {
 }
 
 /// The paper root: raw entropy from `crypto.getRandomValues`, built into a
-/// k256 secret and shown once as hex. Returns `(rotation did:key, hex)`.
+/// rotation secret (`ROTATION_ALGORITHM`) and shown once as hex. Returns `(rotation did:key, hex)`.
 /// The raw bytes and the key are wiped before returning; the hex string is
 /// the one carrier, and it goes into the bundle for the app to show.
 fn mint_paper_root() -> Result<(String, Zeroizing<String>), JsError> {
     loop {
         let bytes = Zeroizing::new(random_bytes(32).map_err(|e| js_error("entropy", e))?);
         // ~2^-128 retry probability: a 32-byte value at or past the curve order
-        let Ok(key) = PrivateKey::from_secret_bytes(&bytes, Curve::K256) else {
+        let Ok(key) = PrivateKey::from_secret_bytes(&bytes, ROTATION_ALGORITHM) else {
             continue; // `bytes` wipes itself
         };
         let hex = Zeroizing::new(data_encoding::HEXLOWER.encode(&bytes[..]));
@@ -168,7 +169,7 @@ pub fn rotation_did_from_secret(secret_hex: String) -> Result<String, JsError> {
     Ok(encode_did_key(&key.public_key())) // the key zeroizes on drop
 }
 
-/// Decode a typed paper secret into its k256 key, wiping every buffer that
+/// Decode a typed paper secret into its rotation key, wiping every buffer that
 /// held it. The `String` is consumed so the caller cannot keep it either.
 fn paper_root_key(mut secret_hex: String) -> Result<PrivateKey, JsError> {
     // decode into a buffer we own and wipe on every path, rather than one the
@@ -183,7 +184,7 @@ fn paper_root_key(mut secret_hex: String) -> Result<PrivateKey, JsError> {
         if !decoded {
             return Err(JsError::new("rotation secret must be 64 hex characters"));
         }
-        PrivateKey::from_secret_bytes(&bytes[..], Curve::K256)
+        PrivateKey::from_secret_bytes(&bytes[..], ROTATION_ALGORITHM)
             .map_err(|_| JsError::new("not a valid rotation secret"))
     })();
     secret_hex.zeroize();

@@ -71,6 +71,43 @@ impl Curve {
             Self::P256 => [0x80, 0x24], // p256-pub (0x1200)
         }
     }
+
+    /// The algorithm that replaces this one, if it is on its way out
+    /// (see [`DEPRECATED`]).
+    pub fn deprecated_successor(self) -> Option<Curve> {
+        successor_in(DEPRECATED, self)
+    }
+}
+
+// --- the algorithm seam ------------------------------------------------------
+//
+// Every algorithm FastATP signs with is chosen here and nowhere else (ADR 0004,
+// mirrored from `fastatp/crypto.py`). Outside this module only the browser's
+// WebCrypto key names a curve: P-256, the one atproto curve WebCrypto offers.
+
+/// The algorithm of a peer's signing key: the key that signs every commit and
+/// sits in did.json as `#atproto`. atproto accepts only k256 and p256, so this
+/// follows atproto, never FastATP's own choice.
+// Replace here when atproto moves to post-quantum signing.
+pub const SIGNING_ALGORITHM: Curve = Curve::K256;
+
+/// The algorithm of a rotation key: the cold key that signs a new page of an
+/// identity's continuity chain. The chain is FastATP's own, so this is
+/// FastATP's choice; the browser mints its paper root with it.
+// Replace here to change the rotation-key algorithm.
+pub const ROTATION_ALGORITHM: Curve = Curve::K256;
+
+/// Algorithms on their way out, each paired with the one that replaces it.
+/// Nothing is refused. Rust has no warning channel, so a caller that loads or
+/// verifies a key asks [`Curve::deprecated_successor`] and tells its user to
+/// rotate; Python raises a `DeprecationWarning` from the same rule.
+pub const DEPRECATED: &[(Curve, Curve)] = &[];
+
+fn successor_in(table: &[(Curve, Curve)], curve: Curve) -> Option<Curve> {
+    table
+        .iter()
+        .find(|(old, _)| *old == curve)
+        .map(|(_, successor)| *successor)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -349,6 +386,23 @@ impl Signer for SoftwareSigner {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nothing_is_deprecated_today() {
+        assert_eq!(super::Curve::K256.deprecated_successor(), None);
+        assert_eq!(super::Curve::P256.deprecated_successor(), None);
+    }
+
+    #[test]
+    fn a_deprecated_algorithm_names_its_successor() {
+        // a dummy retirement: p256 on its way out, k256 its successor
+        let table = [(super::Curve::P256, super::Curve::K256)];
+        assert_eq!(
+            super::successor_in(&table, super::Curve::P256),
+            Some(super::Curve::K256)
+        );
+        assert_eq!(super::successor_in(&table, super::Curve::K256), None);
+    }
+
     use super::*;
 
     fn keys() -> Vec<PrivateKey> {
