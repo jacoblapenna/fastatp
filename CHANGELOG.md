@@ -15,6 +15,22 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Added
+- FastATP for Rust. The `fastatp` crate is the Rust front end, published
+  to crates.io under the same version as the Python package
+  (`cargo add fastatp`). It starts with the atproto wire format: CIDs,
+  TIDs, canonical DAG-CBOR and CAR files. The rest of a peer arrives
+  release by release (ADR 0005). `fastatp-core`, the protocol logic it is
+  built on and the same code the browser peer runs, is published beside
+  it; applications should depend on `fastatp`.
+
+### Fixed
+- A release candidate's browser bundle reports the candidate's version.
+  An rc build stamped its version into the Python package only, so the
+  bundle's `VERSION` file said `0.4.0rc1` while the bundle's own
+  `bundle_version()` said `0.4.0`. The rc is now stamped into the Rust
+  crates too, and the bundle build fails if the two differ.
+
 ## [0.4.0] - 2026-12-04
 
 ### Breaking

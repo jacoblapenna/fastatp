@@ -117,14 +117,16 @@ be a release it isn't:
    `pyproject.toml` and the Rust crates, then the locks), turns *Unreleased*
    into that version's section, and does nothing else. After it merges, the
    maintainer tags the merge commit `v0.2.0rc1`, which CI builds as
-   `0.2.0rc1` for TestPyPI. Once that checks out, the same commit is tagged
-   `v0.2.0` for PyPI. If the rc turns up a problem, fix it in a normal PR
+   `0.2.0rc1` for TestPyPI, and packages the crates as `0.2.0-rc.1` in a dry
+   run that uploads nothing. Once that checks out, the same commit is tagged
+   `v0.2.0` for PyPI and then crates.io. If the rc turns up a problem, fix it in a normal PR
    that leaves the version at `0.2.0` (it isn't released yet, so no dev
    bump), then tag the new merge commit `v0.2.0rc2`. Tags are never moved.
 2. **The next PR that changes what a user installs moves `main` to dev,
    in its own first commit.** What a user installs is the package code
    under `fastatp/`, the dependencies and metadata in `pyproject.toml`,
-   and `README.md` (the package's page on PyPI). If the version in
+   `README.md` (the package's page on PyPI), and the published crates
+   (`rust/crates/fastatp` and `rust/crates/fastatp-core`). If the version in
    `pyproject.toml` has already been released (its `vX.Y.Z` tag exists),
    that PR's first commit bumps it to the next patch's dev release,
    `0.2.1.dev0` (crates and locks too), and nothing else. A PR that only
@@ -141,7 +143,37 @@ Dev versions never publish: `release.yml` refuses any tag that isn't
 `vX.Y.Z` or `vX.Y.ZrcN` on a commit whose version is exactly `X.Y.Z`.
 
 The version lives in `pyproject.toml`; the Rust crates in `rust/crates/*`
-carry the same number (Cargo spells a dev version `0.2.1-dev.0`).
+carry the same number (Cargo spells a dev version `0.2.1-dev.0` and an rc
+`0.2.1-rc.1`), and `fastatp` pins `fastatp-core` at exactly that number.
+`tests/test_release_tag_version.py` fails when they drift.
+
+### The crates
+
+`fastatp` and `fastatp-core` are published to crates.io by the same release
+tag, after PyPI, with trusted publishing and no stored token. The other
+crates are never published. The rules above cover them as they cover the
+Python package: while FastATP is 0.x a patch release never breaks, so
+within a minor version the published Rust API only grows.
+
+crates.io has no test registry and never deletes a version, so an rc tag
+publishes nothing: it packages both crates and builds them from the
+package, which is what `cargo publish --dry-run` does.
+
+crates.io allows trusted publishing only for a crate that already exists.
+The first version of a new crate is therefore published by hand, once:
+
+1. Tag the release as usual. With the repository variable
+   `CRATES_TRUSTED_PUBLISHING` unset, the workflow publishes to PyPI and
+   skips crates.io.
+2. From a clean checkout of the release tag, with a crates.io API token
+   scoped to publishing new crates: `cd rust && cargo publish --locked -p
+   fastatp-core -p fastatp`.
+3. On crates.io, add this repository as a trusted publisher for each crate
+   (workflow `release.yml`, environment `crates-io`), turn on "require
+   trusted publishing", and revoke the token.
+4. Create the `crates-io` environment on GitHub with a required reviewer,
+   and set `CRATES_TRUSTED_PUBLISHING` to `true`. Later releases publish
+   from the workflow.
 
 ## Reporting
 
