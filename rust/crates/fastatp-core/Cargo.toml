@@ -1,6 +1,6 @@
 [package]
 name = "fastatp-core"
-version = "0.3.2"
+version = "0.4.0-dev.0"
 description = "AT Protocol wire-format core: dag-cbor, CID, TID, MST, CAR, signed commits (FastATP)"
 # Not published yet; remove when fastatp-core ships to crates.io.
 publish = false
@@ -20,6 +20,9 @@ rand = ["k256/getrandom", "p256/getrandom"]
 sha2 = "0.11"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
+# ML-DSA-87 (FIPS 204) for post-quantum rotation keys (ADR 0004). Keys come
+# from 32-byte seeds the caller supplies, so no RNG feature; zeroize wipes them.
+ml-dsa = { version = "0.1.2", default-features = false, features = ["zeroize"] }
 bs58 = "0.5"
 data-encoding = "2"
 thiserror = "2"

@@ -18,9 +18,10 @@ use wasm_bindgen::prelude::*;
 use zeroize::{Zeroize, Zeroizing};
 
 use fastatp_core::challenge::{challenge_message, is_valid_did_syntax};
-use fastatp_core::continuity::{build_document, Chain};
+use fastatp_core::continuity::{build_document, rotation_key_hash, Chain};
 use fastatp_core::crypto::{
-    decode_did_key, decode_multikey, encode_did_key, Curve, PrivateKey, PublicKey, Signer as _,
+    decode_did_key, decode_multikey, encode_any_did_key, AnyPrivateKey, PublicKey, Signer as _,
+    ROTATION_ALGORITHM,
 };
 use fastatp_core::mst::MemoryBlockStore;
 use fastatp_core::repo::{ExternalClock, Repo};
@@ -140,37 +141,39 @@ pub struct BrowserPeer {
 }
 
 /// The paper root: raw entropy from `crypto.getRandomValues`, built into a
-/// k256 secret and shown once as hex. Returns `(rotation did:key, hex)`.
-/// The raw bytes and the key are wiped before returning; the hex string is
-/// the one carrier, and it goes into the bundle for the app to show.
-fn mint_paper_root() -> Result<(String, Zeroizing<String>), JsError> {
+/// rotation secret (`ROTATION_ALGORITHM`, an ML-DSA-87 seed) and shown once as
+/// hex. Returns `(rotation did:key, its hash, hex)`. The raw bytes and the key
+/// are wiped before returning; the hex string is the one carrier, and it goes
+/// into a bundle for the app to show.
+fn mint_paper_root() -> Result<(String, String, Zeroizing<String>), JsError> {
     loop {
         let bytes = Zeroizing::new(random_bytes(32).map_err(|e| js_error("entropy", e))?);
-        // ~2^-128 retry probability: a 32-byte value at or past the curve order
-        let Ok(key) = PrivateKey::from_secret_bytes(&bytes, Curve::K256) else {
+        // any 32 bytes are an ML-DSA seed; an ECDSA rotation algorithm would
+        // refuse a value past the curve order (~2^-128) and draw again
+        let Ok(key) = AnyPrivateKey::from_secret_bytes(&bytes, ROTATION_ALGORITHM) else {
             continue; // `bytes` wipes itself
         };
         let hex = Zeroizing::new(data_encoding::HEXLOWER.encode(&bytes[..]));
-        let did = encode_did_key(&key.public_key());
-        drop(key); // SigningKey zeroizes on drop: the peer retains no rotation material
-        return Ok((did, hex)); // the hex is wiped if connection_zero fails before the bundle owns it
+        let public = key.public_key();
+        drop(key); // the key zeroizes on drop: the peer retains no rotation material
+        return Ok((encode_any_did_key(&public), rotation_key_hash(&public), hex));
     }
 }
 
 /// The rotation `did:key` the paper secret (64 hex chars) derives, so a
-/// recovery or typed-back screen can check what the user typed against the
-/// chain's `rotationKeys` before anything is done with it. Nothing leaves the
+/// typed-back screen can check what the user typed against the `rotation_did`
+/// the bundle showed, before anything is done with it. Nothing leaves the
 /// page. The secret is in wasm memory only for the derivation, exactly as
 /// `connection_zero` holds it when minting, and is wiped before returning.
 #[wasm_bindgen]
 pub fn rotation_did_from_secret(secret_hex: String) -> Result<String, JsError> {
     let key = paper_root_key(secret_hex)?;
-    Ok(encode_did_key(&key.public_key())) // the key zeroizes on drop
+    Ok(encode_any_did_key(&key.public_key())) // the key zeroizes on drop
 }
 
-/// Decode a typed paper secret into its k256 key, wiping every buffer that
+/// Decode a typed paper secret into its rotation key, wiping every buffer that
 /// held it. The `String` is consumed so the caller cannot keep it either.
-fn paper_root_key(mut secret_hex: String) -> Result<PrivateKey, JsError> {
+fn paper_root_key(mut secret_hex: String) -> Result<AnyPrivateKey, JsError> {
     // decode into a buffer we own and wipe on every path, rather than one the
     // decoder allocates and drops unwiped on a malformed input
     let mut bytes = Zeroizing::new([0u8; 32]);
@@ -183,31 +186,66 @@ fn paper_root_key(mut secret_hex: String) -> Result<PrivateKey, JsError> {
         if !decoded {
             return Err(JsError::new("rotation secret must be 64 hex characters"));
         }
-        PrivateKey::from_secret_bytes(&bytes[..], Curve::K256)
+        AnyPrivateKey::from_secret_bytes(&bytes[..], ROTATION_ALGORITHM)
             .map_err(|_| JsError::new("not a valid rotation secret"))
     })();
     secret_hex.zeroize();
     result // `bytes` wipes itself here, success or not
 }
 
-/// Recovery: turn the identity's chain onto a new main pen, signed by the
-/// paper secret. Returns the longer chain as JSON for the app to POST to the
-/// shelf (which accepts a longer chain for the same slug, never an edit).
+/// What a recovery returns: the longer chain, and the next paper secret.
 ///
-/// The new page keeps the identity (`id`), its aliases and its rotation
-/// keys, and names `key_pair` as the signing key. Every check runs before
-/// anything is signed: the chain must verify as given, the pen must be a
-/// non-extractable P-256 pair, and the secret must be one of the head's
-/// rotation keys (a wrong secret is refused with the chain untouched). The
-/// secret is in wasm memory only for the signature and is wiped before
-/// returning. Afterwards the app restores the repo with the new pen, pushes,
-/// and the host checks that push against the new head; the old pen is out.
+/// The secret just used is spent (ADR 0004): the new page commits to the hash
+/// of a freshly minted one, which the app shows once, exactly like the one
+/// connection zero showed. The bundle wipes its copy when freed.
+#[wasm_bindgen]
+pub struct RotationBundle {
+    chain_json: String,
+    rotation_did: String,
+    rotation_secret: Zeroizing<String>,
+}
+
+#[wasm_bindgen]
+impl RotationBundle {
+    /// The longer chain, for the app to POST to the shelf.
+    #[wasm_bindgen(getter)]
+    pub fn chain_json(&self) -> String {
+        self.chain_json.clone()
+    }
+
+    /// The next rotation key's `did:key`, for a typed-back check.
+    #[wasm_bindgen(getter)]
+    pub fn rotation_did(&self) -> String {
+        self.rotation_did.clone()
+    }
+
+    /// The next paper secret (hex). Show it once; the one just typed is spent.
+    #[wasm_bindgen(getter)]
+    pub fn rotation_secret(&self) -> String {
+        self.rotation_secret.to_string()
+    }
+}
+
+/// Recovery: turn the identity's chain onto a new main pen, signed by the
+/// paper secret. Returns a [`RotationBundle`]: the longer chain for the app
+/// to POST to the shelf (which accepts a longer chain for the same slug,
+/// never an edit), and the NEXT paper secret, because the typed one is spent.
+///
+/// The new page keeps the identity (`id`) and its aliases, names `key_pair`
+/// as the signing key, and commits to the hash of a freshly minted rotation
+/// key. Every check runs before anything is signed: the chain must verify as
+/// given, the pen must be a non-extractable P-256 pair, and the secret must
+/// be a key the head lists (a wrong or spent secret is refused with the chain
+/// untouched). The secret is in wasm memory only for the signature and is
+/// wiped before returning. Afterwards the app restores the repo with the new
+/// pen, pushes, and the host checks that push against the new head; the old
+/// pen is out.
 #[wasm_bindgen]
 pub async fn rotate_pen(
     chain_json: String,
     secret_hex: String,
     key_pair: JsValue,
-) -> Result<String, JsError> {
+) -> Result<RotationBundle, JsError> {
     // the secret first: paper_root_key consumes and wipes the typed string on
     // every path, and the key it returns wipes itself on drop, so whichever
     // check below fails, no copy of the secret outlives this call
@@ -217,36 +255,43 @@ pub async fn rotate_pen(
     let mut chain =
         Chain::from_value(&json_to_value(&parsed).map_err(|e| js_error("rotate: chain", e))?)
             .map_err(|e| js_error("rotate: chain", e))?;
-    chain.verify().map_err(|e| js_error("rotate: chain", e))?;
+    // Display, not Debug: an old-format refusal says what to do about it
+    chain
+        .verify()
+        .map_err(|e| JsError::new(&format!("rotate: chain: {e}")))?;
     let (pen, _) = checked_pen(&key_pair).await?; // signs only its fixed pair probe
 
     let head = chain.head();
     let twin = chain.twin_did().map_err(|e| js_error("rotate: chain", e))?;
-    let str_list = |key: &str| -> Result<Vec<String>, JsError> {
-        head.get(key)
-            .and_then(fastatp_core::dagcbor::Value::as_array)
-            .ok_or_else(|| JsError::new(&format!("rotate: chain head has no {key:?}")))?
-            .iter()
-            .map(|v| v.as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| JsError::new(&format!("rotate: chain head {key:?} is not strings")))
-    };
-    let also_known_as = str_list("alsoKnownAs")?;
-    let rotation_keys = str_list("rotationKeys")?;
+    let also_known_as = head
+        .get("alsoKnownAs")
+        .and_then(fastatp_core::dagcbor::Value::as_array)
+        .ok_or_else(|| JsError::new("rotate: chain head has no \"alsoKnownAs\""))?
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| JsError::new("rotate: chain head \"alsoKnownAs\" is not strings"))?;
+
+    let (next_did, next_hash, next_secret) = mint_paper_root()?;
     let page = build_document(
         &twin,
         &pen.public_multikey(),
         &also_known_as,
-        &rotation_keys,
+        std::slice::from_ref(&next_hash),
     );
 
-    // append checks the secret against the head's rotationKeys before mutating
+    // append checks the secret against the head's next-key hashes, and that
+    // it has never signed before, before mutating
     let appended = chain.append(page, &rotation_key);
-    drop(rotation_key); // SigningKey zeroizes on drop
+    drop(rotation_key); // the key zeroizes on drop
     appended.map_err(|e| JsError::new(&format!("rotate: {e}")))?;
-    Ok(value_to_json(&chain.to_value())
-        .map_err(|e| JsError::new(&e))?
-        .to_string())
+    Ok(RotationBundle {
+        chain_json: value_to_json(&chain.to_value())
+            .map_err(|e| JsError::new(&e))?
+            .to_string(),
+        rotation_did: next_did,
+        rotation_secret: next_secret,
+    })
 }
 
 /// Run connection zero for `domain` (twin-only genesis): mint the paper
@@ -271,12 +316,12 @@ pub async fn connection_zero(
     let pen_multikey = signer.public_multikey();
     let pen_did = format!("did:key:{pen_multikey}");
 
-    let (rotation_did, rotation_secret) = mint_paper_root()?; // wiped on any early return below
+    let (rotation_did, rotation_hash, rotation_secret) = mint_paper_root()?; // wiped on any early return below
 
     let chain = Chain::create(
         &domain,
         &pen_multikey,
-        std::slice::from_ref(&rotation_did),
+        std::slice::from_ref(&rotation_hash),
         false,
     )
     .map_err(|e| js_error("genesis", e))?;

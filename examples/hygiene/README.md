@@ -23,18 +23,21 @@ new signing key". It is printed exactly once at mint
 `persist_rotation_key=True` — don't. A box compromise must not also be a
 rotation-authority compromise.
 
-Rotating the signing pen does **not** change the rotation pen:
-`Identity.rotate()` carries `rotationKeys` over unchanged, so the same cold
-pen stays the recovery authority across every rotation. (Rotation-pen
-succession is not exposed by the current API; if the rotation pen itself is
-compromised you are choosing between racing the attacker and re-genesis.)
+The rotation pen is a post-quantum ML-DSA-87 seed, and it is **single-use**
+(ADR 0004). Until it signs, the chain publishes only the *hash* of its
+public key, so nobody, with a quantum computer or without, can work back to
+it from what is served. Rotating spends it: the page it signs reveals its
+public key (never the seed), and that page commits to
+the hash of the *next* pen, which `rotate.py` mints and prints once. After
+every rotation the password-manager entry holds a new pen; the old one is
+dead, and the chain refuses it.
 
 ## What is in `state/`
 
 | File | Secret? | What it is | Changes |
 | --- | --- | --- | --- |
 | `signing.key` | **yes** | the signing pen (raw scalar, `0600`) | only on rotation |
-| `rotation.key` | **yes** | only exists if you opted in — it shouldn't | never |
+| `rotation.key` | **yes** | only exists if you opted in — it shouldn't | deleted by a rotation (spent) |
 | `identity.json` | no | DID + curve metadata; **the "I exist" marker** | never |
 | `chain.json` | no | the rotation-signed DID-document chain | only on rotation |
 | `repo_head` | no | current commit CID | **every commit** |
@@ -56,7 +59,8 @@ Two files people forget, and why they matter:
 
 **Password manager (cold, tiny, ~never changes):**
 
-- the **rotation pen** — its own entry, printed once at mint;
+- the **rotation pen** — its own entry, printed once at mint, and replaced
+  by the next pen `rotate.py` prints at every rotation;
 - `signing.key` (optional but recommended — survives losing the box between
   backups; re-copy it after any rotation);
 - `identity.json` and `chain.json` fit in a note field and cost nothing.
@@ -93,8 +97,9 @@ single-writer discipline as `post.py`: stop the peer, snapshot, restart.
 ## The two recovery paths
 
 **Path 1 — rotation (the designed path).** You still hold the rotation pen.
-`rotate.py` appends a rotation-signed page to the chain, swaps the signing
-key, and re-signs the repo head. Same DID, same twin, same record CIDs —
+`rotate.py` checks it against the hash the chain lists, prints the next pen,
+appends a page signed by the one you typed, swaps the signing key, and
+re-signs the repo head. Same DID, same twin, same record CIDs —
 every strong ref anyone holds to your posts still matches. Continuity
 verifiers see a legitimate, pre-authorized event, not an anomaly. This works
 even if the whole box burned down: `chain.json` was public (CDN, backups) and
@@ -150,6 +155,8 @@ python rotate.py --state ../bluesky_peer/state \
     --pds https://YOUR-TUNNEL-HOSTNAME --out ../bluesky_peer/static
 ```
 
-After `rotate.py`: republish `--out` to your static host (the old `did.json`
-and `chain.json` are stale the moment rotation succeeds), restart the peer,
-and update the password-manager copy of `signing.key` if you keep one.
+After `rotate.py`: replace the rotation pen in your password manager with
+the next one it printed (the pen you typed is spent), republish `--out` to
+your static host (the old `did.json` and `chain.json` are stale the moment
+rotation succeeds), restart the peer, and update the password-manager copy
+of `signing.key` if you keep one.

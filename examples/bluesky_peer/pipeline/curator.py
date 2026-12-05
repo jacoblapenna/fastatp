@@ -19,8 +19,8 @@ from typing import Any
 
 from fastatp import crypto
 from fastatp.authz.capability import ACTION_SUBSCRIBE, Capability
-from fastatp.crypto import encode_did_key
-from fastatp.did.continuity import build_genesis
+from fastatp.crypto import ROTATION_ALGORITHM, generate_key
+from fastatp.did.continuity import build_genesis, rotation_key_hash
 from fastatp.did.document import DIDDocument
 from fastatp.repo.repo import Repo
 from fastatp.server.peer_server import PeerServer, RepoHandle
@@ -40,11 +40,11 @@ class Curator:
         # rotation pen for a demo agent: minted and immediately discarded —
         # an internal agent identity is replaceable (mint a new slug), which
         # is exactly why slugs are unlimited and never network-visible
-        rotation = crypto.generate_keypair("k256")
+        rotation = generate_key(ROTATION_ALGORITHM)
         self.did, self.genesis = build_genesis(
             domain,
             self.signing_key.public_key(),
-            [encode_did_key(rotation.public_key())],
+            [rotation_key_hash(rotation.public_key())],
             bind_pretty=False,  # twin-only: the slug IS the identity
         )
         self.handle: RepoHandle

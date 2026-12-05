@@ -56,7 +56,8 @@ python bootstrap_identity.py --domain alice.example.com \
 ```
 
 Store the printed rotation pen COLD (it is shown exactly once; it is your
-recovery authority). Host `./static/` as the SITE ROOT of
+recovery authority, and single-use: a rotation spends it and prints the next
+one). Host `./static/` as the SITE ROOT of
 `https://alice.example.com/` (e.g. Cloudflare Pages) — it contains
 `.well-known/` and the twin's `<slug>/` directory. The signing pen never
 leaves `./state/`.
@@ -125,8 +126,11 @@ and the commit emits on the public firehose for the relay to index.
 - The public relay ecosystem may require a contact step or allowlist for new
   PDS hostnames; if indexing stalls after `requestCrawl`, that is the first
   thing to check (then `#account` visibility — this peer emits it).
-- Rotation: after `await identity.rotate(...)`, re-run step 1 — the static
-  artifacts (did.json + chain.json) must be republished.
+- Rotation: with the peer stopped, run
+  `python ../hygiene/rotate.py --state ./state --pds https://YOUR-TUNNEL-HOSTNAME --out ./static`
+  (or call `await identity.rotate(..., next_rotation_keys=[...])` yourself).
+  It writes fresh static artifacts (did.json + chain.json) into `--out`;
+  republish them, and see `../hygiene/README.md` for the full runbook.
 
 ## What is deliberately absent
 

@@ -109,10 +109,14 @@ Chosen model:
   device like any other.
 - **Paper root** (rotation keys): 32 random bytes the bundle hands the app
   once, as 64 hex characters, never persisted by the package, never
-  networked. How the app shows it (a 24-word phrase, a printed QR card) and
-  how many rotation keys it mints are app presentation; the bundle takes
-  hex back. The only zero-device recovery path, and the backstop that
-  rotates away any pen compromise while the DID survives.
+  networked. The bytes are a post-quantum ML-DSA-87 seed. Until it signs,
+  the chain publishes only the hash of its public key; the recovery page it
+  signs reveals the public key, never the seed (ADR 0004). How the app shows
+  it (a 24-word phrase, a printed QR card) and how many rotation keys it
+  mints are app presentation; the bundle takes hex back. The only
+  zero-device recovery path, and the backstop that rotates away any pen
+  compromise while the DID survives. It is single-use: a recovery spends it
+  and the bundle hands the app the next one, to show exactly as the first.
 - **Revocation is per-pen**: losing a device severs one capability; the other
   devices are untouched.
   - "Log out everywhere else" = current device signs revocations for all
@@ -131,10 +135,12 @@ design. The ladder, cheapest rung first:
 1. **Any surviving device** → attest a new pen sideways. Nothing was lost.
 2. **Paper secret** (case 2) → rotate the DID document to a fresh pen
    (page-append); identity, repo, and relationships survive. On the page:
-   a fresh browser mints a pen that is nobody yet; `rotation_did_from_secret`
-   checks the typed secret against the chain's rotation key before anything
-   is done with it; `rotate_pen` signs a new page naming the new pen and
-   returns the longer chain, which the app posts to the shelf (a longer
+   a fresh browser mints a pen that is nobody yet; the app passes the typed
+   secret to `rotation_did_from_secret` and compares the `did:key` it returns
+   with the one it showed at signup, before anything is done with it; `rotate_pen` signs a new page naming the new pen
+   and returns the longer chain and the next paper secret (the typed one is
+   spent; the app shows the next once, as at signup). The app posts the chain
+   to the shelf (a longer
    chain for the same slug; never an edit, never a rollback). The new pen
    pulls the repo as its owner — the host's rule reads the chain head, so
    it needs no record and has signed nothing yet — restores it, verifying
@@ -382,7 +388,8 @@ call needs the signer again (the app re-opens its TPM handle, which it had
 to do anyway) and refuses a signer whose public key is not the recorded
 one. `await Identity.adopt_web(domain, pen, state_dir)` brings a `did:web`
 whose key is already in hardware, and `await identity.rotate(new_pen,
-rotation_key)` moves an identity onto a hardware pen or off one (the new
+rotation_key, next_rotation_keys=[...])` moves an identity onto a hardware
+pen or off one (the new
 pen is proven with a signature before anything is persisted). A device
 repo is simpler still: a
 `did:key` is its pen, so `Peer` plus `Repo` is the whole story.

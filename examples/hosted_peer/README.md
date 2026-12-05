@@ -69,9 +69,11 @@ cat /tmp/hosted-demo/report.json
    (its rev is not newer than the hosted head), so a replay can't undo it.
 7. **Recovery**: every device is lost. A fresh browser mints a pen that is
    nobody yet. The user types the paper secret; `rotation_did_from_secret`
-   checks it against the chain's rotation key on the page. `rotate_pen`
-   signs a new chain page naming the new pen, and the **longer chain** goes
-   to the shelf (an edit or a rollback is refused). The new pen then
+   checks it on the page against the rotation key shown at signup (the
+   chain holds only its hash). `rotate_pen` signs a new chain page naming
+   the new pen and hands back the **next** paper secret, because the typed
+   one is now spent; the **longer chain** goes to the shelf (an edit or a
+   rollback is refused). The new pen then
    **pulls the repo as its owner before it has signed anything**, because
    the builder's rule reads the chain head; restores it (verifying the head
    against the *old* pen, which signed it); prunes the lost devices'

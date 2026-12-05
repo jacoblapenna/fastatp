@@ -6,6 +6,7 @@ oracle) and pass the shelf intake; a Python-minted chain must verify
 under the Rust side. Skips cleanly without a Rust toolchain.
 """
 
+import base64
 import json
 import os
 import shutil
@@ -16,8 +17,15 @@ import httpx
 import pytest
 
 from fastatp import crypto
-from fastatp.did.continuity import ContinuityChain
-from fastatp.did.document import DIDDocument
+from fastatp.did.continuity import (
+    ROTATION_CONTEXT,
+    ChainPage,
+    ContinuityChain,
+    page_payload,
+    rotation_key_hash,
+)
+from fastatp.did.document import DIDDocument, build_did_document
+from fastatp.exceptions import DIDDocumentInvalid
 from fastatp.server.did_server import SHELF_INTAKE_PATH, DIDServer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -71,6 +79,11 @@ def test_rust_rotated_chain_verifies_under_python(rust_genesis):
     chain = ContinuityChain.from_json(json.loads((rust_genesis["dir"] / "chain2.json").read_text()))
     chain.verify()
     assert len(chain.pages) == 2
+    # the post-quantum rotation key Rust revealed is the one its genesis hashed
+    assert chain.pages[1].rotation_key == rust_genesis["rotation_did"]
+    assert (
+        crypto.algorithm_of(crypto.decode_any_did_key(rust_genesis["rotation_did"])) == "mldsa-87"
+    )
     genesis_key = chain.genesis.get_verification_method().public_key_multibase
     head_key = chain.head.get_verification_method().public_key_multibase
     assert genesis_key != head_key  # page two rotated the signing key
@@ -115,15 +128,35 @@ async def test_rust_chain_passes_the_shelf_intake(rust_genesis):
 # --- direction 2: Python-minted chains verified by Rust --------------------------
 
 
-def _python_chain() -> ContinuityChain:
+def _next_hash() -> str:
+    return rotation_key_hash(crypto.generate_key(crypto.ROTATION_ALGORITHM).public_key())
+
+
+def _python_chain(pages: int = 1) -> ContinuityChain:
+    """A Python-minted twin-only chain, turned ``pages - 1`` times."""
     signing = crypto.generate_keypair("p256")
-    rotation = crypto.generate_keypair("k256")
-    rotation_did = crypto.encode_did_key(rotation.public_key())
-    return ContinuityChain.create(DOMAIN, signing.public_key(), [rotation_did], bind_pretty=False)
+    rotation = crypto.generate_key(crypto.ROTATION_ALGORITHM)
+    chain = ContinuityChain.create(
+        DOMAIN, signing.public_key(), [rotation_key_hash(rotation.public_key())], bind_pretty=False
+    )
+    for _ in range(pages - 1):
+        following = crypto.generate_key(crypto.ROTATION_ALGORITHM)
+        chain.append(
+            build_did_document(
+                did=chain.twin_did,
+                signing_key=crypto.generate_keypair("p256").public_key(),
+                also_known_as=[],
+                next_rotation_key_hashes=[rotation_key_hash(following.public_key())],
+            ),
+            rotation,
+        )
+        rotation = following
+    return chain
 
 
-def test_python_chain_verifies_under_rust(cross_bin, tmp_path):
-    chain = _python_chain()
+@pytest.mark.parametrize("pages", [1, 3])
+def test_python_chain_verifies_under_rust(cross_bin, tmp_path, pages):
+    chain = _python_chain(pages)
     path = tmp_path / "py-chain.json"
     path.write_text(json.dumps(chain.to_json()))
 
@@ -132,20 +165,81 @@ def test_python_chain_verifies_under_rust(cross_bin, tmp_path):
     report = json.loads(result.stdout)
     assert report["twin"] == chain.twin_did
     assert report["slug"] == chain.slug
+    assert report["pages"] == pages
 
 
-def test_tampered_python_chain_is_refused_by_rust(cross_bin, tmp_path):
-    chain = _python_chain()
-    payload = chain.to_json()
-    payload["chain"][0]["document"]["rotationKeys"] = [
-        crypto.encode_did_key(crypto.generate_keypair("k256").public_key())
-    ]
+def _refused_by_both(cross_bin, tmp_path, payload: dict, match: str) -> None:
+    with pytest.raises(DIDDocumentInvalid, match=match):
+        ContinuityChain.from_json(payload).verify()
     path = tmp_path / "tampered.json"
     path.write_text(json.dumps(payload))
-
     result = _run(cross_bin, "verify-chain", str(path))
     assert result.returncode != 0
     assert "refused" in result.stderr
+
+
+def test_tampered_python_chain_is_refused_by_both(cross_bin, tmp_path):
+    payload = _python_chain().to_json()
+    payload["chain"][0]["document"]["nextRotationKeyHashes"] = [_next_hash()]
+    _refused_by_both(cross_bin, tmp_path, payload, "genesis hash")
+
+
+def test_an_unlisted_key_is_refused_by_both(cross_bin, tmp_path):
+    # page two re-signed by a key nobody listed, the reveal swapped to match
+    payload = _python_chain(2).to_json()
+    thief = crypto.generate_key(crypto.ROTATION_ALGORITHM)
+    chain = ContinuityChain.from_json(payload)
+    payload["chain"][1]["rotationKey"] = crypto.encode_any_did_key(thief.public_key())
+    payload["chain"][1]["signature"] = base64.b64encode(
+        crypto.sign_any(
+            thief,
+            page_payload(chain.pages[1].document, chain.genesis),
+            context=ROTATION_CONTEXT,
+        )
+    ).decode()
+    _refused_by_both(cross_bin, tmp_path, payload, "does not list")
+
+
+def test_a_spent_key_listed_again_is_refused_by_both(cross_bin, tmp_path):
+    # page one is properly signed by the genesis's key, and lists that same
+    # key again: the only way a spent key could ever sign twice
+    signing = crypto.generate_keypair("p256")
+    rotation = crypto.generate_key(crypto.ROTATION_ALGORITHM)
+    chain = ContinuityChain.create(
+        DOMAIN, signing.public_key(), [rotation_key_hash(rotation.public_key())], bind_pretty=False
+    )
+    doc = build_did_document(
+        did=chain.twin_did,
+        signing_key=crypto.generate_keypair("p256").public_key(),
+        also_known_as=[],
+        next_rotation_key_hashes=[rotation_key_hash(rotation.public_key())],
+    )
+    signature = crypto.sign_any(rotation, page_payload(doc, chain.head), context=ROTATION_CONTEXT)
+    chain.pages.append(ChainPage(doc, signature, crypto.encode_any_did_key(rotation.public_key())))
+    _refused_by_both(cross_bin, tmp_path, chain.to_json(), "lists a spent rotation key again")
+
+
+def test_a_spent_key_signing_without_a_listing_is_refused_by_both(cross_bin, tmp_path):
+    # page two carries page one's key: unlisted, since nothing relisted it
+    payload = _python_chain(3).to_json()
+    payload["chain"][2]["rotationKey"] = payload["chain"][1]["rotationKey"]
+    _refused_by_both(cross_bin, tmp_path, payload, "does not list")
+
+
+def test_a_non_hash_in_a_hash_list_is_refused_by_both(cross_bin, tmp_path):
+    payload = _python_chain(2).to_json()
+    payload["chain"][1]["document"]["nextRotationKeyHashes"] = [
+        crypto.encode_any_did_key(crypto.generate_key(crypto.ROTATION_ALGORITHM).public_key())
+    ]
+    _refused_by_both(cross_bin, tmp_path, payload, "not a rotation key hash")
+
+
+def test_an_old_format_chain_is_refused_by_both(cross_bin, tmp_path):
+    payload = _python_chain().to_json()
+    payload["chain"][0]["document"]["rotationKeys"] = [
+        crypto.encode_did_key(crypto.generate_keypair().public_key())
+    ]
+    _refused_by_both(cross_bin, tmp_path, payload, "0.4.0")
 
 
 if __name__ == "__main__":

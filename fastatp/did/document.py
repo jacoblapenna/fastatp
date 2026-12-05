@@ -77,6 +77,10 @@ class DIDDocument(BaseModel):
         alias="verificationMethod", default_factory=list
     )
     rotation_keys: list[str] = Field(alias="rotationKeys", default_factory=list)
+    #: continuity-chain pages only (ADR 0004): hashes of the rotation keys
+    #: allowed to sign the next page. Omitted from the JSON when empty, so
+    #: every other document is byte-for-byte what it was.
+    next_rotation_key_hashes: list[str] = Field(alias="nextRotationKeyHashes", default_factory=list)
     service: list[Service] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -107,7 +111,10 @@ class DIDDocument(BaseModel):
         raise DIDDocumentInvalid(f"{self.id}: no verification method matching {kid!r}")
 
     def to_json_dict(self) -> dict[str, Any]:
-        return self.model_dump(by_alias=True)
+        data = self.model_dump(by_alias=True)
+        if not data["nextRotationKeyHashes"]:
+            del data["nextRotationKeyHashes"]
+        return data
 
     @classmethod
     def from_json_dict(cls, data: Any) -> DIDDocument:
@@ -124,6 +131,7 @@ def build_did_document(
     fragment: str = "atproto",
     also_known_as: list[str] | None = None,
     rotation_keys: list[str] | None = None,
+    next_rotation_key_hashes: list[str] | None = None,
     pds_endpoint: str | None = None,
     extra_services: list[Service] | None = None,
 ) -> DIDDocument:
@@ -156,21 +164,9 @@ def build_did_document(
             )
         ],
         rotation_keys=list(rotation_keys or []),
+        next_rotation_key_hashes=list(next_rotation_key_hashes or []),
         service=services,
     )
-
-
-def rotation_public_keys(doc: DIDDocument) -> list[PublicKey]:
-    """Parse a document's rotationKeys (did:key strings) into public keys."""
-    from fastatp.crypto import decode_did_key
-
-    keys = []
-    for entry in doc.rotation_keys:
-        try:
-            keys.append(decode_did_key(entry))
-        except Exception as e:
-            raise DIDDocumentInvalid(f"{doc.id}: bad rotation key {entry!r}: {e}") from None
-    return keys
 
 
 def canonical_document_bytes(doc: DIDDocument) -> bytes:
@@ -178,27 +174,6 @@ def canonical_document_bytes(doc: DIDDocument) -> bytes:
     from fastatp import dagcbor, datamodel
 
     return dagcbor.encode(datamodel.from_json(doc.to_json_dict()))
-
-
-def verify_document_rotation(old_doc: DIDDocument, new_doc: DIDDocument, signature: bytes) -> bool:
-    """Check that a replacement document was authorized by the old document.
-
-    The signature is compact low-S ECDSA over the new document's canonical
-    DAG-CBOR bytes, and must verify against one of the OLD document's
-    rotationKeys. FastATP never writes documents; this is the primitive a
-    provisioning service uses before accepting an update.
-
-    Returns False for a signature that does not verify; raises
-    ``DIDDocumentInvalid`` if the old document's rotationKeys contain a
-    malformed entry — a misconfigured document is an error to surface, not
-    a quiet False.
-    """
-    from fastatp.crypto import verify_signature
-
-    if old_doc.id != new_doc.id:
-        return False
-    payload = canonical_document_bytes(new_doc)
-    return any(verify_signature(key, payload, signature) for key in rotation_public_keys(old_doc))
 
 
 def signing_key_candidates(doc: DIDDocument) -> list[PublicKey]:

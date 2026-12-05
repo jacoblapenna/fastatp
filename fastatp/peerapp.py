@@ -452,7 +452,7 @@ class PeerApp:
         whose address is derived the same way. A ``did:web`` issuer is
         admitted by resolving its document instead (omit the key).
         """
-        signing_key = generate_keypair("k256")
+        signing_key = generate_keypair()
         ephemeral_did = encode_did_key(signing_key.public_key())
         repo = await Repo.create(ephemeral_did, signing_key)
         handle = await self.server.register(repo, public=False, ttl=ttl)

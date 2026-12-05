@@ -5,13 +5,8 @@ import time
 import pytest
 
 from fastatp import Peer, build_did_document, crypto
-from fastatp.did.document import (
-    canonical_document_bytes,
-    rotation_public_keys,
-    verify_document_rotation,
-)
 from fastatp.did.resolver import did_key_resolver
-from fastatp.exceptions import DIDDocumentInvalid, DIDNotFound, SignatureInvalid
+from fastatp.exceptions import DIDNotFound, SignatureInvalid
 from fastatp.lex.types import validate_tid
 from fastatp.lexicon import Lexicon
 from fastatp.tid import TidClock, decode_tid, encode_tid, generate_tid
@@ -118,37 +113,3 @@ async def test_rotation_key_cannot_sign_records():
         return honest if d == did else None
 
     assert await Peer(resolver=honest_resolver).verify(proof)
-
-
-def test_document_rotation_primitive():
-    signing_old = crypto.generate_keypair("k256")
-    signing_new = crypto.generate_keypair("p256")
-    rotation = crypto.generate_keypair("k256")
-    did = "did:web:rotate.example"
-    rotation_entry = crypto.encode_did_key(rotation.public_key())
-
-    old = build_did_document(
-        did=did, signing_key=signing_old.public_key(), rotation_keys=[rotation_entry]
-    )
-    new = build_did_document(
-        did=did, signing_key=signing_new.public_key(), rotation_keys=[rotation_entry]
-    )
-
-    assert len(rotation_public_keys(old)) == 1
-
-    sig = crypto.sign_message(rotation, canonical_document_bytes(new))
-    assert verify_document_rotation(old, new, sig)
-
-    # signed by a non-rotation key -> refused
-    bad_sig = crypto.sign_message(signing_old, canonical_document_bytes(new))
-    assert not verify_document_rotation(old, new, bad_sig)
-
-    # id mismatch -> refused
-    other = build_did_document(did="did:web:other.example", signing_key=signing_new.public_key())
-    assert not verify_document_rotation(old, other, sig)
-
-    # malformed rotation key entries surface as invalid documents
-    broken = build_did_document(did=did, signing_key=signing_old.public_key())
-    broken.rotation_keys.append("did:key:zBogus")
-    with pytest.raises(DIDDocumentInvalid):
-        rotation_public_keys(broken)

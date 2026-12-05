@@ -335,7 +335,7 @@ from fastatp import DIDServer, Identity, Repo
 from fastatp.authz import WgToolInterface, build_wireguard_service
 from fastatp.authz.capability import Capability, live_capabilities
 from fastatp.authz.wireguard import overlay_address, parse_wireguard_service
-from fastatp.crypto import encode_did_key, generate_keypair
+from fastatp.crypto import encode_did_key, generate_keypair, private_key_bytes
 from fastatp.did.document import build_did_document
 from fastatp.tid import generate_tid
 
@@ -381,8 +381,7 @@ async def boot() -> Starlette:
         print(
             f"[{domain}] ROTATION PEN (printed by this lab, never by FastATP; cold storage for real):"
         )
-        pen = identity.rotation_private_key.private_numbers().private_value
-        print(f"[{domain}]   {pen.to_bytes(32, 'big').hex()}")
+        print(f"[{domain}]   {private_key_bytes(identity.rotation_private_key).hex()}")
     else:
         print(f"[{domain}] reloaded {identity.did}")
 
@@ -1264,8 +1263,9 @@ with alice, and pairing grants nothing.
 > twin, `did:web:alice.lan:<slug>`, whose slug is the hash of the first DID
 > document, and the twin serves `chain.json`: every DID document the identity
 > has had (its keys and endpoints, never its records), each new one signed by
-> the previous one's rotation key, the pen printed once at boot and never kept
-> on the server. A reader that checks the chain
+> the rotation key the previous one named, the pen printed once at boot and
+> never kept on the server. A document names its next pen only by a hash, so
+> nobody can work the pen out from what the twin serves. A reader that checks the chain
 > (`ContinuityResolver`, which wraps `WebResolver`) refuses any served public
 > key that is not the chain's head. So a thief with the domain but not the pen
 > cannot extend the chain, and their key fails closed. A thief with the pen

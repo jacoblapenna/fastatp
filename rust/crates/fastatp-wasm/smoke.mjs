@@ -29,7 +29,7 @@ const {
 const bundle = await connection_zero("shelf.example");
 assert.match(bundle.pen_did, /^did:key:zDn/, "pen must be p256");
 assert.match(bundle.twin_did, /^did:web:shelf\.example:[a-z2-7]{32}$/, "twin-only slug DID");
-assert.match(bundle.rotation_did, /^did:key:zQ3sh/, "rotation root is k256");
+assert.match(bundle.rotation_did, /^did:key:z5fh/, "rotation root is ML-DSA-87");
 assert.equal(bundle.rotation_secret.length, 64, "32-byte hex paper secret");
 
 const chain = JSON.parse(bundle.chain_json);
@@ -37,7 +37,9 @@ assert.equal(chain.chain.length, 1, "genesis-only chain");
 assert.equal(chain.chain[0].signature, null, "genesis carries no rotation signature");
 assert.equal(chain.chain[0].document.id, bundle.twin_did);
 assert.deepEqual(chain.chain[0].document.alsoKnownAs, [], "twin-only: no pretty alias");
-assert.deepEqual(chain.chain[0].document.rotationKeys, [bundle.rotation_did]);
+assert.deepEqual(chain.chain[0].document.rotationKeys, [], "no public rotation key (ADR 0004)");
+assert.equal(chain.chain[0].document.nextRotationKeyHashes.length, 1, "one committed next key");
+assert.ok(!bundle.chain_json.includes(bundle.rotation_did), "the rotation key is only a hash");
 
 const genesisCar = bundle.genesis_car;
 assert.ok(genesisCar.length > 100, "genesis repo CAR present");
@@ -193,9 +195,8 @@ assert.notEqual(rotation_did_from_secret(typo), bundle.rotation_did, "one wrong 
 assert.throws(() => rotation_did_from_secret(""), /64 hex/);
 assert.throws(() => rotation_did_from_secret("abc"), /64 hex/);
 assert.throws(() => rotation_did_from_secret("zz".repeat(32)), /64 hex/);
-assert.throws(() => rotation_did_from_secret("00".repeat(32)), /not a valid rotation secret/);
-assert.throws(() => rotation_did_from_secret("ff".repeat(32)), /not a valid rotation secret/);
-assert.match(rotation_did_from_secret("01".repeat(32)), /^did:key:zQ3sh/, "any in-range scalar derives a k256 did:key");
+assert.match(rotation_did_from_secret("00".repeat(32)), /^did:key:z5fh/, "any 32 bytes are an ML-DSA seed");
+assert.match(rotation_did_from_secret("ff".repeat(32)), /^did:key:z5fh/);
 
 // --- BrowserPeer.create / restore ----------------------------------------------------
 // a device repo: the pen's own did:key, signed by that pen
@@ -245,13 +246,24 @@ try {
 // --- recovery: rotate_pen turns the chain onto a new pen, signed by the paper secret --
 const newPen = await generate_pen();
 const newPenDid = await pen_did(newPen);
-const rotatedJson = await rotate_pen(bundle.chain_json, bundle.rotation_secret, newPen);
+const turned = await rotate_pen(bundle.chain_json, bundle.rotation_secret, newPen);
+const rotatedJson = turned.chain_json;
 const rotated = JSON.parse(rotatedJson);
+assert.equal(turned.rotation_secret.length, 64, "the next paper secret");
+assert.notEqual(turned.rotation_secret, bundle.rotation_secret, "the typed secret is spent");
+assert.equal(rotation_did_from_secret(turned.rotation_secret), turned.rotation_did);
 assert.equal(rotated.chain.length, 2, "one page turned");
 assert.deepEqual(rotated.chain[0], chain.chain[0], "genesis untouched");
 const head = rotated.chain[1];
 assert.equal(head.document.id, bundle.twin_did, "same identity");
-assert.deepEqual(head.document.rotationKeys, [bundle.rotation_did], "rotation keys kept");
+assert.equal(head.rotationKey, bundle.rotation_did, "the page reveals the key that signed it");
+assert.deepEqual(head.document.rotationKeys, []);
+assert.equal(head.document.nextRotationKeyHashes.length, 1, "and commits to the next one");
+assert.notDeepEqual(
+  head.document.nextRotationKeyHashes,
+  chain.chain[0].document.nextRotationKeyHashes,
+  "a new key, not the spent one",
+);
 assert.deepEqual(head.document.alsoKnownAs, [], "aliases kept");
 assert.equal(
   head.document.verificationMethod[0].publicKeyMultibase,
@@ -259,18 +271,19 @@ assert.equal(
   "the head names the new pen",
 );
 assert.match(head.signature, /^[A-Za-z0-9+/]+=*$/, "rotation-signed");
-// a rotation is a longer chain; it can be turned again from its own output
-const again = JSON.parse(await rotate_pen(rotatedJson, bundle.rotation_secret, await generate_pen()));
+// a rotation is a longer chain; it can be turned again with the NEXT secret
+const again = JSON.parse((await rotate_pen(rotatedJson, turned.rotation_secret, await generate_pen())).chain_json);
 assert.equal(again.chain.length, 3);
 assert.deepEqual(again.chain.slice(0, 2), rotated.chain, "earlier pages untouched");
+// the spent secret never turns it again
+await assert.rejects(rotate_pen(rotatedJson, bundle.rotation_secret, newPen), /rotation key/, "spent secret");
 // refusals, each before anything is signed
 await assert.rejects(rotate_pen(bundle.chain_json, other.rotation_secret, newPen), /rotation/, "wrong secret");
 await assert.rejects(rotate_pen(bundle.chain_json, "abc", newPen), /64 hex/);
-await assert.rejects(rotate_pen(bundle.chain_json, "00".repeat(32), newPen), /not a valid rotation secret/);
 await assert.rejects(rotate_pen(bundle.chain_json, bundle.rotation_secret, await ecdsa("P-256", true)), /extractable/);
 await assert.rejects(rotate_pen("not json", bundle.rotation_secret, newPen), /chain/);
 const tamperedChain = structuredClone(chain);
-tamperedChain.chain[0].document.rotationKeys = [other.rotation_did];
+tamperedChain.chain[0].document.nextRotationKeyHashes = JSON.parse(other.chain_json).chain[0].document.nextRotationKeyHashes;
 await assert.rejects(
   rotate_pen(JSON.stringify(tamperedChain), other.rotation_secret, newPen),
   /chain/,
@@ -278,6 +291,9 @@ await assert.rejects(
 );
 const strippedChain = structuredClone(rotated);
 strippedChain.chain[1].signature = null;
+const oldFormat = structuredClone(chain);
+oldFormat.chain[0].document.rotationKeys = [other.pen_did];
+await assert.rejects(rotate_pen(JSON.stringify(oldFormat), bundle.rotation_secret, newPen), /0\.4\.0/, "old format");
 await assert.rejects(rotate_pen(JSON.stringify(strippedChain), bundle.rotation_secret, newPen), /chain/);
 
 // the repo side of recovery: restore with the OLD pen as verify key, sign on with the new pen

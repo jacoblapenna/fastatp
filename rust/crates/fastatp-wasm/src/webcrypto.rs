@@ -29,6 +29,13 @@ pub fn random_bytes(n: usize) -> Result<Vec<u8>, JsValue> {
     Ok(buffer)
 }
 
+/// The browser signing key's curve: P-256, the one curve atproto allows that
+/// WebCrypto offers as a non-extractable key (WebCrypto has no secp256k1). It
+/// moves with `fastatp_core::crypto::SIGNING_ALGORITHM` once WebCrypto offers
+/// whatever atproto picks next. The `"P-256"` strings below are WebCrypto's
+/// spelling of the same curve.
+const WEBCRYPTO_CURVE: Curve = Curve::P256;
+
 /// Signed and verified once when a pair is wrapped, to prove the halves match.
 const PAIR_PROBE: &[u8] = b"fastatp pen pair check";
 
@@ -138,7 +145,7 @@ impl WebCryptoSigner {
             JsFuture::from(subtle.sign_with_object_and_u8_array(&params, &self.private, &data)?)
                 .await?;
         let p1363 = Uint8Array::new(&signed).to_vec();
-        normalize_low_s(Curve::P256, &p1363)
+        normalize_low_s(WEBCRYPTO_CURVE, &p1363)
             .map_err(|e| JsValue::from_str(&format!("normalize: {e}")))
     }
 }
@@ -161,6 +168,6 @@ impl Signer for WebCryptoSigner {
     }
 
     fn curve(&self) -> Curve {
-        Curve::P256
+        WEBCRYPTO_CURVE
     }
 }
