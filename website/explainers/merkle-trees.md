@@ -130,6 +130,7 @@ once.
   section on the MST gives the layer rule in a few paragraphs.
 - [Merkle Search Trees](https://inria.hal.science/hal-02303490), Auvolat
   and Taïani, 2019: the paper the design comes from.
-- In FastATP, [`fastatp/repo/mst.py`](../../fastatp/repo/mst.py):
-  `key_height` is the layer rule in ten lines, and `_build_node` is the
+- In FastATP,
+  [`rust/crates/fastatp-core/src/mst.rs`](../../rust/crates/fastatp-core/src/mst.rs):
+  `key_height` is the layer rule in ten lines, and `build_node` is the
   whole builder.

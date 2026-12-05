@@ -28,6 +28,30 @@ To upgrade safely within one minor line, pin with `~=`, for example
   before (`verify_signature` for ECDSA, `verify_any` for any algorithm).
   Some error messages are worded differently, including those from the
   Multikey decoders.
+- The Merkle Search Tree (`fastatp.repo.mst`) and the checks that make a
+  block a commit (`fastatp.repo.commit`) run in the Rust core. `MST`,
+  `Commit`, their methods, `RepoError` and its messages are the same, and
+  `Repo` works as before. Blocks stay in your Python `BlockStore`: the
+  tree reads them through `get` and writes them through `put`, as it
+  always has, and the core never touches storage. Building a tree is about
+  three times faster; reading one takes about as long as before.
+
+### Fixed
+- A crafted tree can no longer make a read run without end. A tree whose
+  keys are not in ascending order, which includes one that links the same
+  node from two places, is refused with `RepoError` (`MST keys are out of
+  order in node ...`); reading every path of such a tree could take
+  2^depth steps. A tree nested deeper than any key can sit is refused
+  with `RepoError` (`MST is deeper than any key can sit`), where a long
+  chain of empty nodes used to end in `RecursionError`. A valid tree is
+  read exactly as before.
+- A tree entry without its `t` field is a `RepoError` (`malformed MST
+  entry`) wherever the node is read. It was a `KeyError` on some reads and
+  went unnoticed on others; the repository spec makes `t` nullable, not
+  optional.
+- `Commit.from_map` refuses a `version` that is not the integer 3. The
+  float `3.0` used to pass, which no commit block can carry (the data
+  model has no floats) but a hand-built map could.
 
 ## [0.4.2] - 2026-12-05
 
