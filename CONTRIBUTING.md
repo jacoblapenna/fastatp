@@ -127,7 +127,10 @@ be a release it isn't:
    run that uploads nothing. Once that checks out, the same commit is tagged
    `v0.2.0` for PyPI and then crates.io. Every tag builds the sdist and
    a wheel for each platform ADR 0005 lists (`scripts/build-wheel.sh`); a
-   pull request builds and tests one of them. If the rc turns up a problem, fix it in a normal PR
+   pull request builds and tests one of them, and runs the three ARM Linux
+   ones, which are cross-compiled, on an ARM runner
+   (`scripts/test-arm-wheels.sh`); the release does the same before it
+   publishes. If the rc turns up a problem, fix it in a normal PR
    that leaves the version at `0.2.0` (it isn't released yet, so no dev
    bump), then tag the new merge commit `v0.2.0rc2`. Tags are never moved.
 2. **The next PR that changes what a user installs moves `main` to dev,
