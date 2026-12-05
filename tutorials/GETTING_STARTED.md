@@ -1263,8 +1263,9 @@ with alice, and pairing grants nothing.
 > twin, `did:web:alice.lan:<slug>`, whose slug is the hash of the first DID
 > document, and the twin serves `chain.json`: every DID document the identity
 > has had (its keys and endpoints, never its records), each new one signed by
-> the previous one's rotation key, the pen printed once at boot and never kept
-> on the server. A reader that checks the chain
+> the rotation key the previous one named, the pen printed once at boot and
+> never kept on the server. A document names its next pen only by a hash, so
+> nobody can work the pen out from what the twin serves. A reader that checks the chain
 > (`ContinuityResolver`, which wraps `WebResolver`) refuses any served public
 > key that is not the chain's head. So a thief with the domain but not the pen
 > cannot extend the chain, and their key fails closed. A thief with the pen

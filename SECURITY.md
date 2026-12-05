@@ -22,7 +22,8 @@ a conformance detail:
 
 - A signature that verifies but shouldn't: high-S or DER-encoded ECDSA
   accepted, a wrong curve or multicodec prefix accepted, a rotation key
-  accepted as a signing key.
+  accepted as a signing key, or a continuity chain page accepted when its
+  rotation key was not listed by the page before it or had already signed.
 - A record proof, commit, or Merkle Search Tree path that verifies against the
   wrong root, or a CAR import that admits blocks the signed root doesn't cover.
 - DAG-CBOR or CID handling that lets two different byte sequences claim the

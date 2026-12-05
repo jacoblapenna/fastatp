@@ -130,6 +130,7 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
     # the shelf accepts and the old one cannot roll back)
     assert report["typed_back_ok"] is True
     assert report["rotated_chain_pages"] == 2
+    assert report["next_secret_differs"] is True  # the typed secret is spent
     assert phases["recovery-put-chain"] == 201
     new_pen = crypto.decode_did_key(report["new_pen_did"])
     assert crypto.encode_did_key(builder.head_key(twin)) == report["new_pen_did"]
@@ -151,8 +152,8 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
     assert phases["sync-device3-pruned"] == 404
 
     # no secret ever crossed the wire: every body the client sent is on disk;
-    # none contains the paper-root secret (hex or raw) — including the rotated
-    # chain, which carries only the rotation key's PUBLIC half — and the pen
+    # none contains the paper-root secret (hex or raw) — the genesis carries
+    # only its hash and the rotated chain only its PUBLIC half — and the pen
     # is non-extractable so there is nothing else to leak
     secret_hex = report["rotation_secret"].encode("ascii")
     secret_raw = binascii.unhexlify(report["rotation_secret"])

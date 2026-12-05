@@ -20,8 +20,9 @@
 //      device 2's next connect is refused: absence IS revocation; a replay
 //      of the older signed checkpoint is refused and changes nothing
 //   7. recovery: every device is lost; a new pen plus the paper secret turn
-//      the chain, the new pen pulls the repo as its owner, prunes the old
-//      devices, pushes; the old pen can neither pull nor push
+//      the chain (spending the secret; the bundle carries the next one), the
+//      new pen pulls the repo as its owner, prunes the old devices, pushes;
+//      the old pen can neither pull nor push
 //
 // Every device here is a pen minted with generate_pen() in this process.
 // Only device 2 bothers to create its own repo; the knock needs none, because

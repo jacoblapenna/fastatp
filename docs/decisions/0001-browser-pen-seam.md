@@ -1,7 +1,9 @@
 # 0001: The browser pen seam
 
 - Date: 2026-11-10
-- Status: accepted
+- Status: accepted; decision 5 amended by
+  [ADR 0004](0004-post-quantum-rotation.md) (rotation keys are single-use,
+  so `rotate_pen` also returns the next paper secret)
 - Tenets served: no shared secrets (7); symmetric peers (3); ship
   primitives, not applications (4); transport-agnostic core (5)
 
