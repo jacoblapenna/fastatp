@@ -1,5 +1,9 @@
 # Build and publish a release from a version tag.
 #
+# Every tag builds the sdist and one abi3 wheel per platform (ADR 0005):
+# Linux glibc (x86_64, aarch64, armv7) and musl (x86_64, aarch64), macOS
+# (arm64, x86_64) and Windows (x86_64).
+#
 #   v0.2.0rc1  -> TestPyPI (environment: testpypi), built as 0.2.0rc1;
 #                 the crates are packaged and built as 0.2.0-rc.1, as a dry
 #                 run that uploads nothing (crates.io has no test registry,
@@ -28,10 +32,12 @@ env:
   # bumped by hand (Dependabot can't update it); keep in step with test.yml
   # and with [tool.uv] required-version in pyproject.toml
   UV_VERSION: "0.13.7"
+  # build fastatp._core exactly as rust/Cargo.lock says (see test.yml)
+  MATURIN_PEP517_ARGS: --locked
 
 jobs:
   build:
-    name: build sdist + wheel
+    name: build the sdist and the Linux x86_64 wheel
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,8 +51,9 @@ jobs:
         # version or a crate at another version, is refused
         run: python3 scripts/release_tag_version.py "$GITHUB_REF_NAME"
 
-      # the browser peer bundle is built first so it ships inside both
-      # artifacts; installing the package never needs a Rust toolchain
+      # the browser peer bundle is built first so it ships inside every
+      # artifact; it is the same bytes on every platform, so the other wheel
+      # jobs take it from this one
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install --no-self-update && rustc --version
       - name: Install pinned wasm build tools (hash-checked, see scripts/wasm-tools.env)
@@ -75,10 +82,12 @@ jobs:
       - name: Full suite with the bundle present
         run: uv run --no-sync pytest
 
-      - name: Build
-        # the build backend (hatchling) comes from uv.lock, not a fresh
-        # isolated download from PyPI
-        run: rm -rf dist && uv build --no-build-isolation
+      - name: Build the sdist and the Linux x86_64 wheel
+        # maturin and zig come from uv.lock, not a fresh download from PyPI
+        run: |
+          rm -rf dist
+          uv build --sdist --no-build-isolation
+          scripts/build-wheel.sh x86_64-unknown-linux-gnu
 
       - name: twine check
         run: uv run --no-sync twine check --strict dist/*
@@ -91,7 +100,10 @@ jobs:
           bundled = pathlib.Path("fastatp/browser/static/VERSION").read_text().strip()
           assert bundled == version, f"bundle version {bundled} != package {version}"
 
-          whl = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+          (wheel,) = glob.glob("dist/*.whl")
+          assert wheel.endswith("-cp311-abi3-manylinux_2_28_x86_64.whl"), wheel
+          whl = zipfile.ZipFile(wheel).namelist()
+          assert "fastatp/_core.abi3.so" in whl, "wheel: compiled core missing"
           assert any(n.endswith("browser/static/fastatp_wasm_bg.wasm") for n in whl), "wheel: bundle missing"
           assert any(n.endswith("fastatp/py.typed") for n in whl), "wheel: py.typed missing"
           leak = [n for n in whl if n.startswith(("rust/", "tests/", "docs/"))]
@@ -99,36 +111,142 @@ jobs:
 
           sdist = tarfile.open(glob.glob("dist/*.tar.gz")[0]).getnames()
           assert any(n.endswith("browser/static/fastatp_wasm_bg.wasm") for n in sdist), "sdist: bundle missing"
+          for crate in ("fastatp-py", "fastatp-core"):
+              assert any(n.endswith(f"rust/crates/{crate}/Cargo.toml") for n in sdist), f"sdist: {crate} missing"
+          assert any(n.endswith("rust/Cargo.lock") for n in sdist), "sdist: Cargo.lock missing"
           assert not any("signing.key" in n or "/state/" in n for n in sdist), "sdist: key material present"
           print("artifacts OK:", version)
           PY
 
-      - name: Clean-venv install smoke
+      - name: The wheel passes the suite as installed, on the oldest and newest Python
+        run: scripts/test-wheel.sh dist/*.whl 3.11 3.15
+
+      - name: The sdist builds and installs with a Rust toolchain and nothing else
+        # what a platform without a published wheel does (ADR 0005). Runtime
+        # dependencies from uv.lock, every file hash-checked; the sdist then
+        # compiles in an isolated build, as pip would run it.
+        env:
+          MATURIN_PEP517_ARGS: ""
         run: |
-          # runtime dependencies from uv.lock, every file hash-checked; this
-          # step imports them in the job that holds the dist before upload
           uv export --frozen --no-dev --no-emit-project --format requirements.txt -o /tmp/runtime.txt
           uv venv /tmp/smoke
           uv pip install --python /tmp/smoke/bin/python --require-hashes -r /tmp/runtime.txt
-          uv pip install --python /tmp/smoke/bin/python --no-deps dist/*.whl
-          /tmp/smoke/bin/python - <<'PY'
+          uv pip install --python /tmp/smoke/bin/python --no-deps --no-cache dist/*.tar.gz
+          cd /tmp && /tmp/smoke/bin/python - <<'PY'
           from importlib import metadata
           from fastatp.browser import browser_peer_assets, bundled_version
+          from fastatp.cid import CID
           assert bundled_version() == metadata.version("fastatp")
           browser_peer_assets()
-          print("install smoke OK", metadata.version("fastatp"))
+          print("sdist install OK", metadata.version("fastatp"), CID.for_raw(b"compiled"))
           PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist
+          name: dist-sdist-and-linux-x86_64
+          path: dist/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-bundle
+          path: fastatp/browser/static/
+          if-no-files-found: error
+          retention-days: 1
+
+  wheels:
+    # One abi3 wheel per platform (ADR 0005), each built by the script a pull
+    # request builds its one wheel with. The Linux ones are cross-compiled
+    # with zig; macOS and Windows build on their own runners. A wheel whose
+    # platform is the runner's is installed and imported before it is kept.
+    name: wheel ${{ matrix.target }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: aarch64-unknown-linux-gnu, tag: manylinux_2_28_aarch64 }
+          - { os: ubuntu-24.04, target: armv7-unknown-linux-gnueabihf, tag: manylinux_2_31_armv7l }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, tag: musllinux_1_2_x86_64 }
+          - { os: ubuntu-24.04, target: aarch64-unknown-linux-musl, tag: musllinux_1_2_aarch64 }
+          - { os: macos-15, target: aarch64-apple-darwin, tag: macosx_11_0_arm64, macos: "11.0", smoke: true }
+          - { os: macos-15, target: x86_64-apple-darwin, tag: macosx_10_12_x86_64, macos: "10.12" }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, tag: win_amd64, smoke: true }
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.15"
+          enable-cache: false
+      - name: Tag must match the package version (an rc tag builds as its rc)
+        run: uv run --no-project python scripts/release_tag_version.py "$GITHUB_REF_NAME"
+      - name: Install the pinned Rust toolchain and this wheel's target
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add "${{ matrix.target }}"
+          rustc --version
+      - name: The browser bundle built by the first job
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-bundle
+          path: fastatp/browser/static/
+      - name: Build tools from uv.lock (maturin, zig, twine), without building the package
+        run: uv sync --locked --extra dev --no-install-project
+      - run: scripts/build-wheel.sh "${{ matrix.target }}"
+      - run: uv run --no-sync twine check --strict dist/*
+      - name: Verify the wheel
+        run: |
+          uv run --no-sync python - <<'PY'
+          import glob, zipfile
+          (wheel,) = glob.glob("dist/*.whl")
+          assert wheel.endswith("-cp311-abi3-${{ matrix.tag }}.whl"), wheel
+          names = zipfile.ZipFile(wheel).namelist()
+          core = [n for n in names if n in ("fastatp/_core.abi3.so", "fastatp/_core.pyd")]
+          assert len(core) == 1, f"wheel: compiled core missing: {names}"
+          assert "fastatp/browser/static/fastatp_wasm_bg.wasm" in names, "wheel: bundle missing"
+          assert "fastatp/browser/static/VERSION" in names, "wheel: bundle VERSION missing"
+          assert "fastatp/py.typed" in names, "wheel: py.typed missing"
+          leak = [n for n in names if n.startswith(("rust/", "tests/", "docs/"))]
+          assert not leak, f"wheel leak: {leak}"
+          print("wheel OK:", wheel)
+          PY
+      - name: Install the wheel and import it (this runner's own platform)
+        if: ${{ matrix.smoke }}
+        run: |
+          uv export --frozen --no-dev --no-emit-project --format requirements.txt -o runtime.txt
+          uv venv smoke
+          python="smoke/bin/python"; [ -x "$python" ] || python="smoke/Scripts/python.exe"
+          uv pip install --python "$python" --require-hashes -r runtime.txt
+          uv pip install --python "$python" --no-deps dist/*.whl
+          mkdir elsewhere && cd elsewhere && "../$python" - <<'PY'
+          from importlib import metadata
+          from fastatp.browser import browser_peer_assets, bundled_version
+          from fastatp.cid import CID
+          assert bundled_version() == metadata.version("fastatp")
+          browser_peer_assets()
+          cid = CID.for_raw(b"compiled")
+          assert CID.decode(str(cid)) == cid
+          print("install smoke OK", metadata.version("fastatp"), cid)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
 
   testpypi:
     name: publish to TestPyPI
     if: contains(github.ref_name, 'rc')
-    needs: build
+    needs: [build, wheels]
     runs-on: ubuntu-24.04
     environment:
       name: testpypi
@@ -138,7 +256,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          # the sdist and every platform's wheel
+          pattern: dist-*
+          merge-multiple: true
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
@@ -147,7 +267,7 @@ jobs:
   pypi:
     name: publish to PyPI
     if: ${{ !contains(github.ref_name, 'rc') }}
-    needs: build
+    needs: [build, wheels]
     runs-on: ubuntu-24.04
     environment:
       name: pypi
@@ -157,7 +277,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          # the sdist and every platform's wheel
+          pattern: dist-*
+          merge-multiple: true
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
@@ -209,7 +331,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          # the sdist and every platform's wheel
+          pattern: dist-*
+          merge-multiple: true
           path: dist/
       - name: Release notes from CHANGELOG.md
         run: |

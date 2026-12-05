@@ -1,0 +1,3 @@
+# Scripts and lockfiles are read byte for byte by CI on every runner,
+# Windows included: keep line endings as they are in the repository.
+* text=auto eol=lf
