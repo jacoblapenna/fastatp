@@ -55,7 +55,7 @@ def test_encode_rejects_out_of_range_integer():
 
 @pytest.mark.parametrize(
     "value",
-    [0, 23, 24, 255, 256, 65535, 65536, 2**32 - 1, 2**32, 2**64 - 1, -1, -256, -(2**32)],
+    [0, 23, 24, 255, 256, 65535, 65536, 2**32 - 1, 2**32, 2**63 - 1, -1, -256, -(2**32)],
 )
 def test_integer_heads_roundtrip_at_every_width(value):
     # exercises each minimal-width head on both the encode and decode side

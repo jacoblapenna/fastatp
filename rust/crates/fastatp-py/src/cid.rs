@@ -3,34 +3,17 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use fastatp_core::cid::{base32_lower, Cid, DAG_CBOR_CODEC, RAW_CODEC};
-use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyAttributeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyByteArray, PyBytes, PyMemoryView, PyString, PyTuple, PyType};
+use pyo3::types::{PyBytes, PyString, PyTuple, PyType};
 
+use crate::convert::bytes_like;
 use crate::errors::Error;
 
 /// An immutable CIDv1.
 #[pyclass(name = "CID", module = "fastatp.cid", frozen)]
 pub struct PyCid {
     pub inner: Cid,
-}
-
-/// The bytes of a bytes-like argument (`bytes`, `bytearray` or `memoryview`).
-fn bytes_like(value: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
-    if let Ok(bytes) = value.cast::<PyBytes>() {
-        return Ok(bytes.as_bytes().to_vec());
-    }
-    if let Ok(array) = value.cast::<PyByteArray>() {
-        return Ok(array.to_vec());
-    }
-    if value.is_instance_of::<PyMemoryView>() {
-        let bytes = value.call_method0("tobytes")?;
-        return Ok(bytes.cast::<PyBytes>()?.as_bytes().to_vec());
-    }
-    Err(PyTypeError::new_err(format!(
-        "expected bytes, got {}",
-        value.get_type().name()?
-    )))
 }
 
 #[pymethods]

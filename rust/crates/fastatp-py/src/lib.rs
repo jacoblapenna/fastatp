@@ -7,13 +7,22 @@
 
 use pyo3::prelude::*;
 
+mod car;
 mod cid;
+mod convert;
+mod dagcbor;
 mod errors;
 
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<cid::PyCid>()?;
     module.add_function(wrap_pyfunction!(cid::base32_encode, module)?)?;
+    module.add_function(wrap_pyfunction!(dagcbor::dagcbor_encode, module)?)?;
+    module.add_function(wrap_pyfunction!(dagcbor::dagcbor_decode, module)?)?;
+    module.add_function(wrap_pyfunction!(dagcbor::dagcbor_decode_first, module)?)?;
+    module.add_function(wrap_pyfunction!(car::car_encode, module)?)?;
+    module.add_function(wrap_pyfunction!(car::car_decode, module)?)?;
+    module.add_function(wrap_pyfunction!(car::read_varint, module)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

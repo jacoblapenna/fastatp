@@ -39,14 +39,17 @@ or production-hardened, and FastATP matches it, with an attributed test),
 - **DIVERGEs (each tenet-named below):** header-driven DID caching,
   always-on validation, strict dag-cbor decode, verified CAR ingest, no
   did:plc, no sessions/JWT, user-authored lexicons vs corpus codegen.
-- **Wire agreement:** our pure-Python canonical dag-cbor encoder and their
+- **Wire agreement:** our canonical dag-cbor encoder (pure Python when this
+  was measured, the Rust core since ADR 0005) and their
   Rust `libipld` produce **byte-identical** output across the shared
   (data-model-legal) subset, including a torture document; both pass the
   same signature fixtures; every current interop syntax vector agrees in
   both implementations. (One uncovered edge diverges: bare year-0000
   datetimes — see §2.)
-- **Benchmark:** pure Python is 12–36× slower than Rust; absolute costs are
+- **Benchmark:** pure Python was 12–36× slower than Rust; absolute costs are
   negligible at FastATP's scale. Decision: **acceptable; revisit-at** (below).
+  The codec has since moved into FastATP's own Rust core, which measures
+  7–17× faster than the pure Python it replaced (§6).
 
 ---
 
@@ -252,8 +255,31 @@ on the Python core path (pure-Python plain-pip install is an invariant).
 **Superseded by [ADR 0005](decisions/0005-rust-core-two-front-ends.md)
 (2026-12-04):** the Rust core becomes the one implementation under Python,
 for the sake of a single implementation rather than speed. The pure-Python
-install invariant is replaced by wheels for the listed platforms. The
-numbers above stay as the pure-Python baseline until the swap is measured.
+install invariant is replaced by wheels for the listed platforms.
+
+**The swap, measured.** `fastatp.dagcbor` and `fastatp.repo.car` are now
+served by the Rust core. Both columns below were measured on the same
+machine, a laptop (Intel Core Ultra 7 165H, Linux, CPython 3.13), not the
+Raspberry Pi above, so compare them with each other and not with that
+table. Best of 5 with `uv run python scripts/bench_dagcbor.py`, libipld
+3.5.0 (the locked version). "After" is that script on this tree; "before"
+is the same script run on the last commit with the pure-Python codec
+(`782260c`), where it runs unchanged because it uses only the public API:
+
+| Workload | Before (pure Python) | After (Rust core) | Speedup | libipld |
+| --- | --- | --- | --- | --- |
+| encode 306 B record | 11.3 µs | 1.6 µs | 7× | 0.3 µs |
+| decode 306 B record | 12.6 µs | 1.3 µs | 10× | 0.5 µs |
+| encode 2.3 KB MST node | 122 µs | 13.4 µs | 9× | 2.3 µs |
+| decode 2.3 KB MST node | 203 µs | 11.7 µs | 17× | 3.6 µs |
+| decode CAR of 300 records (104 KB) | 570 µs | 117 µs | 5× | 176 µs |
+
+The records and the node are not the ones the first table used (that
+harness was not kept), which is why the sizes differ. What is left between
+FastATP and libipld on single items is the core's own tree of values,
+which every item passes through on its way to or from Python; libipld
+writes Python objects straight to bytes. That is the price of one codec
+shared by the Python, Rust and browser peers, and it was not tuned.
 
 ## 7. Attributed cross-implementation test ledger
 

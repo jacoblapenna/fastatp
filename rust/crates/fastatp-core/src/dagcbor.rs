@@ -1,4 +1,4 @@
-//! Canonical DAG-CBOR codec, mirroring `fastatp/dagcbor.py` exactly.
+//! Canonical DAG-CBOR codec: the one `fastatp.dagcbor` serves to Python.
 //!
 //! Encodes the atproto data model: maps with string keys sorted length-first
 //! then bytewise, minimal-width integer heads, tag 42 for CID links, no
@@ -7,10 +7,10 @@
 //! unknown tags, floats, extended simples), which matters when verifying
 //! repo bytes from other implementations.
 //!
-//! Floats and non-string map keys are unrepresentable in [`Value`] by
-//! construction — where Python bans them at runtime, the type system bans
-//! them here. The JSON `$link`/`$bytes` dollar-forms live at the data-model
-//! bridge (Python `datamodel.py`), not in this codec.
+//! Floats, non-string map keys and integers past 64 bits signed are
+//! unrepresentable in [`Value`] by construction: the type system bans them
+//! here, and a binding refuses them on the way in. The JSON `$link`/`$bytes`
+//! dollar-forms live at the data-model bridge, not in this codec.
 
 use thiserror::Error;
 
@@ -37,6 +37,8 @@ pub enum DagCborError {
     IntegerRange,
     #[error("invalid UTF-8 in string")]
     InvalidUtf8,
+    #[error("invalid UTF-8 in map key")]
+    InvalidUtf8Key,
     #[error("map keys must be strings")]
     NonStringKey,
     #[error("duplicate map key")]
@@ -53,7 +55,18 @@ pub enum DagCborError {
     BadCid(String),
     #[error("trailing bytes after DAG-CBOR item")]
     TrailingBytes,
+    #[error("data is nested too deeply")]
+    TooDeep,
 }
+
+/// How many arrays and maps may sit inside one another.
+///
+/// The codec walks a tree by recursion, so without a limit a few kilobytes
+/// of nested array heads from an untrusted peer would overflow the stack.
+/// The JSON face of the data model (`fastatp/datamodel.py`) has the same
+/// limit, and both directions hold it: a peer does not encode what another
+/// peer would refuse to decode.
+pub const MAX_DEPTH: usize = 128;
 
 /// A tree in the atproto data model.
 ///
@@ -204,7 +217,10 @@ fn write_head(major: u8, value: u64, out: &mut Vec<u8>) {
     }
 }
 
-fn encode_into(value: &Value, out: &mut Vec<u8>) -> Result<(), DagCborError> {
+fn encode_into(value: &Value, depth: usize, out: &mut Vec<u8>) -> Result<(), DagCborError> {
+    if depth > MAX_DEPTH {
+        return Err(DagCborError::TooDeep);
+    }
     match value {
         Value::Null => out.push(0xf6),
         Value::Bool(true) => out.push(0xf5),
@@ -234,7 +250,7 @@ fn encode_into(value: &Value, out: &mut Vec<u8>) -> Result<(), DagCborError> {
         Value::Array(items) => {
             write_head(4, items.len() as u64, out);
             for item in items {
-                encode_into(item, out)?;
+                encode_into(item, depth + 1, out)?;
             }
         }
         Value::Map(entries) => {
@@ -250,7 +266,7 @@ fn encode_into(value: &Value, out: &mut Vec<u8>) -> Result<(), DagCborError> {
             for (raw_key, item) in sorted {
                 write_head(3, raw_key.len() as u64, out);
                 out.extend_from_slice(raw_key);
-                encode_into(item, out)?;
+                encode_into(item, depth + 1, out)?;
             }
         }
     }
@@ -260,7 +276,7 @@ fn encode_into(value: &Value, out: &mut Vec<u8>) -> Result<(), DagCborError> {
 /// Encode a data-model tree to canonical DAG-CBOR bytes.
 pub fn encode(value: &Value) -> Result<Vec<u8>, DagCborError> {
     let mut out = Vec::new();
-    encode_into(value, &mut out)?;
+    encode_into(value, 0, &mut out)?;
     Ok(out)
 }
 
@@ -278,12 +294,17 @@ impl<'a> Decoder<'a> {
         Ok(byte)
     }
 
-    fn read(&mut self, n: usize) -> Result<&'a [u8], DagCborError> {
-        if self.pos + n > self.data.len() {
-            return Err(DagCborError::Truncated);
-        }
-        let chunk = &self.data[self.pos..self.pos + n];
-        self.pos += n;
+    /// The next `n` bytes. `n` is a length an untrusted head declared, so
+    /// it is checked as a `u64`: one that does not fit the address space
+    /// (or the input) is a truncated item, never a wrapped-around read.
+    fn read(&mut self, n: u64) -> Result<&'a [u8], DagCborError> {
+        let end = usize::try_from(n)
+            .ok()
+            .and_then(|n| self.pos.checked_add(n))
+            .filter(|end| *end <= self.data.len())
+            .ok_or(DagCborError::Truncated)?;
+        let chunk = &self.data[self.pos..end];
+        self.pos = end;
         Ok(chunk)
     }
 
@@ -308,7 +329,7 @@ impl<'a> Decoder<'a> {
             }
             return Err(DagCborError::Float);
         }
-        let width = 1usize << (additional - 24);
+        let width = 1u64 << (additional - 24);
         let mut value: u64 = 0;
         for byte in self.read(width)? {
             value = (value << 8) | u64::from(*byte);
@@ -325,7 +346,10 @@ impl<'a> Decoder<'a> {
         Ok((major, value))
     }
 
-    fn item(&mut self) -> Result<Value, DagCborError> {
+    fn item(&mut self, depth: usize) -> Result<Value, DagCborError> {
+        if depth > MAX_DEPTH {
+            return Err(DagCborError::TooDeep);
+        }
         let (major, value) = self.head()?;
         match major {
             0 => i64::try_from(value)
@@ -334,9 +358,9 @@ impl<'a> Decoder<'a> {
             1 => i64::try_from(value)
                 .map(|v| Value::Integer(-1 - v))
                 .map_err(|_| DagCborError::IntegerRange),
-            2 => Ok(Value::Bytes(self.read(value as usize)?.to_vec())),
+            2 => Ok(Value::Bytes(self.read(value)?.to_vec())),
             3 => {
-                let raw = self.read(value as usize)?;
+                let raw = self.read(value)?;
                 std::str::from_utf8(raw)
                     .map(|s| Value::String(s.to_owned()))
                     .map_err(|_| DagCborError::InvalidUtf8)
@@ -344,11 +368,11 @@ impl<'a> Decoder<'a> {
             4 => {
                 let mut items = Vec::with_capacity(value.min(4096) as usize);
                 for _ in 0..value {
-                    items.push(self.item()?);
+                    items.push(self.item(depth + 1)?);
                 }
                 Ok(Value::Array(items))
             }
-            5 => self.map(value),
+            5 => self.map(value, depth),
             6 => self.tag(value),
             _ => match value {
                 20 => Ok(Value::Bool(false)),
@@ -359,7 +383,7 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    fn map(&mut self, count: u64) -> Result<Value, DagCborError> {
+    fn map(&mut self, count: u64, depth: usize) -> Result<Value, DagCborError> {
         let mut entries: Vec<(String, Value)> = Vec::with_capacity(count.min(4096) as usize);
         let mut prev_key: Option<&'a [u8]> = None;
         for _ in 0..count {
@@ -367,7 +391,7 @@ impl<'a> Decoder<'a> {
             if major != 3 {
                 return Err(DagCborError::NonStringKey);
             }
-            let raw_key = self.read(length as usize)?;
+            let raw_key = self.read(length)?;
             if let Some(prev) = prev_key {
                 let this = (raw_key.len(), raw_key);
                 let last = (prev.len(), prev);
@@ -380,9 +404,9 @@ impl<'a> Decoder<'a> {
             }
             prev_key = Some(raw_key);
             let key = std::str::from_utf8(raw_key)
-                .map_err(|_| DagCborError::InvalidUtf8)?
+                .map_err(|_| DagCborError::InvalidUtf8Key)?
                 .to_owned();
-            let value = self.item()?;
+            let value = self.item(depth + 1)?;
             entries.push((key, value));
         }
         Ok(Value::Map(entries))
@@ -396,7 +420,7 @@ impl<'a> Decoder<'a> {
         if major != 2 {
             return Err(DagCborError::BadTagContent);
         }
-        let payload = self.read(length as usize)?;
+        let payload = self.read(length)?;
         let Some((0x00, cid_bytes)) = payload.split_first() else {
             return Err(DagCborError::BadTagPrefix);
         };
@@ -409,7 +433,7 @@ impl<'a> Decoder<'a> {
 /// Strictly decode canonical DAG-CBOR bytes into a data-model tree.
 pub fn decode(data: &[u8]) -> Result<Value, DagCborError> {
     let mut decoder = Decoder { data, pos: 0 };
-    let value = decoder.item()?;
+    let value = decoder.item(0)?;
     if decoder.pos != data.len() {
         return Err(DagCborError::TrailingBytes);
     }
@@ -419,7 +443,7 @@ pub fn decode(data: &[u8]) -> Result<Value, DagCborError> {
 /// Decode one DAG-CBOR item, returning it and the remaining bytes.
 pub fn decode_first(data: &[u8]) -> Result<(Value, &[u8]), DagCborError> {
     let mut decoder = Decoder { data, pos: 0 };
-    let value = decoder.item()?;
+    let value = decoder.item(0)?;
     Ok((value, &data[decoder.pos..]))
 }
 
@@ -520,6 +544,56 @@ mod tests {
             let encoded = enc(&i.into());
             assert_eq!(decode(&encoded).unwrap(), Value::Integer(i));
         }
+    }
+
+    /// `levels` arrays, one inside the next, around nothing.
+    fn nested_arrays(levels: usize) -> Vec<u8> {
+        let mut data = vec![0x81; levels - 1];
+        data.push(0x80);
+        data
+    }
+
+    #[test]
+    fn nesting_is_limited_in_both_directions() {
+        // the innermost array of MAX_DEPTH + 1 sits at depth MAX_DEPTH
+        let deepest = nested_arrays(MAX_DEPTH + 1);
+        let value = decode(&deepest).unwrap();
+        assert_eq!(enc(&value), deepest);
+        assert_eq!(
+            decode(&nested_arrays(MAX_DEPTH + 2)),
+            Err(DagCborError::TooDeep)
+        );
+        // a megabyte of array heads is refused, not recursed into
+        assert_eq!(decode(&vec![0x81; 1 << 20]), Err(DagCborError::TooDeep));
+        // same for maps: {"a": {"a": ...}}
+        let mut maps = Vec::new();
+        for _ in 0..MAX_DEPTH + 2 {
+            maps.extend_from_slice(&[0xa1, 0x61, b'a']);
+        }
+        maps.push(0xf6);
+        assert_eq!(decode(&maps), Err(DagCborError::TooDeep));
+
+        let mut tree = Value::Array(vec![]);
+        for _ in 0..MAX_DEPTH + 1 {
+            tree = Value::Array(vec![tree]);
+        }
+        assert_eq!(encode(&tree), Err(DagCborError::TooDeep));
+    }
+
+    #[test]
+    fn a_declared_length_past_the_input_is_truncated() {
+        // byte string, text string and tag 42 payload of 2^64 - 1 bytes:
+        // adding that to the position must not wrap around
+        for major in [0x5b_u8, 0x7b] {
+            let mut data = vec![major];
+            data.extend_from_slice(&u64::MAX.to_be_bytes());
+            data.extend_from_slice(b"tail");
+            assert_eq!(decode(&data), Err(DagCborError::Truncated));
+        }
+        let mut link = vec![0xd8, 0x2a, 0x5b];
+        link.extend_from_slice(&(u64::MAX - 2).to_be_bytes());
+        link.push(0x00);
+        assert_eq!(decode(&link), Err(DagCborError::Truncated));
     }
 
     #[test]

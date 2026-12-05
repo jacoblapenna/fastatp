@@ -19,5 +19,7 @@ doctest = false
 
 [dependencies]
 fastatp-core = { path = "../fastatp-core" }
+# base64 for the `$bytes` JSON form; the core already depends on it
+data-encoding = "2"
 # abi3-py311: one wheel per platform for every Python from 3.11 on
 pyo3 = { version = "0.30", features = ["abi3-py311"] }
