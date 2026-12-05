@@ -77,7 +77,9 @@ def crypto_verify(
     signature: bytes | bytearray | memoryview,
     context: bytes,
 ) -> bool:
-    """Whether the signature is this public key's over the message."""
+    """Whether the signature is this public key's over the message, under
+    the context. An ECDSA signature must be compact (64-byte R||S) and
+    low-S, and has no context: a non-empty one makes it False."""
 
 def crypto_normalize_signature(curve: str, signature: bytes | bytearray | memoryview) -> bytes:
     """A DER or raw r||s signature as compact low-S 64-byte R||S."""

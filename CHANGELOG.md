@@ -16,14 +16,18 @@ To upgrade safely within one minor line, pin with `~=`, for example
 ## [Unreleased]
 
 ### Changed
-- Signing, verification, signature normalization and Multikey encoding in
-  `fastatp.crypto` run in the Rust core (RustCrypto). Keys are still
-  `cryptography` key objects, the functions and `CryptoError` are the
-  same, and a hardware `Signer` works as before. Signing is now
-  deterministic: the same key and message always give the same signature
-  (RFC 6979 for ECDSA, the deterministic variant of FIPS 204 for
-  ML-DSA-87), where `cryptography` drew fresh randomness each time. Both
-  kinds verify everywhere. Some error messages are worded differently.
+- Signing, verification, signature normalization, and Multikey and
+  `did:key` encoding and decoding in `fastatp.crypto` run in the Rust core
+  (RustCrypto). Keys are still `cryptography` key objects, the functions
+  and `CryptoError` are the same, and a hardware `Signer` works as before.
+  Signing is now deterministic: the same key and message (and, for
+  ML-DSA-87, the same context) always give the same signature (RFC 6979
+  for ECDSA, the deterministic variant of FIPS 204 for ML-DSA-87), where
+  `cryptography` drew fresh randomness each time. A signature made either
+  way verifies with either implementation, through the same function as
+  before (`verify_signature` for ECDSA, `verify_any` for any algorithm).
+  Some error messages are worded differently, the Multikey decoders'
+  among them.
 
 ## [0.4.2] - 2026-12-05
 

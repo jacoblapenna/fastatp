@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
 
 from fastatp import crypto
 from fastatp.exceptions import CryptoError
+from fastatp.lex.types import base58btc_encode
 
 CURVES = ["k256", "p256"]
 MESSAGE = b"a signed record"
@@ -157,8 +158,6 @@ def test_multikeys_come_back_as_cryptography_keys():
         ("mAAAA", "base58btc"),
         ("z0OIl", "invalid multikey"),
         ("z2", "unsupported multicodec prefix"),
-        # the k256 prefix over a point that is not on the curve
-        ("zQ3shNotAPointOnTheCurveAtAllNotAPointOnTheCurve1", "invalid"),
     ],
 )
 def test_bad_multikeys_are_crypto_errors(multikey, message):
@@ -167,6 +166,27 @@ def test_bad_multikeys_are_crypto_errors(multikey, message):
             decode(multikey)
     with pytest.raises(CryptoError, match="not a did:key"):
         crypto.decode_did_key(multikey)
+
+
+@pytest.mark.parametrize(("curve", "prefix"), [("k256", b"\xe7\x01"), ("p256", b"\x80\x24")])
+def test_a_multikey_over_a_point_off_the_curve_is_refused(curve, prefix):
+    # a well-formed Multikey: right prefix, 33 bytes, valid base58, but the
+    # x coordinate has no point on the curve (about half of all x do not)
+    off_curve = None
+    for x in range(1, 50):
+        point = b"\x02" + x.to_bytes(32, "big")
+        try:
+            ec.EllipticCurvePublicKey.from_encoded_point(crypto._CURVES[curve](), point)
+        except ValueError:
+            off_curve = point
+            break
+    assert off_curve is not None
+    multikey = "z" + base58btc_encode(prefix + off_curve)
+    for decode in (crypto.decode_multikey, crypto.decode_any_multikey):
+        with pytest.raises(CryptoError, match="invalid public key point"):
+            decode(multikey)
+    with pytest.raises(CryptoError, match="invalid public key point"):
+        crypto.decode_did_key("did:key:" + multikey)
 
 
 async def test_the_software_signer_goes_through_the_checked_seam():
