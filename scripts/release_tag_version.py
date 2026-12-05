@@ -44,6 +44,7 @@ def _stamp(path: Path, pattern: str, old: str, new: str) -> None:
     path.write_text(stamped)
 
 
+SIBLING_PIN = re.compile(r'^([A-Za-z0-9_-]+) = \{[^}\n]*\bversion = "=([^"]+)"', re.M)
 CRATE_NAME = re.compile(r'^name = "([^"]+)"$', re.M)
 
 
@@ -75,6 +76,15 @@ def _check_crates(root: Path, version: str) -> dict[str, Path]:
             raise SystemExit(
                 f"release-tag: refusing: crate {name} is at {got}, pyproject.toml is at {version}"
             )
+    # a crate that pins a sibling exactly must pin this version, or the
+    # crates could not be published together
+    for name, manifest in crates.items():
+        for sibling, pin in SIBLING_PIN.findall(manifest.read_text()):
+            if sibling in crates and pin != version:
+                raise SystemExit(
+                    f"release-tag: refusing: crate {name} pins {sibling} at ={pin}, "
+                    f"pyproject.toml is at {version}"
+                )
     return crates
 
 

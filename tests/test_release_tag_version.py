@@ -111,6 +111,15 @@ def test_a_crate_left_behind_is_refused(tree: Path) -> None:
             release_tag_version.main(["x", tag], root=tree)
 
 
+def test_a_stale_pin_on_a_sibling_crate_is_refused(tree: Path) -> None:
+    manifest = tree / "rust/crates/fastatp/Cargo.toml"
+    assert '"=9.8.7"' in manifest.read_text()
+    manifest.write_text(manifest.read_text().replace('"=9.8.7"', '"=9.8.6"'))
+    for tag in ("v9.8.7", "v9.8.7rc1"):
+        with pytest.raises(SystemExit, match=re.escape("pins fastatp-core at =9.8.6")):
+            release_tag_version.main(["x", tag], root=tree)
+
+
 def test_cargo_spelling() -> None:
     assert release_tag_version.cargo_version("0.4.1rc1") == "0.4.1-rc.1"
     assert release_tag_version.cargo_version("0.4.1rc12") == "0.4.1-rc.12"

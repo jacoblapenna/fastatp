@@ -185,7 +185,7 @@ pub fn page_payload(document: &Value, previous: &Value) -> Result<Vec<u8>, DagCb
     ]))
 }
 
-/// base32-lower(sha256(canonical DAG-CBOR of the placeholder genesis)[:20]).
+/// `base32-lower(sha256(canonical DAG-CBOR of the placeholder genesis)[:20])`.
 pub fn derive_slug(placeholder_doc: &Value) -> Result<String, DagCborError> {
     let digest = sha256(&canonical_document_bytes(placeholder_doc)?);
     Ok(BASE32.encode(&digest[..SLUG_HASH_BYTES]).to_lowercase())
