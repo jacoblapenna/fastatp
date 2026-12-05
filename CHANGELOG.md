@@ -31,6 +31,29 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - The source archive on PyPI holds the package and the Rust it is built
   from. It no longer carries the tests and docs, which are in the
   repository.
+- `fastatp.dagcbor`, `fastatp.repo.car` and the varint reader are served
+  by the Rust core, with the same functions and exceptions. Encoding and
+  decoding are 7 to 17 times faster than the pure Python they replace
+  (`docs/COMPARISON-ATPROTO-SDK.md` §6). Some error messages are worded
+  differently; the exception classes are the same.
+
+### Fixed
+- DAG-CBOR integers stop at 64 bits signed, as the atproto data model
+  says. `encode` used to accept anything CBOR can carry (up to 2^64 - 1
+  and down to -2^64) and `decode` used to return it, which the browser
+  peer and other atproto implementations refuse. Both directions now raise
+  `DataModelError` outside -2^63..2^63 - 1.
+- Data nested more than 128 arrays and maps deep is refused with
+  `DataModelError` by `dagcbor.encode` and `dagcbor.decode`, the limit
+  `fastatp.datamodel` already had. Before, deep input from another peer
+  ended in a `RecursionError`.
+- `decode_car` refuses a header whose `version` is `true` rather than `1`,
+  and a header length that runs past the end of the data. Both were
+  accepted.
+- The Rust core's CAR reader accepts a block of any codec that hashes to
+  its CID, as the Python one always did, and no longer reads a declared
+  length that does not fit the input (which could wrap on a 32-bit
+  platform).
 
 ## [0.4.1] - 2026-12-04
 
