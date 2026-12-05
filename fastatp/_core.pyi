@@ -4,7 +4,7 @@ A private module: import from the public modules (``fastatp.cid`` and the
 rest), which serve these names under the ones they have always had.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, final
 
 __version__: str
@@ -55,7 +55,7 @@ def dagcbor_decode(data: bytes | bytearray | memoryview) -> Any:
 def dagcbor_decode_first(data: bytes | bytearray | memoryview) -> tuple[Any, int]:
     """Decode one DAG-CBOR item; returns it and how many bytes it took."""
 
-def car_encode(roots: list[CID], blocks: Mapping[CID, bytes | bytearray | memoryview]) -> bytes:
+def car_encode(roots: Sequence[CID], blocks: Mapping[CID, bytes | bytearray | memoryview]) -> bytes:
     """Encode a CARv1: header roots, then the blocks in the order given."""
 
 def car_decode(data: bytes | bytearray | memoryview) -> tuple[list[CID], dict[CID, bytes]]:
