@@ -877,7 +877,7 @@ mod tests {
             Err(CryptoError::BadMlDsaPublicKeyLength(100))
         ));
         assert!(
-            AnyPublicKey::from_public_bytes(Algorithm::Ecdsa(Curve::K256), &[2u8; 33]).is_err()
+            AnyPublicKey::from_public_bytes(Algorithm::Ecdsa(Curve::K256), &[0u8; 33]).is_err()
         );
     }
 }
