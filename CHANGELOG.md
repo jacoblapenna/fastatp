@@ -15,6 +15,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-04
+
 ### Added
 - FastATP for Rust. The `fastatp` crate is the Rust front end, published
   to crates.io under the same version as the Python package
@@ -558,7 +560,8 @@ First release.
 - A WebAssembly build of the wire-format core (Rust) ships pre-built inside
   the package. Installing never needs a Rust toolchain.
 
-[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/jacoblapenna/fastatp/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/jacoblapenna/fastatp/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/jacoblapenna/fastatp/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jacoblapenna/fastatp/compare/v0.3.0...v0.3.1
