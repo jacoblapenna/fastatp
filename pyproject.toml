@@ -1,6 +1,9 @@
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+# maturin compiles rust/crates/fastatp-py into the fastatp._core extension
+# module and packs it with the Python package (ADR 0005). Building from
+# source needs a Rust toolchain; installing a published wheel does not.
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
 
 [project]
 name = "fastatp"
@@ -83,7 +86,7 @@ dev = [
     "libipld>=3.4",
     # the release job builds and checks the dist from the lockfile, never
     # from whatever is newest on PyPI that day (uv build --no-build-isolation)
-    "hatchling",
+    "maturin>=1.16,<2",
     "twine",
     # renders the repo's markdown into fastatp.com (website/build.py); the
     # site's test builds it, so a broken link fails here, not after a merge
@@ -102,21 +105,24 @@ dev = [
 # only to run that one cross-ecosystem test; the test skips cleanly without it.
 interop = ["atproto-sensorthings"]
 
-[tool.hatch.build]
+[tool.maturin]
+manifest-path = "rust/crates/fastatp-py/Cargo.toml"
+module-name = "fastatp._core"
+# build exactly what rust/Cargo.lock says
+locked = true
 # the compiled browser peer bundle (built by scripts/build-wasm.sh) is
 # VCS-ignored but must ship in BOTH the wheel and the sdist when present at
-# build time, so plain `pip install` never needs a Rust toolchain
-artifacts = ["fastatp/browser/static/**"]
-
-[tool.hatch.build.targets.wheel]
-packages = ["fastatp"]
-
-[tool.hatch.build.targets.sdist]
+# build time: the browser peer always ships pre-built
+include = [{ path = "fastatp/browser/static/**/*", format = ["sdist", "wheel"] }]
 # the tutorials (Docker lab, demo engine, conductor page) are the repo's, not
 # the package's: they run against the tree, never ship in a source archive.
 # The brand folder (logo files and their generator) is the repo's too, and so
 # is the website's builder.
-exclude = ["tutorials/", "brand/", "website/"]
+exclude = [
+    { path = "tutorials/**/*", format = "sdist" },
+    { path = "brand/**/*", format = "sdist" },
+    { path = "website/**/*", format = "sdist" },
+]
 
 [tool.uv]
 # uv.lock's bytes depend on the uv that writes them. CI pins UV_VERSION in
@@ -124,6 +130,14 @@ exclude = ["tutorials/", "brand/", "website/"]
 # the whole lock, so it refuses to run instead. Raise this with UV_VERSION.
 # A floor, not an exact pin, so Dependabot's newer uv can still update the lock.
 required-version = ">=0.13.7"
+# an editable install holds a compiled module, so uv must rebuild it when the
+# Rust it was compiled from changes, not only when this file does
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "rust/Cargo.lock" },
+    { file = "rust/crates/fastatp-py/**/*" },
+    { file = "rust/crates/fastatp-core/**/*" },
+]
 
 [tool.ruff]
 line-length = 100

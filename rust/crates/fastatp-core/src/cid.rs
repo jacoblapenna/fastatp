@@ -54,6 +54,12 @@ static BASE64_URL: LazyLock<data_encoding::Encoding> = LazyLock::new(|| {
     spec.encoding().expect("static base64url spec is valid")
 });
 
+/// RFC 4648 base32, lowercase, no padding: the alphabet of CID strings and
+/// of `did:plc` identifiers.
+pub fn base32_lower(data: &[u8]) -> String {
+    BASE32_LOWER.encode(data)
+}
+
 /// An immutable CIDv1.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Cid {
@@ -80,7 +86,8 @@ impl Cid {
         Ok(Cid { raw: raw.to_vec() })
     }
 
-    fn create(codec: u64, data: &[u8]) -> Cid {
+    /// The CIDv1 of `data` under `codec`, hashed with SHA-256.
+    pub fn create(codec: u64, data: &[u8]) -> Cid {
         let digest = Sha256::digest(data);
         let mut raw = Vec::with_capacity(4 + 32);
         varint::write(1, &mut raw);
@@ -106,7 +113,7 @@ impl Cid {
         let mut chars = value.chars();
         let prefix = chars
             .next()
-            .ok_or_else(|| CidError::Malformed("empty CID string".into()))?;
+            .ok_or_else(|| CidError::Malformed("empty multibase string".into()))?;
         let rest = chars.as_str();
         let raw = match prefix {
             'b' => BASE32_LOWER
