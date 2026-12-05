@@ -35,6 +35,15 @@ To upgrade safely within one minor line, pin with `~=`, for example
   tree reads them through `get` and writes them through `put`, as it
   always has, and the core never touches storage. Building a tree is about
   three times faster; reading one takes about as long as before.
+- Continuity chains (`fastatp.did.continuity`) and did:plc audit logs
+  (`verify_audit_log` in `fastatp.did.plc`) are checked by the Rust core:
+  the rotation key hash, the slug, the bytes a page signs, what makes a
+  chain hold together, and the replay of a directory's log. `DIDDocument`
+  is the same Pydantic model, `ContinuityChain` and the resolvers are the
+  same classes with the same errors, and resolvers still do the fetching;
+  the core is handed what they fetched. A rotation key still signs in
+  Python and is never handed to the core whole: the core checks the page
+  and says which bytes to sign.
 
 ### Fixed
 - A crafted tree can no longer make a read run without end. The reads
@@ -52,6 +61,24 @@ To upgrade safely within one minor line, pin with `~=`, for example
   entry`) wherever the node is read. It was a `KeyError` on some reads and
   went unnoticed on others; the repository spec makes `t` nullable, not
   optional.
+- `verify_audit_log` refuses, with `DIDDocumentInvalid`, input it used to
+  crash on: an operation with no `rotationKeys` (`KeyError`) or one that
+  is not a list (`TypeError`), a rotation key that is not a string
+  (`AttributeError`), a `sig` one character past a multiple of
+  four (`binascii.Error`), and an entry holding something the data model
+  has no place for, such as a float (`DataModelError`). A resolver catches
+  one error type, and now gets it.
+- A `createdAt` in a did:plc audit log must be an RFC 3339 date-time with
+  a zone, which is what the directory writes (`2024-01-01T00:00:00.000Z`).
+  Other things Python's `datetime.fromisoformat` reads (a date alone, week
+  dates, `20240101T000000Z`, a time with no zone) are refused as `bad
+  createdAt timestamp`. A time with no zone could not be compared with one
+  that has a zone at all.
+- A did:plc with a newline after it is not a did:plc (`DIDNotFound`); the
+  old pattern let one through.
+- A continuity genesis whose alias is not a `did:web` is refused as a bad
+  twin id, where it went on to fail the slug check with a domain cut out
+  of the wrong string.
 - `Commit.from_map` refuses a `version` that is not the integer 3. The
   float `3.0` used to pass, which no commit block can carry (the data
   model has no floats) but a hand-built map could.
