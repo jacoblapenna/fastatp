@@ -5,7 +5,9 @@
 Prints one row per workload: FastATP's best-of-5 time per call, libipld's,
 and the ratio. It also checks that libipld re-encodes FastATP's bytes to the
 same bytes. The numbers in docs/COMPARISON-ATPROTO-SDK.md section 6 come
-from here.
+from here. It uses only the public API, so it runs on any commit: the
+"before" column of that table is this script on the commit before the codec
+moved to Rust.
 """
 
 from __future__ import annotations
@@ -72,8 +74,9 @@ def main() -> None:
     # libipld has its own link type, so it encodes the tree it decoded
     their_record = libipld.decode_dag_cbor(record_bytes)
     their_node = libipld.decode_dag_cbor(node_bytes)
-    assert libipld.encode_dag_cbor(their_record) == record_bytes
-    assert libipld.encode_dag_cbor(their_node) == node_bytes
+    for theirs, ours in ((their_record, record_bytes), (their_node, node_bytes)):
+        if libipld.encode_dag_cbor(theirs) != ours:
+            raise SystemExit("libipld re-encodes FastATP's bytes differently")
 
     rows: list[tuple[str, Callable[[], Any], Callable[[], Any]]] = [
         (
@@ -97,7 +100,7 @@ def main() -> None:
             lambda: libipld.decode_dag_cbor(node_bytes),
         ),
         (
-            f"decode {len(blocks)}-record repo CAR ({len(car) // 1000} KB)",
+            f"decode CAR of {len(blocks)} records ({len(car) // 1000} KB)",
             lambda: decode_car(car),
             lambda: libipld.decode_car(car),
         ),

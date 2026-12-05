@@ -2,8 +2,9 @@
 
 use fastatp_core::cid::Cid;
 use fastatp_core::{car, varint};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyInt, PyList};
 
 use crate::cid::PyCid;
 use crate::convert::bytes_like;
@@ -60,6 +61,11 @@ pub fn car_decode<'py>(
 
 /// Read an unsigned LEB128 varint; returns (value, new offset).
 #[pyfunction]
-pub fn read_varint(data: &Bound<'_, PyAny>, offset: usize) -> PyResult<(u64, usize)> {
+pub fn read_varint(data: &Bound<'_, PyAny>, offset: &Bound<'_, PyInt>) -> PyResult<(u64, usize)> {
+    if offset.lt(0)? {
+        return Err(PyValueError::new_err("varint offset is negative"));
+    }
+    // a Python int too large for usize is past the end of any input
+    let offset = offset.extract::<usize>().unwrap_or(usize::MAX);
     Ok(varint::decode(&bytes_like(data)?, offset).map_err(Error::from)?)
 }

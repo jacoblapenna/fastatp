@@ -261,7 +261,10 @@ install invariant is replaced by wheels for the listed platforms.
 served by the Rust core. Both columns below were measured on the same
 machine, a laptop (Intel Core Ultra 7 165H, Linux, CPython 3.13), not the
 Raspberry Pi above, so compare them with each other and not with that
-table. Best of 5, `uv run python scripts/bench_dagcbor.py`, libipld 3.4:
+table. Best of 5 with `uv run python scripts/bench_dagcbor.py`, libipld
+3.5.0 (the locked version). "After" is that script on this tree; "before"
+is the same script run on the last commit with the pure-Python codec
+(`782260c`), where it runs unchanged because it uses only the public API:
 
 | Workload | Before (pure Python) | After (Rust core) | Speedup | libipld |
 | --- | --- | --- | --- | --- |
@@ -269,7 +272,7 @@ table. Best of 5, `uv run python scripts/bench_dagcbor.py`, libipld 3.4:
 | decode 306 B record | 12.6 µs | 1.3 µs | 10× | 0.5 µs |
 | encode 2.3 KB MST node | 122 µs | 13.4 µs | 9× | 2.3 µs |
 | decode 2.3 KB MST node | 203 µs | 11.7 µs | 17× | 3.6 µs |
-| decode 300-record repo CAR (104 KB) | 570 µs | 117 µs | 5× | 176 µs |
+| decode CAR of 300 records (104 KB) | 570 µs | 117 µs | 5× | 176 µs |
 
 The records and the node are not the ones the first table used (that
 harness was not kept), which is why the sizes differ. What is left between

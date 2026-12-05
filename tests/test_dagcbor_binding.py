@@ -132,7 +132,22 @@ def test_integers_stop_at_64_bits_signed():
             dagcbor.decode(wire)
 
 
-def test_dollar_bytes_reads_base64_exactly_as_the_bytes_type_does():
+def _reference_dollar_bytes(text: str) -> bytes | None:
+    """The rule for a ``$bytes`` string, spelled out: standard base64 with
+    its padding, part of it or none, and never more than it needs. (What
+    ``base64.b64decode`` makes of extra padding depends on the Python
+    version; the core does not.)"""
+    symbols = text.rstrip("=")
+    needed = {0: 0, 2: 2, 3: 1}.get(len(symbols) % 4)
+    if needed is None or len(text) - len(symbols) > needed:
+        return None
+    try:
+        return base64.b64decode(symbols + "=" * needed, validate=True)
+    except ValueError:
+        return None
+
+
+def test_dollar_bytes_reads_base64_with_or_without_its_padding():
     rng = random.Random(53)
     alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     samples = [
@@ -157,13 +172,14 @@ def test_dollar_bytes_reads_base64_exactly_as_the_bytes_type_does():
             text += rng.choice("-_ \n=.")
         samples.append(text + "=" * rng.choice([0, 0, 1, 2, 3]))
     for text in samples:
-        try:
-            expected = Bytes._validate({"$bytes": text}).data
-        except ValueError:
+        expected = _reference_dollar_bytes(text)
+        if expected is None:
             with pytest.raises(ValueError, match="invalid base64"):
                 dagcbor.encode({"$bytes": text})
         else:
             assert dagcbor.decode(dagcbor.encode({"$bytes": text})) == expected, text
+            # and wherever the core accepts, the palette's own type agrees
+            assert Bytes._validate({"$bytes": text}).data == expected, text
     assert dagcbor.encode({"$bytes": base64.b64encode(b"\x00" * 50).decode()}) == dagcbor.encode(
         b"\x00" * 50
     )
@@ -330,8 +346,12 @@ def test_read_varint():
     assert read_varint(bytearray(b"\xff" * 9 + b"\x01"), 0) == (2**64 - 1, 10)
     with pytest.raises(ValueError, match="truncated varint"):
         read_varint(b"\x80", 0)
-    with pytest.raises(ValueError, match="truncated varint"):
-        read_varint(b"\x01", 5)
+    # an offset past the data, however far, is a varint that is not there
+    for offset in (1, 5, 2**64, 2**100):
+        with pytest.raises(ValueError, match="truncated varint"):
+            read_varint(b"\x01", offset)
+    with pytest.raises(ValueError, match="negative"):
+        read_varint(b"\x01", -1)
     with pytest.raises(ValueError, match="varint too long"):
         read_varint(b"\xff" * 9 + b"\x02", 0)
     with pytest.raises(ValueError, match="varint too long"):

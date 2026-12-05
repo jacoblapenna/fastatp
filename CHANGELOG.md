@@ -43,10 +43,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
   and down to -2^64) and `decode` used to return it, which the browser
   peer and other atproto implementations refuse. Both directions now raise
   `DataModelError` outside -2^63..2^63 - 1.
-- Data nested more than 128 arrays and maps deep is refused with
-  `DataModelError` by `dagcbor.encode` and `dagcbor.decode`, the limit
+- `dagcbor.encode` and `dagcbor.decode` refuse a value that sits more
+  than 128 arrays and maps down, with `DataModelError`: the limit
   `fastatp.datamodel` already had. Before, deep input from another peer
   ended in a `RecursionError`.
+- A `$bytes` string given to `dagcbor.encode` may carry its base64
+  padding, part of it or none, and never more than it needs, on every
+  Python version. Python 3.11 and 3.12 used to let extra `=` through.
 - `decode_car` refuses a header whose `version` is `true` rather than `1`,
   and a header length that runs past the end of the data. Both were
   accepted.
