@@ -38,7 +38,8 @@ from typing import Any
 
 import httpx
 
-from fastatp.cid import CID, _base32_encode
+from fastatp._core import base32_encode as _base32_encode
+from fastatp.cid import CID
 from fastatp.crypto import decode_did_key, verify_signature
 from fastatp.dagcbor import encode as dagcbor_encode
 from fastatp.did.document import DIDDocument, Service, VerificationMethod
