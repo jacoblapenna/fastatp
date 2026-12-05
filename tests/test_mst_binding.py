@@ -275,6 +275,12 @@ def test_a_commit_reads_back_from_its_map_and_its_block():
         ({"sig": "x"}, "commit field has the wrong type"),
         ({"prev": 1}, "commit field has the wrong type"),
         ({"sig": object()}, "commit field has the wrong type"),
+        # the JSON forms of a link and of bytes are not a CID and bytes
+        ({"data": {"$link": str(VALUE)}}, "commit field has the wrong type"),
+        ({"prev": {"$link": str(VALUE)}}, "commit field has the wrong type"),
+        ({"sig": {"$bytes": "c2ln"}}, "commit field has the wrong type"),
+        ({"sig": bytearray(b"s" * 64)}, "commit field has the wrong type"),
+        ({"version": 3.0}, "unsupported commit version 3.0"),
     ],
 )
 def test_a_crafted_commit_map_is_a_repo_error(change, message):

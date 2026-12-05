@@ -37,14 +37,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
   three times faster; reading one takes about as long as before.
 
 ### Fixed
-- A crafted tree can no longer make a read run without end. A tree whose
-  keys are not in ascending order, which includes one that links the same
-  node from two places, is refused with `RepoError` (`MST keys are out of
-  order in node ...`); reading every path of such a tree could take
-  2^depth steps. A tree nested deeper than any key can sit is refused
-  with `RepoError` (`MST is deeper than any key can sit`), where a long
-  chain of empty nodes used to end in `RecursionError`. A valid tree is
-  read exactly as before.
+- A crafted tree can no longer make a read run without end. The reads
+  that walk a whole tree (`load`, `load_partial`, `flatten_frontier` and
+  `invert_changes`) refuse one whose keys are not in ascending order,
+  which includes one that links the same node from two places, with
+  `RepoError` (`MST keys are out of order in node ...`); reading every
+  path of such a tree could take 2^depth steps. Those reads and the ones
+  that follow a single path (`get`, `prove_path`, `covering_proof`) refuse
+  a tree nested deeper than any key can sit with `RepoError` (`MST is
+  deeper than any key can sit`), where a long chain of empty nodes used to
+  end in `RecursionError`. `node_cids` visits each node once and needs
+  neither check. A valid tree is read exactly as before.
 - A tree entry without its `t` field is a `RepoError` (`malformed MST
   entry`) wherever the node is read. It was a `KeyError` on some reads and
   went unnoticed on others; the repository spec makes `t` nullable, not

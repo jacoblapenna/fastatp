@@ -142,8 +142,9 @@ impl Commit {
         if !matches!(value, Value::Map(_)) {
             return Err(CommitError::NotAMap);
         }
-        // every field is looked for before any is type-checked, so a commit
-        // that lacks one says so whatever else is wrong with it
+        // the version comes first: a commit of another version is refused
+        // as that, whatever else it holds. Then every other field is looked
+        // for before any is type-checked, so a commit that lacks one says so
         let field = |name: &'static str| value.get(name).ok_or(CommitError::MissingField(name));
         let version = field("version")?;
         if version.as_integer() != Some(COMMIT_VERSION) {
