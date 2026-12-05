@@ -1,4 +1,4 @@
-//! Merkle Search Tree (MST), mirroring `fastatp/repo/mst.py` exactly.
+//! Merkle Search Tree (MST): the one `fastatp.repo.mst` serves to Python.
 //!
 //! Fully deterministic in its key set: a key's layer is the number of leading
 //! zero bits of sha256(key) counted in 2-bit chunks (fanout 4); entries live
@@ -12,6 +12,7 @@
 //! "p": shared-prefix-len, "t": right-subtree CID|null, "v": value CID}`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use thiserror::Error;
 
@@ -22,7 +23,7 @@ use crate::dagcbor::{self, Value};
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum MstError {
-    #[error("invalid MST key: {0:?}")]
+    #[error("invalid MST key: '{0}'")]
     InvalidKey(String),
     #[error("missing MST block {0}")]
     MissingBlock(Cid),
@@ -32,11 +33,36 @@ pub enum MstError {
     MalformedEntry(Cid),
     #[error("non-UTF-8 key bytes in MST node {0}")]
     NonUtf8Key(Cid),
-    #[error("key {0:?} is not present in the tree")]
+    #[error("key '{0}' is not present in the tree")]
     KeyAbsent(String),
-    #[error("DAG-CBOR error: {0}")]
+    #[error("{0}")]
     DagCbor(#[from] dagcbor::DagCborError),
+    #[error("MST is deeper than any key can sit")]
+    TooDeep,
+    #[error("MST keys are out of order in node {0}")]
+    KeysOutOfOrder(Cid),
+    #[error("{action} op for '{key}' does not match the diff tree")]
+    OpMismatch { action: &'static str, key: String },
+    #[error("{action} op for '{key}' lacks prev (required for inversion)")]
+    OpLacksPrev { action: &'static str, key: String },
+    #[error("delete op for '{0}' but the key is in the diff tree")]
+    DeletedKeyPresent(String),
+    #[error("diff blocks are insufficient to invert the delete of '{0}'")]
+    InsufficientForDelete(String),
+    #[error(
+        "diff blocks are insufficient to invert: an unopened subtree must merge with its neighbors"
+    )]
+    InsufficientToMerge,
+    #[error("opaque subtree of unknown layer is not alone in the tree")]
+    OpaqueSubtreeOfUnknownLayer,
 }
+
+/// How many nodes may sit under one another.
+///
+/// A key's layer is at most 128 (the 256 bits of its hash, two at a time),
+/// so an honest tree is never deeper than this. The readers recurse, and a
+/// crafted chain of empty nodes must end as an error, not a stack overflow.
+pub const MAX_TREE_DEPTH: usize = 130;
 
 /// The block-store seam: content-addressed bytes, nothing more.
 pub trait BlockStore {
@@ -45,6 +71,20 @@ pub trait BlockStore {
     fn delete(&mut self, cid: &Cid);
     /// A snapshot of every stored CID (callers mutate while iterating).
     fn cids(&self) -> Vec<Cid>;
+    /// Whether the block is here. A store that can say without copying the
+    /// block out overrides this.
+    fn has(&self, cid: &Cid) -> bool {
+        self.get(cid).is_some()
+    }
+    /// The tree node at `cid`. A store that keeps its nodes decoded
+    /// overrides this, and a tree is then decoded once however often it is
+    /// read.
+    fn node(&self, cid: &Cid) -> Result<Arc<Node>, MstError> {
+        let data = self
+            .get(cid)
+            .ok_or_else(|| MstError::MissingBlock(cid.clone()))?;
+        Ok(Arc::new(Node::decode(cid, &data)?))
+    }
 }
 
 /// Dict-backed block store (the default; swap in your own persistence).
@@ -82,6 +122,10 @@ impl BlockStore for MemoryBlockStore {
 
     fn cids(&self) -> Vec<Cid> {
         self.blocks.keys().cloned().collect()
+    }
+
+    fn has(&self, cid: &Cid) -> bool {
+        self.blocks.contains_key(cid)
     }
 }
 
@@ -123,6 +167,7 @@ pub fn common_prefix_len(left: &str, right: &str) -> usize {
         .count()
 }
 
+#[derive(Debug)]
 struct NodeEntry {
     prefix_len: usize,
     key_suffix: Vec<u8>,
@@ -130,9 +175,25 @@ struct NodeEntry {
     tree: Option<Cid>,
 }
 
-struct Node {
+/// One decoded, shape-checked node of a tree.
+#[derive(Debug)]
+pub struct Node {
     left: Option<Cid>,
     entries: Vec<NodeEntry>,
+}
+
+impl Node {
+    /// Decode the block stored at `cid` as a node.
+    pub fn decode(cid: &Cid, data: &[u8]) -> Result<Node, MstError> {
+        check_node_shape(dagcbor::decode(data)?, cid)
+    }
+
+    /// The nodes this one points down to, in reading order.
+    pub fn links(&self) -> impl Iterator<Item = &Cid> {
+        self.left
+            .iter()
+            .chain(self.entries.iter().filter_map(|entry| entry.tree.as_ref()))
+    }
 }
 
 fn link_or_null(cid: &Option<Cid>) -> Value {
@@ -278,10 +339,12 @@ fn check_node_shape(value: Value, cid: &Cid) -> Result<Node, MstError> {
             .as_link()
             .ok_or_else(|| MstError::MalformedEntry(cid.clone()))?
             .clone();
+        // `t` is nullable, not optional: an entry without one is malformed,
+        // as a node without `l` is
         let tree = match raw.get("t") {
-            None | Some(Value::Null) => None,
+            Some(Value::Null) => None,
             Some(Value::Link(c)) => Some(c.clone()),
-            Some(_) => return Err(MstError::MalformedEntry(cid.clone())),
+            _ => return Err(MstError::MalformedEntry(cid.clone())),
         };
         entries.push(NodeEntry {
             prefix_len,
@@ -293,11 +356,8 @@ fn check_node_shape(value: Value, cid: &Cid) -> Result<Node, MstError> {
     Ok(Node { left, entries })
 }
 
-fn get_node(store: &dyn BlockStore, cid: &Cid) -> Result<Node, MstError> {
-    let data = store
-        .get(cid)
-        .ok_or_else(|| MstError::MissingBlock(cid.clone()))?;
-    check_node_shape(dagcbor::decode(&data)?, cid)
+fn get_node(store: &dyn BlockStore, cid: &Cid) -> Result<Arc<Node>, MstError> {
+    store.node(cid)
 }
 
 fn entry_key(prev_key: &str, entry: &NodeEntry) -> String {
@@ -309,26 +369,52 @@ fn entry_key(prev_key: &str, entry: &NodeEntry) -> String {
 /// Read the full key→CID map reachable from a root.
 pub fn load(store: &dyn BlockStore, root: &Cid) -> Result<BTreeMap<String, Cid>, MstError> {
     let mut out = BTreeMap::new();
-    walk(store, root, &mut out)?;
+    walk(store, root, 0, &mut out)?;
     Ok(out)
+}
+
+fn check_depth(depth: usize) -> Result<(), MstError> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(MstError::TooDeep);
+    }
+    Ok(())
+}
+
+/// A walk reads keys in strictly ascending order, or the tree is not one.
+///
+/// This is also what bounds a walk: a node linked from two places would be
+/// read twice, and a crafted tree that does so at every layer would take
+/// 2^depth steps to read. Its keys come round again, and the walk ends here.
+fn check_order(last: Option<&str>, key: &str, cid: &Cid) -> Result<(), MstError> {
+    match last {
+        Some(last) if key <= last => Err(MstError::KeysOutOfOrder(cid.clone())),
+        _ => Ok(()),
+    }
 }
 
 fn walk(
     store: &dyn BlockStore,
     cid: &Cid,
+    depth: usize,
     out: &mut BTreeMap<String, Cid>,
 ) -> Result<(), MstError> {
+    check_depth(depth)?;
     let node = get_node(store, cid)?;
     if let Some(left) = &node.left {
-        walk(store, left, out)?;
+        walk(store, left, depth + 1, out)?;
     }
     let mut prev_key = String::new();
     for entry in &node.entries {
         let key = entry_key(&prev_key, entry);
+        check_order(
+            out.last_key_value().map(|(last, _)| last.as_str()),
+            &key,
+            cid,
+        )?;
         out.insert(key.clone(), entry.value.clone());
         prev_key = key;
         if let Some(tree) = &entry.tree {
-            walk(store, tree, out)?;
+            walk(store, tree, depth + 1, out)?;
         }
     }
     Ok(())
@@ -362,7 +448,10 @@ fn lookup_step(node: &Node, key: &str) -> (Option<Cid>, Option<Cid>) {
 /// Point lookup without materializing the whole map.
 pub fn get(store: &dyn BlockStore, root: &Cid, key: &str) -> Result<Option<Cid>, MstError> {
     let mut cursor = Some(root.clone());
+    let mut depth = 0;
     while let Some(cid) = cursor {
+        check_depth(depth)?;
+        depth += 1;
         let node = get_node(store, &cid)?;
         let (found, next) = lookup_step(&node, key);
         if found.is_some() {
@@ -382,14 +471,7 @@ pub fn node_cids(store: &dyn BlockStore, root: &Cid) -> Result<HashSet<Cid>, Mst
             continue;
         }
         let node = get_node(store, &cid)?;
-        if let Some(left) = node.left {
-            stack.push(left);
-        }
-        for entry in node.entries {
-            if let Some(tree) = entry.tree {
-                stack.push(tree);
-            }
-        }
+        stack.extend(node.links().cloned());
     }
     Ok(seen)
 }
@@ -402,6 +484,7 @@ pub fn prove_path(store: &dyn BlockStore, root: &Cid, key: &str) -> Result<Vec<C
     let mut path = Vec::new();
     let mut cursor = Some(root.clone());
     while let Some(cid) = cursor {
+        check_depth(path.len())?;
         path.push(cid.clone());
         let node = get_node(store, &cid)?;
         let (found, next) = lookup_step(&node, key);
@@ -419,30 +502,450 @@ pub fn prove_path(store: &dyn BlockStore, root: &Cid, key: &str) -> Result<Vec<C
 /// nodes are all present appear in the result.
 pub fn load_partial(store: &dyn BlockStore, root: &Cid) -> Result<BTreeMap<String, Cid>, MstError> {
     let mut out = BTreeMap::new();
-    walk_partial(store, root, &mut out)?;
+    walk_partial(store, root, 0, &mut out)?;
     Ok(out)
 }
 
 fn walk_partial(
     store: &dyn BlockStore,
     cid: &Cid,
+    depth: usize,
     out: &mut BTreeMap<String, Cid>,
 ) -> Result<(), MstError> {
-    let Some(data) = store.get(cid) else {
-        return Ok(());
+    check_depth(depth)?;
+    let node = match get_node(store, cid) {
+        Err(MstError::MissingBlock(_)) => return Ok(()),
+        node => node?,
     };
-    let node = check_node_shape(dagcbor::decode(&data)?, cid)?;
     if let Some(left) = &node.left {
-        walk_partial(store, left, out)?;
+        walk_partial(store, left, depth + 1, out)?;
     }
     let mut prev_key = String::new();
     for entry in &node.entries {
         let key = entry_key(&prev_key, entry);
+        check_order(
+            out.last_key_value().map(|(last, _)| last.as_str()),
+            &key,
+            cid,
+        )?;
         out.insert(key.clone(), entry.value.clone());
         prev_key = key;
         if let Some(tree) = &entry.tree {
-            walk_partial(store, tree, out)?;
+            walk_partial(store, tree, depth + 1, out)?;
         }
     }
     Ok(())
+}
+
+// --- covering proofs (repository spec: "Repository Diffs") -------------------
+
+/// One thing a node holds, in reading order.
+enum Mixed {
+    Tree(Cid),
+    Leaf(String),
+}
+
+/// A node's entries in reading order, subtrees interleaved with leaves.
+fn mixed_entries(store: &dyn BlockStore, cid: &Cid) -> Result<Vec<Mixed>, MstError> {
+    let node = get_node(store, cid)?;
+    let mut out = Vec::new();
+    if let Some(left) = &node.left {
+        out.push(Mixed::Tree(left.clone()));
+    }
+    let mut prev_key = String::new();
+    for entry in &node.entries {
+        let key = entry_key(&prev_key, entry);
+        out.push(Mixed::Leaf(key.clone()));
+        prev_key = key;
+        if let Some(tree) = &entry.tree {
+            out.push(Mixed::Tree(tree.clone()));
+        }
+    }
+    Ok(out)
+}
+
+/// Index of the first leaf with key >= `key` (`entries.len()` if none).
+fn ge_leaf_index(entries: &[Mixed], key: &str) -> usize {
+    entries
+        .iter()
+        .position(|e| matches!(e, Mixed::Leaf(k) if k.as_str() >= key))
+        .unwrap_or(entries.len())
+}
+
+/// Node CIDs needed to invert an operation on `key` (repository spec: the
+/// diff must include "any additional MST nodes needed to support operation
+/// inversion", i.e. nodes referencing paths directly adjacent to those
+/// mutated). Computed on the tree the ops produced: the union of the key's
+/// own lookup path and the paths to its left and right neighbor leaves. A
+/// faithful port of the reference implementation's `MST.getCoveringProof`.
+pub fn covering_proof(
+    store: &dyn BlockStore,
+    root: &Cid,
+    key: &str,
+) -> Result<HashSet<Cid>, MstError> {
+    let mut blocks = proof_for_key(store, root, key, 0)?;
+    blocks.extend(proof_left_sib(store, root, key, 0)?);
+    blocks.extend(proof_right_sib(store, root, key, 0)?);
+    Ok(blocks)
+}
+
+fn proof_for_key(
+    store: &dyn BlockStore,
+    cid: &Cid,
+    key: &str,
+    depth: usize,
+) -> Result<HashSet<Cid>, MstError> {
+    check_depth(depth)?;
+    let entries = mixed_entries(store, cid)?;
+    let i = ge_leaf_index(&entries, key);
+    let mut blocks = match entries.get(i) {
+        Some(Mixed::Leaf(k)) if k == key => HashSet::new(),
+        _ => match i.checked_sub(1).map(|j| &entries[j]) {
+            Some(Mixed::Tree(sub)) => proof_for_key(store, sub, key, depth + 1)?,
+            // absent key at a leaf gap: the sibling proofs cover it
+            _ => return Ok(HashSet::new()),
+        },
+    };
+    blocks.insert(cid.clone());
+    Ok(blocks)
+}
+
+fn proof_left_sib(
+    store: &dyn BlockStore,
+    cid: &Cid,
+    key: &str,
+    depth: usize,
+) -> Result<HashSet<Cid>, MstError> {
+    check_depth(depth)?;
+    let entries = mixed_entries(store, cid)?;
+    let i = ge_leaf_index(&entries, key);
+    let mut blocks = match i.checked_sub(1).map(|j| &entries[j]) {
+        Some(Mixed::Tree(sub)) => proof_left_sib(store, sub, key, depth + 1)?,
+        _ => HashSet::new(),
+    };
+    blocks.insert(cid.clone());
+    Ok(blocks)
+}
+
+fn proof_right_sib(
+    store: &dyn BlockStore,
+    cid: &Cid,
+    key: &str,
+    depth: usize,
+) -> Result<HashSet<Cid>, MstError> {
+    check_depth(depth)?;
+    let entries = mixed_entries(store, cid)?;
+    let i = ge_leaf_index(&entries, key);
+    let found = entries
+        .get(i)
+        .or_else(|| i.checked_sub(1).map(|j| &entries[j]));
+    let mut blocks = match found {
+        None => HashSet::new(),
+        Some(Mixed::Tree(sub)) => proof_right_sib(store, sub, key, depth + 1)?,
+        Some(Mixed::Leaf(k)) => {
+            // the neighbor on the far side of the leaf that was found
+            let j = if k == key {
+                i.checked_add(1)
+            } else {
+                i.checked_sub(1)
+            };
+            match j.and_then(|j| entries.get(j)) {
+                Some(Mixed::Tree(sub)) => proof_right_sib(store, sub, key, depth + 1)?,
+                _ => HashSet::new(),
+            }
+        }
+    };
+    blocks.insert(cid.clone());
+    Ok(blocks)
+}
+
+// --- operation inversion (sync spec: "Reliable Repository Synchronization") --
+
+/// One element of a partial tree's reading frontier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrontierItem {
+    /// A leaf whose node block is present.
+    Leaf { key: String, value: Cid },
+    /// A pointer into an absent block. `layer` is `None` when it cannot be
+    /// worked out from the blocks at hand.
+    Sub { cid: Cid, layer: Option<i64> },
+}
+
+/// A stored node's layer: the height of any entry key, or one above the
+/// first entry-bearing descendant for structural nodes. `None` when the
+/// chain descends into an absent block (undeterminable).
+pub fn node_layer(store: &dyn BlockStore, cid: &Cid) -> Result<Option<i64>, MstError> {
+    let mut cursor = cid.clone();
+    let mut above = 0i64;
+    loop {
+        check_depth(above as usize)?;
+        let node = get_node(store, &cursor)?;
+        if let Some(entry) = node.entries.first() {
+            return Ok(Some(i64::from(key_height(&entry_key("", entry))) + above));
+        }
+        let Some(left) = &node.left else {
+            return Ok(Some(above)); // empty tree
+        };
+        if !store.has(left) {
+            return Ok(None);
+        }
+        cursor = left.clone();
+        above += 1;
+    }
+}
+
+/// The partial tree's reading frontier, in key order: every leaf whose node
+/// block is present, and every pointer into an absent block. The root block
+/// must be present.
+pub fn flatten_frontier(store: &dyn BlockStore, root: &Cid) -> Result<Vec<FrontierItem>, MstError> {
+    let mut out = Vec::new();
+    let layer = node_layer(store, root)?;
+    walk_frontier(store, root, layer, 0, &mut None, &mut out)?;
+    Ok(out)
+}
+
+fn walk_frontier(
+    store: &dyn BlockStore,
+    cid: &Cid,
+    layer: Option<i64>,
+    depth: usize,
+    last: &mut Option<String>,
+    out: &mut Vec<FrontierItem>,
+) -> Result<(), MstError> {
+    check_depth(depth)?;
+    let below = layer.map(|l| l - 1);
+    let node = get_node(store, cid)?;
+    let child = |sub: &Cid,
+                 last: &mut Option<String>,
+                 out: &mut Vec<FrontierItem>|
+     -> Result<(), MstError> {
+        if !store.has(sub) {
+            out.push(FrontierItem::Sub {
+                cid: sub.clone(),
+                layer: below,
+            });
+            Ok(())
+        } else {
+            walk_frontier(store, sub, below, depth + 1, last, out)
+        }
+    };
+    if let Some(left) = &node.left {
+        child(left, last, out)?;
+    }
+    let mut prev_key = String::new();
+    for entry in &node.entries {
+        let key = entry_key(&prev_key, entry);
+        check_order(last.as_deref(), &key, cid)?;
+        *last = Some(key.clone());
+        out.push(FrontierItem::Leaf {
+            key: key.clone(),
+            value: entry.value.clone(),
+        });
+        prev_key = key;
+        if let Some(tree) = &entry.tree {
+            child(tree, last, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Recompute the canonical root over a frontier without entering opaque
+/// subtrees. The inverse of [`flatten_frontier`], and, after a frontier has
+/// been edited, the root the edited tree MUST hash to. Errors when an opaque
+/// subtree makes the shape ambiguous (the frontier's blocks were
+/// insufficient for the edit).
+pub fn build_frontier(
+    store: &mut dyn BlockStore,
+    elements: &[FrontierItem],
+) -> Result<Cid, MstError> {
+    if elements.is_empty() {
+        return put_node(store, None, Vec::new());
+    }
+    if let [FrontierItem::Sub { cid, .. }] = elements {
+        return Ok(cid.clone());
+    }
+    let mut heights = Vec::with_capacity(elements.len());
+    for element in elements {
+        heights.push(match element {
+            FrontierItem::Leaf { key, .. } => i64::from(key_height(key)),
+            FrontierItem::Sub { layer: None, .. } => {
+                return Err(MstError::OpaqueSubtreeOfUnknownLayer)
+            }
+            FrontierItem::Sub {
+                layer: Some(layer), ..
+            } => *layer,
+        });
+    }
+    let top = heights.iter().copied().max().unwrap_or(0);
+    let cid = build_frontier_seg(store, elements, &heights, top)?;
+    Ok(cid.expect("elements is non-empty"))
+}
+
+fn build_frontier_seg(
+    store: &mut dyn BlockStore,
+    elements: &[FrontierItem],
+    heights: &[i64],
+    layer: i64,
+) -> Result<Option<Cid>, MstError> {
+    if elements.is_empty() {
+        return Ok(None);
+    }
+    if let ([FrontierItem::Sub { cid, .. }], [height]) = (elements, heights) {
+        if *height == layer {
+            return Ok(Some(cid.clone())); // an untouched subtree, reused whole
+        }
+    }
+    for (element, height) in elements.iter().zip(heights) {
+        if matches!(element, FrontierItem::Sub { .. }) && *height >= layer {
+            return Err(MstError::InsufficientToMerge);
+        }
+    }
+    let mut node_entries: Vec<NodeEntry> = Vec::new();
+    let mut left: Option<Cid> = None;
+    let mut prev_key = "";
+    let mut group_start = 0usize;
+    for (i, element) in elements.iter().enumerate() {
+        let FrontierItem::Leaf { key, value } = element else {
+            continue;
+        };
+        if heights[i] != layer {
+            continue;
+        }
+        let child = build_frontier_seg(
+            store,
+            &elements[group_start..i],
+            &heights[group_start..i],
+            layer - 1,
+        )?;
+        if let Some(last) = node_entries.last_mut() {
+            last.tree = child;
+        } else {
+            left = child;
+        }
+        let shared = common_prefix_len(prev_key, key);
+        // the suffix starts at a character boundary: `shared` counts
+        // characters, and frontier keys need not be ASCII
+        let suffix: String = key.chars().skip(shared).collect();
+        node_entries.push(NodeEntry {
+            prefix_len: shared,
+            key_suffix: suffix.into_bytes(),
+            value: value.clone(),
+            tree: None,
+        });
+        prev_key = key;
+        group_start = i + 1;
+    }
+    let trailing = build_frontier_seg(
+        store,
+        &elements[group_start..],
+        &heights[group_start..],
+        layer - 1,
+    )?;
+    if let Some(last) = node_entries.last_mut() {
+        last.tree = trailing;
+    } else {
+        left = trailing; // structural node filling a multi-layer gap
+    }
+    put_node(store, left, node_entries).map(Some)
+}
+
+/// What a commit did to one key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Change {
+    /// `cid` is the record the op created.
+    Create { key: String, cid: Option<Cid> },
+    /// `cid` is the new record, `prev` the one it replaced.
+    Update {
+        key: String,
+        cid: Option<Cid>,
+        prev: Option<Cid>,
+    },
+    /// `prev` is the record the op removed.
+    Delete { key: String, prev: Option<Cid> },
+}
+
+/// Recompute the PREVIOUS root by applying `changes` in reverse to the
+/// partial tree at `root` (the sync spec's "operation inversion").
+///
+/// Order-independent: each key may appear at most once per commit. Errors
+/// when the blocks at hand cannot support the inversion, which is exactly a
+/// relay's reason to reject the diff.
+pub fn invert_changes(
+    store: &dyn BlockStore,
+    root: &Cid,
+    changes: &[Change],
+) -> Result<Cid, MstError> {
+    let mut elements = flatten_frontier(store, root)?;
+    fn leaf_index(elements: &[FrontierItem], wanted: &str) -> Option<usize> {
+        elements
+            .iter()
+            .position(|e| matches!(e, FrontierItem::Leaf { key, .. } if key == wanted))
+    }
+    fn leaf_value(elements: &[FrontierItem], index: usize) -> Option<&Cid> {
+        match &elements[index] {
+            FrontierItem::Leaf { value, .. } => Some(value),
+            FrontierItem::Sub { .. } => None,
+        }
+    }
+    for change in changes {
+        match change {
+            Change::Create { key, cid } => {
+                let mismatch = || MstError::OpMismatch {
+                    action: "create",
+                    key: key.clone(),
+                };
+                let index = leaf_index(&elements, key).ok_or_else(mismatch)?;
+                if leaf_value(&elements, index) != cid.as_ref() {
+                    return Err(mismatch());
+                }
+                elements.remove(index);
+            }
+            Change::Update { key, cid, prev } => {
+                let mismatch = || MstError::OpMismatch {
+                    action: "update",
+                    key: key.clone(),
+                };
+                let index = leaf_index(&elements, key).ok_or_else(mismatch)?;
+                if leaf_value(&elements, index) != cid.as_ref() {
+                    return Err(mismatch());
+                }
+                let prev = prev.clone().ok_or_else(|| MstError::OpLacksPrev {
+                    action: "update",
+                    key: key.clone(),
+                })?;
+                elements[index] = FrontierItem::Leaf {
+                    key: key.clone(),
+                    value: prev,
+                };
+            }
+            Change::Delete { key, prev } => {
+                if leaf_index(&elements, key).is_some() {
+                    return Err(MstError::DeletedKeyPresent(key.clone()));
+                }
+                let prev = prev.clone().ok_or_else(|| MstError::OpLacksPrev {
+                    action: "delete",
+                    key: key.clone(),
+                })?;
+                // re-insert at the key's sorted position; an opaque subtree
+                // in that gap means the position is ambiguous
+                let position = elements
+                    .iter()
+                    .position(|e| matches!(e, FrontierItem::Leaf { key: k, .. } if k > key))
+                    .unwrap_or(elements.len());
+                if position > 0 && matches!(elements[position - 1], FrontierItem::Sub { .. }) {
+                    return Err(MstError::InsufficientForDelete(key.clone()));
+                }
+                elements.insert(
+                    position,
+                    FrontierItem::Leaf {
+                        key: key.clone(),
+                        value: prev,
+                    },
+                );
+            }
+        }
+    }
+    build_frontier(&mut MemoryBlockStore::new(), &elements)
 }

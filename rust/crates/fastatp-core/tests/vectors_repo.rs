@@ -88,6 +88,67 @@ struct CommitProofFixture {
     dels: Vec<String>,
     root_before_commit: String,
     root_after_commit: String,
+    blocks_in_proof: Vec<String>,
+}
+
+/// The fixtures are the oracle for both halves: the covering proof holds
+/// every block the reference implementation proves with, and inverting the
+/// ops over only those blocks gives back the root before the commit.
+#[test]
+fn commit_proof_fixtures_cover_and_invert() {
+    use fastatp_core::mst::{BlockStore, Change};
+
+    let dir = common::vectors_dir();
+    let raw = std::fs::read_to_string(dir.join("firehose/commit-proof-fixtures.json")).unwrap();
+    let fixtures: Vec<CommitProofFixture> = serde_json::from_str(&raw).unwrap();
+    for fx in fixtures {
+        let leaf: Cid = fx.leaf_value.parse().unwrap();
+        let mut store = MemoryBlockStore::new();
+        let mut entries: BTreeMap<String, Cid> =
+            fx.keys.iter().map(|k| (k.clone(), leaf.clone())).collect();
+        let root_before = mst::build(&mut store, &entries).unwrap();
+        for key in &fx.dels {
+            entries.remove(key);
+        }
+        for key in &fx.adds {
+            entries.insert(key.clone(), leaf.clone());
+        }
+        let root_after = mst::build(&mut store, &entries).unwrap();
+
+        let mut proof = std::collections::HashSet::new();
+        for key in fx.adds.iter().chain(&fx.dels) {
+            proof.extend(mst::covering_proof(&store, &root_after, key).unwrap());
+        }
+        for expected in &fx.blocks_in_proof {
+            let expected: Cid = expected.parse().unwrap();
+            assert!(proof.contains(&expected), "{}", fx.comment);
+        }
+
+        let mut proof_store = MemoryBlockStore::new();
+        for cid in &proof {
+            proof_store.put(cid.clone(), store.get(cid).unwrap());
+        }
+        let mut changes = Vec::new();
+        for key in &fx.adds {
+            changes.push(Change::Create {
+                key: key.clone(),
+                cid: Some(leaf.clone()),
+            });
+        }
+        for key in &fx.dels {
+            changes.push(Change::Delete {
+                key: key.clone(),
+                prev: Some(leaf.clone()),
+            });
+        }
+        let inverted = mst::invert_changes(&proof_store, &root_after, &changes).unwrap();
+        assert_eq!(inverted, root_before, "{}", fx.comment);
+
+        // a frontier over part of the tree builds back to the same root
+        let frontier = mst::flatten_frontier(&proof_store, &root_after).unwrap();
+        let rebuilt = mst::build_frontier(&mut MemoryBlockStore::new(), &frontier).unwrap();
+        assert_eq!(rebuilt, root_after, "{}", fx.comment);
+    }
 }
 
 #[test]
@@ -202,6 +263,197 @@ fn crafted_negative_prefix_len_is_rejected() {
     let mut store = MemoryBlockStore::new();
     store.put(cid.clone(), node);
     assert!(mst::load(&store, &cid).is_err());
+}
+
+fn put_value(store: &mut MemoryBlockStore, node: Value) -> Cid {
+    use fastatp_core::mst::BlockStore;
+
+    let data = fastatp_core::dagcbor::encode(&node).unwrap();
+    let cid = Cid::from_dag_cbor(&data);
+    store.put(cid.clone(), data);
+    cid
+}
+
+fn link(cid: &Option<Cid>) -> Value {
+    cid.clone().map_or(Value::Null, Value::Link)
+}
+
+fn entry(key: &str, tree: &Option<Cid>) -> Value {
+    Value::map(vec![
+        ("k", Value::Bytes(key.as_bytes().to_vec())),
+        ("p", Value::Integer(0)),
+        ("t", link(tree)),
+        ("v", Value::Link(Cid::from_raw(b"v"))),
+    ])
+}
+
+#[test]
+fn crafted_entry_without_its_subtree_field_is_rejected() {
+    let mut store = MemoryBlockStore::new();
+    let root = put_value(
+        &mut store,
+        Value::map(vec![
+            (
+                "e",
+                Value::Array(vec![Value::map(vec![
+                    ("k", Value::Bytes(b"a/b".to_vec())),
+                    ("p", Value::Integer(0)),
+                    ("v", Value::Link(Cid::from_raw(b"v"))),
+                ])]),
+            ),
+            ("l", Value::Null),
+        ]),
+    );
+    assert!(matches!(
+        mst::load(&store, &root),
+        Err(mst::MstError::MalformedEntry(_))
+    ));
+}
+
+#[test]
+fn crafted_chain_of_empty_nodes_is_too_deep_not_a_stack_overflow() {
+    let mut store = MemoryBlockStore::new();
+    let mut below: Option<Cid> = None;
+    for _ in 0..100_000 {
+        below = Some(put_value(
+            &mut store,
+            Value::map(vec![("e", Value::Array(vec![])), ("l", link(&below))]),
+        ));
+    }
+    let root = below.unwrap();
+    assert!(matches!(
+        mst::load(&store, &root),
+        Err(mst::MstError::TooDeep)
+    ));
+    assert!(matches!(
+        mst::load_partial(&store, &root),
+        Err(mst::MstError::TooDeep)
+    ));
+    assert!(matches!(
+        mst::get(&store, &root, "a/b"),
+        Err(mst::MstError::TooDeep)
+    ));
+    assert!(matches!(
+        mst::prove_path(&store, &root, "a/b"),
+        Err(mst::MstError::TooDeep)
+    ));
+    assert!(matches!(
+        mst::covering_proof(&store, &root, "a/b"),
+        Err(mst::MstError::TooDeep)
+    ));
+    assert!(matches!(
+        mst::flatten_frontier(&store, &root),
+        Err(mst::MstError::TooDeep)
+    ));
+}
+
+/// Each node links the one below it twice, so reading every path would take
+/// 2^100 steps. The keys come round out of order on the second visit, and
+/// the walk ends there.
+#[test]
+fn crafted_tree_that_links_each_node_twice_is_rejected_quickly() {
+    let mut store = MemoryBlockStore::new();
+    let mut below: Option<Cid> = None;
+    for layer in 0..100 {
+        let node = Value::map(vec![
+            (
+                "e",
+                Value::Array(vec![entry(&format!("a/{layer:03}"), &below)]),
+            ),
+            ("l", link(&below)),
+        ]);
+        below = Some(put_value(&mut store, node));
+    }
+    let root = below.unwrap();
+    assert!(matches!(
+        mst::load(&store, &root),
+        Err(mst::MstError::KeysOutOfOrder(_))
+    ));
+    assert!(matches!(
+        mst::load_partial(&store, &root),
+        Err(mst::MstError::KeysOutOfOrder(_))
+    ));
+    assert!(matches!(
+        mst::flatten_frontier(&store, &root),
+        Err(mst::MstError::KeysOutOfOrder(_))
+    ));
+    assert_eq!(mst::node_cids(&store, &root).unwrap().len(), 100);
+}
+
+#[test]
+fn keys_out_of_order_in_one_node_are_rejected() {
+    let mut store = MemoryBlockStore::new();
+    let root = put_value(
+        &mut store,
+        Value::map(vec![
+            (
+                "e",
+                Value::Array(vec![entry("a/b", &None), entry("a/a", &None)]),
+            ),
+            ("l", Value::Null),
+        ]),
+    );
+    assert!(matches!(
+        mst::load(&store, &root),
+        Err(mst::MstError::KeysOutOfOrder(_))
+    ));
+    // the same key twice is out of order too
+    let root = put_value(
+        &mut store,
+        Value::map(vec![
+            (
+                "e",
+                Value::Array(vec![entry("a/a", &None), entry("a/a", &None)]),
+            ),
+            ("l", Value::Null),
+        ]),
+    );
+    assert!(matches!(
+        mst::load(&store, &root),
+        Err(mst::MstError::KeysOutOfOrder(_))
+    ));
+}
+
+#[test]
+fn inversion_says_which_op_the_blocks_cannot_support() {
+    use fastatp_core::mst::{Change, MstError};
+
+    let value = Cid::from_raw(b"v");
+    let other = Cid::from_raw(b"other");
+    let mut store = MemoryBlockStore::new();
+    let entries: BTreeMap<String, Cid> = [("a/one".to_owned(), value.clone())].into();
+    let root = mst::build(&mut store, &entries).unwrap();
+    let invert = |change| mst::invert_changes(&store, &root, &[change]);
+
+    let wrong_cid = Change::Create {
+        key: "a/one".into(),
+        cid: Some(other.clone()),
+    };
+    assert!(matches!(
+        invert(wrong_cid),
+        Err(MstError::OpMismatch { .. })
+    ));
+    let no_prev = Change::Update {
+        key: "a/one".into(),
+        cid: Some(value.clone()),
+        prev: None,
+    };
+    assert!(matches!(invert(no_prev), Err(MstError::OpLacksPrev { .. })));
+    let still_there = Change::Delete {
+        key: "a/one".into(),
+        prev: Some(other.clone()),
+    };
+    assert!(matches!(
+        invert(still_there),
+        Err(MstError::DeletedKeyPresent(_))
+    ));
+    // undoing the create of the only key gives the empty tree
+    let created = Change::Create {
+        key: "a/one".into(),
+        cid: Some(value),
+    };
+    let empty = mst::build(&mut MemoryBlockStore::new(), &BTreeMap::new()).unwrap();
+    assert_eq!(invert(created).unwrap(), empty);
 }
 
 // --- repo round-trips --------------------------------------------------------------
