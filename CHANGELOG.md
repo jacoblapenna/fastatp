@@ -15,6 +15,73 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Breaking
+- A did:web identity's continuity chain uses pre-rotation with single-use,
+  post-quantum rotation keys (ADR 0004). A page no longer lists rotation
+  public keys (`rotationKeys`). It lists `nextRotationKeyHashes`: the
+  SHA-256 multihash of each public key allowed to sign the next page. A
+  page after the genesis carries the `did:key` of the key that signed it
+  (`rotationKey`), and that key's hash must be on the page before. A key
+  that has signed is spent: it can never sign or be listed again. Chain
+  signatures are made under the context `fastatp/continuity`. Commits and
+  the served `did.json` are unchanged, and atproto readers see nothing
+  different.
+- Chains in the old format are refused: by `ContinuityChain.verify()`, the
+  continuity resolver, the shelf intake, the Rust core and the browser
+  bundle. The error says what to do: mint a new identity on 0.4.0 and move
+  to it. There is no migration path.
+- Rotation keys are ML-DSA-87 (FIPS 204), named by
+  `crypto.ROTATION_ALGORITHM`. `Identity.rotation_private_key` is an
+  ML-DSA-87 key, and its 32 bytes (`crypto.private_key_bytes`) are a seed.
+- `Identity.bootstrap()` and `Identity.adopt_web()`: `rotation_public_keys=`
+  is now `next_rotation_keys=`, and takes each key as a `did:key` or as its
+  hash (`rotation_key_hash`), so only the hash reaches the box. Anything
+  else is refused.
+- `Identity.rotate(new_signing_key, rotation_private_key, *,
+  next_rotation_keys)`: the next keys are required, the key passed in is
+  spent, and a persisted `rotation.key` is deleted with a warning.
+- `ContinuityChain.create()` and `build_genesis()` take a list of
+  rotation-key hashes instead of `did:key`s; an entry of any other shape is
+  refused, there, on `append()` and by `verify()`. `append()` takes the
+  rotation key of any algorithm (`crypto.AnyPrivateKey`). `ChainPage` gains
+  `rotation_key`. `build_did_document()` takes `next_rotation_key_hashes=`.
+- Removed: `fastatp.did.document.rotation_public_keys()` and
+  `verify_document_rotation()`, which checked the old format.
+- Browser bundle: the paper secret is an ML-DSA-87 seed, so any 64 hex
+  characters are a valid secret. `rotate_pen()` returns a `RotationBundle`
+  (`chain_json`, `rotation_did`, `rotation_secret`) instead of the chain
+  JSON, because the typed secret is spent and the next one must be shown.
+
+### Added
+- One place per language names the algorithms, marked `Replace here`:
+  `crypto.SIGNING_ALGORITHM` (`"k256"`) and `crypto.ROTATION_ALGORITHM`
+  (`"mldsa-87"`) in Python, and `SIGNING_ALGORITHM`, `ROTATION_ALGORITHM`
+  and `DEPRECATED` in `fastatp-core`. Marking an algorithm deprecated makes
+  loading, generating or verifying its keys raise a `DeprecationWarning`
+  that names its successor and says to rotate (in Rust, callers ask
+  `Algorithm::deprecated_successor`). Nothing is deprecated yet.
+- ML-DSA-87 keys beside the ECDSA ones, for rotation keys:
+  `crypto.AnyPrivateKey`/`AnyPublicKey`, `algorithm_of`, `generate_key`,
+  `load_key`, `private_key_bytes`, `encode_any_did_key`/`decode_any_did_key`,
+  `encode_any_multikey`/`decode_any_multikey`, `sign_any` and `verify_any`,
+  with signatures under a context. Their `did:key` uses the registered
+  `mldsa-87-pub` multicodec (`0x1212`). The ECDSA-only functions refuse an
+  ML-DSA key. The Rust core mirrors them with the RustCrypto `ml-dsa`
+  crate, and Python and Rust verify each other's keys and signatures.
+- `fastatp.did.continuity`: `rotation_key_hash()`,
+  `check_rotation_key_hash()`, `page_payload()`, `ROTATION_CONTEXT` and
+  `ContinuityChain.spent_rotation_key_hashes()`.
+
+### Docs
+- ADR 0004: post-quantum rotation and swappable algorithms, including why
+  commits and `did:key` pens stay ECDSA until atproto moves. ADR 0001's
+  browser recovery is amended by it.
+- `examples/hygiene/rotate.py` checks the typed rotation pen against the
+  chain, then prints the next pen before rotating. The hygiene, Bluesky
+  peer and hosted-peer guides describe single-use rotation pens.
+- Essay: "The key nobody has seen: did:web rotation, lattices, and a lock
+  you can swap".
+
 ## [0.3.2] - 2026-12-03
 
 ### Added
