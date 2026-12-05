@@ -149,8 +149,8 @@ fn a_page_must_list_next_keys() {
     let (mut chain, rotation) = mint();
     let doc = next_page(&chain, &[]);
     match chain.append(doc, &rotation) {
-        Err(ContinuityError::NoNextKeys(_)) => {}
-        other => panic!("expected NoNextKeys, got {other:?}"),
+        Err(ContinuityError::AppendListsNoKeys) => {}
+        other => panic!("expected AppendListsNoKeys, got {other:?}"),
     }
 }
 
@@ -181,7 +181,7 @@ fn a_spent_key_cannot_sign_again() {
     let mut forged = chain.clone();
     forged.pages[2].rotation_key = forged.pages[1].rotation_key.clone();
     match forged.verify() {
-        Err(ContinuityError::UnlistedKey(2)) => {}
+        Err(ContinuityError::UnlistedKey { page: 2 }) => {}
         other => panic!("expected UnlistedKey, got {other:?}"),
     }
 }

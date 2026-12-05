@@ -269,6 +269,28 @@ pub fn decode_multikey(multikey: &str) -> Result<PublicKey, CryptoError> {
     ))
 }
 
+/// The key of a verification method of one of the 2019 key types
+/// (`EcdsaSecp256k1VerificationKey2019`, `EcdsaSecp256r1VerificationKey2019`),
+/// which carry the bare curve point in base58btc where a Multikey carries a
+/// tagged one. `None` when `kind` is not one of those types.
+pub fn decode_legacy_2019_key(
+    kind: &str,
+    multibase: &str,
+) -> Option<Result<PublicKey, CryptoError>> {
+    let curve = match kind {
+        "EcdsaSecp256k1VerificationKey2019" => Curve::K256,
+        "EcdsaSecp256r1VerificationKey2019" => Curve::P256,
+        _ => return None,
+    };
+    let point = multibase
+        .strip_prefix('z')
+        .and_then(|rest| bs58::decode(rest).into_vec().ok())
+        .ok_or_else(|| {
+            CryptoError::BadMultikey("a 2019 verification key is a base58btc curve point".into())
+        });
+    Some(point.and_then(|point| PublicKey::from_sec1(curve, &point)))
+}
+
 pub fn encode_did_key(public_key: &PublicKey) -> String {
     format!("did:key:{}", encode_multikey(public_key))
 }

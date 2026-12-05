@@ -21,8 +21,9 @@ use thiserror::Error;
 
 use crate::cid::Cid;
 use crate::crypto::{
-    decode_any_did_key, decode_multikey, encode_any_did_key, encode_any_multikey, encode_multikey,
-    sha256, sign_any, verify_any, AnyPrivateKey, AnyPublicKey, CryptoError,
+    decode_any_did_key, decode_legacy_2019_key, decode_multikey, encode_any_did_key,
+    encode_any_multikey, encode_multikey, sha256, sign_any, verify_any, AnyPrivateKey,
+    AnyPublicKey, CryptoError,
 };
 use crate::dagcbor::{self, DagCborError, Value};
 
@@ -55,44 +56,55 @@ pub enum ContinuityError {
     OldFormat,
     #[error("genesis page must not carry a rotation key or signature")]
     GenesisSigned,
-    #[error("twin id {0:?} is not a did:web with a domain and slug segment")]
+    #[error("twin id '{0}' is not a did:web with a slug segment")]
     BadTwinId(String),
-    #[error("twin id {twin:?} is not a path segment under its pretty DID {pretty:?}")]
+    #[error("twin id '{0}' carries no domain")]
+    NoDomain(String),
+    #[error("{0}: no verificationMethod entries")]
+    NoVerificationMethod(String),
+    #[error("twin id '{twin}' is not a path segment under its pretty DID '{pretty}'")]
     NotUnderPretty { twin: String, pretty: String },
     #[error(
-        "slug {found:?} does not match the genesis hash {expected:?} (forged or tampered genesis)"
+        "slug '{found}' does not match the genesis hash '{expected}' (forged or tampered genesis)"
     )]
     SlugMismatch { found: String, expected: String },
-    #[error("chain page {0} changed the twin id")]
-    TwinIdChanged(usize),
+    #[error("chain page {page} changed the twin id to '{id}'")]
+    TwinIdChanged { page: usize, id: String },
     #[error("chain page {0} is missing its rotation key or signature")]
     MissingSignature(usize),
     #[error(
-        "chain page {0} is signed by a key the page before it does not list \
-         (broken chain / unauthorized page)"
+        "chain page {page} is signed by a key page {} does not list \
+         (broken chain / unauthorized page)",
+        .page - 1
     )]
-    UnlistedKey(usize),
+    UnlistedKey { page: usize },
+    #[error("chain page {page}: bad rotation key: {error}")]
+    BadRotationKey { page: usize, error: CryptoError },
     #[error("chain page {0} is signed by a spent rotation key")]
     SpentKey(usize),
     #[error("chain page {0}'s signature does not verify (broken chain / unauthorized page)")]
     UnauthorizedPage(usize),
     #[error("chain page {0} lists no next rotation key hash")]
     NoNextKeys(usize),
+    #[error("the genesis lists no rotation key hash")]
+    GenesisListsNoKeys,
+    #[error("a chain page must list the hash of at least one next rotation key")]
+    AppendListsNoKeys,
     #[error("chain page {0} lists a spent rotation key again")]
     RelistedKey(usize),
-    #[error("{0:?} is not a rotation key hash (a base58btc sha2-256 multihash)")]
+    #[error("'{0}' is not a rotation key hash (a base58btc sha2-256 multihash)")]
     BadKeyHash(String),
     #[error("the supplied rotation key is not one the current head lists")]
     WrongPen,
     #[error("a rotation key that has signed a page can never be listed again")]
     SpentKeyRelisted,
-    #[error("a chain page must keep the twin id {expected:?}, got {got:?}")]
+    #[error("a chain page must keep the twin id '{expected}', got '{got}'")]
     NotTwin { expected: String, got: String },
     #[error("malformed document: {0}")]
     BadDocument(String),
-    #[error("crypto: {0}")]
+    #[error("{0}")]
     Crypto(#[from] CryptoError),
-    #[error("encode: {0}")]
+    #[error("{0}")]
     Encode(#[from] DagCborError),
 }
 
@@ -285,15 +297,31 @@ pub fn next_rotation_key_hashes(document: &Value) -> Result<Vec<String>, Continu
     Ok(hashes)
 }
 
+/// The signing key of a document's first verification method, re-encoded as
+/// a Multikey.
+///
+/// Decoding and encoding again means a key written another way cannot
+/// smuggle in a mismatch. A method of one of the 2019 key types carries the
+/// bare curve point, so it is read as that, as `fastatp.did.document` reads
+/// it.
 fn doc_signing_multikey(document: &Value) -> Result<String, ContinuityError> {
     let methods = document
         .get("verificationMethod")
         .and_then(Value::as_array)
         .ok_or_else(|| ContinuityError::BadDocument("missing verificationMethod".into()))?;
-    let first = methods
-        .first()
-        .ok_or_else(|| ContinuityError::BadDocument("no verificationMethod entries".into()))?;
-    doc_str(first, "publicKeyMultibase")
+    let first = methods.first().ok_or_else(|| {
+        ContinuityError::NoVerificationMethod(doc_str(document, "id").unwrap_or_default())
+    })?;
+    let multibase = doc_str(first, "publicKeyMultibase")?;
+    let kind = first
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("Multikey");
+    let key = match decode_legacy_2019_key(kind, &multibase) {
+        Some(key) => key?,
+        None => decode_multikey(&multibase)?,
+    };
+    Ok(encode_multikey(&key))
 }
 
 fn has_public_rotation_keys(document: &Value) -> Result<bool, ContinuityError> {
@@ -349,33 +377,35 @@ impl Chain {
             .collect()
     }
 
-    /// Turn the page: sign `new_document` with a rotation key the current
-    /// head lists, and append it. The key is spent: `new_document` must list
-    /// the hashes of the next keys, none of them a key that has already
-    /// signed. Every check runs before anything changes.
-    pub fn append(
-        &mut self,
-        new_document: Value,
-        rotation_private_key: &AnyPrivateKey,
-    ) -> Result<(), ContinuityError> {
+    /// Check that `new_document` may be the next page, signed by the rotation
+    /// key `public` is the public half of, and answer with the bytes that
+    /// key must sign. Nothing changes: a caller whose key lives somewhere
+    /// this code cannot reach signs the bytes and adds the page itself.
+    ///
+    /// The key is spent by signing: `new_document` must list the hashes of
+    /// the next keys, none of them a key that has already signed.
+    pub fn prepare_append(
+        &self,
+        new_document: &Value,
+        public: &AnyPublicKey,
+    ) -> Result<Vec<u8>, ContinuityError> {
         let twin = self.twin_did()?;
-        let new_id = doc_str(&new_document, "id")?;
+        let new_id = doc_str(new_document, "id")?;
         if new_id != twin {
             return Err(ContinuityError::NotTwin {
                 expected: twin,
                 got: new_id,
             });
         }
-        if has_public_rotation_keys(&new_document)? {
+        if has_public_rotation_keys(new_document)? {
             return Err(ContinuityError::OldFormat);
         }
-        let next = next_rotation_key_hashes(&new_document)?;
+        let next = next_rotation_key_hashes(new_document)?;
         if next.is_empty() {
-            return Err(ContinuityError::NoNextKeys(self.pages.len()));
+            return Err(ContinuityError::AppendListsNoKeys);
         }
-        let public = rotation_private_key.public_key();
-        let used = rotation_key_hash(&public);
-        if !next_rotation_key_hashes(self.head())?.contains(&used) {
+        let used = rotation_key_hash(public);
+        if !doc_optional_str_list(self.head(), "nextRotationKeyHashes")?.contains(&used) {
             return Err(ContinuityError::WrongPen);
         }
         let mut spent = self.spent_rotation_key_hashes()?;
@@ -383,7 +413,19 @@ impl Chain {
         if next.iter().any(|hash| spent.contains(hash)) {
             return Err(ContinuityError::SpentKeyRelisted);
         }
-        let payload = page_payload(&new_document, self.head())?;
+        Ok(page_payload(new_document, self.head())?)
+    }
+
+    /// Turn the page: sign `new_document` with a rotation key the current
+    /// head lists, and append it. Every check of [`Chain::prepare_append`]
+    /// runs before anything changes.
+    pub fn append(
+        &mut self,
+        new_document: Value,
+        rotation_private_key: &AnyPrivateKey,
+    ) -> Result<(), ContinuityError> {
+        let public = rotation_private_key.public_key();
+        let payload = self.prepare_append(&new_document, &public)?;
         let signature = sign_any(rotation_private_key, &payload, ROTATION_CONTEXT)?;
         self.pages.push(ChainPage {
             document: new_document,
@@ -429,9 +471,10 @@ impl Chain {
                 .ok_or_else(|| ContinuityError::BadTwinId(twin.clone()))?;
             let domain = prefix
                 .strip_prefix("did:web:")
+                .filter(|_| !slug_part.is_empty())
                 .ok_or_else(|| ContinuityError::BadTwinId(twin.clone()))?;
-            if domain.is_empty() || slug_part.is_empty() {
-                return Err(ContinuityError::BadTwinId(twin.clone()));
+            if domain.is_empty() {
+                return Err(ContinuityError::NoDomain(twin.clone()));
             }
             domain.to_owned()
         };
@@ -439,7 +482,7 @@ impl Chain {
         // 1. the slug self-certifies the genesis (decode/re-encode the
         //    multikey so a non-canonical encoding cannot smuggle a mismatch,
         //    exactly as Python round-trips through PublicKey)
-        let signing_multikey = encode_multikey(&decode_multikey(&doc_signing_multikey(genesis)?)?);
+        let signing_multikey = doc_signing_multikey(genesis)?;
         let genesis_next = next_rotation_key_hashes(genesis)?;
         let placeholder = build_document(
             &format!("did:web:{domain}:{SCID_PLACEHOLDER}"),
@@ -453,7 +496,7 @@ impl Chain {
             return Err(ContinuityError::SlugMismatch { found, expected });
         }
         if genesis_next.is_empty() {
-            return Err(ContinuityError::NoNextKeys(0));
+            return Err(ContinuityError::GenesisListsNoKeys);
         }
 
         // 2. every later page is signed by a key its predecessor listed, never
@@ -462,18 +505,20 @@ impl Chain {
         for i in 1..self.pages.len() {
             let prev = &self.pages[i - 1].document;
             let page = &self.pages[i];
-            if doc_str(&page.document, "id")? != twin {
-                return Err(ContinuityError::TwinIdChanged(i));
+            let id = doc_str(&page.document, "id")?;
+            if id != twin {
+                return Err(ContinuityError::TwinIdChanged { page: i, id });
             }
             let (Some(rotation_key), Some(signature)) =
                 (page.rotation_key.as_deref(), page.signature.as_deref())
             else {
                 return Err(ContinuityError::MissingSignature(i));
             };
-            let key = decode_any_did_key(rotation_key)?;
+            let key = decode_any_did_key(rotation_key)
+                .map_err(|error| ContinuityError::BadRotationKey { page: i, error })?;
             let used = rotation_key_hash(&key);
             if !next_rotation_key_hashes(prev)?.contains(&used) {
-                return Err(ContinuityError::UnlistedKey(i));
+                return Err(ContinuityError::UnlistedKey { page: i });
             }
             if spent.contains(&used) {
                 return Err(ContinuityError::SpentKey(i));
