@@ -192,6 +192,7 @@ version = "0.4.3-dev.0"
 dependencies = [
  "bs58",
  "data-encoding",
+ "ecdsa",
  "hex",
  "k256",
  "ml-dsa",

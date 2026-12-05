@@ -38,6 +38,16 @@ pub enum CryptoError {
     BadSignature,
     #[error("signing failed: {0}")]
     SigningFailed(String),
+    #[error("signature is neither raw 64-byte r||s nor DER ({0} bytes)")]
+    SignatureEncoding(usize),
+    #[error("signature r or s is out of range for the curve")]
+    SignatureRange,
+    #[error("an ML-DSA context is at most 255 bytes")]
+    ContextTooLong,
+    #[error("an ECDSA signature carries no context")]
+    EcdsaContext,
+    #[error("an ML-DSA-87 public key is {MLDSA87_PUBLIC_KEY_LEN} bytes, not {0}")]
+    BadMlDsaPublicKeyLength(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +174,8 @@ impl PublicKey {
         }
     }
 
-    fn from_sec1(curve: Curve, point: &[u8]) -> Result<Self, CryptoError> {
+    /// A public key from its SEC1 point bytes, compressed or not.
+    pub fn from_sec1(curve: Curve, point: &[u8]) -> Result<Self, CryptoError> {
         match curve {
             Curve::K256 => k256::ecdsa::VerifyingKey::from_sec1_bytes(point)
                 .map(Self::K256)
@@ -299,6 +310,29 @@ impl AnyPublicKey {
             Self::MlDsa87(_) => Algorithm::MlDsa87,
         }
     }
+
+    /// The bytes a Multikey carries after its prefix: an ECDSA key's
+    /// compressed point, or an ML-DSA key's raw encoding.
+    pub fn public_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Ecdsa(key) => key.compressed_point(),
+            Self::MlDsa87(key) => key.encode().to_vec(),
+        }
+    }
+
+    /// The reverse of [`AnyPublicKey::public_bytes`].
+    pub fn from_public_bytes(algorithm: Algorithm, data: &[u8]) -> Result<Self, CryptoError> {
+        match algorithm {
+            Algorithm::Ecdsa(curve) => PublicKey::from_sec1(curve, data).map(Self::Ecdsa),
+            Algorithm::MlDsa87 => {
+                let encoded = EncodedVerifyingKey::<MlDsa87>::try_from(data)
+                    .map_err(|_| CryptoError::BadMlDsaPublicKeyLength(data.len()))?;
+                Ok(Self::MlDsa87(Box::new(ml_dsa::VerifyingKey::decode(
+                    &encoded,
+                ))))
+            }
+        }
+    }
 }
 
 /// A private key of any algorithm FastATP knows. Both kinds wipe themselves
@@ -399,9 +433,7 @@ pub fn sign_any(
     match private_key {
         AnyPrivateKey::Ecdsa(key) => {
             if !context.is_empty() {
-                return Err(CryptoError::SigningFailed(
-                    "an ECDSA signature carries no context".into(),
-                ));
+                return Err(CryptoError::EcdsaContext);
             }
             Ok(sign_message(key, message).to_vec())
         }
@@ -409,7 +441,7 @@ pub fn sign_any(
             .expanded_key()
             .sign_deterministic(message, context)
             .map(|signature| signature.encode().to_vec())
-            .map_err(|_| CryptoError::SigningFailed("ML-DSA context longer than 255 bytes".into())),
+            .map_err(|_| CryptoError::ContextTooLong),
     }
 }
 
@@ -528,6 +560,33 @@ pub fn normalize_low_s(curve: Curve, signature: &[u8]) -> Result<[u8; 64], Crypt
         Curve::P256 => {
             let sig = p256::ecdsa::Signature::from_slice(signature)
                 .map_err(|_| CryptoError::BadSignature)?;
+            Ok(sig.normalize_s().to_bytes().into())
+        }
+    }
+}
+
+/// Turn a signature as a device gives it into compact low-S 64-byte R||S.
+///
+/// Accepts DER (what PKCS#11 and most HSMs return) or raw `r||s` (what a
+/// TPM or WebCrypto returns), low-S or not. Length decides the encoding:
+/// exactly 64 bytes is raw, anything else is parsed as DER. A raw signature
+/// whose `r` happens to start with the DER tag byte is still raw, and a
+/// 64-byte DER signature cannot occur for a 256-bit curve in practice.
+///
+/// This is the one place low-S normalization is applied: hardware signers
+/// don't, and [`verify_signature`] rejects high-S.
+pub fn normalize_signature(curve: Curve, signature: &[u8]) -> Result<[u8; 64], CryptoError> {
+    if signature.len() == 64 {
+        return normalize_low_s(curve, signature).map_err(|_| CryptoError::SignatureRange);
+    }
+    let encoding = |_| CryptoError::SignatureEncoding(signature.len());
+    match curve {
+        Curve::K256 => {
+            let sig = k256::ecdsa::Signature::from_der(signature).map_err(encoding)?;
+            Ok(sig.normalize_s().to_bytes().into())
+        }
+        Curve::P256 => {
+            let sig = p256::ecdsa::Signature::from_der(signature).map_err(encoding)?;
             Ok(sig.normalize_s().to_bytes().into())
         }
     }
@@ -768,5 +827,57 @@ mod tests {
             let public = decode_multikey(&signer.public_multikey()).unwrap();
             assert!(verify_signature(&public, b"the pen writes", &sig));
         }
+    }
+
+    #[test]
+    fn normalize_signature_takes_der_or_raw() {
+        for curve in [Curve::K256, Curve::P256] {
+            let key = PrivateKey::from_secret_bytes(&[7u8; 32], curve).unwrap();
+            let compact = sign_message(&key, b"message");
+            let der = match curve {
+                Curve::K256 => k256::ecdsa::Signature::from_slice(&compact)
+                    .unwrap()
+                    .to_der()
+                    .as_bytes()
+                    .to_vec(),
+                Curve::P256 => p256::ecdsa::Signature::from_slice(&compact)
+                    .unwrap()
+                    .to_der()
+                    .as_bytes()
+                    .to_vec(),
+            };
+            assert_eq!(normalize_signature(curve, &der).unwrap(), compact);
+            assert_eq!(normalize_signature(curve, &compact).unwrap(), compact);
+            assert!(matches!(
+                normalize_signature(curve, &der[..der.len() - 1]),
+                Err(CryptoError::SignatureEncoding(_))
+            ));
+            assert!(matches!(
+                normalize_signature(curve, &[0u8; 64]),
+                Err(CryptoError::SignatureRange)
+            ));
+        }
+    }
+
+    #[test]
+    fn public_keys_round_trip_through_their_bytes() {
+        for algorithm in [
+            Algorithm::Ecdsa(Curve::K256),
+            Algorithm::Ecdsa(Curve::P256),
+            Algorithm::MlDsa87,
+        ] {
+            let key = AnyPrivateKey::from_secret_bytes(&[9u8; 32], algorithm)
+                .unwrap()
+                .public_key();
+            let again = AnyPublicKey::from_public_bytes(algorithm, &key.public_bytes()).unwrap();
+            assert_eq!(encode_any_multikey(&again), encode_any_multikey(&key));
+        }
+        assert!(matches!(
+            AnyPublicKey::from_public_bytes(Algorithm::MlDsa87, &[0u8; 100]),
+            Err(CryptoError::BadMlDsaPublicKeyLength(100))
+        ));
+        assert!(
+            AnyPublicKey::from_public_bytes(Algorithm::Ecdsa(Curve::K256), &[2u8; 33]).is_err()
+        );
     }
 }
