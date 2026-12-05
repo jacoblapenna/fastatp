@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 mod car;
 mod cid;
 mod convert;
+mod crypto;
 mod dagcbor;
 mod errors;
 
@@ -23,6 +24,14 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(car::car_encode, module)?)?;
     module.add_function(wrap_pyfunction!(car::car_decode, module)?)?;
     module.add_function(wrap_pyfunction!(car::read_varint, module)?)?;
+    module.add_function(wrap_pyfunction!(crypto::crypto_sign, module)?)?;
+    module.add_function(wrap_pyfunction!(crypto::crypto_verify, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        crypto::crypto_normalize_signature,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(crypto::crypto_encode_multikey, module)?)?;
+    module.add_function(wrap_pyfunction!(crypto::crypto_decode_multikey, module)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

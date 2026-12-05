@@ -8,6 +8,7 @@
 
 use fastatp_core::car::CarError;
 use fastatp_core::cid::CidError;
+use fastatp_core::crypto::CryptoError as CoreCryptoError;
 use fastatp_core::dagcbor::DagCborError;
 use fastatp_core::varint::VarintError;
 use pyo3::exceptions::PyValueError;
@@ -16,6 +17,7 @@ use pyo3::{import_exception, PyErr};
 // fastatp.exceptions stays in Python: applications subclass and catch these
 import_exception!(fastatp.exceptions, DataModelError);
 import_exception!(fastatp.exceptions, RepoError);
+import_exception!(fastatp.exceptions, CryptoError);
 
 /// A core error on its way to Python.
 pub enum Error {
@@ -23,6 +25,7 @@ pub enum Error {
     DagCbor(DagCborError),
     Car(CarError),
     Varint(VarintError),
+    Crypto(CoreCryptoError),
 }
 
 impl From<CidError> for Error {
@@ -40,6 +43,12 @@ impl From<DagCborError> for Error {
 impl From<CarError> for Error {
     fn from(error: CarError) -> Self {
         Error::Car(error)
+    }
+}
+
+impl From<CoreCryptoError> for Error {
+    fn from(error: CoreCryptoError) -> Self {
+        Error::Crypto(error)
     }
 }
 
@@ -66,6 +75,7 @@ impl From<Error> for PyErr {
             Error::Varint(error) => PyValueError::new_err(error.to_string()),
             Error::DagCbor(error) => DataModelError::new_err(error.to_string()),
             Error::Car(error) => RepoError::new_err(error.to_string()),
+            Error::Crypto(error) => CryptoError::new_err(error.to_string()),
         }
     }
 }

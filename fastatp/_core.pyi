@@ -63,3 +63,27 @@ def car_decode(data: bytes | bytearray | memoryview) -> tuple[list[CID], dict[CI
 
 def read_varint(data: bytes | bytearray | memoryview, offset: int) -> tuple[int, int]:
     """Read an unsigned LEB128 varint; returns (value, new offset)."""
+
+def crypto_sign(
+    algorithm: str, secret: bytes, message: bytes | bytearray | memoryview, context: bytes
+) -> bytes:
+    """Sign with the private key these 32 bytes are (an ECDSA scalar or an
+    ML-DSA seed). ECDSA gives a compact low-S signature."""
+
+def crypto_verify(
+    algorithm: str,
+    public: bytes,
+    message: bytes | bytearray | memoryview,
+    signature: bytes | bytearray | memoryview,
+    context: bytes,
+) -> bool:
+    """Whether the signature is this public key's over the message."""
+
+def crypto_normalize_signature(curve: str, signature: bytes | bytearray | memoryview) -> bytes:
+    """A DER or raw r||s signature as compact low-S 64-byte R||S."""
+
+def crypto_encode_multikey(algorithm: str, public: bytes) -> str:
+    """The Multikey of a public key given as its algorithm and bytes."""
+
+def crypto_decode_multikey(multikey: str, ecdsa_only: bool) -> tuple[str, bytes]:
+    """A Multikey as its algorithm name and public key bytes."""
