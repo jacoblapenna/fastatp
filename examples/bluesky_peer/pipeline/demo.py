@@ -157,11 +157,11 @@ async def run_demo(domain: str, state_dir: str) -> dict[str, Any]:
             await serve_task
 
     # the audit: no secret in any byte that crossed a wire — because none exists
-    from fastatp.identity import _key_bytes
+    from fastatp.crypto import private_key_bytes
 
     secrets = []
     for pen in (identity.signing_key, curator.signing_key):
-        raw = _key_bytes(pen)
+        raw = private_key_bytes(pen)
         secrets += [raw, raw.hex().encode(), binascii.b2a_base64(raw).strip()]
     for payload in wire_capture:
         for secret in secrets:

@@ -23,7 +23,8 @@ as the chain head, ``alsoKnownAs`` carrying both the ``at://<handle>`` alias
 URL (a tunnel hostname works; identity is not tied to the tunnel vendor).
 
 The signing pen is minted into ``--state`` and NEVER leaves it. The rotation
-pen (recovery authority) is printed ONCE — store it colder than this box.
+pen (recovery authority, a post-quantum ML-DSA-87 seed) is printed ONCE —
+store it colder than this box. The chain publishes only its hash.
 
 Usage:
   python bootstrap_identity.py --domain alice.example.com \
@@ -38,7 +39,8 @@ import json
 from pathlib import Path
 
 from fastatp import build_did_document
-from fastatp.identity import Identity, _key_bytes  # example-only: printing the recovery pen
+from fastatp.crypto import private_key_bytes
+from fastatp.identity import Identity
 
 
 async def main() -> None:
@@ -80,7 +82,7 @@ async def main() -> None:
     print(f"artifacts: serve {out}/ as the site root of https://{args.domain}/")
     if identity.rotation_private_key is not None:
         # printed exactly once at mint; Identity does not persist it
-        pen = _key_bytes(identity.rotation_private_key).hex()
+        pen = private_key_bytes(identity.rotation_private_key).hex()
         print("\nROTATION PEN (hex, shown ONCE — store cold, never on this box):")
         print(f"  {pen}")
 

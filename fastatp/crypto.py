@@ -39,6 +39,7 @@ from fastatp.lex.types import base58btc_decode, base58btc_encode
 
 __all__ = [
     "MLDSA87",
+    "ROTATION_ALGORITHM",
     "SIGNING_ALGORITHM",
     "AnyPrivateKey",
     "AnyPublicKey",
@@ -95,6 +96,12 @@ AnyPublicKey = ec.EllipticCurvePublicKey | mldsa.MLDSA87PublicKey
 #: so this follows atproto, never FastATP's own choice.
 # Replace here when atproto moves to post-quantum signing.
 SIGNING_ALGORITHM = "k256"
+
+#: The algorithm of a rotation key: the cold key that signs a new page of an
+#: identity's continuity chain. The chain is FastATP's own, so this is
+#: FastATP's choice (ADR 0004).
+# Replace here to change the rotation-key algorithm.
+ROTATION_ALGORITHM = "mldsa-87"
 
 #: Algorithms on their way out, each mapped to the one that replaces it.
 #: Loading, generating or verifying a key of a deprecated algorithm warns and

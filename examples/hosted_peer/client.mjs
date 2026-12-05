@@ -175,11 +175,14 @@ await knock("sync-device2-after-replay", pen2, pen2Did, { iss: twin });
 const newPen = await generate_pen();
 const newPenDid = await pen_did(newPen);
 report.new_pen_did = newPenDid;
-// the user types the paper secret; the page checks it against the chain's
-// rotation key before anything is done with it (nothing leaves the page)
+// the user types the paper secret; the page checks it against the rotation
+// key it showed before anything is done with it (nothing leaves the page)
 report.typed_back_ok = rotation_did_from_secret(d1.rotation_secret) === d1.rotation_did;
-// turn the chain: a new page naming the new pen, signed by the paper secret
-const rotated = await rotate_pen(d1.chain_json, d1.rotation_secret, newPen);
+// turn the chain: a new page naming the new pen, signed by the paper secret,
+// which is now spent; the bundle carries the next one to show the user
+const turned = await rotate_pen(d1.chain_json, d1.rotation_secret, newPen);
+const rotated = turned.chain_json;
+report.next_secret_differs = turned.rotation_secret !== d1.rotation_secret;
 report.rotated_chain_pages = JSON.parse(rotated).chain.length;
 await send("recovery-put-chain", `${shelfUrl}/xrpc/dev.fastatp.shelf.putChain`, {
   body: rotated,

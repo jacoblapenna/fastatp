@@ -2,14 +2,15 @@
 
 Turns the page with the COLD rotation pen: mints a fresh signing key, appends
 a rotation-signed document to the continuity chain (``Identity.rotate`` checks
-the pen against the current head's ``rotationKeys`` before anything mutates),
+the pen against the hash the current head lists before anything mutates),
 persists the new key + chain, and re-signs the repo head. Same DID, same twin,
 same record CIDs — every strong ref anyone holds to your records still
 matches; continuity verifiers see a legitimate, pre-authorized event.
 
 The rotation pen is prompted for (never passed on argv — shell history) or
-read from ``--pen-file``. ``rotationKeys`` carry over unchanged: the same cold
-pen remains the recovery authority after this rotation.
+read from ``--pen-file``. It is single-use: this rotation spends it, and the
+new page commits to the hash of a NEXT pen, minted here and printed once.
+Store the next pen before you republish; the one you typed is dead.
 
 The emitted ``--out`` tree is the moment-of-truth artifact: the previously
 published ``did.json``/``chain.json`` are stale the instant rotation succeeds.
@@ -34,8 +35,16 @@ import sys
 from pathlib import Path
 
 from fastatp import build_did_document
-from fastatp.crypto import generate_keypair, load_private_key_bytes
-from fastatp.exceptions import DIDDocumentInvalid
+from fastatp.crypto import (
+    ROTATION_ALGORITHM,
+    encode_any_did_key,
+    generate_key,
+    generate_keypair,
+    load_key,
+    private_key_bytes,
+)
+from fastatp.did.continuity import rotation_key_hash
+from fastatp.exceptions import CryptoError, DIDDocumentInvalid
 from fastatp.identity import Identity
 
 
@@ -64,17 +73,33 @@ async def main() -> None:
     else:
         pen_hex = getpass.getpass("rotation pen (hex, from your password manager): ").strip()
     try:
-        rotation_pen = load_private_key_bytes(bytes.fromhex(pen_hex), identity.curve)
-    except ValueError as exc:
-        sys.exit(f"that is not a valid {identity.curve} key: {exc}")
+        rotation_pen = load_key(bytes.fromhex(pen_hex), ROTATION_ALGORITHM)
+    except (ValueError, CryptoError) as exc:
+        sys.exit(f"rotation refused (nothing changed): not a {ROTATION_ALGORITHM} pen: {exc}")
+    # check the pen before minting the next one, so a typo shows no new pen
+    if (
+        rotation_key_hash(rotation_pen.public_key())
+        not in identity.chain.head.next_rotation_key_hashes
+    ):
+        sys.exit("rotation refused (nothing changed): that pen is not the one the chain lists")
+
+    # the next pen is shown BEFORE the rotation: if anything dies between the
+    # two, the chain can name no pen you never saw
+    next_pen = generate_key(ROTATION_ALGORITHM)
+    print("NEXT ROTATION PEN (hex, shown ONCE — store cold now; the one you typed is spent):")
+    print(f"  {private_key_bytes(next_pen).hex()}")
 
     new_signing_key = generate_keypair(identity.curve)
     try:
-        await identity.rotate(new_signing_key, rotation_pen)  # rejects a wrong pen before mutating
+        await identity.rotate(
+            new_signing_key,
+            rotation_pen,
+            next_rotation_keys=[encode_any_did_key(next_pen.public_key())],
+        )  # rejects a wrong or spent pen before mutating
     except DIDDocumentInvalid as exc:
         sys.exit(f"rotation refused (nothing changed): {exc}")
     print(f"rotated: {identity.did} now signs with a fresh {identity.curve} key")
-    print(f"         chain has {len(identity.chain.pages)} pages; rotationKeys unchanged")
+    print(f"         chain has {len(identity.chain.pages)} pages; the next pen is the one above")
 
     # re-emit the static artifacts, same layout as bootstrap_identity.py —
     # the published copies are stale the moment the rotation above succeeded

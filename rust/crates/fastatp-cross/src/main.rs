@@ -168,17 +168,19 @@ fn make_genesis(args: &[String]) -> Result<(), String> {
     let [out_dir, domain] = args else {
         return Err("make-genesis <out_dir> <domain>".into());
     };
-    // rotation key stays cold (k256 like the Python tests); the pen is p256
-    // because that is what a browser mints
-    let rotation = PrivateKey::generate(Curve::K256);
-    let rotation_did = encode_did_key(&rotation.public_key());
+    // two single-use rotation keys (ADR 0004): the genesis commits to the
+    // first, page two reveals it and commits to the second. The pen is p256
+    // because that is what a browser mints.
+    let rotation = fresh_rotation_key()?;
+    let next_rotation = fresh_rotation_key()?;
+    let rotation_did = encode_any_did_key(&rotation.public_key());
     let signing = PrivateKey::generate(Curve::P256);
     let signing_multikey = encode_multikey(&signing.public_key());
 
     let chain = Chain::create(
         domain,
         &signing_multikey,
-        std::slice::from_ref(&rotation_did),
+        &[continuity::rotation_key_hash(&rotation.public_key())],
         false,
     )
     .map_err(|e| e.to_string())?;
@@ -195,7 +197,7 @@ fn make_genesis(args: &[String]) -> Result<(), String> {
         &twin,
         &encode_multikey(&new_signing.public_key()),
         &[],
-        std::slice::from_ref(&rotation_did),
+        &[continuity::rotation_key_hash(&next_rotation.public_key())],
     );
     rotated
         .append(page_two, &rotation)
@@ -226,6 +228,18 @@ fn make_genesis(args: &[String]) -> Result<(), String> {
     std::fs::write(out.join("manifest.json"), manifest.to_string()).map_err(|e| e.to_string())?;
     println!("{manifest}");
     Ok(())
+}
+
+/// A fresh rotation key of the core's `ROTATION_ALGORITHM`. The harness has
+/// no RNG of its own, so the 32-byte seed is the hash of a freshly generated
+/// ECDSA key's public point: random, and good enough for a test bridge.
+fn fresh_rotation_key() -> Result<AnyPrivateKey, String> {
+    let point = PrivateKey::generate(Curve::K256)
+        .public_key()
+        .compressed_point();
+    let seed = fastatp_core::crypto::sha256(&point);
+    AnyPrivateKey::from_secret_bytes(&seed, fastatp_core::crypto::ROTATION_ALGORITHM)
+        .map_err(|e| e.to_string())
 }
 
 fn verify_chain(args: &[String]) -> Result<(), String> {

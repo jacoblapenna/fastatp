@@ -15,6 +15,15 @@ from fastatp.exceptions import IdentityError
 DOMAIN = "hw.example"
 
 
+def _cold_key():
+    return crypto.generate_key(crypto.ROTATION_ALGORITHM)
+
+
+def _next(key=None):
+    """The next_rotation_keys for a rotation: ``key``'s did:key, or a fresh one's."""
+    return [crypto.encode_any_did_key((key or _cold_key()).public_key())]
+
+
 class _HardwareSigner:
     """A pen the process cannot hold: not a PrivateKey, signs on request."""
 
@@ -81,7 +90,8 @@ async def test_rotate_moves_the_pen_into_hardware_and_back(tmp_path):
     assert rotation is not None and (sdir / "signing.key").exists()
 
     pen = _HardwareSigner()
-    await ident.rotate(pen, rotation)
+    following = _cold_key()
+    await ident.rotate(pen, rotation, next_rotation_keys=_next(following))
     assert ident.signer is pen and ident.signing_key is None
     assert not (sdir / "signing.key").exists()
     assert _meta(sdir)["pen"] == "external"
@@ -93,7 +103,7 @@ async def test_rotate_moves_the_pen_into_hardware_and_back(tmp_path):
     assert reloaded.chain is not None and len(reloaded.chain.pages) == 2
 
     back = crypto.generate_keypair("k256")
-    await reloaded.rotate(back, rotation)
+    await reloaded.rotate(back, following, next_rotation_keys=_next())
     assert reloaded.signing_key is back and (sdir / "signing.key").exists()
     assert _meta(sdir)["pen"] == "software"
     plain = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)  # no signer needed again
@@ -161,7 +171,9 @@ async def test_rotate_probes_the_new_pen_before_changing_anything(tmp_path):
     head = ident.repo.commit_cid
 
     with pytest.raises(OSError, match="not responding"):
-        await ident.rotate(_UnavailableSigner(), ident.rotation_private_key)
+        await ident.rotate(
+            _UnavailableSigner(), ident.rotation_private_key, next_rotation_keys=_next()
+        )
     assert ident.chain is not None and len(ident.chain.pages) == 1
     assert ident.repo.commit_cid == head
     assert _snapshot(sdir) == before and (sdir / "chain.json").read_bytes() == chain_before
@@ -175,7 +187,7 @@ async def test_a_rotation_interrupted_before_the_pen_is_persisted_rolls_back(tmp
     old_pub = ident.signer.public_key
     rotation = ident.rotation_private_key
     before = _snapshot(sdir)
-    await ident.rotate(crypto.generate_keypair("k256"), rotation)
+    await ident.rotate(crypto.generate_keypair(), rotation, next_rotation_keys=_next())
     _restore(sdir, before)  # chain.json has two pages; pen and marker are the old ones
 
     with pytest.warns(UserWarning, match="interrupted"):
@@ -183,7 +195,8 @@ async def test_a_rotation_interrupted_before_the_pen_is_persisted_rolls_back(tmp
     assert loaded.signer.public_key == old_pub
     assert loaded.chain is not None and len(loaded.chain.pages) == 1
     assert len(json.loads((sdir / "chain.json").read_text())["chain"]) == 1
-    await loaded.rotate(crypto.generate_keypair("k256"), rotation)  # and rotating again works
+    # and rotating again works: the dropped page never left the box
+    await loaded.rotate(crypto.generate_keypair(), rotation, next_rotation_keys=_next())
     assert len(loaded.chain.pages) == 2
 
 
@@ -193,7 +206,7 @@ async def test_an_interrupted_hardware_rotation_completes_when_the_pen_is_handed
     rotation = ident.rotation_private_key
     before = _snapshot(sdir)
     pen = _HardwareSigner()
-    await ident.rotate(pen, rotation)
+    await ident.rotate(pen, rotation, next_rotation_keys=_next())
     _restore(sdir, before)  # the chain names the pen; the box still records the old key
 
     completed = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir, signer=pen)
@@ -209,7 +222,7 @@ async def test_an_interrupted_hardware_rotation_rolls_back_without_the_pen(tmp_p
     ident = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
     old_pub = ident.signer.public_key
     before = _snapshot(sdir)
-    await ident.rotate(_HardwareSigner(), ident.rotation_private_key)
+    await ident.rotate(_HardwareSigner(), ident.rotation_private_key, next_rotation_keys=_next())
     _restore(sdir, before)
 
     with pytest.warns(UserWarning, match="interrupted"):
@@ -234,7 +247,7 @@ async def test_a_stale_software_key_is_removed_on_a_hardware_load(tmp_path):
     ident = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
     old_key = (sdir / "signing.key").read_bytes()
     pen = _HardwareSigner()
-    await ident.rotate(pen, ident.rotation_private_key)
+    await ident.rotate(pen, ident.rotation_private_key, next_rotation_keys=_next())
     (sdir / "signing.key").write_bytes(old_key)  # the crash state: marker external, key left
 
     loaded = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir, signer=pen)

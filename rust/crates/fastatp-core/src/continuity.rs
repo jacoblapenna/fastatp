@@ -8,13 +8,21 @@
 //!
 //! No OS entropy or clock lives here: key material is always passed in, so
 //! the wasm32 no-default-features build carries the whole module.
+//!
+//! Pre-rotation (ADR 0004): a page lists `nextRotationKeyHashes`, never a
+//! rotation public key. A page after the genesis reveals the key that signs it
+//! (`rotationKey`), whose hash the previous page listed, and signs
+//! `{"document": <page document>, "prev": <CID of the previous document>}`
+//! under the context `fastatp/continuity`. A key that has signed is spent and
+//! may never be listed again.
 
 use data_encoding::BASE32;
 use thiserror::Error;
 
+use crate::cid::Cid;
 use crate::crypto::{
-    decode_did_key, decode_multikey, encode_did_key, encode_multikey, sign_message,
-    verify_signature, CryptoError, PrivateKey,
+    decode_any_did_key, decode_multikey, encode_any_did_key, encode_any_multikey, encode_multikey,
+    sha256, sign_any, verify_any, AnyPrivateKey, AnyPublicKey, CryptoError,
 };
 use crate::dagcbor::{self, DagCborError, Value};
 
@@ -24,15 +32,27 @@ pub const MULTIKEY_CONTEXT: &str = "https://w3id.org/security/multikey/v1";
 /// The fixed base32-shaped token hashed in the slug position ("scid" * 8).
 pub const SCID_PLACEHOLDER: &str = "scidscidscidscidscidscidscidscid";
 
+/// The ML-DSA context every rotation signature is made under.
+pub const ROTATION_CONTEXT: &[u8] = b"fastatp/continuity";
+
 const SLUG_HASH_BYTES: usize = 20; // 160 bits -> exactly 32 base32 chars
+
+/// multihash sha2-256 (0x12), 32-byte digest (0x20)
+const SHA256_MULTIHASH: [u8; 2] = [0x12, 0x20];
 
 #[derive(Debug, Error)]
 pub enum ContinuityError {
-    #[error("a continuity genesis requires at least one rotation key")]
+    #[error("a continuity genesis requires at least one rotation key hash")]
     NoRotationKeys,
     #[error("continuity chain has no pages")]
     Empty,
-    #[error("genesis page must not carry a rotation signature")]
+    #[error(
+        "this chain lists public rotationKeys: it is the format before FastATP 0.4.0, which a \
+         quantum computer could take over. 0.4.0 refuses it; move the identity to a new one \
+         minted on 0.4.0 (ADR 0004)"
+    )]
+    OldFormat,
+    #[error("genesis page must not carry a rotation key or signature")]
     GenesisSigned,
     #[error("twin id {0:?} is not a did:web with a domain and slug segment")]
     BadTwinId(String),
@@ -44,14 +64,25 @@ pub enum ContinuityError {
     SlugMismatch { found: String, expected: String },
     #[error("chain page {0} changed the twin id")]
     TwinIdChanged(usize),
-    #[error("chain page {0} is missing its rotation signature")]
+    #[error("chain page {0} is missing its rotation key or signature")]
     MissingSignature(usize),
     #[error(
-        "chain page {0} is not rotation-signed by its predecessor (broken chain / unauthorized page)"
+        "chain page {0} is signed by a key the page before it does not list \
+         (broken chain / unauthorized page)"
     )]
+    UnlistedKey(usize),
+    #[error("chain page {0} is signed by a spent rotation key")]
+    SpentKey(usize),
+    #[error("chain page {0}'s signature does not verify (broken chain / unauthorized page)")]
     UnauthorizedPage(usize),
-    #[error("the supplied rotation key is not a rotationKeys entry of the current head")]
+    #[error("chain page {0} lists no next rotation key hash")]
+    NoNextKeys(usize),
+    #[error("chain page {0} lists a spent rotation key again")]
+    RelistedKey(usize),
+    #[error("the supplied rotation key is not one the current head lists")]
     WrongPen,
+    #[error("a rotation key that has signed a page can never be listed again")]
+    SpentKeyRelisted,
     #[error("a chain page must keep the twin id {expected:?}, got {got:?}")]
     NotTwin { expected: String, got: String },
     #[error("malformed document: {0}")]
@@ -62,16 +93,35 @@ pub enum ContinuityError {
     Encode(#[from] DagCborError),
 }
 
+/// The hash a page lists for a rotation key: a base58btc multihash
+/// (sha2-256) of the key's multicodec-tagged bytes (mirrors Python's
+/// `rotation_key_hash`).
+pub fn rotation_key_hash(public_key: &AnyPublicKey) -> String {
+    let multikey = encode_any_multikey(public_key);
+    let tagged = bs58::decode(&multikey[1..])
+        .into_vec()
+        .expect("a multikey we just encoded decodes");
+    let mut multihash = SHA256_MULTIHASH.to_vec();
+    multihash.extend_from_slice(&sha256(&tagged));
+    format!("z{}", bs58::encode(multihash).into_string())
+}
+
+fn strings(items: &[String]) -> Value {
+    Value::Array(items.iter().map(|s| Value::from(s.as_str())).collect())
+}
+
 /// The exact document structure `fastatp.did.document.build_did_document`
-/// emits via `to_json_dict()` — every field present, empty lists included,
-/// because the slug hashes these bytes.
+/// emits via `to_json_dict()` — every field present, empty lists included
+/// (`rotationKeys` is always `[]` on a chain page), except
+/// `nextRotationKeyHashes`, which Python omits when empty. The slug hashes
+/// these bytes.
 pub fn build_document(
     did: &str,
     signing_multikey: &str,
     also_known_as: &[String],
-    rotation_keys: &[String],
+    next_rotation_key_hashes: &[String],
 ) -> Value {
-    Value::map(vec![
+    let mut fields = vec![
         (
             "@context",
             Value::Array(vec![
@@ -80,15 +130,7 @@ pub fn build_document(
             ]),
         ),
         ("id", Value::from(did)),
-        (
-            "alsoKnownAs",
-            Value::Array(
-                also_known_as
-                    .iter()
-                    .map(|s| Value::from(s.as_str()))
-                    .collect(),
-            ),
-        ),
+        ("alsoKnownAs", strings(also_known_as)),
         (
             "verificationMethod",
             Value::Array(vec![Value::map(vec![
@@ -98,28 +140,33 @@ pub fn build_document(
                 ("publicKeyMultibase", Value::from(signing_multikey)),
             ])]),
         ),
-        (
-            "rotationKeys",
-            Value::Array(
-                rotation_keys
-                    .iter()
-                    .map(|s| Value::from(s.as_str()))
-                    .collect(),
-            ),
-        ),
+        ("rotationKeys", Value::Array(vec![])),
         ("service", Value::Array(vec![])),
-    ])
+    ];
+    if !next_rotation_key_hashes.is_empty() {
+        fields.push(("nextRotationKeyHashes", strings(next_rotation_key_hashes)));
+    }
+    Value::map(fields)
 }
 
-/// Canonical DAG-CBOR bytes of a document (the rotation-signing payload and
-/// the slug's hash input).
+/// Canonical DAG-CBOR bytes of a document (the slug's hash input).
 pub fn canonical_document_bytes(document: &Value) -> Result<Vec<u8>, DagCborError> {
     dagcbor::encode(document)
 }
 
+/// The bytes a page's rotation key signs: the page's document, tied to the
+/// exact page before it by that document's CID.
+pub fn page_payload(document: &Value, previous: &Value) -> Result<Vec<u8>, DagCborError> {
+    let prev = Cid::from_dag_cbor(&canonical_document_bytes(previous)?);
+    dagcbor::encode(&Value::map(vec![
+        ("document", document.clone()),
+        ("prev", Value::Link(prev)),
+    ]))
+}
+
 /// base32-lower(sha256(canonical DAG-CBOR of the placeholder genesis)[:20]).
 pub fn derive_slug(placeholder_doc: &Value) -> Result<String, DagCborError> {
-    let digest = crate::crypto::sha256(&canonical_document_bytes(placeholder_doc)?);
+    let digest = sha256(&canonical_document_bytes(placeholder_doc)?);
     Ok(BASE32.encode(&digest[..SLUG_HASH_BYTES]).to_lowercase())
 }
 
@@ -130,10 +177,10 @@ pub fn derive_slug(placeholder_doc: &Value) -> Result<String, DagCborError> {
 pub fn build_genesis(
     domain: &str,
     signing_multikey: &str,
-    rotation_keys: &[String],
+    next_rotation_key_hashes: &[String],
     bind_pretty: bool,
 ) -> Result<(String, Value), ContinuityError> {
-    if rotation_keys.is_empty() {
+    if next_rotation_key_hashes.is_empty() {
         return Err(ContinuityError::NoRotationKeys);
     }
     let also_known_as: Vec<String> = if bind_pretty {
@@ -145,19 +192,26 @@ pub fn build_genesis(
         &format!("did:web:{domain}:{SCID_PLACEHOLDER}"),
         signing_multikey,
         &also_known_as,
-        rotation_keys,
+        next_rotation_key_hashes,
     );
     let slug = derive_slug(&placeholder)?;
     let twin = format!("did:web:{domain}:{slug}");
-    let genesis = build_document(&twin, signing_multikey, &also_known_as, rotation_keys);
+    let genesis = build_document(
+        &twin,
+        signing_multikey,
+        &also_known_as,
+        next_rotation_key_hashes,
+    );
     Ok((twin, genesis))
 }
 
-/// One document the identity has had; `signature` is `None` only for the
-/// genesis (self-certified by the slug commitment).
+/// One document the identity has had. The genesis carries no rotation key
+/// and no signature (the slug certifies it); every later page carries the
+/// `did:key` of the rotation key that signed it.
 #[derive(Clone, Debug)]
 pub struct ChainPage {
     pub document: Value,
+    pub rotation_key: Option<String>,
     pub signature: Option<Vec<u8>>,
 }
 
@@ -189,6 +243,19 @@ fn doc_str_list(document: &Value, key: &str) -> Result<Vec<String>, ContinuityEr
         .collect()
 }
 
+/// A list field that Python omits when empty (`nextRotationKeyHashes`).
+fn doc_optional_str_list(document: &Value, key: &str) -> Result<Vec<String>, ContinuityError> {
+    if document.get(key).is_none() {
+        return Ok(Vec::new());
+    }
+    doc_str_list(document, key)
+}
+
+/// The hashes a document lists for the keys that may sign the next page.
+pub fn next_rotation_key_hashes(document: &Value) -> Result<Vec<String>, ContinuityError> {
+    doc_optional_str_list(document, "nextRotationKeyHashes")
+}
+
 fn doc_signing_multikey(document: &Value) -> Result<String, ContinuityError> {
     let methods = document
         .get("verificationMethod")
@@ -200,17 +267,27 @@ fn doc_signing_multikey(document: &Value) -> Result<String, ContinuityError> {
     doc_str(first, "publicKeyMultibase")
 }
 
+fn has_public_rotation_keys(document: &Value) -> Result<bool, ContinuityError> {
+    Ok(!doc_optional_str_list(document, "rotationKeys")?.is_empty())
+}
+
 impl Chain {
     pub fn create(
         domain: &str,
         signing_multikey: &str,
-        rotation_keys: &[String],
+        next_rotation_key_hashes: &[String],
         bind_pretty: bool,
     ) -> Result<Chain, ContinuityError> {
-        let (_twin, genesis) = build_genesis(domain, signing_multikey, rotation_keys, bind_pretty)?;
+        let (_twin, genesis) = build_genesis(
+            domain,
+            signing_multikey,
+            next_rotation_key_hashes,
+            bind_pretty,
+        )?;
         Ok(Chain {
             pages: vec![ChainPage {
                 document: genesis,
+                rotation_key: None,
                 signature: None,
             }],
         })
@@ -233,12 +310,24 @@ impl Chain {
         Ok(twin.rsplit(':').next().unwrap_or_default().to_owned())
     }
 
-    /// Turn the page: sign `new_document` with a rotation key of the current
-    /// head and append it (wrong pen fails before any mutation).
+    /// Hashes of every rotation key that has signed a page.
+    pub fn spent_rotation_key_hashes(&self) -> Result<Vec<String>, ContinuityError> {
+        self.pages
+            .iter()
+            .skip(1)
+            .filter_map(|page| page.rotation_key.as_deref())
+            .map(|did| Ok(rotation_key_hash(&decode_any_did_key(did)?)))
+            .collect()
+    }
+
+    /// Turn the page: sign `new_document` with a rotation key the current
+    /// head lists, and append it. The key is spent: `new_document` must list
+    /// the hashes of the next keys, none of them a key that has already
+    /// signed. Every check runs before anything changes.
     pub fn append(
         &mut self,
         new_document: Value,
-        rotation_private_key: &PrivateKey,
+        rotation_private_key: &AnyPrivateKey,
     ) -> Result<(), ContinuityError> {
         let twin = self.twin_did()?;
         let new_id = doc_str(&new_document, "id")?;
@@ -248,16 +337,29 @@ impl Chain {
                 got: new_id,
             });
         }
-        let pen = encode_did_key(&rotation_private_key.public_key());
-        let head_rotation = doc_str_list(self.head(), "rotationKeys")?;
-        if !head_rotation.contains(&pen) {
+        if has_public_rotation_keys(&new_document)? {
+            return Err(ContinuityError::OldFormat);
+        }
+        let next = next_rotation_key_hashes(&new_document)?;
+        if next.is_empty() {
+            return Err(ContinuityError::NoNextKeys(self.pages.len()));
+        }
+        let public = rotation_private_key.public_key();
+        let used = rotation_key_hash(&public);
+        if !next_rotation_key_hashes(self.head())?.contains(&used) {
             return Err(ContinuityError::WrongPen);
         }
-        let payload = canonical_document_bytes(&new_document)?;
-        let signature = sign_message(rotation_private_key, &payload);
+        let mut spent = self.spent_rotation_key_hashes()?;
+        spent.push(used);
+        if next.iter().any(|hash| spent.contains(hash)) {
+            return Err(ContinuityError::SpentKeyRelisted);
+        }
+        let payload = page_payload(&new_document, self.head())?;
+        let signature = sign_any(rotation_private_key, &payload, ROTATION_CONTEXT)?;
         self.pages.push(ChainPage {
             document: new_document,
-            signature: Some(signature.to_vec()),
+            rotation_key: Some(encode_any_did_key(&public)),
+            signature: Some(signature),
         });
         Ok(())
     }
@@ -268,8 +370,13 @@ impl Chain {
         if self.pages.is_empty() {
             return Err(ContinuityError::Empty);
         }
+        for page in &self.pages {
+            if has_public_rotation_keys(&page.document)? {
+                return Err(ContinuityError::OldFormat);
+            }
+        }
         let genesis = self.genesis();
-        if self.pages[0].signature.is_some() {
+        if self.pages[0].signature.is_some() || self.pages[0].rotation_key.is_some() {
             return Err(ContinuityError::GenesisSigned);
         }
         let twin = doc_str(genesis, "id")?;
@@ -303,47 +410,63 @@ impl Chain {
         //    multikey so a non-canonical encoding cannot smuggle a mismatch,
         //    exactly as Python round-trips through PublicKey)
         let signing_multikey = encode_multikey(&decode_multikey(&doc_signing_multikey(genesis)?)?);
-        let rotation_keys = doc_str_list(genesis, "rotationKeys")?;
+        let genesis_next = next_rotation_key_hashes(genesis)?;
         let placeholder = build_document(
             &format!("did:web:{domain}:{SCID_PLACEHOLDER}"),
             &signing_multikey,
             &also_known_as,
-            &rotation_keys,
+            &genesis_next,
         );
         let expected = derive_slug(&placeholder)?;
         let found = twin.rsplit(':').next().unwrap_or_default().to_owned();
         if expected != found {
             return Err(ContinuityError::SlugMismatch { found, expected });
         }
+        if genesis_next.is_empty() {
+            return Err(ContinuityError::NoNextKeys(0));
+        }
 
-        // 2. every subsequent page is rotation-signed by its predecessor,
-        //    under an unchanged twin id
+        // 2. every later page is signed by a key its predecessor listed, never
+        //    by a spent one, and lists the next keys, under an unchanged twin id
+        let mut spent: Vec<String> = Vec::new();
         for i in 1..self.pages.len() {
             let prev = &self.pages[i - 1].document;
             let page = &self.pages[i];
             if doc_str(&page.document, "id")? != twin {
                 return Err(ContinuityError::TwinIdChanged(i));
             }
-            let signature = page
-                .signature
-                .as_deref()
-                .ok_or(ContinuityError::MissingSignature(i))?;
-            let payload = canonical_document_bytes(&page.document)?;
-            let authorized = doc_str_list(prev, "rotationKeys")?
-                .iter()
-                .map(|entry| decode_did_key(entry))
-                .collect::<Result<Vec<_>, _>>()?
-                .iter()
-                .any(|key| verify_signature(key, &payload, signature));
-            if !authorized {
+            let (Some(rotation_key), Some(signature)) =
+                (page.rotation_key.as_deref(), page.signature.as_deref())
+            else {
+                return Err(ContinuityError::MissingSignature(i));
+            };
+            let key = decode_any_did_key(rotation_key)?;
+            let used = rotation_key_hash(&key);
+            if !next_rotation_key_hashes(prev)?.contains(&used) {
+                return Err(ContinuityError::UnlistedKey(i));
+            }
+            if spent.contains(&used) {
+                return Err(ContinuityError::SpentKey(i));
+            }
+            let payload = page_payload(&page.document, prev)?;
+            if !verify_any(&key, &payload, signature, ROTATION_CONTEXT) {
                 return Err(ContinuityError::UnauthorizedPage(i));
+            }
+            spent.push(used);
+            let next = next_rotation_key_hashes(&page.document)?;
+            if next.is_empty() {
+                return Err(ContinuityError::NoNextKeys(i));
+            }
+            if next.iter().any(|hash| spent.contains(hash)) {
+                return Err(ContinuityError::RelistedKey(i));
             }
         }
         Ok(())
     }
 
     /// The Python `ContinuityChain.to_json` shape as a data-model `Value`
-    /// (`{"chain": [{"document": ..., "signature": b64-or-null}]}`); the JSON
+    /// (`{"chain": [{"document": ..., "rotationKey": did-or-null,
+    /// "signature": b64-or-null}]}`); the JSON
     /// face lives in the callers (fastatp-cross / fastatp-wasm convert).
     pub fn to_value(&self) -> Value {
         Value::map(vec![(
@@ -354,6 +477,13 @@ impl Chain {
                     .map(|page| {
                         Value::map(vec![
                             ("document", page.document.clone()),
+                            (
+                                "rotationKey",
+                                match &page.rotation_key {
+                                    Some(did) => Value::from(did.as_str()),
+                                    None => Value::Null,
+                                },
+                            ),
                             (
                                 "signature",
                                 match &page.signature {
@@ -392,8 +522,18 @@ impl Chain {
                     ))
                 }
             };
+            let rotation_key = match entry.get("rotationKey") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(did)) => Some(did.clone()),
+                Some(_) => {
+                    return Err(ContinuityError::BadDocument(
+                        "rotationKey must be a did:key string or null".into(),
+                    ))
+                }
+            };
             pages.push(ChainPage {
                 document,
+                rotation_key,
                 signature,
             });
         }

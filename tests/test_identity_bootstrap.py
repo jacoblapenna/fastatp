@@ -8,11 +8,20 @@ rebirth, never a quiet substitution."""
 import pytest
 
 from fastatp import crypto
+from fastatp.did.continuity import rotation_key_hash
 from fastatp.exceptions import DIDDocumentInvalid, IdentityError, RepoError
 from fastatp.identity import Identity
 from fastatp.repo.store import SqliteBlockStore
 
 DOMAIN = "svc.example"
+
+
+def _next_cold_key():
+    return crypto.generate_key(crypto.ROTATION_ALGORITHM)
+
+
+def _did(key):
+    return crypto.encode_any_did_key(key.public_key())
 
 
 class _Rec:
@@ -101,16 +110,35 @@ async def test_persist_rotation_key_warns_and_writes(tmp_path):
     assert ident.rotation_private_key is not None
 
 
-async def test_supplied_rotation_public_keys_keep_secret_off_box(tmp_path):
-    cold = crypto.generate_keypair("k256")
-    cold_did = crypto.encode_did_key(cold.public_key())
+async def test_supplied_next_rotation_keys_keep_secret_off_box(tmp_path):
+    cold = crypto.generate_key(crypto.ROTATION_ALGORITHM)
+    cold_did = crypto.encode_any_did_key(cold.public_key())
     ident = await Identity.bootstrap(
-        domain=DOMAIN, state_dir=tmp_path / "id", rotation_public_keys=[cold_did]
+        domain=DOMAIN, state_dir=tmp_path / "id", next_rotation_keys=[cold_did]
     )
     assert ident.rotation_private_key is None  # we never had it
     assert ident.chain is not None
-    assert ident.chain.head.rotation_keys == [cold_did]
+    # only the hash reaches the chain: the public key stays unseen until it signs
+    assert ident.chain.head.rotation_keys == []
+    assert ident.chain.head.next_rotation_key_hashes == [rotation_key_hash(cold.public_key())]
+    assert cold_did not in (tmp_path / "id" / "chain.json").read_text()
     assert not (tmp_path / "id" / "rotation.key").exists()
+
+
+async def test_a_supplied_hash_is_listed_as_given(tmp_path):
+    # an operator can hand over only the hash, computed off the box
+    digest = rotation_key_hash(crypto.generate_key(crypto.ROTATION_ALGORITHM).public_key())
+    ident = await Identity.bootstrap(
+        domain=DOMAIN, state_dir=tmp_path / "id", next_rotation_keys=[digest]
+    )
+    assert ident.chain is not None
+    assert ident.chain.head.next_rotation_key_hashes == [digest]
+
+
+async def test_the_minted_rotation_key_is_post_quantum(tmp_path):
+    ident = await Identity.bootstrap(domain=DOMAIN, state_dir=tmp_path / "id")
+    assert ident.rotation_private_key is not None
+    assert crypto.algorithm_of(ident.rotation_private_key) == crypto.ROTATION_ALGORITHM
 
 
 # --- rotation -----------------------------------------------------------------
@@ -123,10 +151,12 @@ async def test_rotate_appends_a_page_and_survives_restart(tmp_path):
     assert pen is not None
     new_signing = crypto.generate_keypair("k256")
 
-    await ident.rotate(new_signing, pen)
+    following = _next_cold_key()
+    await ident.rotate(new_signing, pen, next_rotation_keys=[_did(following)])
     assert ident.chain is not None
     ident.chain.verify()
     assert len(ident.chain.pages) == 2
+    assert ident.rotation_private_key is None  # spent
     new_pub = crypto.encode_multikey(new_signing.public_key())
     assert crypto.encode_multikey(ident.signing_key.public_key()) == new_pub
 
@@ -138,20 +168,62 @@ async def test_rotate_appends_a_page_and_survives_restart(tmp_path):
     assert len(reloaded.chain.pages) == 2
     reloaded.chain.verify()
 
+    # the next rotation uses the key the last one committed to; the spent one is refused
+    with pytest.raises(DIDDocumentInvalid, match="not one the current head lists"):
+        await reloaded.rotate(
+            crypto.generate_keypair(), pen, next_rotation_keys=[_did(_next_cold_key())]
+        )
+    await reloaded.rotate(
+        crypto.generate_keypair(), following, next_rotation_keys=[_did(_next_cold_key())]
+    )
+    assert reloaded.chain is not None
+    assert len(reloaded.chain.pages) == 3
+    reloaded.chain.verify()
+
 
 async def test_rotate_with_wrong_pen_fails_early(tmp_path):
     ident = await Identity.bootstrap(domain=DOMAIN, state_dir=tmp_path / "id")
-    wrong = crypto.generate_keypair("k256")
-    with pytest.raises(DIDDocumentInvalid, match="rotationKeys entry"):
-        await ident.rotate(crypto.generate_keypair("k256"), wrong)
+    with pytest.raises(DIDDocumentInvalid, match="not one the current head lists"):
+        await ident.rotate(
+            crypto.generate_keypair(), _next_cold_key(), next_rotation_keys=[_did(_next_cold_key())]
+        )
     assert ident.chain is not None
     assert len(ident.chain.pages) == 1  # nothing appended
+
+
+async def test_rotate_needs_a_next_key(tmp_path):
+    ident = await Identity.bootstrap(domain=DOMAIN, state_dir=tmp_path / "id")
+    assert ident.rotation_private_key is not None
+    with pytest.raises(IdentityError, match="next rotation key"):
+        await ident.rotate(
+            crypto.generate_keypair(), ident.rotation_private_key, next_rotation_keys=[]
+        )
+    assert ident.chain is not None
+    assert len(ident.chain.pages) == 1
+
+
+async def test_rotating_spends_a_persisted_rotation_key(tmp_path):
+    sdir = tmp_path / "id"
+    with pytest.warns(UserWarning):
+        ident = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir, persist_rotation_key=True)
+    assert ident.rotation_private_key is not None
+    with pytest.warns(UserWarning, match="spent"):
+        await ident.rotate(
+            crypto.generate_keypair(),
+            ident.rotation_private_key,
+            next_rotation_keys=[_did(_next_cold_key())],
+        )
+    assert not (sdir / "rotation.key").exists()
+    reloaded = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
+    assert reloaded.rotation_private_key is None
 
 
 async def test_did_key_cannot_rotate():
     ident = await Identity.bootstrap()
     with pytest.raises(IdentityError, match="did:key"):
-        await ident.rotate(crypto.generate_keypair("k256"), crypto.generate_keypair("k256"))
+        await ident.rotate(
+            crypto.generate_keypair(), _next_cold_key(), next_rotation_keys=[_did(_next_cold_key())]
+        )
 
 
 # --- visible rebirth ----------------------------------------------------------
@@ -186,7 +258,11 @@ async def test_repo_head_always_names_a_present_block(tmp_path):
     await ident.repo.put_record("com.example.state", "s", _Rec.make("x"))
     assert ident.store.get(await _head_cid(sdir)) is not None  # after a write + GC
     assert ident.rotation_private_key is not None
-    await ident.rotate(crypto.generate_keypair("k256"), ident.rotation_private_key)
+    await ident.rotate(
+        crypto.generate_keypair(),
+        ident.rotation_private_key,
+        next_rotation_keys=[_did(_next_cold_key())],
+    )
     assert ident.store.get(await _head_cid(sdir)) is not None  # after a rotation recommit
 
 
@@ -217,10 +293,12 @@ async def test_tampered_persisted_chain_fails_closed_on_load(tmp_path):
 
     sdir = tmp_path / "id"
     await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
-    # a tamperer edits the persisted chain (swaps rotationKeys) but keeps the slug
+    # a tamperer edits the persisted chain (swaps in their next key) but keeps the slug
     data = json.loads((sdir / "chain.json").read_text())
-    attacker = crypto.generate_keypair("k256")
-    data["chain"][0]["document"]["rotationKeys"] = [crypto.encode_did_key(attacker.public_key())]
+    attacker = _next_cold_key()
+    data["chain"][0]["document"]["nextRotationKeyHashes"] = [
+        rotation_key_hash(attacker.public_key())
+    ]
     (sdir / "chain.json").write_text(json.dumps(data))
     with pytest.raises(DIDDocumentInvalid, match="genesis hash"):
         await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)

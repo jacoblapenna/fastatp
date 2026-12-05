@@ -1,43 +1,64 @@
 """Self-certifying did:web continuity primitives.
 
-The slug commits to the genesis hash; each chain page turn is rotation-signed by
-its predecessor; verify() fails closed on any tamper, fork, or broken link."""
+The slug commits to the genesis hash; each later page is signed by a single-use
+rotation key whose hash the page before it listed (pre-rotation, ADR 0004);
+verify() fails closed on any tamper, fork, broken link, spent key, or a chain
+in the format before 0.4.0."""
+
+import json
 
 import pytest
 
 from fastatp import crypto
 from fastatp.did.continuity import (
+    ROTATION_CONTEXT,
     SCID_PLACEHOLDER,
+    ChainPage,
     ContinuityChain,
     build_genesis,
     build_pretty,
     derive_slug,
+    page_payload,
+    rotation_key_hash,
 )
 from fastatp.did.document import build_did_document
 from fastatp.exceptions import DIDDocumentInvalid
+from fastatp.lex.types import base58btc_decode
 
 DOMAIN = "example.com"
 PRETTY = "did:web:example.com"
 
 
-def _keys():
-    return crypto.generate_keypair("k256"), crypto.generate_keypair("k256")
+def _signing():
+    return crypto.generate_keypair()
 
 
-def _rot_did(rk):
-    return crypto.encode_did_key(rk.public_key())
+def _rotation():
+    return crypto.generate_key(crypto.ROTATION_ALGORITHM)
 
 
-def _page_doc(twin, signing_pub, rot_dids):
+def _hash(rk):
+    return rotation_key_hash(rk.public_key())
+
+
+def _page_doc(twin, signing_pub, next_hashes):
     return build_did_document(
-        did=twin, signing_key=signing_pub, also_known_as=[PRETTY], rotation_keys=rot_dids
+        did=twin,
+        signing_key=signing_pub,
+        also_known_as=[PRETTY],
+        next_rotation_key_hashes=next_hashes,
     )
 
 
+def _chain():
+    sk, rk = _signing(), _rotation()
+    return ContinuityChain.create(DOMAIN, sk.public_key(), [_hash(rk)]), sk, rk
+
+
 def test_slug_is_deterministic_and_well_formed():
-    sk, rk = _keys()
-    twin1, _ = build_genesis(DOMAIN, sk.public_key(), [_rot_did(rk)])
-    twin2, _ = build_genesis(DOMAIN, sk.public_key(), [_rot_did(rk)])
+    sk, rk = _signing(), _rotation()
+    twin1, _ = build_genesis(DOMAIN, sk.public_key(), [_hash(rk)])
+    twin2, _ = build_genesis(DOMAIN, sk.public_key(), [_hash(rk)])
     assert twin1 == twin2  # deterministic
     slug = twin1.rsplit(":", 1)[-1]
     assert len(slug) == 32
@@ -45,98 +66,174 @@ def test_slug_is_deterministic_and_well_formed():
     assert twin1.startswith(PRETTY + ":")
 
 
+def test_the_rotation_key_is_post_quantum():
+    assert crypto.ROTATION_ALGORITHM == "mldsa-87"
+    assert crypto.algorithm_of(_rotation()) == "mldsa-87"
+
+
+def test_rotation_key_hash_is_a_sha256_multihash_of_the_tagged_key():
+    rk = _rotation()
+    digest = base58btc_decode(_hash(rk)[1:])
+    assert _hash(rk).startswith("z")
+    assert digest[:2] == b"\x12\x20" and len(digest) == 34
+    assert _hash(rk) == _hash(rk)
+    assert _hash(rk) != _hash(_rotation())
+
+
 def test_genesis_chain_self_certifies():
-    sk, rk = _keys()
-    chain = ContinuityChain.create(DOMAIN, sk.public_key(), [_rot_did(rk)])
+    chain, _, _ = _chain()
     chain.verify()  # slug == genesis hash, alsoKnownAs -> pretty
     assert chain.pretty_did == PRETTY
     assert chain.head is chain.genesis
 
 
-def test_rotation_appends_a_signed_page():
-    sk, rk = _keys()
-    chain = ContinuityChain.create(DOMAIN, sk.public_key(), [_rot_did(rk)])
-    sk2 = crypto.generate_keypair("k256")
-    new_doc = _page_doc(chain.twin_did, sk2.public_key(), [_rot_did(rk)])
+def test_the_genesis_publishes_no_rotation_public_key():
+    chain, _, rk = _chain()
+    served = json.dumps(chain.to_json())
+    assert crypto.encode_any_did_key(rk.public_key()) not in served
+    assert chain.genesis.rotation_keys == []
+    assert chain.genesis.next_rotation_key_hashes == [_hash(rk)]
 
-    chain.append(new_doc, rk)  # signed by the head's rotation key
+
+def test_rotation_appends_a_page_that_reveals_and_spends_its_key():
+    chain, sk, rk = _chain()
+    sk2, rk2 = _signing(), _rotation()
+    new_doc = _page_doc(chain.twin_did, sk2.public_key(), [_hash(rk2)])
+
+    page = chain.append(new_doc, rk)  # signed by a key the head lists
     chain.verify()
+    assert page.rotation_key == crypto.encode_any_did_key(rk.public_key())
+    assert chain.spent_rotation_key_hashes() == {_hash(rk)}
     # the head now serves the rotated signing key; slug/twin unchanged (continuity)
     assert chain.head.get_verification_method().public_key_multibase == crypto.encode_multikey(
         sk2.public_key()
     )
-    assert chain.twin_did == build_genesis(DOMAIN, sk.public_key(), [_rot_did(rk)])[0]
+    assert chain.twin_did == build_genesis(DOMAIN, sk.public_key(), [_hash(rk)])[0]
 
 
-def test_append_with_wrong_pen_fails_early():
-    sk, rk = _keys()
-    chain = ContinuityChain.create(DOMAIN, sk.public_key(), [_rot_did(rk)])
-    wrong = crypto.generate_keypair("k256")  # not a rotationKeys entry
-    new_doc = _page_doc(chain.twin_did, sk.public_key(), [_rot_did(rk)])
-    with pytest.raises(DIDDocumentInvalid, match="not a rotationKeys entry"):
-        chain.append(new_doc, wrong)
+def test_any_listed_key_may_sign():
+    # an operator can hold more than one cold key: any one listed may sign
+    sk, first, second = _signing(), _rotation(), _rotation()
+    chain = ContinuityChain.create(DOMAIN, sk.public_key(), [_hash(first), _hash(second)])
+    chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())]), second)
+    chain.verify()
+
+
+def test_append_with_an_unlisted_key_fails_early():
+    chain, sk, _ = _chain()
+    new_doc = _page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())])
+    with pytest.raises(DIDDocumentInvalid, match="not one the current head lists"):
+        chain.append(new_doc, _rotation())
     assert len(chain.pages) == 1  # nothing appended
 
 
+def test_a_page_must_list_a_next_key():
+    chain, sk, rk = _chain()
+    with pytest.raises(DIDDocumentInvalid, match="at least one next rotation key"):
+        chain.append(_page_doc(chain.twin_did, sk.public_key(), []), rk)
+    assert len(chain.pages) == 1
+
+
+def test_a_spent_key_can_never_be_listed_again():
+    chain, sk, rk = _chain()
+    with pytest.raises(DIDDocumentInvalid, match="never be listed again"):
+        chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(rk)]), rk)
+    assert len(chain.pages) == 1
+
+
+def test_a_spent_key_cannot_sign_a_later_page():
+    chain, sk, rk = _chain()
+    rk2 = _rotation()
+    chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(rk2)]), rk)
+    with pytest.raises(DIDDocumentInvalid, match="not one the current head lists"):
+        chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())]), rk)
+    # forged past append: page two signed again by the key page one spent
+    forged_doc = _page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())])
+    signature = crypto.sign_any(rk, page_payload(forged_doc, chain.head), context=ROTATION_CONTEXT)
+    chain.pages.append(ChainPage(forged_doc, signature, crypto.encode_any_did_key(rk.public_key())))
+    with pytest.raises(DIDDocumentInvalid, match="does not list"):
+        chain.verify()
+
+
 def test_append_rejects_id_change():
-    sk, rk = _keys()
-    chain = ContinuityChain.create(DOMAIN, sk.public_key(), [_rot_did(rk)])
-    off_twin = _page_doc("did:web:evil.example:aaaa", sk.public_key(), [_rot_did(rk)])
+    chain, sk, rk = _chain()
+    off_twin = _page_doc("did:web:evil.example:aaaa", sk.public_key(), [_hash(_rotation())])
     with pytest.raises(DIDDocumentInvalid, match="keep the twin id"):
         chain.append(off_twin, rk)
 
 
 def test_tampered_genesis_fails_closed():
-    """A hijacker who edits the served genesis (e.g. swaps rotation keys) breaks
-    the slug commitment."""
-    sk, rk = _keys()
-    chain = ContinuityChain.create(DOMAIN, sk.public_key(), [_rot_did(rk)])
-    attacker_rot = crypto.generate_keypair("k256")
-    # forge: keep the slug, but serve a genesis with the attacker's rotation key
-    chain.pages[0].document.rotation_keys = [_rot_did(attacker_rot)]
+    """A hijacker who edits the served genesis (e.g. swaps in their own next key)
+    breaks the slug commitment."""
+    chain, _, _ = _chain()
+    chain.pages[0].document.next_rotation_key_hashes = [_hash(_rotation())]
     with pytest.raises(DIDDocumentInvalid, match="does not match the genesis hash"):
         chain.verify()
 
 
 def test_forged_successor_signature_fails_closed():
-    """A domain thief serves a new head but cannot rotation-sign it from the
-    previous page's key."""
-    sk, rk = _keys()
-    chain = ContinuityChain.create(DOMAIN, sk.public_key(), [_rot_did(rk)])
-    thief = crypto.generate_keypair("k256")
-    thief_doc = _page_doc(chain.twin_did, thief.public_key(), [_rot_did(thief)])
-    # forge a page signed by the THIEF's key (not a rotationKeys entry of head)
-    from fastatp.did.continuity import ChainPage
-    from fastatp.did.document import canonical_document_bytes
+    """A domain thief serves a new head but holds no key the previous page listed."""
+    chain, _, _ = _chain()
+    thief_rot, thief_pen = _rotation(), _signing()
+    thief_doc = _page_doc(chain.twin_did, thief_pen.public_key(), [_hash(thief_rot)])
+    signature = crypto.sign_any(
+        thief_rot, page_payload(thief_doc, chain.head), context=ROTATION_CONTEXT
+    )
+    chain.pages.append(
+        ChainPage(thief_doc, signature, crypto.encode_any_did_key(thief_rot.public_key()))
+    )
+    with pytest.raises(DIDDocumentInvalid, match="does not list"):
+        chain.verify()
 
-    bogus_sig = crypto.sign_message(thief, canonical_document_bytes(thief_doc))
-    chain.pages.append(ChainPage(thief_doc, bogus_sig))
-    with pytest.raises(DIDDocumentInvalid, match="not rotation-signed"):
+
+def test_a_listed_key_signing_other_bytes_fails_closed():
+    chain, sk, rk = _chain()
+    chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())]), rk)
+    other = _page_doc(chain.twin_did, _signing().public_key(), [_hash(_rotation())])
+    chain.pages[1].signature = crypto.sign_any(
+        rk, page_payload(other, chain.genesis), context=ROTATION_CONTEXT
+    )
+    with pytest.raises(DIDDocumentInvalid, match="does not verify"):
+        chain.verify()
+
+
+def test_a_signature_without_the_rotation_context_fails_closed():
+    chain, sk, rk = _chain()
+    chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())]), rk)
+    page = chain.pages[1]
+    page.signature = crypto.sign_any(rk, page_payload(page.document, chain.genesis))
+    with pytest.raises(DIDDocumentInvalid, match="does not verify"):
+        chain.verify()
+
+
+def test_an_old_format_chain_is_refused_with_what_to_do():
+    chain, _, _ = _chain()
+    old = crypto.encode_did_key(crypto.generate_keypair("k256").public_key())
+    chain.pages[0].document.rotation_keys = [old]
+    with pytest.raises(DIDDocumentInvalid, match=r"minted on 0\.4\.0"):
         chain.verify()
 
 
 def test_json_round_trip_preserves_verifiability():
-    sk, rk = _keys()
-    chain = ContinuityChain.create(DOMAIN, sk.public_key(), [_rot_did(rk)])
-    sk2 = crypto.generate_keypair("k256")
-    chain.append(_page_doc(chain.twin_did, sk2.public_key(), [_rot_did(rk)]), rk)
+    chain, _sk, rk = _chain()
+    chain.append(_page_doc(chain.twin_did, _signing().public_key(), [_hash(_rotation())]), rk)
 
     restored = ContinuityChain.from_json(chain.to_json())
     restored.verify()
     assert restored.twin_did == chain.twin_did
     assert len(restored.pages) == 2
     assert restored.pages[0].signature is None
+    assert restored.pages[0].rotation_key is None
     assert restored.pages[1].signature == chain.pages[1].signature
+    assert restored.pages[1].rotation_key == chain.pages[1].rotation_key
 
 
 def test_key_loss_is_a_visible_rebirth_not_a_silent_swap():
-    """With the pen lost, a new identity is a NEW genesis -> NEW slug/twin. It
-    verifies on its own, but it is a different DID: a visible rebirth, never a
-    quiet substitution under the old name."""
-    sk, rk = _keys()
-    original = ContinuityChain.create(DOMAIN, sk.public_key(), [_rot_did(rk)])
-    new_sk, new_rk = _keys()
-    reborn = ContinuityChain.create(DOMAIN, new_sk.public_key(), [_rot_did(new_rk)])
+    """With every cold key lost, a new identity is a NEW genesis -> NEW
+    slug/twin. It verifies on its own, but it is a different DID: a visible
+    rebirth, never a quiet substitution under the old name."""
+    original, _, _ = _chain()
+    reborn, _, _ = _chain()
     original.verify()
     reborn.verify()
     assert reborn.twin_did != original.twin_did  # different slug = visible rebirth
@@ -146,9 +243,10 @@ def test_placeholder_is_valid_base32_shape():
     assert len(SCID_PLACEHOLDER) == 32
     assert all(c in "abcdefghijklmnopqrstuvwxyz234567" for c in SCID_PLACEHOLDER)
     # build_pretty binds alsoKnownAs -> twin
-    sk, rk = _keys()
-    twin, _ = build_genesis(DOMAIN, sk.public_key(), [_rot_did(rk)])
+    sk = _signing()
+    twin, _ = build_genesis(DOMAIN, sk.public_key(), [_hash(_rotation())])
     pretty = build_pretty(DOMAIN, sk.public_key(), twin)
     assert pretty.id == PRETTY
     assert pretty.also_known_as == [twin]
+    assert "nextRotationKeyHashes" not in pretty.to_json_dict()  # pretty did.json unchanged
     assert callable(derive_slug)  # imported symbol used

@@ -123,7 +123,7 @@ pub const SIGNING_ALGORITHM: Curve = Curve::K256;
 /// identity's continuity chain. The chain is FastATP's own, so this is
 /// FastATP's choice; the browser mints its paper root with it.
 // Replace here to change the rotation-key algorithm.
-pub const ROTATION_ALGORITHM: Curve = Curve::K256;
+pub const ROTATION_ALGORITHM: Algorithm = Algorithm::MlDsa87;
 
 /// Algorithms on their way out, each paired with the one that replaces it.
 /// Nothing is refused. Rust has no warning channel, so a caller that loads or

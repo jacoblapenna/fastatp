@@ -29,12 +29,14 @@ an identity needs the signer again (the app re-opens its handle each boot),
 and a signer whose public key is not the recorded one is refused. ``rotate``
 takes a key or a signer the same way.
 
-The rotation key is **external by default**: its public half in the genesis
-``rotationKeys`` is the registration; the private half is returned to the
-operator once (``Identity.rotation_private_key``) and never written to the
-``state_dir`` unless ``persist_rotation_key=True`` (a loud, explicit opt-in). Or
-pass ``rotation_public_keys=[...]`` generated fully off-box so the secret never
-touches the serving machine at all.
+The rotation key is **external by default** and **post-quantum**
+(``ROTATION_ALGORITHM``, ADR 0004). Only its hash goes into the genesis
+``nextRotationKeyHashes``; the private half is returned to the operator once
+(``Identity.rotation_private_key``) and never written to the ``state_dir``
+unless ``persist_rotation_key=True`` (a loud, explicit opt-in). Or pass
+``next_rotation_keys=[...]`` (did:keys, or their hashes) minted fully off-box so
+the secret never touches the serving machine at all. A rotation key signs one
+page and is spent: ``rotate`` takes the next key's did:key or hash.
 """
 
 from __future__ import annotations
@@ -48,20 +50,30 @@ from typing import TYPE_CHECKING, Any
 
 from fastatp.cid import CID
 from fastatp.crypto import (
+    ROTATION_ALGORITHM,
     SIGNING_ALGORITHM,
+    AnyPrivateKey,
     PrivateKey,
     Signer,
     as_signer,
     curve_name,
+    decode_any_did_key,
     encode_did_key,
     encode_multikey,
+    generate_key,
     generate_keypair,
     load_private_key_bytes,
+    private_key_bytes,
     sign_with,
 )
-from fastatp.did.continuity import ContinuityChain, build_did_document, build_pretty
+from fastatp.did.continuity import (
+    ContinuityChain,
+    build_did_document,
+    build_pretty,
+    rotation_key_hash,
+)
 from fastatp.did.document import DIDDocument
-from fastatp.exceptions import IdentityError
+from fastatp.exceptions import CryptoError, IdentityError
 from fastatp.repo.head import Head, HeadStore
 from fastatp.repo.repo import Repo
 from fastatp.repo.storage import MemoryStorage, SqliteStorage, Storage
@@ -83,6 +95,22 @@ _HEAD = "repo_head"  # pre-0.3 head file, folded into the head store on first lo
 
 def _key_bytes(key: PrivateKey) -> bytes:
     return key.private_numbers().private_value.to_bytes(32, "big")
+
+
+def _rotation_hashes(keys: list[str]) -> list[str]:
+    """Next-rotation-key entries as the hashes a chain page lists. Each entry
+    is a rotation key's ``did:key`` (hashed here) or that hash itself, made
+    off the box so the key never reaches it."""
+    hashes = []
+    for entry in keys:
+        if not entry.startswith("did:key:"):
+            hashes.append(entry)
+            continue
+        try:
+            hashes.append(rotation_key_hash(decode_any_did_key(entry)))
+        except CryptoError as e:
+            raise IdentityError(f"bad rotation key {entry[:40]}...: {e}") from None
+    return hashes
 
 
 def _software_key(pen: PrivateKey | Signer) -> PrivateKey | None:
@@ -152,8 +180,9 @@ class Identity:
     state_dir: Path | None = None
     curve: str = field(default_factory=lambda: SIGNING_ALGORITHM)
     #: the freshly generated rotation PRIVATE key, returned exactly once at mint
-    #: (store it cold — the recovery pen); None when supplied externally or loaded
-    rotation_private_key: PrivateKey | None = field(default=None, repr=False)
+    #: (store it cold — the recovery key); None when supplied externally, loaded,
+    #: or spent by a rotation
+    rotation_private_key: AnyPrivateKey | None = field(default=None, repr=False)
 
     @property
     def store(self) -> BlockStore:
@@ -188,12 +217,22 @@ class Identity:
     # --- rotation -------------------------------------------------------------
 
     async def rotate(
-        self, new_signing_key: PrivateKey | Signer, rotation_private_key: PrivateKey
+        self,
+        new_signing_key: PrivateKey | Signer,
+        rotation_private_key: AnyPrivateKey,
+        *,
+        next_rotation_keys: list[str],
     ) -> None:
-        """Turn the page: sign a new document (with the new signing key) using
-        the supplied rotation pen, append it to the chain, switch the serving
-        key, and re-sign the repo head under the new key. The pen is checked
-        against the current head's ``rotationKeys`` before anything changes.
+        """Turn the page: sign a new document (naming the new signing key) with
+        the cold rotation key, append it to the chain, switch the serving key,
+        and re-sign the repo head under the new key.
+
+        The rotation key is spent by this (ADR 0004): it can never sign again.
+        ``next_rotation_keys`` names the keys that may sign the next page, as
+        ``did:key`` strings or as their :func:`rotation_key_hash`. Mint and
+        store the next cold key *before* rotating
+        (``generate_key(ROTATION_ALGORITHM)``), so a crash can never leave an
+        identity no key can rotate. Every check runs before anything changes.
         ``new_signing_key`` may be a :class:`Signer`: an identity can rotate
         onto a hardware pen, or off one."""
         if self.chain is None or self.domain is None:
@@ -206,13 +245,15 @@ class Identity:
         # unavailable, or signs with a key other than the one it reports,
         # fails here, with the chain, the state_dir and the head untouched
         await sign_with(new_signer, b"fastatp: rotation probe")
+        if not next_rotation_keys:
+            raise IdentityError("rotate() needs at least one next rotation key")
         new_doc = build_did_document(
             did=self.chain.twin_did,
             signing_key=new_signer.public_key,
-            also_known_as=[f"did:web:{self.domain}"],
-            rotation_keys=list(self.chain.head.rotation_keys),
+            also_known_as=list(self.chain.head.also_known_as),
+            next_rotation_key_hashes=_rotation_hashes(next_rotation_keys),
         )
-        self.chain.append(new_doc, rotation_private_key)  # raises on a wrong pen
+        self.chain.append(new_doc, rotation_private_key)  # raises on a wrong or spent key
         # persist the identity state (extended chain, then the new pen) BEFORE
         # re-signing the repo head, so a crash mid-rotation always reloads a
         # consistent identity. The chain goes first and the pen's marker last:
@@ -224,6 +265,16 @@ class Identity:
             (self.state_dir / _CHAIN).write_text(json.dumps(self.chain.to_json()))
             meta = json.loads((self.state_dir / _META).read_text())
             _write_pen(self.state_dir, new_signing_key, meta)
+            if (self.state_dir / _ROTATION_KEY).exists():
+                # the persisted rotation key just signed: it is spent, and the
+                # next one never came through here to replace it
+                (self.state_dir / _ROTATION_KEY).unlink()
+                warnings.warn(
+                    "the persisted rotation key was spent by this rotation and removed "
+                    "from the state_dir; the next one is wherever you minted it",
+                    stacklevel=2,
+                )
+        self.rotation_private_key = None
         self.signing_key = _software_key(new_signing_key)
         self.signer = new_signer
         self.repo.signer = new_signer
@@ -252,7 +303,7 @@ class Identity:
         signing_key: PrivateKey | Signer,
         state_dir: str | Path,
         *,
-        rotation_public_keys: list[str] | None = None,
+        next_rotation_keys: list[str] | None = None,
         persist_rotation_key: bool = False,
         storage: Storage | None = None,
     ) -> Identity:
@@ -262,7 +313,7 @@ class Identity:
         not generated (a :class:`Signer` for a pen already in hardware; it is
         then needed again on every load). Everything else is identical — a fresh continuity
         chain genesis binds the domain to the *current* key, a fresh rotation
-        pen is returned once (or ``rotation_public_keys`` supplied off-box),
+        key is returned once (or ``next_rotation_keys`` supplied off-box),
         and an empty-genesis repo is created (see ``import_repo_car`` to
         bring an existing repo across).
 
@@ -287,7 +338,7 @@ class Identity:
         return await cls._mint_did_web(
             domain,
             sdir,
-            rotation_public_keys,
+            next_rotation_keys,
             persist_rotation_key,
             curve_name(as_signer(signing_key).public_key.curve),
             signing_key=signing_key,
@@ -301,7 +352,7 @@ class Identity:
         domain: str | None = None,
         state_dir: str | Path | None = None,
         ephemeral_ok: bool = False,
-        rotation_public_keys: list[str] | None = None,
+        next_rotation_keys: list[str] | None = None,
         persist_rotation_key: bool = False,
         curve: str | None = None,
         signer: Signer | None = None,
@@ -331,7 +382,7 @@ class Identity:
             return await cls._mint_did_web(
                 domain,
                 None,
-                rotation_public_keys,
+                next_rotation_keys,
                 persist_rotation_key,
                 curve,
                 signing_key=signer,
@@ -344,7 +395,7 @@ class Identity:
         return await cls._mint_did_web(
             domain,
             sdir,
-            rotation_public_keys,
+            next_rotation_keys,
             persist_rotation_key,
             curve,
             signing_key=signer,
@@ -398,7 +449,7 @@ class Identity:
         cls,
         domain: str,
         sdir: Path | None,
-        rotation_public_keys: list[str] | None,
+        next_rotation_keys: list[str] | None,
         persist_rotation_key: bool,
         curve: str | None,
         *,
@@ -410,14 +461,14 @@ class Identity:
         )
         signing = as_signer(pen)
         curve = curve_name(signing.public_key.curve)  # the pen decides, whatever curve= said
-        rotation_private: PrivateKey | None = None
-        if rotation_public_keys:
-            rotation_dids = list(rotation_public_keys)  # generated off-box; secret never here
+        rotation_private: AnyPrivateKey | None = None
+        if next_rotation_keys:
+            hashes = _rotation_hashes(next_rotation_keys)  # minted off-box; secret never here
         else:
-            rotation_private = generate_keypair(curve)
-            rotation_dids = [encode_did_key(rotation_private.public_key())]
+            rotation_private = generate_key(ROTATION_ALGORITHM)
+            hashes = [rotation_key_hash(rotation_private.public_key())]
 
-        chain = ContinuityChain.create(domain, signing.public_key, rotation_dids)
+        chain = ContinuityChain.create(domain, signing.public_key, hashes)
         did = f"did:web:{domain}"
 
         kept = _storage_for(sdir, storage)
@@ -442,10 +493,10 @@ class Identity:
                 "persist_rotation_key=True writes the rotation PRIVATE key (the recovery "
                 "pen) onto the serving box. The durability model recommends holding "
                 "it colder than the box; a box compromise is now also a rotation-authority "
-                "compromise. Prefer the returned rotation_private_key or rotation_public_keys=.",
+                "compromise. Prefer the returned rotation_private_key or next_rotation_keys=.",
                 stacklevel=2,
             )
-            _write_secret(sdir / _ROTATION_KEY, _key_bytes(rotation_private))
+            _write_secret(sdir / _ROTATION_KEY, private_key_bytes(rotation_private))
         # identity.json last: it is what bootstrap() treats as "an identity
         # lives here", so nothing is loadable until everything is written
         _write_pen(sdir, pen, {"kind": "did:web", "did": did, "domain": domain, "curve": curve})
