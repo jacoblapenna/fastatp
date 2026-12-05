@@ -135,6 +135,15 @@ async def test_a_supplied_hash_is_listed_as_given(tmp_path):
     assert ident.chain.head.next_rotation_key_hashes == [digest]
 
 
+async def test_a_next_rotation_key_that_is_neither_did_key_nor_hash_is_refused(tmp_path):
+    multikey = crypto.encode_any_multikey(_next_cold_key().public_key())
+    with pytest.raises(IdentityError, match="give a did:key or its hash"):
+        await Identity.bootstrap(
+            domain=DOMAIN, state_dir=tmp_path / "id", next_rotation_keys=[multikey]
+        )
+    assert not (tmp_path / "id" / "identity.json").exists()  # nothing minted
+
+
 async def test_the_minted_rotation_key_is_post_quantum(tmp_path):
     ident = await Identity.bootstrap(domain=DOMAIN, state_dir=tmp_path / "id")
     assert ident.rotation_private_key is not None

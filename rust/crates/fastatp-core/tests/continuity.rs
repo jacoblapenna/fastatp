@@ -7,7 +7,8 @@
 //! never signs or is listed again.
 
 use fastatp_core::continuity::{
-    build_document, rotation_key_hash, Chain, ContinuityError, ROTATION_CONTEXT, SCID_PLACEHOLDER,
+    build_document, check_rotation_key_hash, rotation_key_hash, Chain, ContinuityError,
+    ROTATION_CONTEXT, SCID_PLACEHOLDER,
 };
 use fastatp_core::crypto::{
     encode_did_key, encode_multikey, AnyPrivateKey, Curve, PrivateKey, ROTATION_ALGORITHM,
@@ -234,4 +235,60 @@ fn value_round_trip_preserves_verification() {
     reloaded.verify().unwrap();
     assert_eq!(reloaded.pages.len(), 2);
     assert_eq!(reloaded.twin_did().unwrap(), chain.twin_did().unwrap());
+}
+
+#[test]
+fn a_hash_list_holds_hashes_and_nothing_else() {
+    let key = rotation_key(4);
+    check_rotation_key_hash(&hash_of(&key)).unwrap();
+    let did = fastatp_core::crypto::encode_any_did_key(&key.public_key());
+    let multikey = fastatp_core::crypto::encode_any_multikey(&key.public_key());
+    let no_prefix = hash_of(&key)[1..].to_owned();
+    for bad in [
+        did.as_str(),
+        multikey.as_str(),
+        no_prefix.as_str(),
+        "z0OIl",
+        "",
+    ] {
+        assert!(
+            matches!(
+                check_rotation_key_hash(bad),
+                Err(ContinuityError::BadKeyHash(_))
+            ),
+            "{bad:?} passed"
+        );
+        let signing = PrivateKey::generate(Curve::P256);
+        let refused = Chain::create(
+            DOMAIN,
+            &encode_multikey(&signing.public_key()),
+            &[bad.to_owned()],
+            false,
+        );
+        assert!(matches!(refused, Err(ContinuityError::BadKeyHash(_))));
+    }
+}
+
+#[test]
+fn a_did_key_on_a_new_page_is_refused_and_fails_verify() {
+    let (mut chain, rotation) = mint();
+    let did = fastatp_core::crypto::encode_any_did_key(&rotation_key(2).public_key());
+    match chain.append(next_page(&chain, std::slice::from_ref(&did)), &rotation) {
+        Err(ContinuityError::BadKeyHash(_)) => {}
+        other => panic!("expected BadKeyHash, got {other:?}"),
+    }
+    assert_eq!(chain.pages.len(), 1);
+
+    chain
+        .append(next_page(&chain, &[hash_of(&rotation_key(2))]), &rotation)
+        .unwrap();
+    set_field(
+        &mut chain.pages[1].document,
+        "nextRotationKeyHashes",
+        Value::Array(vec![Value::from(did.as_str())]),
+    );
+    match chain.verify() {
+        Err(ContinuityError::BadKeyHash(_)) => {}
+        other => panic!("expected BadKeyHash, got {other:?}"),
+    }
 }

@@ -91,6 +91,27 @@ def rotation_key_hash(public_key: AnyPublicKey) -> str:
     return "z" + base58btc_encode(_SHA256_MULTIHASH + hashlib.sha256(tagged).digest())
 
 
+def check_rotation_key_hash(value: str) -> None:
+    """Raise ``DIDDocumentInvalid`` unless ``value`` has the shape
+    :func:`rotation_key_hash` gives: ``z`` + base58btc of a sha2-256
+    multihash (``0x12 0x20`` + 32 bytes). A ``did:key`` or any other string
+    in a hash list is refused, so a page can't list a key nobody could ever
+    match."""
+    try:
+        digest = base58btc_decode(value[1:]) if value.startswith("z") else b""
+    except ValueError:
+        digest = b""
+    if len(digest) != 2 + 32 or not digest.startswith(_SHA256_MULTIHASH):
+        raise DIDDocumentInvalid(
+            f"{value[:60]!r} is not a rotation key hash (a base58btc sha2-256 multihash)"
+        )
+
+
+def _check_hashes(hashes: list[str]) -> None:
+    for value in hashes:
+        check_rotation_key_hash(value)
+
+
 def derive_slug(placeholder_doc: DIDDocument) -> str:
     """base32-lower(sha256(canonical DAG-CBOR of the placeholder genesis)[:20]).
 
@@ -134,6 +155,7 @@ def build_genesis(
     """
     if not next_rotation_key_hashes:
         raise DIDDocumentInvalid("a continuity genesis requires at least one rotation key hash")
+    _check_hashes(next_rotation_key_hashes)
     also_known_as = [_pretty_did(domain)] if bind_pretty else []
     placeholder = build_did_document(
         did=_placeholder_did(domain),
@@ -252,6 +274,7 @@ class ContinuityChain:
             raise DIDDocumentInvalid(
                 "a chain page must list the hash of at least one next rotation key"
             )
+        _check_hashes(new_document.next_rotation_key_hashes)
         public = rotation_private_key.public_key()
         used = rotation_key_hash(public)
         if used not in head.next_rotation_key_hashes:
@@ -279,6 +302,7 @@ class ContinuityChain:
         for page in self.pages:
             if page.document.rotation_keys:
                 raise DIDDocumentInvalid(_OLD_FORMAT)
+            _check_hashes(page.document.next_rotation_key_hashes)
         genesis = self.genesis
         if self.pages[0].signature is not None or self.pages[0].rotation_key is not None:
             raise DIDDocumentInvalid("genesis page must not carry a rotation key or signature")

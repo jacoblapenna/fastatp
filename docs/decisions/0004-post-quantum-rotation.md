@@ -67,7 +67,10 @@ signs commits to the hashes of the keys after it.
 Each hash is a multihash (SHA-256 today) of the key's multicodec-tagged
 public key: the same bytes a `did:key` carries. The hash algorithm and the
 key algorithm are both named in the bytes, so either can change later
-without a format change.
+without a format change. Until one does, an entry that is not a SHA-256
+multihash in base58btc is refused, when a page is built and when a chain is
+verified: a `did:key` listed where its hash belongs would leave a page no
+key could ever match.
 
 The list keeps its meaning from today: an operator may hold more than one
 cold key, and any key listed on a page can sign the next one. A page's

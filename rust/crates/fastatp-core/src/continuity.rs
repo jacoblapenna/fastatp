@@ -79,6 +79,8 @@ pub enum ContinuityError {
     NoNextKeys(usize),
     #[error("chain page {0} lists a spent rotation key again")]
     RelistedKey(usize),
+    #[error("{0:?} is not a rotation key hash (a base58btc sha2-256 multihash)")]
+    BadKeyHash(String),
     #[error("the supplied rotation key is not one the current head lists")]
     WrongPen,
     #[error("a rotation key that has signed a page can never be listed again")]
@@ -104,6 +106,24 @@ pub fn rotation_key_hash(public_key: &AnyPublicKey) -> String {
     let mut multihash = SHA256_MULTIHASH.to_vec();
     multihash.extend_from_slice(&sha256(&tagged));
     format!("z{}", bs58::encode(multihash).into_string())
+}
+
+/// Refuse anything but the shape [`rotation_key_hash`] gives: `z` + base58btc
+/// of a sha2-256 multihash (`0x12 0x20` + 32 bytes). A `did:key` or any other
+/// string in a hash list is refused, so a page can't list a key nobody could
+/// ever match (mirrors Python's `check_rotation_key_hash`).
+pub fn check_rotation_key_hash(value: &str) -> Result<(), ContinuityError> {
+    let digest = value
+        .strip_prefix('z')
+        .and_then(|rest| bs58::decode(rest).into_vec().ok())
+        .unwrap_or_default();
+    if digest.len() == SHA256_MULTIHASH.len() + 32 && digest.starts_with(&SHA256_MULTIHASH) {
+        Ok(())
+    } else {
+        Err(ContinuityError::BadKeyHash(
+            value.chars().take(60).collect(),
+        ))
+    }
 }
 
 fn strings(items: &[String]) -> Value {
@@ -183,6 +203,9 @@ pub fn build_genesis(
     if next_rotation_key_hashes.is_empty() {
         return Err(ContinuityError::NoRotationKeys);
     }
+    for hash in next_rotation_key_hashes {
+        check_rotation_key_hash(hash)?;
+    }
     let also_known_as: Vec<String> = if bind_pretty {
         vec![format!("did:web:{domain}")]
     } else {
@@ -251,9 +274,14 @@ fn doc_optional_str_list(document: &Value, key: &str) -> Result<Vec<String>, Con
     doc_str_list(document, key)
 }
 
-/// The hashes a document lists for the keys that may sign the next page.
+/// The hashes a document lists for the keys that may sign the next page,
+/// each checked to be a rotation key hash.
 pub fn next_rotation_key_hashes(document: &Value) -> Result<Vec<String>, ContinuityError> {
-    doc_optional_str_list(document, "nextRotationKeyHashes")
+    let hashes = doc_optional_str_list(document, "nextRotationKeyHashes")?;
+    for hash in &hashes {
+        check_rotation_key_hash(hash)?;
+    }
+    Ok(hashes)
 }
 
 fn doc_signing_multikey(document: &Value) -> Result<String, ContinuityError> {
@@ -374,6 +402,7 @@ impl Chain {
             if has_public_rotation_keys(&page.document)? {
                 return Err(ContinuityError::OldFormat);
             }
+            next_rotation_key_hashes(&page.document)?; // every entry is a hash
         }
         let genesis = self.genesis();
         if self.pages[0].signature.is_some() || self.pages[0].rotation_key.is_some() {

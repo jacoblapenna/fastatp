@@ -17,13 +17,14 @@ from fastatp.did.continuity import (
     ContinuityChain,
     build_genesis,
     build_pretty,
+    check_rotation_key_hash,
     derive_slug,
     page_payload,
     rotation_key_hash,
 )
 from fastatp.did.document import build_did_document
 from fastatp.exceptions import DIDDocumentInvalid
-from fastatp.lex.types import base58btc_decode
+from fastatp.lex.types import base58btc_decode, base58btc_encode
 
 DOMAIN = "example.com"
 PRETTY = "did:web:example.com"
@@ -250,3 +251,54 @@ def test_placeholder_is_valid_base32_shape():
     assert pretty.also_known_as == [twin]
     assert "nextRotationKeyHashes" not in pretty.to_json_dict()  # pretty did.json unchanged
     assert callable(derive_slug)  # imported symbol used
+
+
+# --- a hash list holds hashes, nothing else ------------------------------------
+
+
+def _not_hashes():
+    rk = _rotation()
+    good = _hash(rk)
+    return {
+        "a did:key": crypto.encode_any_did_key(rk.public_key()),
+        "a multikey": crypto.encode_any_multikey(rk.public_key()),
+        "no z prefix": good[1:],
+        "not base58": "z0OIl" + good[5:],
+        "sha2-512 code": "z" + base58btc_encode(b"\x13\x20" + bytes(32)),
+        "short digest": "z" + base58btc_encode(b"\x12\x20" + bytes(31)),
+        "long digest": "z" + base58btc_encode(b"\x12\x20" + bytes(33)),
+        "empty": "",
+    }
+
+
+def test_a_rotation_key_hash_passes_the_check():
+    check_rotation_key_hash(_hash(_rotation()))
+
+
+@pytest.mark.parametrize("name", list(_not_hashes()))
+def test_anything_else_is_refused_at_genesis(name):
+    value = _not_hashes()[name]
+    with pytest.raises(DIDDocumentInvalid, match="not a rotation key hash"):
+        build_genesis(DOMAIN, _signing().public_key(), [value])
+    with pytest.raises(DIDDocumentInvalid, match="not a rotation key hash"):
+        ContinuityChain.create(DOMAIN, _signing().public_key(), [_hash(_rotation()), value])
+
+
+def test_a_did_key_is_refused_on_a_new_page():
+    # the curator demo's bug: a did:key where a hash belongs locks the chain
+    chain, sk, rk = _chain()
+    did = crypto.encode_any_did_key(_rotation().public_key())
+    with pytest.raises(DIDDocumentInvalid, match="not a rotation key hash"):
+        chain.append(_page_doc(chain.twin_did, sk.public_key(), [did]), rk)
+    assert len(chain.pages) == 1
+
+
+def test_a_served_chain_listing_a_non_hash_fails_closed():
+    chain, sk, rk = _chain()
+    chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())]), rk)
+    payload = chain.to_json()
+    payload["chain"][1]["document"]["nextRotationKeyHashes"] = [
+        crypto.encode_any_did_key(_rotation().public_key())
+    ]
+    with pytest.raises(DIDDocumentInvalid, match="not a rotation key hash"):
+        ContinuityChain.from_json(payload).verify()

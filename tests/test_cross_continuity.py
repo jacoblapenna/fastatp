@@ -206,6 +206,14 @@ def test_a_spent_key_is_refused_by_both(cross_bin, tmp_path):
     _refused_by_both(cross_bin, tmp_path, payload, "does not list|spent")
 
 
+def test_a_non_hash_in_a_hash_list_is_refused_by_both(cross_bin, tmp_path):
+    payload = _python_chain(2).to_json()
+    payload["chain"][1]["document"]["nextRotationKeyHashes"] = [
+        crypto.encode_any_did_key(crypto.generate_key(crypto.ROTATION_ALGORITHM).public_key())
+    ]
+    _refused_by_both(cross_bin, tmp_path, payload, "not a rotation key hash")
+
+
 def test_an_old_format_chain_is_refused_by_both(cross_bin, tmp_path):
     payload = _python_chain().to_json()
     payload["chain"][0]["document"]["rotationKeys"] = [

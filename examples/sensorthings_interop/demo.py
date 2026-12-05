@@ -28,8 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from fastatp import crypto
-from fastatp.crypto import encode_did_key
-from fastatp.did.continuity import build_genesis
+from fastatp.did.continuity import build_genesis, rotation_key_hash
 from fastatp.repo.repo import Repo
 
 NS = "dev.sensorthings"
@@ -42,11 +41,11 @@ def _uri(did: str, collection: str, rkey: str) -> str:
 async def build_station_repo(domain: str = "sensors.example.com") -> Repo:
     """A FastATP repo holding one river-gauge station's SensorThings records."""
     pen = crypto.generate_keypair("k256")
-    rotation = crypto.generate_keypair("k256")
+    rotation = crypto.generate_key(crypto.ROTATION_ALGORITHM)
     did, _genesis = build_genesis(
         domain,
         pen.public_key(),
-        [encode_did_key(rotation.public_key())],
+        [rotation_key_hash(rotation.public_key())],
         bind_pretty=False,  # a twin-only slug DID: the on-device sensor identity
     )
     repo = await Repo.create(did, pen)

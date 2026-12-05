@@ -70,10 +70,11 @@ from fastatp.did.continuity import (
     ContinuityChain,
     build_did_document,
     build_pretty,
+    check_rotation_key_hash,
     rotation_key_hash,
 )
 from fastatp.did.document import DIDDocument
-from fastatp.exceptions import CryptoError, IdentityError
+from fastatp.exceptions import CryptoError, DIDDocumentInvalid, IdentityError
 from fastatp.repo.head import Head, HeadStore
 from fastatp.repo.repo import Repo
 from fastatp.repo.storage import MemoryStorage, SqliteStorage, Storage
@@ -100,10 +101,14 @@ def _key_bytes(key: PrivateKey) -> bytes:
 def _rotation_hashes(keys: list[str]) -> list[str]:
     """Next-rotation-key entries as the hashes a chain page lists. Each entry
     is a rotation key's ``did:key`` (hashed here) or that hash itself, made
-    off the box so the key never reaches it."""
+    off the box so the key never reaches it. Anything else is refused."""
     hashes = []
     for entry in keys:
         if not entry.startswith("did:key:"):
+            try:
+                check_rotation_key_hash(entry)
+            except DIDDocumentInvalid as e:
+                raise IdentityError(f"next rotation key: {e}; give a did:key or its hash") from None
             hashes.append(entry)
             continue
         try:
