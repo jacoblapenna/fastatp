@@ -1,16 +1,21 @@
 # Build and publish a release from a version tag.
 #
-#   v0.2.0rc1  -> TestPyPI (environment: testpypi), built as 0.2.0rc1
-#   v0.2.0     -> PyPI     (environment: pypi)
+#   v0.2.0rc1  -> TestPyPI (environment: testpypi), built as 0.2.0rc1;
+#                 the crates are packaged and built as 0.2.0-rc.1, as a dry
+#                 run that uploads nothing (crates.io has no test registry,
+#                 and a published version can never be deleted)
+#   v0.2.0     -> PyPI (environment: pypi), then crates.io (environment:
+#                 crates-io)
 #
-# Both tags go on the same release commit, whose pyproject.toml says 0.2.0;
-# see scripts/release_tag_version.py and CONTRIBUTING.md.
+# Both tags go on the same release commit, whose pyproject.toml and crates
+# say 0.2.0; see scripts/release_tag_version.py and CONTRIBUTING.md.
 #
-# Publishing uses PyPI trusted publishing (OpenID Connect): the publish job
-# proves its identity with a short-lived token minted for this workflow run.
-# There are no API tokens and no shared secrets anywhere in this pipeline.
-# Both environments require a maintainer's approval before the publish job
-# starts, and PEP 740 attestations are generated automatically.
+# Publishing uses trusted publishing (OpenID Connect) on PyPI and crates.io
+# alike: the publish job proves its identity with a short-lived token minted
+# for this workflow run. There are no API tokens and no shared secrets
+# anywhere in this pipeline. Every environment requires a maintainer's
+# approval before the publish job starts, and PEP 740 attestations are
+# generated automatically for the Python artifacts.
 name: release
 
 on:
@@ -35,8 +40,9 @@ jobs:
 
       - name: Tag must match the package version (an rc tag builds as its rc)
         # vX.Y.Z publishes X.Y.Z; vX.Y.ZrcN builds the same commit as X.Y.ZrcN
-        # for TestPyPI (stamped into pyproject.toml and uv.lock, this build
-        # only); anything else, including a dev version, is refused
+        # for TestPyPI (stamped into pyproject.toml, uv.lock, the crates and
+        # rust/Cargo.lock, this build only); anything else, including a dev
+        # version or a crate at another version, is refused
         run: python3 scripts/release_tag_version.py "$GITHUB_REF_NAME"
 
       # the browser peer bundle is built first so it ships inside both
@@ -47,7 +53,16 @@ jobs:
         run: |
           scripts/install-wasm-tools.sh "$RUNNER_TEMP/wasm-tools"
           echo "$RUNNER_TEMP/wasm-tools" >> "$GITHUB_PATH"
+      # build-wasm.sh fails if the crate version compiled into the bundle
+      # (bundle_version()) is not the version its VERSION file is given
       - run: scripts/build-wasm.sh
+
+      - name: Package the crates as crates.io would (dry run, uploads nothing)
+        # both tags: an rc proves the crates package and build from what
+        # would be uploaded; the release repeats it before anything publishes.
+        # --allow-dirty because an rc build is stamped, never committed.
+        working-directory: rust
+        run: cargo publish --dry-run --locked --allow-dirty -p fastatp-core -p fastatp
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
@@ -145,6 +160,39 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  crates-io:
+    # After PyPI, so one approval never leaves the registries at different
+    # versions without a maintainer seeing it. Off until the repository
+    # variable CRATES_TRUSTED_PUBLISHING is "true": crates.io only allows
+    # trusted publishing for a crate that already exists, so the first
+    # version of each crate is published by hand (CONTRIBUTING.md).
+    name: publish to crates.io
+    if: ${{ !contains(github.ref_name, 'rc') && vars.CRATES_TRUSTED_PUBLISHING == 'true' }}
+    needs: [build, pypi]
+    runs-on: ubuntu-24.04
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/fastatp
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag must match the package and crate versions
+        run: python3 scripts/release_tag_version.py "$GITHUB_REF_NAME"
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update && rustc --version
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish fastatp-core, then fastatp
+        # one command: cargo publishes them in dependency order and waits for
+        # fastatp-core to be in the index before fastatp, which pins it
+        working-directory: rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked -p fastatp-core -p fastatp
 
   github-release:
     # one tag drives both outputs: the package on (Test)PyPI and the GitHub

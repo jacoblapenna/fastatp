@@ -65,6 +65,18 @@ except ModuleNotFoundError:  # system python3 older than 3.11
     if match is None:
         raise SystemExit("build-wasm: no project.version in pyproject.toml")
     version = match.group(1)
+# bundle_version() is the crate version, compiled in. It must be the same
+# release as the VERSION file written below, in Cargo spelling
+# (0.4.1rc1 -> 0.4.1-rc.1, 0.4.1.dev0 -> 0.4.1-dev.0), or the bundle would
+# say it is a different build from the package it ships in.
+cargo_spelling = re.sub(r"(?:\.(dev)|(rc))(\d+)$", lambda m: f"-{m.group(1) or m.group(2)}.{m.group(3)}", version)
+manifest = pathlib.Path(os.environ["ROOT"]) / "rust" / "crates" / "fastatp-wasm" / "Cargo.toml"
+crate = re.search(r"^version\s*=\s*\"([^\"]+)\"", manifest.read_text(), re.M)
+if crate is None or crate.group(1) != cargo_spelling:
+    raise SystemExit(
+        f"build-wasm: fastatp-wasm is at {crate and crate.group(1)}, but pyproject.toml "
+        f"says {version} ({cargo_spelling} in Cargo spelling)"
+    )
 print(version)
 ')"
 printf '%s\n' "$VERSION" > "$OUT/VERSION"
