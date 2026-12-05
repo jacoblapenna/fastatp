@@ -9,7 +9,10 @@ uv venv && uv pip install -e ".[dev]"
 uv run pytest
 ```
 
-That baseline runs the entire pure-Python suite — identity, crypto, the strict
+The install compiles FastATP's Rust core, so it needs a Rust toolchain
+([rustup](https://rustup.rs)).
+
+That baseline runs the entire suite — identity, crypto, the strict
 DAG-CBOR/CID codec, the full wire-conformance vectors (vendored in
 `tests/vectors/`, so they never skip), repos, the firehose, authorization, the
 PeerApp framework — **plus the cross-implementation differential codec check**

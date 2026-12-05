@@ -200,6 +200,13 @@ in November 2026.
 pip install fastatp
 ```
 
+That installs a ready-built wheel, with nothing to compile, on Linux (glibc:
+x86_64, aarch64, armv7; musl: x86_64, aarch64), macOS (Apple silicon and
+Intel) and Windows (x86_64), for every supported Python. Part of FastATP is
+written in Rust, so on any other platform pip builds it from source, which
+needs a [Rust toolchain](https://rustup.rs). If you want a wheel for your
+platform, [open an issue](https://github.com/jacoblapenna/fastatp/issues).
+
 > **FastATP is 0.x: a minor release may break, a patch release never does.**
 > 0.2 to 0.3 can change or remove public API; 0.2.0 to 0.2.1 only fixes or
 > adds. To take fixes without surprises, pin the minor line:
@@ -356,8 +363,10 @@ uv run pytest         # conformance vectors are vendored in tests/vectors/
 uv run ruff check fastatp tests && uv run mypy fastatp
 ```
 
-Clone to develop; a `pip install` never needs a Rust toolchain (the browser
-peer ships pre-built). Running the full suite (browser/WASM, WireGuard, and
+Developing needs a [Rust toolchain](https://rustup.rs): the install above
+compiles FastATP's Rust core from the tree (`rust-toolchain.toml` picks the
+version). The browser peer ships pre-built in every wheel. Running the full
+suite (browser/WASM, WireGuard, and
 cross-implementation tests) is covered in
 [`docs/TESTING.md`](https://github.com/jacoblapenna/fastatp/blob/main/docs/TESTING.md).
 
@@ -376,8 +385,9 @@ to report a vulnerability privately.
 ### Releases
 
 Releases are built in CI from a version tag: the workflow builds the browser
-bundle, runs the full suite, builds the sdist and wheel, verifies their
-contents, and publishes through PyPI trusted publishing. There are no API
+bundle, runs the full suite, builds the sdist and a wheel for every supported
+platform, verifies their contents, and publishes to PyPI and crates.io
+through trusted publishing. There are no API
 tokens and no shared secrets anywhere in the pipeline, the same rule the
 library lives by. Release candidates go to TestPyPI first; each publish waits
 for maintainer approval. Changes are recorded in

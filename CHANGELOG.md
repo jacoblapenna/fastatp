@@ -15,6 +15,23 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Changed
+- FastATP's Rust core now runs inside the Python package, starting with
+  `fastatp.cid` (ADR 0005). `pip install fastatp` installs a ready-built
+  wheel on Linux (glibc: x86_64, aarch64, armv7; musl: x86_64, aarch64),
+  macOS (Apple silicon and Intel) and Windows (x86_64), for every
+  supported Python, and nothing about the API changes. **On any other
+  platform the install now builds from source and needs a Rust toolchain**,
+  where it needed nothing before; open an issue for a wheel. Installing
+  from a clone (`pip install -e .`) needs a Rust toolchain too.
+- `CID` is the same class with the same methods and errors. Two messages
+  differ: a CID string with a character outside its alphabet now says
+  `invalid multibase payload: ...`, and a CID object can now be copied and
+  pickled.
+- The source archive on PyPI holds the package and the Rust it is built
+  from. It no longer carries the tests and docs, which are in the
+  repository.
+
 ## [0.4.1] - 2026-12-04
 
 ### Added
