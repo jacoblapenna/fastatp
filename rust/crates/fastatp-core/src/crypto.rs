@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum CryptoError {
     #[error("unsupported curve {0:?}")]
     UnsupportedCurve(String),
@@ -40,6 +41,7 @@ pub enum CryptoError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Curve {
     K256,
     P256,
@@ -78,6 +80,7 @@ impl Curve {
 /// Signing keys are always ECDSA, because atproto verifies them; rotation
 /// keys may be either, because the continuity chain is FastATP's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Algorithm {
     Ecdsa(Curve),
     MlDsa87,
@@ -139,6 +142,7 @@ fn successor_in(table: &[(Algorithm, Algorithm)], algorithm: Algorithm) -> Optio
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PublicKey {
     K256(k256::ecdsa::VerifyingKey),
     P256(p256::ecdsa::VerifyingKey),
@@ -173,6 +177,7 @@ impl PublicKey {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum PrivateKey {
     K256(k256::ecdsa::SigningKey),
     P256(p256::ecdsa::SigningKey),
@@ -281,6 +286,7 @@ pub const MLDSA87_SIGNATURE_LEN: usize = 4627;
 
 /// A public key of any algorithm FastATP knows.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum AnyPublicKey {
     Ecdsa(PublicKey),
     MlDsa87(Box<ml_dsa::VerifyingKey<MlDsa87>>),
@@ -297,6 +303,7 @@ impl AnyPublicKey {
 
 /// A private key of any algorithm FastATP knows. Both kinds wipe themselves
 /// when dropped.
+#[non_exhaustive]
 pub enum AnyPrivateKey {
     Ecdsa(PrivateKey),
     MlDsa87(Box<ml_dsa::SigningKey<MlDsa87>>),

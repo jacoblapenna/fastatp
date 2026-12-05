@@ -11,6 +11,7 @@ use thiserror::Error;
 pub const BASE32_SORTABLE: &[u8; 32] = b"234567abcdefghijklmnopqrstuvwxyz";
 
 #[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TidError {
     #[error("TID syntax not valid")]
     Syntax,

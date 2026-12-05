@@ -17,6 +17,7 @@ use thiserror::Error;
 use crate::cid::Cid;
 
 #[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DagCborError {
     #[error("truncated DAG-CBOR")]
     Truncated,

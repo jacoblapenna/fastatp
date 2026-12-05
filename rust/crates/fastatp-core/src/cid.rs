@@ -19,6 +19,7 @@ pub const RAW_CODEC: u64 = 0x55;
 pub const SHA2_256: u64 = 0x12;
 
 #[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CidError {
     #[error("only CIDv1 is supported (got version {0})")]
     UnsupportedVersion(u64),

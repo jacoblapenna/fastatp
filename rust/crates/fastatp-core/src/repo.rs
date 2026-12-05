@@ -26,6 +26,7 @@ use crate::mst::{self, BlockStore, MemoryBlockStore, MstError};
 use crate::tid;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum RepoError {
     #[error("{0}")]
     Invalid(String),
@@ -640,6 +641,7 @@ pub fn read_car(
 // --- proof verification --------------------------------------------------------
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ProofError {
     #[error("malformed proof: {0}")]
     Malformed(String),

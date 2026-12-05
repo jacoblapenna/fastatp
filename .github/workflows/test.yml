@@ -96,7 +96,7 @@ jobs:
           "
 
   rust:
-    # the second, independent implementation of the wire-format core, and
+    # the Rust core (ADR 0005), the fastatp crate built on it, and
     # the browser peer bindings built from it
     name: rust
     runs-on: ubuntu-24.04
@@ -116,6 +116,8 @@ jobs:
         run: cargo build --locked -p fastatp-core --no-default-features --target wasm32-unknown-unknown
       - name: Browser bindings build for wasm32
         run: cargo build --locked -p fastatp-wasm --target wasm32-unknown-unknown
+      - name: The published crates package and build as crates.io would (dry run)
+        run: cargo publish --dry-run --locked -p fastatp-core -p fastatp
 
   browser-peer:
     # builds the real WASM bundle and runs the tests that need it: the bundle
@@ -152,6 +154,7 @@ jobs:
           tests/test_wheel_smoke.py
           tests/test_hosted_peer_e2e.py
           tests/test_cross_impl.py
+          tests/test_release_tag_version.py
       - name: Upload the test report (read by the all-tests-ran job)
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -41,6 +41,7 @@ const SLUG_HASH_BYTES: usize = 20; // 160 bits -> exactly 32 base32 chars
 const SHA256_MULTIHASH: [u8; 2] = [0x12, 0x20];
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ContinuityError {
     #[error("a continuity genesis requires at least one rotation key hash")]
     NoRotationKeys,
@@ -184,7 +185,7 @@ pub fn page_payload(document: &Value, previous: &Value) -> Result<Vec<u8>, DagCb
     ]))
 }
 
-/// base32-lower(sha256(canonical DAG-CBOR of the placeholder genesis)[:20]).
+/// `base32-lower(sha256(canonical DAG-CBOR of the placeholder genesis)[:20])`.
 pub fn derive_slug(placeholder_doc: &Value) -> Result<String, DagCborError> {
     let digest = sha256(&canonical_document_bytes(placeholder_doc)?);
     Ok(BASE32.encode(&digest[..SLUG_HASH_BYTES]).to_lowercase())

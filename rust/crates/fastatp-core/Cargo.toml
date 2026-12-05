@@ -1,9 +1,15 @@
 [package]
 name = "fastatp-core"
-version = "0.4.0"
-description = "AT Protocol wire-format core: dag-cbor, CID, TID, MST, CAR, signed commits (FastATP)"
-# Not published yet; remove when fastatp-core ships to crates.io.
-publish = false
+version = "0.4.1-dev.0"
+description = "The protocol logic of FastATP: atproto wire format (dag-cbor, CID, TID, MST, CAR, signed commits), keys and continuity, socket-free"
+documentation = "https://docs.rs/fastatp-core"
+readme = "README.md"
+# the tests read the atproto vectors from the repository, outside the crate
+exclude = ["tests/"]
+keywords = ["atproto", "at-protocol", "did", "dag-cbor", "merkle-search-tree"]
+categories = ["encoding", "cryptography", "wasm"]
+repository.workspace = true
+homepage.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

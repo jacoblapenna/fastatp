@@ -141,9 +141,11 @@ path:
   unchanged. Rust never calls Python, and the core stays socket-free.
   Don't add a new second implementation of anything two peers must agree
   on, and don't add a pure-Python fallback for a swapped module.
-- The published Rust API only grows within a minor version. A change that
-  would break it, like one that would break the Python API, needs an ADR
-  first.
+- The `fastatp` crate is the stable Rust interface: its API only grows
+  within a minor version, and a change that would break it, like one that
+  would break the Python API, needs an ADR first. `fastatp-core` has no
+  stable API (as pydantic-core has none): reshape it freely, but anything
+  `fastatp` re-exports from it is under `fastatp`'s promise.
 - `uv` is the dev workflow (`uv venv`, `uv pip install -e ".[dev]"`,
   `uv run pytest`). It must never become a runtime dependency: plain
   `pip install -e .` must keep working (with a Rust toolchain, once the

@@ -13,6 +13,7 @@ use crate::dagcbor::{self, Value};
 use crate::varint;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum CarError {
     #[error("invalid CAR: {0}")]
     Invalid(String),
