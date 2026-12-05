@@ -8,11 +8,17 @@
 
 use fastatp_core::car::CarError;
 use fastatp_core::cid::CidError;
+use fastatp_core::commit::CommitError;
 use fastatp_core::crypto::CryptoError as CoreCryptoError;
 use fastatp_core::dagcbor::DagCborError;
+use fastatp_core::mst::MstError;
 use fastatp_core::varint::VarintError;
 use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyString;
 use pyo3::{import_exception, PyErr};
+
+use crate::convert::to_python;
 
 // fastatp.exceptions stays in Python: applications subclass and catch these
 import_exception!(fastatp.exceptions, DataModelError);
@@ -26,6 +32,20 @@ pub enum Error {
     Car(CarError),
     Varint(VarintError),
     Crypto(CoreCryptoError),
+    Mst(MstError),
+    Commit(CommitError),
+}
+
+impl From<MstError> for Error {
+    fn from(error: MstError) -> Self {
+        Error::Mst(error)
+    }
+}
+
+impl From<CommitError> for Error {
+    fn from(error: CommitError) -> Self {
+        Error::Commit(error)
+    }
 }
 
 impl From<CidError> for Error {
@@ -67,6 +87,63 @@ pub fn cid_message(error: CidError) -> String {
     }
 }
 
+/// A string the way Python's `repr` shows it, which is how the tree and
+/// commit messages have always quoted a key.
+fn repr(text: &str) -> String {
+    Python::attach(|py| match PyString::new(py, text).repr() {
+        Ok(shown) => shown.to_string(),
+        Err(_) => format!("{text:?}"),
+    })
+}
+
+fn mst_error(error: MstError) -> PyErr {
+    let message = match &error {
+        // a bad key has always been a ValueError, as a bad CID is
+        MstError::InvalidKey(key) => {
+            return PyValueError::new_err(format!("invalid MST key: {}", repr(key)))
+        }
+        MstError::DagCbor(inner) => return DataModelError::new_err(inner.to_string()),
+        MstError::KeyAbsent(key) => format!("key {} is not present in the tree", repr(key)),
+        MstError::OpMismatch { action, key } => {
+            format!("{action} op for {} does not match the diff tree", repr(key))
+        }
+        MstError::OpLacksPrev { action, key } => format!(
+            "{action} op for {} lacks prev (required for inversion)",
+            repr(key)
+        ),
+        MstError::DeletedKeyPresent(key) => {
+            format!(
+                "delete op for {} but the key is in the diff tree",
+                repr(key)
+            )
+        }
+        MstError::InsufficientForDelete(key) => format!(
+            "diff blocks are insufficient to invert the delete of {}",
+            repr(key)
+        ),
+        other => other.to_string(),
+    };
+    RepoError::new_err(message)
+}
+
+fn commit_error(error: CommitError) -> PyErr {
+    match error {
+        CommitError::DagCbor(inner) => DataModelError::new_err(inner.to_string()),
+        CommitError::BadVersion(version) => {
+            let shown = Python::attach(|py| {
+                to_python(py, version)
+                    .and_then(|value| value.repr())
+                    .map(|shown| shown.to_string())
+            });
+            match shown {
+                Ok(shown) => RepoError::new_err(format!("unsupported commit version {shown}")),
+                Err(_) => RepoError::new_err("unsupported commit version"),
+            }
+        }
+        other => RepoError::new_err(other.to_string()),
+    }
+}
+
 impl From<Error> for PyErr {
     fn from(error: Error) -> PyErr {
         match error {
@@ -76,6 +153,8 @@ impl From<Error> for PyErr {
             Error::DagCbor(error) => DataModelError::new_err(error.to_string()),
             Error::Car(error) => RepoError::new_err(error.to_string()),
             Error::Crypto(error) => CryptoError::new_err(error.to_string()),
+            Error::Mst(error) => mst_error(error),
+            Error::Commit(error) => commit_error(error),
         }
     }
 }

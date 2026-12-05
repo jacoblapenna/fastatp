@@ -4,7 +4,7 @@ A private module: import from the public modules (``fastatp.cid`` and the
 rest), which serve these names under the ones they have always had.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, final
 
 __version__: str
@@ -89,3 +89,59 @@ def crypto_encode_multikey(algorithm: str, public: bytes) -> str:
 
 def crypto_decode_multikey(multikey: str, ecdsa_only: bool) -> tuple[str, bytes]:
     """A Multikey as its algorithm name and public key bytes."""
+
+@final
+class MstBlocks:
+    """The blocks of one tree question, handed over as Python finds them.
+
+    Every question answers ``(needed, result)``. While ``needed`` is not
+    empty the result means nothing: hand those blocks over with ``add`` and
+    ask again.
+    """
+
+    def __init__(self) -> None: ...
+    def add(self, cid: CID, data: bytes | bytearray | memoryview | None) -> list[CID]:
+        """Hand over a block, or None for one the store does not have.
+        Answers with the nodes it points down to that are not yet known."""
+
+    def load(self, root: CID) -> tuple[list[CID], dict[str, CID] | None]: ...
+    def load_partial(self, root: CID) -> tuple[list[CID], dict[str, CID] | None]: ...
+    def get(self, root: CID, key: str) -> tuple[list[CID], CID | None]: ...
+    def node_cids(self, root: CID) -> tuple[list[CID], set[CID] | None]: ...
+    def prove_path(self, root: CID, key: str) -> tuple[list[CID], list[CID] | None]: ...
+    def covering_proof(self, root: CID, key: str) -> tuple[list[CID], set[CID] | None]: ...
+    def flatten_frontier(self, root: CID) -> tuple[list[CID], list[tuple[Any, ...]] | None]:
+        """The reading frontier: ("leaf", key, cid) and ("sub", cid, layer)."""
+
+    def invert_changes(
+        self, root: CID, changes: Iterable[tuple[Any, ...]]
+    ) -> tuple[list[CID], CID | None]:
+        """The root before ``changes``, each (action, key, cid, prev)."""
+
+def mst_build(entries: Mapping[str, CID]) -> tuple[CID, list[tuple[CID, bytes]]]:
+    """Build the canonical tree for a key to CID mapping. Answers with the
+    root and the nodes to store, (cid, bytes) in the order they were made."""
+
+def mst_build_frontier(
+    elements: Iterable[tuple[Any, ...]],
+) -> tuple[CID, list[tuple[CID, bytes]]]:
+    """Build the root over a frontier without entering its unopened
+    subtrees. Answers like ``mst_build``."""
+
+def mst_validate_key(key: str) -> None:
+    """Raise ValueError unless ``key`` is collection/rkey in the allowed
+    characters and length."""
+
+def mst_key_height(key: str) -> int:
+    """A key's layer: the leading zero bits of its SHA-256, two at a time."""
+
+def mst_common_prefix_len(left: str, right: str) -> int:
+    """How many leading characters two keys share."""
+
+def commit_from_map(obj: object) -> tuple[str, CID, str, bytes, CID | None]:
+    """The fields of a decoded commit map: (did, data, rev, sig, prev)."""
+
+def commit_from_dag_cbor(
+    data: bytes | bytearray | memoryview,
+) -> tuple[str, CID, str, bytes, CID | None]:
+    """The fields of a commit block: (did, data, rev, sig, prev)."""
