@@ -54,6 +54,12 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy fastatp
 ```
 
+You need a Rust toolchain ([rustup](https://rustup.rs); `rust-toolchain.toml`
+picks the version). The install compiles `rust/crates/fastatp-py` into
+`fastatp/_core`, the module the Python package runs on, and `uv` rebuilds it
+when the Rust changes. After editing Rust, `uv sync --extra dev` (or the
+install line again) picks it up.
+
 `uv` is a convenience for development only. The package must always install
 with plain `pip install -e .`, and CI checks that it does.
 Use the uv that CI pins (`UV_VERSION` in `.github/workflows/test.yml`):
@@ -119,7 +125,9 @@ be a release it isn't:
    maintainer tags the merge commit `v0.2.0rc1`, which CI builds as
    `0.2.0rc1` for TestPyPI, and packages the crates as `0.2.0-rc.1` in a dry
    run that uploads nothing. Once that checks out, the same commit is tagged
-   `v0.2.0` for PyPI and then crates.io. If the rc turns up a problem, fix it in a normal PR
+   `v0.2.0` for PyPI and then crates.io. Every tag builds the sdist and
+   a wheel for each platform ADR 0005 lists (`scripts/build-wheel.sh`); a
+   pull request builds and tests one of them. If the rc turns up a problem, fix it in a normal PR
    that leaves the version at `0.2.0` (it isn't released yet, so no dev
    bump), then tag the new merge commit `v0.2.0rc2`. Tags are never moved.
 2. **The next PR that changes what a user installs moves `main` to dev,

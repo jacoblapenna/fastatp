@@ -15,6 +15,7 @@ and continuity move into it release by release.
 
 This crate makes no such promise. Its API can change in any release,
 patch releases included. If you need something `fastatp` does not offer
-yet, depend on this crate and pin it exactly (`fastatp-core = "=0.4.1"`).
+yet, depend on this crate and pin the exact version you tested with, with
+an `=` requirement (`cargo add fastatp-core@=X.Y.Z`).
 
 Everything else is at [fastatp.com](https://fastatp.com).

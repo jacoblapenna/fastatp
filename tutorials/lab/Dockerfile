@@ -26,22 +26,44 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/rust/target \
     mkdir -p fastatp/browser && PATH="/opt/wasm-tools:$PATH" scripts/build-wasm.sh
 
+# fastatp's wheel, built from this tree: the Python package, the Rust core it
+# runs on (compiled here, for the machine's own architecture) and the browser
+# bundle from the stage above. A pip install of a release downloads a wheel
+# like this one; the lab builds it, so the machines run this commit. maturin
+# is the version uv.lock pins, hash-checked.
+FROM rust:1.100.1-slim-bookworm AS wheel
+COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/python
+RUN uv python install 3.15
+WORKDIR /src
+COPY pyproject.toml uv.lock ./
+RUN uv export --frozen --extra dev --no-emit-project --format requirements-txt --no-header > /tmp/build-constraints.txt
+COPY README.md LICENSE rust-toolchain.toml ./
+COPY rust ./rust
+COPY fastatp ./fastatp
+COPY --from=wasm /src/fastatp/browser/static ./fastatp/browser/static
+# As in the stage above, what cargo downloads and compiles is kept between
+# builds, so editing fastatp's Python recompiles nothing.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/rust/target \
+    --mount=type=cache,target=/root/.cache/uv \
+    MATURIN_PEP517_ARGS=--locked uv build --wheel --python 3.15 \
+        --build-constraints /tmp/build-constraints.txt --require-hashes --out-dir /wheel
+
 FROM python:3.15-slim AS machine
 RUN apt-get update \
  && apt-get install -y --no-install-recommends wireguard-tools iproute2 iputils-ping curl tcpdump procps \
  && rm -rf /var/lib/apt/lists/*
 # fastatp's runtime dependencies exactly as the repo's uv.lock pins them, hashes
-# checked; then fastatp itself from the tree. No version is named anywhere.
-# The dependencies are their own layer, so editing fastatp's source rebuilds
-# only the last step and downloads nothing again.
+# checked; then fastatp itself, the wheel built above. No version is named
+# anywhere. The dependencies are their own layer, so editing fastatp's source
+# rebuilds only the wheel and the last step, and downloads nothing again.
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /bin/uv
 COPY pyproject.toml uv.lock /src/
 RUN cd /src && uv export --frozen --no-dev --no-emit-project --format requirements-txt --no-header > requirements.txt \
- && uv pip install --system --require-hashes -r requirements.txt
-COPY README.md /src/
-COPY fastatp /src/fastatp
-COPY --from=wasm /src/fastatp/browser/static /src/fastatp/browser/static
-RUN cd /src && uv pip install --system --no-deps . && rm -rf /src
+ && uv pip install --system --require-hashes -r requirements.txt && rm -rf /src
+COPY --from=wheel /wheel /wheel
+RUN uv pip install --system --no-deps /wheel/*.whl && rm -rf /wheel
 ENV PYTHONUNBUFFERED=1
 WORKDIR /srv
 COPY tutorials/lab/entrypoint.sh tutorials/lab/lexicons.py tutorials/lab/dids.py tutorials/lab/peer.py \

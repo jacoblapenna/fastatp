@@ -15,6 +15,9 @@ build/
 .coverage.*
 htmlcov/
 rust/target/
+# the compiled fastatp._core module an editable install leaves in the tree
+fastatp/*.so
+fastatp/*.pyd
 fastatp/browser/static/
 # minted identity state (contains signing.key) + emitted publish trees
 examples/**/state/

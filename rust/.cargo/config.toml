@@ -1,0 +1,6 @@
+# fastatp-py is a Python extension module: Python loads it, so it must not
+# link libpython itself. maturin sets this when it builds the wheel; setting
+# it here makes a plain `cargo build`, `cargo clippy` or `cargo test` of the
+# workspace build the same way.
+[env]
+PYO3_BUILD_EXTENSION_MODULE = "1"

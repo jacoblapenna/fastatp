@@ -130,8 +130,8 @@ path:
 
 - A single PEP 621 `pyproject.toml` holds metadata, dependencies and all
   tool config. No `setup.py`, and no per-tool config files unless a tool
-  genuinely can't live in pyproject. The build backend is hatchling until
-  the first module is swapped to Rust, then maturin (ADR 0005).
+  genuinely can't live in pyproject. The build backend is maturin, which
+  compiles `rust/crates/fastatp-py` into `fastatp._core` (ADR 0005).
 - Protocol logic is moving to one implementation, in
   `rust/crates/fastatp-core` (ADR 0005), one module at a time. Until a
   module is swapped, its Python copy is the implementation: fix bugs
@@ -148,8 +148,8 @@ path:
   `fastatp` re-exports from it is under `fastatp`'s promise.
 - `uv` is the dev workflow (`uv venv`, `uv pip install -e ".[dev]"`,
   `uv run pytest`). It must never become a runtime dependency: plain
-  `pip install -e .` must keep working (with a Rust toolchain, once the
-  wheel carries the core).
+  `pip install -e .` must keep working. Either way a Rust toolchain is
+  needed to develop.
 - Tests use `pytest` + `pytest-asyncio` + `pytest-cov`.
 - `.gitignore` may be extended, but never remove its `reference/` entry.
 - New modules follow the existing `fastatp/` layout. Public exports stay

@@ -23,6 +23,8 @@ permissions: {}
 env:
   # keep in step with test.yml and release.yml
   UV_VERSION: "0.13.7"
+  # build fastatp._core exactly as rust/Cargo.lock says (see test.yml)
+  MATURIN_PEP517_ARGS: --locked
 
 # one deploy at a time, and a running one finishes
 concurrency:
@@ -55,6 +57,9 @@ jobs:
           npm ci
           npm test
           npm run build
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        # the install below compiles fastatp._core from this tree
+        run: rustup toolchain install --no-self-update && rustc --version
       - name: Install (from uv.lock)
         run: uv sync --locked --extra dev
       - name: Build the site

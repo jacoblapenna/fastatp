@@ -8,3 +8,6 @@ rust/target
 reference
 tutorials/lab/state
 fastatp/browser/static
+# an editable install's compiled module: the image compiles its own
+fastatp/*.so
+fastatp/*.pyd

@@ -25,6 +25,10 @@ env:
   # bumped by hand (Dependabot can't update it); keep in step with release.yml
   # and with [tool.uv] required-version in pyproject.toml
   UV_VERSION: "0.13.7"
+  # fastatp._core is compiled when the package is installed from this tree:
+  # build exactly what rust/Cargo.lock says (the setting is not in
+  # pyproject.toml because an sdist must be free to prune that lock)
+  MATURIN_PEP517_ARGS: --locked
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -46,6 +50,9 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python }}
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        # the install below compiles fastatp._core from this tree
+        run: rustup toolchain install --no-self-update && rustc --version
       - name: Install (from uv.lock)
         run: uv sync --locked --extra dev
       - name: Lint
@@ -56,8 +63,8 @@ jobs:
         run: uv run --no-sync mypy fastatp
       - name: Tests
         # the wire-conformance vectors are vendored in tests/vectors/ and never
-        # skip; tests that need the browser bundle, WireGuard, goat, the
-        # interop extra, or a Rust toolchain skip here and run in the jobs below
+        # skip; tests that need the browser bundle, WireGuard, goat or the
+        # interop extra skip here and run in the jobs below
         run: >
           uv run --no-sync pytest --cov=fastatp --cov-report=term --cov-fail-under=85
           --junitxml="$RUNNER_TEMP/junit/python-${{ matrix.python }}.xml"
@@ -71,10 +78,12 @@ jobs:
           retention-days: 7
 
   pip-install:
-    # uv is a dev accelerator only: the package must install with plain pip.
+    # uv is a dev accelerator only: the package must install with plain pip,
+    # from source, with a Rust toolchain and nothing else set up (ADR 0005:
+    # what a platform without a published wheel does).
     # Deliberately NOT pinned: it resolves fresh from PyPI, the way a user's
-    # install does. That is safe because the job can change nothing: a
-    # read-only token, no secrets, no cache, no artifacts.
+    # install does, the build backend included. That is safe because the job
+    # can change nothing: a read-only token, no secrets, no cache, no artifacts.
     name: plain pip install
     runs-on: ubuntu-24.04
     permissions:
@@ -86,14 +95,58 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update && rustc --version
       - run: python -m venv .venv && .venv/bin/pip install --upgrade pip
       - run: .venv/bin/pip install -e .
       - run: |
           .venv/bin/python -c "
           import fastatp
           from fastatp import Peer, Lexicon, Repo, PeerServer, build_did_document
-          print('fastatp', fastatp.__version__)
+          from fastatp.cid import CID
+          print('fastatp', fastatp.__version__, CID.for_raw(b'compiled'))
           "
+
+  wheel:
+    # The wheel a user installs, built the way the release builds it
+    # (scripts/build-wheel.sh), then tested as installed: the suite runs from
+    # a copy of the repository with no fastatp/ folder, so it can only import
+    # the wheel. One abi3 wheel must serve every supported Python, so it runs
+    # on the oldest and the newest. A pull request builds this one platform;
+    # a release builds them all (release.yml).
+    name: wheel (manylinux x86_64, tested as installed)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update && rustc --version
+      - name: Install pinned wasm build tools (hash-checked, see scripts/wasm-tools.env)
+        run: |
+          scripts/install-wasm-tools.sh "$RUNNER_TEMP/wasm-tools"
+          echo "$RUNNER_TEMP/wasm-tools" >> "$GITHUB_PATH"
+      - run: scripts/build-wasm.sh
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.11"
+      - run: uv sync --locked --extra dev
+      - run: scripts/build-wheel.sh x86_64-unknown-linux-gnu
+      - name: The wheel holds the compiled core and the browser bundle, and no source it should not
+        run: |
+          python3 - <<'PY'
+          import glob, zipfile
+          (wheel,) = glob.glob("dist/fastatp-*-cp311-abi3-manylinux_2_28_x86_64.whl")
+          names = zipfile.ZipFile(wheel).namelist()
+          assert "fastatp/_core.abi3.so" in names, "wheel: compiled core missing"
+          assert "fastatp/_core.pyi" in names and "fastatp/py.typed" in names, "wheel: typing files missing"
+          assert "fastatp/browser/static/fastatp_wasm_bg.wasm" in names, "wheel: bundle missing"
+          leak = [n for n in names if n.startswith(("rust/", "tests/", "docs/", "tutorials/"))]
+          assert not leak, f"wheel leak: {leak}"
+          print("wheel OK:", wheel)
+          PY
+      - run: scripts/test-wheel.sh dist/*.whl 3.11 3.15
 
   rust:
     # the Rust core (ADR 0005), the fastatp crate built on it, and
@@ -183,6 +236,9 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        # the install below compiles fastatp._core from this tree
+        run: rustup toolchain install --no-self-update && rustc --version
       - name: Install (from uv.lock, with the interop extra)
         run: uv sync --locked --extra dev --extra interop
       - name: Both oracles are present (a missing one fails here, never skips)
@@ -259,6 +315,9 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        # the install below compiles fastatp._core from this tree
+        run: rustup toolchain install --no-self-update && rustc --version
       - run: uv sync --locked --extra dev
       - run: >
           uv run --no-sync pytest -v -s
@@ -371,6 +430,9 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        # the install below compiles fastatp._core from this tree
+        run: rustup toolchain install --no-self-update && rustc --version
       - name: Install (from uv.lock)
         # before the play: a guide's turns in its app are taken by hands.py,
         # and the page check after it, both talking to Chrome over a websocket
