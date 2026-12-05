@@ -55,9 +55,13 @@ carry the same version number and are released together.
 A Rust front-end feature is done when a Rust peer and a Python peer do the
 thing to each other, never when Rust does it to Rust (tenet 3).
 
-Switching language needs no migration: a device that ran a Python peer and
-moves to a Rust one, or back, reads the same pen, state directory and
-database as they are.
+Switching language needs no migration for what FastATP itself writes: a
+device that ran a Python peer and moves to a Rust one, or back, reads the
+same pen and state directory, and the same built-in SQLite files, as they
+are. So those on-disk formats are a contract between the two front ends,
+held by tests that write with one and read with the other. An operator who
+brought their own database (ADR 0003) wrote the adapter, and writes it
+again in the other language over the same tables.
 
 Left open: whether Python's I/O edges (servers, resolvers, storage
 drivers) stay native Python beside Rust ones or become bindings over the
@@ -71,7 +75,12 @@ Rust ones. That is decided before the Rust servers are built.
 - Keys stay `cryptography` key objects at the Python boundary.
   `cryptography` remains a dependency for that reason; the key is turned
   into bytes at the call, and signing itself runs in Rust (RustCrypto).
-  A hardware pen behind the `Signer` protocol still signs where it lives.
+- A pen that cannot hand its key over (the `Signer` protocol: a TPM, an
+  HSM, a remote signer) keeps working, and Rust still never calls Python.
+  The core does not sign for it. The core hands back the bytes to be
+  signed; Python awaits the `Signer` as it does today; the signature goes
+  back into the core, which normalizes it, verifies it and finishes the
+  commit. The Rust front end has the same seam as its own `Signer` trait.
 - The existing Python test suite passes unchanged through every swap.
 
 Because of this the work ships as patch releases (0.4.x). While FastATP is
@@ -94,10 +103,17 @@ Wheels are published for:
 - Windows: x86_64.
 
 On those, `pip install fastatp` needs no Rust toolchain, as before. Any
-other platform builds from the sdist, which needs a Rust toolchain at the
-version in `rust/Cargo.toml`; a wheel for it is an issue away. This is not
-treated as a breaking change: the install is unchanged for nearly everyone
-who installs it.
+other platform builds from the sdist, which needs a Rust toolchain no
+older than `rust-version` in `rust/Cargo.toml`; a wheel for it is an issue
+away.
+
+Someone on an unlisted platform does lose something: their install used to
+need nothing and now needs a toolchain. CONTRIBUTING.md counts "a support
+floor raised" as **Breaking**, and this could be read as one. The
+maintainer's decision is that it is not: the install still works there
+from the sdist, the API is untouched, and it is unchanged for nearly
+everyone who installs the package. So it ships in a patch release, with a
+changelog entry that says plainly what changed and for whom.
 
 Pull requests build and test a minimal set (Linux x86_64); a release builds
 the full set. CI tests the installed wheel, not an editable tree.
@@ -127,9 +143,11 @@ with no stored token (tenet 7), the same as PyPI.
 
 - A protocol change is written once, and the browser, Python and Rust
   peers all get it.
-- The cross-language tests that compare two implementations of the same
-  thing lose their purpose as each swap lands; their fixtures stay as
-  plain tests.
+- The cross-language tests change what they prove. Today they hold two
+  implementations to the same bytes. After a swap there is one
+  implementation, and the same tests hold the two front ends to each
+  other: the binding, the error mapping, and a Python peer and a Rust peer
+  on the wire. They are kept, and they grow.
 - Contributors need a Rust toolchain. Users on the listed platforms do
   not.
 - The rules this replaces are rewritten where they are stated: AGENTS.md

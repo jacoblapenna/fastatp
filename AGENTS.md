@@ -132,12 +132,15 @@ path:
   tool config. No `setup.py`, and no per-tool config files unless a tool
   genuinely can't live in pyproject. The build backend is hatchling until
   the first module is swapped to Rust, then maturin (ADR 0005).
-- Protocol logic has one implementation, in `rust/crates/fastatp-core`
-  (ADR 0005). Python binds it; Rust never calls Python; the core stays
-  socket-free. A swap deletes the Python copy in the same pull request and
-  leaves the public Python API, exceptions and tests unchanged. Don't add
-  a second implementation of anything two peers must agree on, and don't
-  add a pure-Python fallback.
+- Protocol logic is moving to one implementation, in
+  `rust/crates/fastatp-core` (ADR 0005), one module at a time. Until a
+  module is swapped, its Python copy is the implementation: fix bugs
+  there, and in the Rust copy if it has one. A swap makes the Python
+  module a thin binding over the core and deletes the Python copy in the
+  same pull request, leaving the public Python API, exceptions and tests
+  unchanged. Rust never calls Python, and the core stays socket-free.
+  Don't add a new second implementation of anything two peers must agree
+  on, and don't add a pure-Python fallback for a swapped module.
 - The published Rust API only grows within a minor version. A change that
   would break it, like one that would break the Python API, needs an ADR
   first.
