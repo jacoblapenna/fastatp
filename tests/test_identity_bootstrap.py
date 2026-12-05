@@ -144,6 +144,29 @@ async def test_a_next_rotation_key_that_is_neither_did_key_nor_hash_is_refused(t
     assert not (tmp_path / "id" / "identity.json").exists()  # nothing minted
 
 
+async def test_an_ecdsa_next_rotation_key_is_refused(tmp_path):
+    # an ECDSA key can't sign a chain page (no signature context), so a chain
+    # committed only to one could never rotate
+    ecdsa = crypto.encode_did_key(crypto.generate_keypair().public_key())
+    with pytest.raises(IdentityError, match="a rotation key must be"):
+        await Identity.bootstrap(
+            domain=DOMAIN, state_dir=tmp_path / "id", next_rotation_keys=[ecdsa]
+        )
+    ident = await Identity.bootstrap(domain=DOMAIN, state_dir=tmp_path / "ok")
+    assert ident.rotation_private_key is not None
+    with pytest.raises(IdentityError, match="a rotation key must be"):
+        await ident.rotate(
+            crypto.generate_keypair(), ident.rotation_private_key, next_rotation_keys=[ecdsa]
+        )
+    assert ident.chain is not None and len(ident.chain.pages) == 1
+
+
+async def test_an_empty_next_rotation_keys_is_refused_not_ignored(tmp_path):
+    with pytest.raises(IdentityError, match="at least one key"):
+        await Identity.bootstrap(domain=DOMAIN, state_dir=tmp_path / "id", next_rotation_keys=[])
+    assert not (tmp_path / "id" / "identity.json").exists()
+
+
 async def test_the_minted_rotation_key_is_post_quantum(tmp_path):
     ident = await Identity.bootstrap(domain=DOMAIN, state_dir=tmp_path / "id")
     assert ident.rotation_private_key is not None

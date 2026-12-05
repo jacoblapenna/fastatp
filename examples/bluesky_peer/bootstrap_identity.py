@@ -24,7 +24,9 @@ URL (a tunnel hostname works; identity is not tied to the tunnel vendor).
 
 The signing pen is minted into ``--state`` and NEVER leaves it. The rotation
 pen (recovery authority, a post-quantum ML-DSA-87 seed) is printed ONCE —
-store it colder than this box. The chain publishes only its hash.
+store it colder than this box. The genesis publishes only a hash of its
+public key; the rotation page it signs reveals that public key, and the
+next pen is again only a hash.
 
 Usage:
   python bootstrap_identity.py --domain alice.example.com \

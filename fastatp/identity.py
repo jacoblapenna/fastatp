@@ -55,6 +55,7 @@ from fastatp.crypto import (
     AnyPrivateKey,
     PrivateKey,
     Signer,
+    algorithm_of,
     as_signer,
     curve_name,
     decode_any_did_key,
@@ -101,7 +102,11 @@ def _key_bytes(key: PrivateKey) -> bytes:
 def _rotation_hashes(keys: list[str]) -> list[str]:
     """Next-rotation-key entries as the hashes a chain page lists. Each entry
     is a rotation key's ``did:key`` (hashed here) or that hash itself, made
-    off the box so the key never reaches it. Anything else is refused."""
+    off the box so the key never reaches it. Anything else is refused, and so
+    is a ``did:key`` of an algorithm that can't sign a chain page: an ECDSA
+    key has no signature context, so a chain committed only to one could
+    never rotate. A bare hash can't be checked; mint its key with
+    ``generate_key(ROTATION_ALGORITHM)``."""
     hashes = []
     for entry in keys:
         if not entry.startswith("did:key:"):
@@ -112,9 +117,15 @@ def _rotation_hashes(keys: list[str]) -> list[str]:
             hashes.append(entry)
             continue
         try:
-            hashes.append(rotation_key_hash(decode_any_did_key(entry)))
+            key = decode_any_did_key(entry)
         except CryptoError as e:
             raise IdentityError(f"bad rotation key {entry[:40]}...: {e}") from None
+        if algorithm_of(key) != ROTATION_ALGORITHM:
+            raise IdentityError(
+                f"next rotation key {entry[:40]}... is {algorithm_of(key)}; a rotation key "
+                f"must be {ROTATION_ALGORITHM} (mint it with generate_key(ROTATION_ALGORITHM))"
+            )
+        hashes.append(rotation_key_hash(key))
     return hashes
 
 
@@ -467,7 +478,9 @@ class Identity:
         signing = as_signer(pen)
         curve = curve_name(signing.public_key.curve)  # the pen decides, whatever curve= said
         rotation_private: AnyPrivateKey | None = None
-        if next_rotation_keys:
+        if next_rotation_keys is not None:
+            if not next_rotation_keys:
+                raise IdentityError("next_rotation_keys needs at least one key")
             hashes = _rotation_hashes(next_rotation_keys)  # minted off-box; secret never here
         else:
             rotation_private = generate_key(ROTATION_ALGORITHM)

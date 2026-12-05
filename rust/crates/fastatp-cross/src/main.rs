@@ -271,7 +271,11 @@ fn hex(text: &str) -> Result<Vec<u8>, String> {
 
 fn any_private_key(algorithm: &str, secret_hex: &str) -> Result<AnyPrivateKey, String> {
     let algorithm = Algorithm::parse(algorithm).map_err(|e| e.to_string())?;
-    AnyPrivateKey::from_secret_bytes(&hex(secret_hex)?, algorithm).map_err(|e| e.to_string())
+    // never `hex()`: its error echoes the input, and this input is a secret
+    let secret = data_encoding::HEXLOWER_PERMISSIVE
+        .decode(secret_hex.as_bytes())
+        .map_err(|_| "the secret is not hex".to_owned())?;
+    AnyPrivateKey::from_secret_bytes(&secret, algorithm).map_err(|e| e.to_string())
 }
 
 fn any_did_key(args: &[String]) -> Result<(), String> {

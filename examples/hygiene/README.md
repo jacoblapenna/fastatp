@@ -24,9 +24,10 @@ new signing key". It is printed exactly once at mint
 rotation-authority compromise.
 
 The rotation pen is a post-quantum ML-DSA-87 seed, and it is **single-use**
-(ADR 0004). The chain publishes only the *hash* of its public key, so nobody,
-with a quantum computer or without, can work back to it from what is served.
-Rotating spends it: the page it signs reveals it, and that page commits to
+(ADR 0004). Until it signs, the chain publishes only the *hash* of its
+public key, so nobody, with a quantum computer or without, can work back to
+it from what is served. Rotating spends it: the page it signs reveals its
+public key (never the seed), and that page commits to
 the hash of the *next* pen, which `rotate.py` mints and prints once. After
 every rotation the password-manager entry holds a new pen; the old one is
 dead, and the chain refuses it.

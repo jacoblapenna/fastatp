@@ -19,6 +19,7 @@ import pytest
 from fastatp import crypto
 from fastatp.did.continuity import (
     ROTATION_CONTEXT,
+    ChainPage,
     ContinuityChain,
     page_payload,
     rotation_key_hash,
@@ -199,11 +200,30 @@ def test_an_unlisted_key_is_refused_by_both(cross_bin, tmp_path):
     _refused_by_both(cross_bin, tmp_path, payload, "does not list")
 
 
-def test_a_spent_key_is_refused_by_both(cross_bin, tmp_path):
-    # page three carries page two's reveal and signature: a key signing twice
+def test_a_spent_key_listed_again_is_refused_by_both(cross_bin, tmp_path):
+    # page one is properly signed by the genesis's key, and lists that same
+    # key again: the only way a spent key could ever sign twice
+    signing = crypto.generate_keypair("p256")
+    rotation = crypto.generate_key(crypto.ROTATION_ALGORITHM)
+    chain = ContinuityChain.create(
+        DOMAIN, signing.public_key(), [rotation_key_hash(rotation.public_key())], bind_pretty=False
+    )
+    doc = build_did_document(
+        did=chain.twin_did,
+        signing_key=crypto.generate_keypair("p256").public_key(),
+        also_known_as=[],
+        next_rotation_key_hashes=[rotation_key_hash(rotation.public_key())],
+    )
+    signature = crypto.sign_any(rotation, page_payload(doc, chain.head), context=ROTATION_CONTEXT)
+    chain.pages.append(ChainPage(doc, signature, crypto.encode_any_did_key(rotation.public_key())))
+    _refused_by_both(cross_bin, tmp_path, chain.to_json(), "lists a spent rotation key again")
+
+
+def test_a_spent_key_signing_without_a_listing_is_refused_by_both(cross_bin, tmp_path):
+    # page two carries page one's key: unlisted, since nothing relisted it
     payload = _python_chain(3).to_json()
     payload["chain"][2]["rotationKey"] = payload["chain"][1]["rotationKey"]
-    _refused_by_both(cross_bin, tmp_path, payload, "does not list|spent")
+    _refused_by_both(cross_bin, tmp_path, payload, "does not list")
 
 
 def test_a_non_hash_in_a_hash_list_is_refused_by_both(cross_bin, tmp_path):

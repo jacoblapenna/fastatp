@@ -5,6 +5,7 @@ rotation key whose hash the page before it listed (pre-rotation, ADR 0004);
 verify() fails closed on any tamper, fork, broken link, spent key, or a chain
 in the format before 0.4.0."""
 
+import hashlib
 import json
 
 import pytest
@@ -74,10 +75,8 @@ def test_the_rotation_key_is_post_quantum():
 
 def test_rotation_key_hash_is_a_sha256_multihash_of_the_tagged_key():
     rk = _rotation()
-    digest = base58btc_decode(_hash(rk)[1:])
-    assert _hash(rk).startswith("z")
-    assert digest[:2] == b"\x12\x20" and len(digest) == 34
-    assert _hash(rk) == _hash(rk)
+    tagged = base58btc_decode(crypto.encode_any_multikey(rk.public_key())[1:])
+    assert _hash(rk) == "z" + base58btc_encode(b"\x12\x20" + hashlib.sha256(tagged).digest())
     assert _hash(rk) != _hash(_rotation())
 
 
@@ -142,17 +141,41 @@ def test_a_spent_key_can_never_be_listed_again():
     assert len(chain.pages) == 1
 
 
+def _forge(chain, signer, next_hashes):
+    """Append a page signed by ``signer`` past ``append()``'s checks."""
+    doc = _page_doc(chain.twin_did, _signing().public_key(), next_hashes)
+    signature = crypto.sign_any(signer, page_payload(doc, chain.head), context=ROTATION_CONTEXT)
+    chain.pages.append(ChainPage(doc, signature, crypto.encode_any_did_key(signer.public_key())))
+
+
 def test_a_spent_key_cannot_sign_a_later_page():
+    # A spent key can only sign again if a page lists it again, and listing
+    # it again is refused on that page. Without the relisting, its next
+    # signature is from a key the head doesn't list.
+    chain, sk, rk = _chain()
+    chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())]), rk)
+    with pytest.raises(DIDDocumentInvalid, match="not one the current head lists"):
+        chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())]), rk)
+    _forge(chain, rk, [_hash(_rotation())])
+    with pytest.raises(DIDDocumentInvalid, match="does not list"):
+        chain.verify()
+
+
+def test_a_served_page_relisting_its_own_spent_key_fails_closed():
+    # forged past append: page one is signed by rk and lists rk again
+    chain, _, rk = _chain()
+    _forge(chain, rk, [_hash(rk)])
+    with pytest.raises(DIDDocumentInvalid, match="lists a spent rotation key again"):
+        chain.verify()
+
+
+def test_a_served_page_relisting_an_earlier_spent_key_fails_closed():
+    # page one spends rk and lists rk2; page two, signed by rk2, lists rk again
     chain, sk, rk = _chain()
     rk2 = _rotation()
     chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(rk2)]), rk)
-    with pytest.raises(DIDDocumentInvalid, match="not one the current head lists"):
-        chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())]), rk)
-    # forged past append: page two signed again by the key page one spent
-    forged_doc = _page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())])
-    signature = crypto.sign_any(rk, page_payload(forged_doc, chain.head), context=ROTATION_CONTEXT)
-    chain.pages.append(ChainPage(forged_doc, signature, crypto.encode_any_did_key(rk.public_key())))
-    with pytest.raises(DIDDocumentInvalid, match="does not list"):
+    _forge(chain, rk2, [_hash(rk)])
+    with pytest.raises(DIDDocumentInvalid, match="chain page 2 lists a spent rotation key again"):
         chain.verify()
 
 
@@ -302,3 +325,28 @@ def test_a_served_chain_listing_a_non_hash_fails_closed():
     ]
     with pytest.raises(DIDDocumentInvalid, match="not a rotation key hash"):
         ContinuityChain.from_json(payload).verify()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        {"chain": "nope"},
+        {"chain": [1]},
+        {"chain": [{"document": "nope"}]},
+        {"chain": [{"document": {}, "rotationKey": 7}]},
+        {"chain": [{"document": {}, "signature": ["x"]}]},
+    ],
+)
+def test_a_malformed_chain_fails_as_an_invalid_document(payload):
+    with pytest.raises(DIDDocumentInvalid):
+        ContinuityChain.from_json(payload)
+
+
+def test_a_bad_signature_encoding_fails_as_an_invalid_document():
+    chain, sk, rk = _chain()
+    chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())]), rk)
+    payload = chain.to_json()
+    payload["chain"][1]["signature"] = "not base64!"
+    with pytest.raises(DIDDocumentInvalid, match="malformed"):
+        ContinuityChain.from_json(payload)

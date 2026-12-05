@@ -37,7 +37,10 @@ fn no_other_module_picks_a_curve() {
             continue;
         }
         for (number, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
-            let picks = line.contains("Curve::K256") || line.contains("Curve::P256");
+            let picks = line.contains("Curve::K256")
+                || line.contains("Curve::P256")
+                || line.contains("Curve::parse(")
+                || line.contains("Algorithm::parse(");
             let allowed = rel == "fastatp-wasm/src/webcrypto.rs"
                 && line.trim() == "const WEBCRYPTO_CURVE: Curve = Curve::P256;";
             if picks && !allowed {

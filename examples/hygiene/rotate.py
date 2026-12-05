@@ -86,8 +86,8 @@ async def main() -> None:
     # the next pen is shown BEFORE the rotation: if anything dies between the
     # two, the chain can name no pen you never saw
     next_pen = generate_key(ROTATION_ALGORITHM)
-    print("NEXT ROTATION PEN (hex, shown ONCE — store cold now; the one you typed is spent):")
-    print(f"  {private_key_bytes(next_pen).hex()}")
+    print("NEXT ROTATION PEN (hex, shown ONCE — store it cold now, beside your current one):")
+    print(f"  {private_key_bytes(next_pen).hex()}", flush=True)
 
     new_signing_key = generate_keypair(identity.curve)
     try:
@@ -97,9 +97,13 @@ async def main() -> None:
             next_rotation_keys=[encode_any_did_key(next_pen.public_key())],
         )  # rejects a wrong or spent pen before mutating
     except DIDDocumentInvalid as exc:
-        sys.exit(f"rotation refused (nothing changed): {exc}")
+        sys.exit(
+            f"rotation refused (nothing changed; your current pen still stands, "
+            f"discard the one above): {exc}"
+        )
     print(f"rotated: {identity.did} now signs with a fresh {identity.curve} key")
-    print(f"         chain has {len(identity.chain.pages)} pages; the next pen is the one above")
+    print(f"         chain has {len(identity.chain.pages)} pages")
+    print("         the pen you typed is now spent: keep only the NEXT pen above")
 
     # re-emit the static artifacts, same layout as bootstrap_identity.py —
     # the published copies are stale the moment the rotation above succeeded

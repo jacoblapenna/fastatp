@@ -207,7 +207,8 @@ algorithm waits on atproto, but it is the same one-place change.
 
 ### 5. Old twins are refused
 
-A chain whose pages carry `rotationKeys` is the old format. A 0.4.0
+A chain whose pages carry a non-empty `rotationKeys` is the old format
+(0.4.0 pages keep the field, always empty, so `did.json` keeps its shape). A 0.4.0
 verifier refuses it, with an error that says the identity has to move to
 a new one minted on 0.4.0.
 
@@ -343,8 +344,9 @@ stay pre-quantum:
   - `Identity.rotate()` now takes the rotation key being spent and
     `next_rotation_keys`: the next keys as `did:key`s or their hashes.
   - `Identity.bootstrap()` and `adopt_web()` take `next_rotation_keys`
-    (was `rotation_public_keys`), and the rotation key they return once is
-    an ML-DSA-87 key, kept as its 32-byte seed, instead of an ECDSA key.
+    (was `rotation_public_keys`). Given them, they return no rotation key:
+    the operator holds it. Without them, they mint one and return it once,
+    an ML-DSA-87 key kept as its 32-byte seed, instead of an ECDSA key.
 - **Each rotation mints the next cold key.** The operator stores a new
   secret every time they rotate.
 - **Recovery in the browser** ([ADR 0001](0001-browser-pen-seam.md),

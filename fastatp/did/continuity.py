@@ -397,14 +397,23 @@ class ContinuityChain:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> ContinuityChain:
+        """Parse a served chain. Anything malformed raises
+        ``DIDDocumentInvalid``, so a resolver fails closed with the one error
+        type it expects."""
+        if not isinstance(data, dict) or not isinstance(data.get("chain", []), list):
+            raise DIDDocumentInvalid('a chain is an object with a "chain" list')
         pages = []
-        for entry in data.get("chain", []):
-            sig = entry.get("signature")
-            pages.append(
-                ChainPage(
-                    document=DIDDocument.from_json_dict(entry["document"]),
-                    signature=base64.b64decode(sig) if sig is not None else None,
-                    rotation_key=entry.get("rotationKey"),
-                )
-            )
+        for i, entry in enumerate(data.get("chain", [])):
+            if not isinstance(entry, dict) or not isinstance(entry.get("document"), dict):
+                raise DIDDocumentInvalid(f"chain page {i} has no document")
+            sig, rotation_key = entry.get("signature"), entry.get("rotationKey")
+            for field, value in (("signature", sig), ("rotationKey", rotation_key)):
+                if value is not None and not isinstance(value, str):
+                    raise DIDDocumentInvalid(f"chain page {i}: {field} is not a string")
+            try:
+                document = DIDDocument.from_json_dict(entry["document"])
+                signature = base64.b64decode(sig, validate=True) if sig is not None else None
+            except (ValueError, TypeError) as e:
+                raise DIDDocumentInvalid(f"chain page {i} is malformed: {e}") from None
+            pages.append(ChainPage(document, signature, rotation_key))
         return cls(pages)

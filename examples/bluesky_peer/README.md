@@ -126,9 +126,11 @@ and the commit emits on the public firehose for the relay to index.
 - The public relay ecosystem may require a contact step or allowlist for new
   PDS hostnames; if indexing stalls after `requestCrawl`, that is the first
   thing to check (then `#account` visibility — this peer emits it).
-- Rotation: `../hygiene/rotate.py` (or `await identity.rotate(...,
-  next_rotation_keys=[...])`) — then the static artifacts (did.json +
-  chain.json) must be republished; `rotate.py` writes them for you.
+- Rotation: with the peer stopped, run
+  `python ../hygiene/rotate.py --state ./state --pds https://YOUR-TUNNEL-HOSTNAME --out ./static`
+  (or call `await identity.rotate(..., next_rotation_keys=[...])` yourself).
+  It writes fresh static artifacts (did.json + chain.json) into `--out`;
+  republish them, and see `../hygiene/README.md` for the full runbook.
 
 ## What is deliberately absent
 

@@ -109,8 +109,9 @@ Chosen model:
   device like any other.
 - **Paper root** (rotation keys): 32 random bytes the bundle hands the app
   once, as 64 hex characters, never persisted by the package, never
-  networked. The bytes are a post-quantum ML-DSA-87 seed, and the chain
-  publishes only the hash of its public key (ADR 0004). How the app shows
+  networked. The bytes are a post-quantum ML-DSA-87 seed. Until it signs,
+  the chain publishes only the hash of its public key; the recovery page it
+  signs reveals the public key, never the seed (ADR 0004). How the app shows
   it (a 24-word phrase, a printed QR card) and how many rotation keys it
   mints are app presentation; the bundle takes hex back. The only
   zero-device recovery path, and the backstop that rotates away any pen
@@ -134,9 +135,9 @@ design. The ladder, cheapest rung first:
 1. **Any surviving device** → attest a new pen sideways. Nothing was lost.
 2. **Paper secret** (case 2) → rotate the DID document to a fresh pen
    (page-append); identity, repo, and relationships survive. On the page:
-   a fresh browser mints a pen that is nobody yet; `rotation_did_from_secret`
-   checks the typed secret against the rotation key the app showed before
-   anything is done with it; `rotate_pen` signs a new page naming the new pen
+   a fresh browser mints a pen that is nobody yet; the app passes the typed
+   secret to `rotation_did_from_secret` and compares the `did:key` it returns
+   with the one it showed at signup, before anything is done with it; `rotate_pen` signs a new page naming the new pen
    and returns the longer chain and the next paper secret (the typed one is
    spent; the app shows the next once, as at signup). The app posts the chain
    to the shelf (a longer
