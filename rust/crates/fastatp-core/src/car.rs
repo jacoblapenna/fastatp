@@ -1,5 +1,5 @@
-//! CARv1 (Content Addressable aRchive) encode/decode, mirroring
-//! `fastatp/repo/car.py`.
+//! CARv1 (Content Addressable aRchive) encode/decode: the one
+//! `fastatp.repo.car` serves to Python.
 //!
 //! Layout: varint-prefixed DAG-CBOR header `{"roots": [CID], "version": 1}`,
 //! then blocks as `varint(len(cid_bytes + data)) || cid_bytes || data`.
@@ -8,7 +8,7 @@
 
 use thiserror::Error;
 
-use crate::cid::{Cid, DAG_CBOR_CODEC, RAW_CODEC};
+use crate::cid::Cid;
 use crate::dagcbor::{self, Value};
 use crate::varint;
 
@@ -23,6 +23,8 @@ pub enum CarError {
     TruncatedSection,
     #[error("invalid CID in CAR section: {0}")]
     SectionCid(String),
+    /// No longer returned: a block of any codec is accepted when it hashes
+    /// to its CID.
     #[error("unsupported codec {0:#x} in CAR block")]
     UnsupportedCodec(u64),
     #[error("CAR block does not hash to its CID ({0})")]
@@ -56,8 +58,9 @@ pub fn encode_car(roots: &[Cid], blocks: &[(Cid, Vec<u8>)]) -> Vec<u8> {
 pub fn decode_car(data: &[u8]) -> Result<(Vec<Cid>, Vec<(Cid, Vec<u8>)>), CarError> {
     let (header_len, mut offset) =
         varint::decode(data, 0).map_err(|e| CarError::Invalid(e.to_string()))?;
-    let header_end = offset
-        .checked_add(header_len as usize)
+    let header_end = usize::try_from(header_len)
+        .ok()
+        .and_then(|len| offset.checked_add(len))
         .filter(|end| *end <= data.len())
         .ok_or(CarError::TruncatedSection)?;
     let header =
@@ -79,36 +82,63 @@ pub fn decode_car(data: &[u8]) -> Result<(Vec<Cid>, Vec<(Cid, Vec<u8>)>), CarErr
     while offset < data.len() {
         let (section_len, next) =
             varint::decode(data, offset).map_err(|e| CarError::Invalid(e.to_string()))?;
-        let end = next
-            .checked_add(section_len as usize)
+        let end = usize::try_from(section_len)
+            .ok()
+            .and_then(|len| next.checked_add(len))
             .filter(|end| *end <= data.len())
             .ok_or(CarError::TruncatedSection)?;
         let section = &data[next..end];
         offset = end;
         // CIDv1 prefix: version varint, codec varint, hash code, digest length
-        let cid_end = (|| -> Result<usize, varint::VarintError> {
+        let (digest_len, digest_start) = (|| -> Result<(u64, usize), varint::VarintError> {
             let (_, pos) = varint::decode(section, 0)?;
             let (_, pos) = varint::decode(section, pos)?;
             let (_, pos) = varint::decode(section, pos)?;
-            let (digest_len, pos) = varint::decode(section, pos)?;
-            Ok(pos + digest_len as usize)
+            varint::decode(section, pos)
         })()
         .map_err(|e| CarError::SectionCid(e.to_string()))?;
-        if cid_end > section.len() {
-            return Err(CarError::TruncatedSection);
-        }
+        // an untrusted length: one past the section is a truncated section,
+        // never an addition that wraps
+        let cid_end = usize::try_from(digest_len)
+            .ok()
+            .and_then(|len| digest_start.checked_add(len))
+            .filter(|end| *end <= section.len())
+            .ok_or(CarError::TruncatedSection)?;
         let cid = Cid::from_bytes(&section[..cid_end])
             .map_err(|e| CarError::SectionCid(e.to_string()))?;
         let block = &section[cid_end..];
-        let expected = match cid.codec() {
-            DAG_CBOR_CODEC => Cid::from_dag_cbor(block),
-            RAW_CODEC => Cid::from_raw(block),
-            other => return Err(CarError::UnsupportedCodec(other)),
-        };
-        if expected != cid {
+        // whatever the codec, the block must hash to its address: a CAR is
+        // a container, and what a block means is the reader's business
+        if Cid::create(cid.codec(), block) != cid {
             return Err(CarError::BlockHashMismatch(cid));
         }
         blocks.push((cid, block.to_vec()));
     }
     Ok((roots, blocks))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_declared_length_past_the_input_is_truncated() {
+        let empty = encode_car(&[], &[]);
+        // header length of 2^64 - 1
+        let mut data = varint::encode(u64::MAX);
+        data.extend_from_slice(&empty[1..]);
+        assert!(matches!(decode_car(&data), Err(CarError::TruncatedSection)));
+        // section length of 2^64 - 1
+        let mut data = empty.clone();
+        data.extend_from_slice(&varint::encode(u64::MAX));
+        data.push(0x01);
+        assert!(matches!(decode_car(&data), Err(CarError::TruncatedSection)));
+        // a section whose CID declares a digest of 2^64 - 1 bytes
+        let mut section = vec![0x01, 0x71, 0x12];
+        section.extend_from_slice(&varint::encode(u64::MAX));
+        let mut data = empty;
+        data.extend_from_slice(&varint::encode(section.len() as u64));
+        data.extend_from_slice(&section);
+        assert!(matches!(decode_car(&data), Err(CarError::TruncatedSection)));
+    }
 }

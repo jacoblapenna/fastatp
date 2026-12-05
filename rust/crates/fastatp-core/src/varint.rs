@@ -1,8 +1,7 @@
 //! Unsigned LEB128 varints (multiformats "unsigned-varint").
 //!
-//! Mirrors `fastatp.lex.types.read_varint` / `fastatp.cid._varint`: values are
-//! `u64`, continuation bit 0x80, and a varint longer than 64 bits of payload
-//! is rejected.
+//! Values are `u64`, continuation bit 0x80, and a varint longer than 64 bits
+//! of payload is rejected.
 
 use thiserror::Error;
 
