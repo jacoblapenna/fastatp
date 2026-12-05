@@ -15,6 +15,7 @@ use crate::tid;
 pub const COMMIT_VERSION: i64 = 3;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum CommitError {
     #[error("commit must be a map")]
     NotAMap,

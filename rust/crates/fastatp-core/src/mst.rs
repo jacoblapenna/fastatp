@@ -20,6 +20,7 @@ use crate::crypto::sha256;
 use crate::dagcbor::{self, Value};
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum MstError {
     #[error("invalid MST key: {0:?}")]
     InvalidKey(String),

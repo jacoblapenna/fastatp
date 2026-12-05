@@ -27,6 +27,7 @@ pub const CHALLENGE_LABEL: &str = "fastatp-challenge-v1";
 pub const MAX_NONCE_LEN: usize = 256;
 
 #[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ChallengeError {
     #[error("not a valid DID: {0:?}")]
     BadDid(String),

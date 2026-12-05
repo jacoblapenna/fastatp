@@ -41,6 +41,7 @@ const SLUG_HASH_BYTES: usize = 20; // 160 bits -> exactly 32 base32 chars
 const SHA256_MULTIHASH: [u8; 2] = [0x12, 0x20];
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ContinuityError {
     #[error("a continuity genesis requires at least one rotation key hash")]
     NoRotationKeys,
