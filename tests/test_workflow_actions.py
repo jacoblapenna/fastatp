@@ -29,7 +29,7 @@ USES = re.compile(r"^\s*(?:-\s*)?uses:\s*(\S+)", re.M)
 
 def _uses() -> list[tuple[str, str]]:
     found = []
-    for workflow in sorted(WORKFLOWS.glob("*.yml")):
+    for workflow in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
         for ref in USES.findall(workflow.read_text()):
             found.append((workflow.name, ref))
     return found
