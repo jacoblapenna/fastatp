@@ -28,6 +28,8 @@ from pydantic import (
 )
 from pydantic_core import core_schema
 
+from fastatp import _core
+
 __all__ = [
     "AtIdentifier",
     "AtUri",
@@ -363,19 +365,7 @@ def multibase_decode(s: str) -> bytes:
 
 def read_varint(data: bytes, offset: int) -> tuple[int, int]:
     """Read an unsigned LEB128 varint; returns (value, new offset)."""
-    value = 0
-    shift = 0
-    while True:
-        if offset >= len(data):
-            raise ValueError("truncated varint")
-        byte = data[offset]
-        offset += 1
-        value |= (byte & 0x7F) << shift
-        if not byte & 0x80:
-            return value, offset
-        shift += 7
-        if shift > 63:
-            raise ValueError("varint too long")
+    return _core.read_varint(data, offset)
 
 
 def validate_cid_bytes(data: bytes) -> bytes:

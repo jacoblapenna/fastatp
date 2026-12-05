@@ -217,6 +217,7 @@ dependencies = [
 name = "fastatp-py"
 version = "0.4.2-dev.0"
 dependencies = [
+ "data-encoding",
  "fastatp-core",
  "pyo3",
 ]
