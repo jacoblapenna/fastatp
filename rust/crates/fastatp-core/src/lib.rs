@@ -8,16 +8,16 @@
 //! release. This crate's own API has no stability promise and can change in
 //! any release, so pin it exactly if you depend on it.
 //!
-//! This is the engine FastATP's front ends share. The `fastatp` crate and
-//! the browser peer run on it today. The Python package is still its own
-//! implementation, checked against the same vectors, and moves onto this
-//! core one module at a time (ADR 0005).
+//! This is the engine FastATP's front ends share: the `fastatp` crate, the
+//! browser peer and the Python package, which runs on it one module at a
+//! time (ADR 0005).
 //!
 //! Scope: canonical DAG-CBOR, CIDv1, TID, MST with record-proof paths, signed
-//! commit v3, CARv1, a present-state repo, keys and signatures, and did:web
-//! continuity chains. It is socket-free and target-agnostic (native and
-//! wasm32). Signing goes through the [`crypto::Signer`] trait: a software
-//! signer natively; WebCrypto in the browser bindings, so a pen never exists
+//! commit v3, CARv1, a present-state repo, keys and signatures, did:web
+//! continuity chains and did:plc audit logs. It is socket-free and
+//! target-agnostic (native and wasm32). Signing goes through the
+//! [`crypto::Signer`] trait: a software signer natively; WebCrypto in the
+//! browser bindings, so a pen never exists
 //! in linear memory.
 
 pub mod car;
@@ -28,6 +28,7 @@ pub mod continuity;
 pub mod crypto;
 pub mod dagcbor;
 pub mod mst;
+pub mod plc;
 pub mod repo;
 pub mod tid;
 pub mod varint;

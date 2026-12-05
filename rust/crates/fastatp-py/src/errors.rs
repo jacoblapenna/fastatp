@@ -9,9 +9,12 @@
 use fastatp_core::car::CarError;
 use fastatp_core::cid::CidError;
 use fastatp_core::commit::CommitError;
+use fastatp_core::continuity::ContinuityError;
 use fastatp_core::crypto::CryptoError as CoreCryptoError;
 use fastatp_core::dagcbor::DagCborError;
+use fastatp_core::dagcbor::Value;
 use fastatp_core::mst::MstError;
+use fastatp_core::plc::PlcError;
 use fastatp_core::varint::VarintError;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -24,6 +27,8 @@ use crate::convert::to_python;
 import_exception!(fastatp.exceptions, DataModelError);
 import_exception!(fastatp.exceptions, RepoError);
 import_exception!(fastatp.exceptions, CryptoError);
+import_exception!(fastatp.exceptions, DIDDocumentInvalid);
+import_exception!(fastatp.exceptions, DIDNotFound);
 
 /// A core error on its way to Python.
 pub enum Error {
@@ -34,6 +39,15 @@ pub enum Error {
     Crypto(CoreCryptoError),
     Mst(MstError),
     Commit(CommitError),
+    Continuity(ContinuityError),
+    /// A did:plc error, and the DID whose log it is about.
+    Plc(String, PlcError),
+}
+
+impl From<ContinuityError> for Error {
+    fn from(error: ContinuityError) -> Self {
+        Error::Continuity(error)
+    }
 }
 
 impl From<MstError> for Error {
@@ -144,6 +158,104 @@ fn commit_error(error: CommitError) -> PyErr {
     }
 }
 
+/// A value the way Python's `repr` shows it; a field that was not there
+/// shows as `None`, which is what looking it up used to give.
+fn repr_value(value: Option<Value>) -> String {
+    let Some(value) = value else {
+        return "None".to_owned();
+    };
+    let fallback = format!("{value:?}");
+    Python::attach(|py| {
+        to_python(py, value)
+            .and_then(|value| value.repr())
+            .map(|shown| shown.to_string())
+    })
+    .unwrap_or(fallback)
+}
+
+fn continuity_error(error: ContinuityError) -> PyErr {
+    let message = match &error {
+        // a key that does not decode has always been a CryptoError here
+        ContinuityError::Crypto(inner) => return CryptoError::new_err(inner.to_string()),
+        ContinuityError::Encode(inner) => return DataModelError::new_err(inner.to_string()),
+        ContinuityError::BadTwinId(twin) => {
+            format!(
+                "twin id {} is not a did:web with a slug segment",
+                repr(twin)
+            )
+        }
+        ContinuityError::NoDomain(twin) => format!("twin id {} carries no domain", repr(twin)),
+        ContinuityError::NotUnderPretty { twin, pretty } => format!(
+            "twin id {} is not a path segment under its pretty DID {}",
+            repr(twin),
+            repr(pretty)
+        ),
+        ContinuityError::SlugMismatch { found, expected } => format!(
+            "slug {} does not match the genesis hash {} (forged or tampered genesis)",
+            repr(found),
+            repr(expected)
+        ),
+        ContinuityError::TwinIdChanged { page, id } => {
+            format!("chain page {page} changed the twin id to {}", repr(id))
+        }
+        ContinuityError::BadKeyHash(value) => format!(
+            "{} is not a rotation key hash (a base58btc sha2-256 multihash)",
+            repr(value)
+        ),
+        ContinuityError::NotTwin { expected, got } => format!(
+            "a chain page must keep the twin id {}, got {}",
+            repr(expected),
+            repr(got)
+        ),
+        other => other.to_string(),
+    };
+    DIDDocumentInvalid::new_err(message)
+}
+
+fn plc_error(did: &str, error: PlcError) -> PyErr {
+    let about_the_log = error.is_about_the_log();
+    let message = match error {
+        // not a did:plc at all is "no such DID", as the resolver reports it
+        PlcError::NotDidPlc(did) => {
+            return DIDNotFound::new_err(format!("not a valid did:plc: {}", repr(&did)))
+        }
+        PlcError::Encode(inner) => return DataModelError::new_err(inner.to_string()),
+        PlcError::WrongDid { entry, found } => {
+            format!("entry {entry} is for {}", repr_value(found))
+        }
+        PlcError::CidMismatch {
+            entry,
+            claimed,
+            computed,
+        } => format!(
+            "entry {entry} served cid {} != computed {}",
+            repr_value(Some(claimed)),
+            repr(&computed)
+        ),
+        PlcError::GenesisHash(expected) => format!(
+            "genesis operation hashes to {} (forged identity)",
+            repr(&expected)
+        ),
+        PlcError::PrevNotActive { entry, prev } => format!(
+            "entry {entry} prev {} is not an active operation \
+             (misordered, nullified, or unknown)",
+            repr(&prev)
+        ),
+        PlcError::UnknownOperationType(found) => {
+            format!("unknown operation type {}", repr_value(found))
+        }
+        PlcError::BadCreatedAt(value) => {
+            format!("bad createdAt timestamp {}", repr_value(Some(value)))
+        }
+        other => other.to_string(),
+    };
+    DIDDocumentInvalid::new_err(if about_the_log {
+        format!("{did}: {message}")
+    } else {
+        message
+    })
+}
+
 impl From<Error> for PyErr {
     fn from(error: Error) -> PyErr {
         match error {
@@ -155,6 +267,8 @@ impl From<Error> for PyErr {
             Error::Crypto(error) => CryptoError::new_err(error.to_string()),
             Error::Mst(error) => mst_error(error),
             Error::Commit(error) => commit_error(error),
+            Error::Continuity(error) => continuity_error(error),
+            Error::Plc(did, error) => plc_error(&did, error),
         }
     }
 }
