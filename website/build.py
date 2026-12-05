@@ -750,6 +750,10 @@ DESCRIPTIONS = {
         "How an atproto repo's Merkle search tree keeps records in order while its shape "
         "changes with their keys, with a live tree to re-roll and walk."
     ),
+    "/essays/the-key-nobody-has-seen/": (
+        "Why FastATP 0.4.0 gives did:web rotation, hides each rotation key behind a hash "
+        "until it signs once, and keeps every algorithm swappable in one place."
+    ),
     "/essays/spotify-wrapped-authenticity/": (
         "Spotify's listening twins and the sites built to find them: authenticity bought "
         "with privacy, and what signed records and searchable lexicons could do instead."
