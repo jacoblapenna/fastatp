@@ -60,7 +60,7 @@ the site the theme follows the reader's system, as on every page.
 | The repo's tree | `merkle-trees.md` | `hash-chain`, `roll-tree`, `walk-tree` (`src/merkle-trees/`) | Why a repo's records keep their order while the tree's shape changes with their keys, and what finding one record costs |
 
 `src/lib/mst.js` is the atproto tree rule in JavaScript, following
-`fastatp/repo/mst.py` step for step. If the library's rule ever changes,
+`rust/crates/fastatp-core/src/mst.rs` step for step. If the library's rule ever changes,
 this must change with it; `npm test` checks the hash, the record keys and
 the layer rule, not the library itself.
 

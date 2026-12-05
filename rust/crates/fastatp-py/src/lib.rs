@@ -9,10 +9,12 @@ use pyo3::prelude::*;
 
 mod car;
 mod cid;
+mod commit;
 mod convert;
 mod crypto;
 mod dagcbor;
 mod errors;
+mod mst;
 
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -32,6 +34,14 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     module.add_function(wrap_pyfunction!(crypto::crypto_encode_multikey, module)?)?;
     module.add_function(wrap_pyfunction!(crypto::crypto_decode_multikey, module)?)?;
+    module.add_class::<mst::MstBlocks>()?;
+    module.add_function(wrap_pyfunction!(mst::mst_build, module)?)?;
+    module.add_function(wrap_pyfunction!(mst::mst_build_frontier, module)?)?;
+    module.add_function(wrap_pyfunction!(mst::mst_validate_key, module)?)?;
+    module.add_function(wrap_pyfunction!(mst::mst_key_height, module)?)?;
+    module.add_function(wrap_pyfunction!(mst::mst_common_prefix_len, module)?)?;
+    module.add_function(wrap_pyfunction!(commit::commit_from_map, module)?)?;
+    module.add_function(wrap_pyfunction!(commit::commit_from_dag_cbor, module)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

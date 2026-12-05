@@ -1,6 +1,6 @@
 // The repo's tree, by the atproto rule, small enough to run in a page.
-// The same steps as fastatp/repo/mst.py: a key's layer is the number of
-// leading zero bit pairs in sha256(key), and the tree is rebuilt from the
+// The same steps as rust/crates/fastatp-core/src/mst.rs: a key's layer is
+// the number of leading zero bit pairs in sha256(key), and the tree is rebuilt from the
 // sorted keys. Nothing but the keys goes in, so the same keys always give
 // the same tree.
 

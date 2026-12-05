@@ -4,6 +4,10 @@ A commit is the signed root of the repo: ``{did, version: 3, data: <MST root
 CID>, rev: <TID>, prev: null}`` plus ``sig`` (compact low-S ECDSA over the
 canonical DAG-CBOR of the unsigned object). Present-state repos never point
 ``prev`` at an older commit — there is no walkable history chain.
+
+The checks that make a block or a decoded map a commit are FastATP's Rust
+core, as is the DAG-CBOR a commit is written in. Signing stays here, with
+the :class:`~fastatp.crypto.Signer`.
 """
 
 from __future__ import annotations
@@ -11,10 +15,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from fastatp import dagcbor
+from fastatp import _core, dagcbor
 from fastatp.cid import CID
 from fastatp.crypto import PrivateKey, PublicKey, Signer, as_signer, sign_with, verify_signature
-from fastatp.exceptions import RepoError
 from fastatp.lex.types import validate_did, validate_tid
 
 COMMIT_VERSION = 3
@@ -62,38 +65,17 @@ class Commit:
         """
         validate_did(did)
         validate_tid(rev)
-        unsigned = {
-            "did": did,
-            "rev": rev,
-            "data": data,
-            "prev": None,
-            "version": COMMIT_VERSION,
-        }
+        unsigned = cls(did=did, data=data, rev=rev, sig=b"").unsigned_map()
         sig = await sign_with(as_signer(signing_key), dagcbor.encode(unsigned))
         return cls(did=did, data=data, rev=rev, sig=sig)
 
     @classmethod
     def from_map(cls, obj: Any) -> Commit:
-        if not isinstance(obj, dict):
-            raise RepoError("commit must be a map")
-        try:
-            if obj["version"] != COMMIT_VERSION:
-                raise RepoError(f"unsupported commit version {obj['version']!r}")
-            did, data, rev, sig = obj["did"], obj["data"], obj["rev"], obj["sig"]
-            prev = obj.get("prev")
-        except KeyError as e:
-            raise RepoError(f"commit is missing field {e}") from None
-        # crafted commit blocks must fail here, not as AttributeError later
-        if (
-            not isinstance(did, str)
-            or not isinstance(data, CID)
-            or not isinstance(rev, str)
-            or not isinstance(sig, bytes)
-            or not (prev is None or isinstance(prev, CID))
-        ):
-            raise RepoError("commit field has the wrong type")
+        # crafted commit blocks fail here, as RepoError, not later
+        did, data, rev, sig, prev = _core.commit_from_map(obj)
         return cls(did=did, data=data, rev=rev, sig=sig, prev=prev)
 
     @classmethod
     def from_dag_cbor(cls, data: bytes) -> Commit:
-        return cls.from_map(dagcbor.decode(data))
+        did, commit_data, rev, sig, prev = _core.commit_from_dag_cbor(data)
+        return cls(did=did, data=commit_data, rev=rev, sig=sig, prev=prev)

@@ -1,4 +1,4 @@
-//! Signed repository commits, mirroring `fastatp/repo/commit.py`.
+//! Signed repository commits: what `fastatp.repo.commit` serves to Python.
 //!
 //! A commit is the signed root of the repo: `{did, version: 3, data: <MST
 //! root CID>, rev: <TID>, prev: null}` plus `sig` (compact low-S ECDSA over
@@ -19,9 +19,10 @@ pub const COMMIT_VERSION: i64 = 3;
 pub enum CommitError {
     #[error("commit must be a map")]
     NotAMap,
+    /// Carries what the commit said its version was.
     #[error("unsupported commit version")]
-    BadVersion,
-    #[error("commit is missing field {0:?}")]
+    BadVersion(Value),
+    #[error("commit is missing field '{0}'")]
     MissingField(&'static str),
     #[error("commit field has the wrong type")]
     BadFieldType,
@@ -29,7 +30,7 @@ pub enum CommitError {
     BadDid(String),
     #[error("invalid rev: {0}")]
     BadRev(#[from] tid::TidError),
-    #[error("DAG-CBOR error: {0}")]
+    #[error("{0}")]
     DagCbor(#[from] dagcbor::DagCborError),
     #[error("signer error: {0}")]
     Signer(#[from] CryptoError),
@@ -87,6 +88,11 @@ impl Commit {
         Value::Map(entries)
     }
 
+    /// The bytes the signature is over: the commit without `sig`.
+    pub fn unsigned_dag_cbor(&self) -> Vec<u8> {
+        dagcbor::encode(&self.unsigned_value()).expect("commit shape is always encodable")
+    }
+
     pub fn to_dag_cbor(&self) -> Vec<u8> {
         dagcbor::encode(&self.to_value()).expect("commit shape is always encodable")
     }
@@ -97,9 +103,7 @@ impl Commit {
 
     /// Verify the commit signature (compact low-S; high-S and DER rejected).
     pub fn verify(&self, public_key: &PublicKey) -> bool {
-        let unsigned =
-            dagcbor::encode(&self.unsigned_value()).expect("commit shape is always encodable");
-        verify_signature(public_key, &unsigned, &self.sig)
+        verify_signature(public_key, &self.unsigned_dag_cbor(), &self.sig)
     }
 
     /// Sign a new commit through the [`Signer`] seam (async so the browser's
@@ -138,38 +142,20 @@ impl Commit {
         if !matches!(value, Value::Map(_)) {
             return Err(CommitError::NotAMap);
         }
-        let version = value
-            .get("version")
-            .ok_or(CommitError::MissingField("version"))?
-            .as_integer()
-            .ok_or(CommitError::BadFieldType)?;
-        if version != COMMIT_VERSION {
-            return Err(CommitError::BadVersion);
+        // the version comes first: a commit of another version is refused
+        // as that, whatever else it holds. Then every other field is looked
+        // for before any is type-checked, so a commit that lacks one says so
+        let field = |name: &'static str| value.get(name).ok_or(CommitError::MissingField(name));
+        let version = field("version")?;
+        if version.as_integer() != Some(COMMIT_VERSION) {
+            return Err(CommitError::BadVersion(version.clone()));
         }
-        let did = value
-            .get("did")
-            .ok_or(CommitError::MissingField("did"))?
-            .as_str()
-            .ok_or(CommitError::BadFieldType)?
-            .to_owned();
-        let data = value
-            .get("data")
-            .ok_or(CommitError::MissingField("data"))?
-            .as_link()
-            .ok_or(CommitError::BadFieldType)?
-            .clone();
-        let rev = value
-            .get("rev")
-            .ok_or(CommitError::MissingField("rev"))?
-            .as_str()
-            .ok_or(CommitError::BadFieldType)?
-            .to_owned();
-        let sig = value
-            .get("sig")
-            .ok_or(CommitError::MissingField("sig"))?
-            .as_bytes()
-            .ok_or(CommitError::BadFieldType)?
-            .to_vec();
+        let version = COMMIT_VERSION;
+        let (did, data, rev, sig) = (field("did")?, field("data")?, field("rev")?, field("sig")?);
+        let did = did.as_str().ok_or(CommitError::BadFieldType)?.to_owned();
+        let data = data.as_link().ok_or(CommitError::BadFieldType)?.clone();
+        let rev = rev.as_str().ok_or(CommitError::BadFieldType)?.to_owned();
+        let sig = sig.as_bytes().ok_or(CommitError::BadFieldType)?.to_vec();
         let prev = match value.get("prev") {
             None | Some(Value::Null) => None,
             Some(Value::Link(c)) => Some(c.clone()),
