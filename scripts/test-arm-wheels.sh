@@ -49,30 +49,30 @@ trap 'rm -rf "$WORK"' EXIT
 uv export --project "$ROOT" --frozen --no-dev --no-emit-project \
     --format requirements-txt --no-header -o "$WORK/runtime.txt" >/dev/null
 
-# smoke PLATFORM IMAGE WHEEL [PIP-ARGS...]: install WHEEL in a fresh
-# container of IMAGE and use it. Only wheels are installed, unless PIP-ARGS
+# smoke PLATFORM BITS IMAGE WHEEL [PIP-ARGS...]: install WHEEL in a fresh
+# container of IMAGE and use it, on a Python that is BITS wide. Only wheels are installed, unless PIP-ARGS
 # name a dependency to build.
 smoke() {
-    local platform="$1" image="$2" wheel="$3"
-    shift 3
+    local platform="$1" bits="$2" image="$3" wheel="$4"
+    shift 4
     echo "test-arm-wheels: $(basename "$wheel") in $image ($platform)"
     docker run --rm --platform "$platform" \
         -v "$WORK/runtime.txt:/smoke/runtime.txt:ro" \
         -v "$ROOT/scripts/smoke-wheel.py:/smoke/smoke-wheel.py:ro" \
         -v "$wheel:/smoke/$(basename "$wheel"):ro" \
-        -w /smoke "$image" sh -ec '
+        -e BITS="$bits" -w /smoke "$image" sh -ec '
             python -m venv /venv
             /venv/bin/pip install --quiet --disable-pip-version-check \
                 --require-hashes --only-binary :all: "$@" -r runtime.txt
             /venv/bin/pip install --quiet --disable-pip-version-check --no-deps ./*.whl
-            /venv/bin/python smoke-wheel.py
+            /venv/bin/python smoke-wheel.py "$BITS"
         ' sh "$@"
 }
 
 "$ROOT/scripts/test-wheel.sh" "$GLIBC" "$OLDEST" "$NEWEST"
 
 for version in "$OLDEST" "$NEWEST"; do
-    smoke linux/arm64 "python:$version-alpine" "$MUSL"
-    smoke linux/arm/v7 "python:$version-bookworm" "$ARMV7" --no-binary cffi,regex
+    smoke linux/arm64 64 "python:$version-alpine" "$MUSL"
+    smoke linux/arm/v7 32 "python:$version-bookworm" "$ARMV7" --no-binary cffi,regex
 done
 echo "test-arm-wheels: all three ARM Linux wheels run"
