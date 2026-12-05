@@ -26,8 +26,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `cryptography` drew fresh randomness each time. A signature made either
   way verifies with either implementation, through the same function as
   before (`verify_signature` for ECDSA, `verify_any` for any algorithm).
-  Some error messages are worded differently, the Multikey decoders'
-  among them.
+  Some error messages are worded differently, including those from the
+  Multikey decoders.
 
 ## [0.4.2] - 2026-12-05
 
