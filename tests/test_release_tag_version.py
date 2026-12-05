@@ -27,8 +27,13 @@ VERSION_FILES = ["pyproject.toml", "uv.lock", "rust/Cargo.lock"]
 
 
 def _to_cargo(version: str) -> str:
-    """What the tree spells a version as in Cargo (0.4.1.dev0 -> 0.4.1-dev.0)."""
-    return re.sub(r"\.dev(\d+)$", r"-dev.\1", version)
+    """What the tree spells a version as in Cargo.
+
+    A dev version on ``main`` (0.4.1.dev0 -> 0.4.1-dev.0), and an rc in the
+    release job, which runs this suite on the tree after stamping it
+    (0.4.1rc2 -> 0.4.1-rc.2).
+    """
+    return release_tag_version.cargo_version(re.sub(r"\.dev(\d+)$", r"-dev.\1", version))
 
 
 @pytest.fixture
