@@ -9,12 +9,14 @@ face.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 from fastatp import _core
 from fastatp.cid import CID
 
 
-def encode_car(roots: list[CID], blocks: dict[CID, bytes]) -> bytes:
-    """Encode a CARv1: header roots + blocks in the given dict order."""
+def encode_car(roots: Sequence[CID], blocks: Mapping[CID, bytes | bytearray | memoryview]) -> bytes:
+    """Encode a CARv1: header roots + blocks in the mapping's order."""
     return _core.car_encode(roots, blocks)
 
 
