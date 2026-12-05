@@ -46,6 +46,7 @@ COPY --from=wasm /src/fastatp/browser/static ./fastatp/browser/static
 # builds, so editing fastatp's Python recompiles nothing.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/rust/target \
+    --mount=type=cache,target=/root/.cache/uv \
     MATURIN_PEP517_ARGS=--locked uv build --wheel --python 3.15 \
         --build-constraints /tmp/build-constraints.txt --require-hashes --out-dir /wheel
 

@@ -45,7 +45,13 @@ pub fn decode(data: &[u8], offset: usize) -> Result<(u64, usize), VarintError> {
     loop {
         let byte = *data.get(offset).ok_or(VarintError::Truncated)?;
         offset += 1;
-        value |= u64::from(byte & 0x7f) << shift;
+        let bits = u64::from(byte & 0x7f);
+        // the tenth byte holds bit 63 and nothing above it: anything more
+        // does not fit in a u64, and shifting would silently drop it
+        if shift == 63 && bits > 1 {
+            return Err(VarintError::TooLong);
+        }
+        value |= bits << shift;
         if byte & 0x80 == 0 {
             return Ok((value, offset));
         }
@@ -65,6 +71,19 @@ mod tests {
         for value in [0u64, 1, 23, 127, 128, 300, 0x71, 0xffff_ffff, u64::MAX] {
             let encoded = encode(value);
             assert_eq!(decode(&encoded, 0), Ok((value, encoded.len())));
+        }
+    }
+
+    #[test]
+    fn a_value_past_u64_is_refused_not_truncated() {
+        // nine continuation bytes, then a tenth: bit 63 is all it may hold
+        let mut data = vec![0x80u8; 9];
+        data.push(0x01);
+        assert_eq!(decode(&data, 0), Ok((1 << 63, 10)));
+        for tenth in [0x02u8, 0x03, 0x7f] {
+            let mut data = vec![0x80u8; 9];
+            data.push(tenth);
+            assert_eq!(decode(&data, 0), Err(VarintError::TooLong));
         }
     }
 

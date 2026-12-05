@@ -22,8 +22,23 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${1:-}"
 OUT="${2:-$ROOT/dist}"
 
-if [ ! -f "$ROOT/fastatp/browser/static/fastatp_wasm_bg.wasm" ]; then
-    echo "build-wheel: the browser bundle is not built; run scripts/build-wasm.sh first" >&2
+# a relative OUT-DIR means relative to where the caller is, not to the repo
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+
+# the bundle must be whole and built for this version: a stale one would ship
+# a browser peer that says it is a different release from its package
+STATIC="$ROOT/fastatp/browser/static"
+for part in fastatp_wasm_bg.wasm fastatp_wasm.js VERSION; do
+    if [ ! -s "$STATIC/$part" ]; then
+        echo "build-wheel: the browser bundle is not built ($part is missing); run scripts/build-wasm.sh first" >&2
+        exit 1
+    fi
+done
+PACKAGE_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/pyproject.toml" | head -n 1)"
+BUNDLE_VERSION="$(tr -d '[:space:]' < "$STATIC/VERSION")"
+if [ "$BUNDLE_VERSION" != "$PACKAGE_VERSION" ]; then
+    echo "build-wheel: the browser bundle was built for $BUNDLE_VERSION, the package is $PACKAGE_VERSION; run scripts/build-wasm.sh again" >&2
     exit 1
 fi
 

@@ -201,6 +201,16 @@ mod tests {
     const FIXTURE: &str = "bafyreiclp443lavogvhj3d2ob2cxbfuscni2k5jk7bebjzg7khl3esabwq";
 
     #[test]
+    fn a_length_past_u64_is_not_read_as_a_small_one() {
+        // version 1, dag-cbor, sha2-256, then a length of 2^64: dropping the
+        // bits past 63 would read it as 0 and accept an empty multihash
+        let mut raw = vec![0x01, 0x71, 0x12];
+        raw.extend([0x80u8; 9]);
+        raw.push(0x02);
+        assert!(matches!(Cid::from_bytes(&raw), Err(CidError::Malformed(_))));
+    }
+
+    #[test]
     fn parse_and_display_round_trip() {
         let cid = Cid::parse(FIXTURE).unwrap();
         assert_eq!(cid.version(), 1);

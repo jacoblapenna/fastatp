@@ -15,9 +15,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ "$#" -ge 2 ] || { echo "usage: test-wheel.sh WHEEL PYTHON-VERSION..." >&2; exit 2; }
 WHEEL="$(realpath "$1")"
 shift
-[ "$#" -ge 1 ] || { echo "usage: test-wheel.sh WHEEL PYTHON-VERSION..." >&2; exit 2; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

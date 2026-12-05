@@ -157,8 +157,9 @@ jobs:
   wheels:
     # One abi3 wheel per platform (ADR 0005), each built by the script a pull
     # request builds its one wheel with. The Linux ones are cross-compiled
-    # with zig; macOS and Windows build on their own runners. A wheel whose
-    # platform is the runner's is installed and imported before it is kept.
+    # with zig; macOS (Apple silicon and Intel) and Windows build on their
+    # own runners, and those wheels are installed and imported before they
+    # are kept.
     name: wheel ${{ matrix.target }}
     needs: build
     runs-on: ${{ matrix.os }}
@@ -171,7 +172,7 @@ jobs:
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, tag: musllinux_1_2_x86_64 }
           - { os: ubuntu-24.04, target: aarch64-unknown-linux-musl, tag: musllinux_1_2_aarch64 }
           - { os: macos-15, target: aarch64-apple-darwin, tag: macosx_11_0_arm64, macos: "11.0", smoke: true }
-          - { os: macos-15, target: x86_64-apple-darwin, tag: macosx_10_12_x86_64, macos: "10.12" }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, tag: macosx_10_12_x86_64, macos: "10.12", smoke: true }
           - { os: windows-2025, target: x86_64-pc-windows-msvc, tag: win_amd64, smoke: true }
     defaults:
       run:

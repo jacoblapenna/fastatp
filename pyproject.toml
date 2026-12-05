@@ -142,6 +142,9 @@ required-version = ">=0.13.7"
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "rust/Cargo.lock" },
+    { file = "rust/Cargo.toml" },
+    { file = "rust/.cargo/config.toml" },
+    { file = "rust-toolchain.toml" },
     { file = "rust/crates/fastatp-py/**/*" },
     { file = "rust/crates/fastatp-core/**/*" },
 ]
