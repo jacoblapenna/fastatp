@@ -23,8 +23,8 @@ TARGET="${1:-}"
 OUT="${2:-$ROOT/dist}"
 
 # a relative OUT-DIR means relative to where the caller is, not to the repo
-mkdir -p "$OUT"
-OUT="$(cd "$OUT" && pwd)"
+mkdir -p -- "$OUT"
+OUT="$(cd -- "$OUT" && pwd)"
 
 # the bundle must be whole and built for this version: a stale one would ship
 # a browser peer that says it is a different release from its package
