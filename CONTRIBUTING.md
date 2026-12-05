@@ -151,9 +151,17 @@ carry the same number (Cargo spells a dev version `0.2.1-dev.0` and an rc
 
 `fastatp` and `fastatp-core` are published to crates.io by the same release
 tag, after PyPI, with trusted publishing and no stored token. The other
-crates are never published. The rules above cover them as they cover the
+crates are never published.
+
+`fastatp` is the interface, and the rules above cover it as they cover the
 Python package: while FastATP is 0.x a patch release never breaks, so
-within a minor version the published Rust API only grows.
+within a minor version its API only grows. `fastatp-core` carries no such
+promise, the way pydantic-core carries none for pydantic's users: it is the
+engine the front ends share, its API may change in any release, and
+`fastatp` pins the exact version it was released with. So anything
+`fastatp` re-exports from the core is under `fastatp`'s promise, and a core
+change that would break it is a breaking change. Re-export with that in
+mind.
 
 crates.io has no test registry and never deletes a version, so an rc tag
 publishes nothing: it packages both crates and builds them from the

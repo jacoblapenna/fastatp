@@ -85,8 +85,14 @@ Rust ones. That is decided before the Rust servers are built.
 
 Because of this the work ships as patch releases (0.4.x). While FastATP is
 0.x the middle number is the breaking one on PyPI and on crates.io alike,
-so the published Rust API only grows within a minor version. A change that
-would need 0.5.0 gets its own ADR first.
+so the `fastatp` crate's API only grows within a minor version. A change
+that would need 0.5.0 gets its own ADR first.
+
+`fastatp-core` makes no such promise. It is to `fastatp` what pydantic-core
+is to pydantic: the engine the front ends share, free to change in any
+release, pinned by `fastatp` at the exact version it was released with.
+Applications depend on `fastatp`, which is the interface that is kept
+stable.
 
 ### 4. Wheels replace the pure-Python install
 
@@ -130,7 +136,7 @@ developing FastATP means having one.
 
 | Crate | What it is | Published |
 | --- | --- | --- |
-| `fastatp-core` | Protocol logic, socket-free | crates.io |
+| `fastatp-core` | Protocol logic, socket-free; no stable API | crates.io |
 | `fastatp` | The Rust front end: what a Rust app depends on | crates.io |
 | `fastatp-py` | The PyO3 binding, a private module inside the wheel | never |
 | `fastatp-wasm` | The browser bindings, shipped pre-built in the wheel | never |

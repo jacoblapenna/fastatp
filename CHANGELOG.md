@@ -22,7 +22,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   TIDs, canonical DAG-CBOR and CAR files. The rest of a peer arrives
   release by release (ADR 0005). `fastatp-core`, the protocol logic it is
   built on and the same code the browser peer runs, is published beside
-  it; applications should depend on `fastatp`.
+  it. Applications should depend on `fastatp`: its API only grows within a
+  minor version, while `fastatp-core`'s can change in any release.
 
 ### Fixed
 - A release candidate's browser bundle reports the candidate's version.

@@ -4,7 +4,8 @@
 //! **Applications should depend on the `fastatp` crate**, which is built on
 //! this one and pins the version it was released with. This crate is what
 //! FastATP's front ends share: the Rust crate, the Python package and the
-//! browser peer.
+//! browser peer. Its API has no stability promise and can change in any
+//! release; `fastatp`'s only grows within a minor version.
 //!
 //! Scope: canonical DAG-CBOR, CIDv1, TID, MST with record-proof paths, signed
 //! commit v3, CARv1, a present-state repo, keys and signatures, and did:web
