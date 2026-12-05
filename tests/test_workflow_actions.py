@@ -1,0 +1,52 @@
+"""Every action a workflow uses is one this repository is allowed to run.
+
+The repository only runs actions from GitHub, from itself, or on the list
+below, each pinned to a full commit SHA (Settings > Actions > General). A
+workflow naming anything else fails at startup, before any job runs. For
+``release.yml`` that is only found out when a release is tagged, so this
+finds it out on the pull request instead.
+
+``ALLOWED`` mirrors the repository setting. Adding an action means adding
+it in both places.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+
+ALLOWED = {
+    "astral-sh/setup-uv",
+    "pypa/gh-action-pypi-publish",
+    "rust-lang/crates-io-auth-action",
+}
+GITHUB_OWNED = ("actions/", "github/")
+
+USES = re.compile(r"^\s*(?:-\s*)?uses:\s*(\S+)", re.M)
+
+
+def _uses() -> list[tuple[str, str]]:
+    found = []
+    for workflow in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
+        for ref in USES.findall(workflow.read_text()):
+            found.append((workflow.name, ref))
+    return found
+
+
+def test_workflows_use_actions() -> None:
+    assert len(_uses()) > 10, "the pattern no longer finds the workflows' actions"
+
+
+def test_every_action_is_allowed_and_pinned() -> None:
+    for workflow, ref in _uses():
+        if ref.startswith("./"):
+            continue  # an action or workflow in this repository
+        action, _, pin = ref.partition("@")
+        repo = "/".join(action.split("/")[:2])
+        assert repo.startswith(GITHUB_OWNED) or repo in ALLOWED, (
+            f"{workflow}: {repo} is not an allowed action; add it to the repository's "
+            "allowed actions and to ALLOWED here"
+        )
+        assert re.fullmatch(r"[0-9a-f]{40}", pin), f"{workflow}: {ref} is not pinned to a commit"
