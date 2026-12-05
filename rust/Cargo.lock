@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-core"
-version = "0.4.0-dev.0"
+version = "0.4.0"
 dependencies = [
  "bs58",
  "data-encoding",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-cross"
-version = "0.4.0-dev.0"
+version = "0.4.0"
 dependencies = [
  "data-encoding",
  "fastatp-core",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-wasm"
-version = "0.4.0-dev.0"
+version = "0.4.0"
 dependencies = [
  "data-encoding",
  "fastatp-core",

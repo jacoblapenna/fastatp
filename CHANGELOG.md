@@ -15,6 +15,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Breaking
 - A did:web identity's continuity chain uses pre-rotation with single-use,
   post-quantum rotation keys (ADR 0004). A page no longer lists rotation
@@ -539,7 +541,8 @@ First release.
 - A WebAssembly build of the wire-format core (Rust) ships pre-built inside
   the package. Installing never needs a Rust toolchain.
 
-[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/jacoblapenna/fastatp/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/jacoblapenna/fastatp/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jacoblapenna/fastatp/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/jacoblapenna/fastatp/compare/v0.2.0...v0.3.0
