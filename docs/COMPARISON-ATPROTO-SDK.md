@@ -249,6 +249,12 @@ orders of magnitude above need. **Revisit-at:** a relay-scale consumer or
 existing Rust core (`crates/fastatp-core`), never a third-party C extension
 on the Python core path (pure-Python plain-pip install is an invariant).
 
+**Superseded by [ADR 0005](decisions/0005-rust-core-two-front-ends.md)
+(2026-12-04):** the Rust core becomes the one implementation under Python,
+for the sake of a single implementation rather than speed. The pure-Python
+install invariant is replaced by wheels for the listed platforms. The
+numbers above stay as the pure-Python baseline until the swap is measured.
+
 ## 7. Attributed cross-implementation test ledger
 
 All in `tests/cross_sdk/test_harvested.py` (+ `tests/test_firehose_hardening.py`
