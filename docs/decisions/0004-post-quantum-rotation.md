@@ -1,7 +1,7 @@
 # 0004: Post-quantum rotation, and algorithms that can be swapped
 
 - Date: 2026-12-04
-- Status: proposed
+- Status: accepted
 - Tenets served: no trusted third party (1); symmetric peers (3); no shared
   secrets, ever (7)
 
@@ -64,9 +64,13 @@ reveals nothing a quantum computer can use, so a rotation key nobody has
 seen can't be derived. It is revealed only when it signs, and the page it
 signs commits to the hashes of the keys after it.
 
-Each hash is a multihash (SHA-256 today) of the key's multicodec-tagged
-public key: the same bytes a `did:key` carries. The hash algorithm and the
-key algorithm are both named in the bytes, so either can change later
+Each hash is a base58btc multihash (SHA-256 today) computed over the
+key's *public* key with its multicodec tag in front, which is the byte
+string a `did:key` encodes. The hash is not the `did:key`: it is computed
+from it, and the `did:key` itself appears only when the key signs. The
+multihash's own prefix names the hash algorithm, and the multicodec tag
+inside the hashed bytes names the key algorithm, so the hash commits to
+the key's algorithm before anyone can read it. Either can change later
 without a format change. Until one does, an entry that is not a SHA-256
 multihash in base58btc is refused, when a page is built and when a chain is
 verified: a `did:key` listed where its hash belongs would leave a page no
@@ -76,7 +80,8 @@ The list keeps its meaning from today: an operator may hold more than one
 cold key, and any key listed on a page can sign the next one. A page's
 list replaces the previous page's list entirely.
 
-Because each hash names its key's algorithm, one list can mix families. An
+Because each hash commits to its key's algorithm, one list can mix
+families. An
 operator can hold an ML-DSA key and a key on different math side by side,
 and rotate with whichever still stands. The verifier asks only whether one
 of the listed keys signed the page. A listed key that has never signed
@@ -99,12 +104,15 @@ Every page after the genesis carries three things:
 
 `prev` ties each page to the exact page before it.
 
-A verifier walks the chain cold from the genesis. For each page it checks
-three things:
+A verifier walks the chain cold from the genesis. For each page it checks:
 
-- the revealed key's hash is in the previous page's list;
-- the signature verifies;
-- no key revealed so far appears in this page's list.
+- the twin id is unchanged, and the page carries a revealed key and a
+  signature;
+- the revealed key's hash is in the previous page's list, and the key has
+  not signed before;
+- the signature verifies, under the context in decision 3;
+- the page lists at least one next key, every entry is a rotation-key
+  hash, and no key revealed so far appears in it.
 
 So a rotation key is **single-use**. A key that kept its authority after
 being revealed would be exposed to exactly the attack this ADR closes. Any
@@ -123,8 +131,10 @@ That leaves no page from which a quantum attacker could start a second
 history.
 
 - **Encoding.** Public keys are `did:key`s with multicodec `mldsa-87-pub`
-  (`0x1212`), and private keys are 32-byte seeds (`mldsa-87-priv-seed`,
-  `0x131c`). Both are in the multiformats project's multicodec table, the
+  (`0x1212`). Private keys are kept as their raw 32-byte seeds, never
+  encoded for the wire, so FastATP has no use for the table's
+  `mldsa-87-priv-seed` code. `mldsa-87-pub` is in the multiformats
+  project's multicodec table, the
   registry `did:key` draws on, with the same `draft` status as the
   `secp256k1-pub` and `p256-pub` codes atproto already uses. atproto itself
   allows only those two curves for its keys, but it never reads the chain,
@@ -162,9 +172,12 @@ computer that breaks it exists.
 ### 4. Every algorithm is named in one place and can be retired
 
 The signing algorithm atproto requires and the rotation algorithm FastATP
-chooses are each named once per language. Each is marked
-`# Replace here when atproto moves to post-quantum signing.` (or the
-rotation equivalent). Nothing else in the code names a curve, except:
+chooses are each named once per language: `SIGNING_ALGORITHM` and
+`ROTATION_ALGORITHM` in `fastatp/crypto.py` and in `fastatp-core`'s
+`crypto.rs`. They are marked `Replace here when atproto moves to
+post-quantum signing.` and `Replace here to change the rotation-key
+algorithm.` Nothing else in the package or the Rust crates names a curve,
+and a test in each language fails if one does, except:
 
 - the browser's WebCrypto signing key, which is P-256 because that is the
   one curve both atproto allows and WebCrypto offers as a non-extractable
@@ -179,9 +192,11 @@ rotation equivalent). Nothing else in the code names a curve, except:
 - `identity.json` files written before the curve was recorded, which were
   all k256. Loading one stays k256 whatever the signing algorithm becomes.
 
-An algorithm can be marked **deprecated**. Loading or verifying a key that
-uses it raises a `DeprecationWarning` that names its successor and says to
-rotate. Retiring the rotation algorithm then takes two steps:
+An algorithm can be marked **deprecated** (`_DEPRECATED` in Python,
+`DEPRECATED` in Rust). In Python, generating, loading, decoding or
+verifying a key that uses it raises a `DeprecationWarning` that names its
+successor and says to rotate. Rust has no warning channel, so callers ask
+`Algorithm::deprecated_successor`. Retiring the rotation algorithm then takes two steps:
 
 1. Ship the new algorithm and deprecate the old one.
 2. Each operator, at their next rotation, commits to a key of the new
@@ -325,16 +340,19 @@ stay pre-quantum:
 - **Breaking, released as 0.4.0.**
   - The genesis and page formats change, so every existing twin is
     refused.
-  - `Identity.rotate()` now takes the spent rotation key and the next
-    one's public key (or hash).
-  - Bootstrap returns an ML-DSA-87 seed instead of an ECDSA key.
+  - `Identity.rotate()` now takes the rotation key being spent and
+    `next_rotation_keys`: the next keys as `did:key`s or their hashes.
+  - `Identity.bootstrap()` and `adopt_web()` take `next_rotation_keys`
+    (was `rotation_public_keys`), and the rotation key they return once is
+    an ML-DSA-87 key, kept as its 32-byte seed, instead of an ECDSA key.
 - **Each rotation mints the next cold key.** The operator stores a new
   secret every time they rotate.
 - **Recovery in the browser** ([ADR 0001](0001-browser-pen-seam.md),
   decision 5) changes the same way.
   - `rotate_pen` signs with the ML-DSA seed.
-  - The app shows a new secret afterward, because the one just used is
-    spent.
+  - It returns a `RotationBundle` (the longer chain and the next secret)
+    instead of the chain alone, and the app shows the new secret, because
+    the one just used is spent.
   - The secret is still 64 hex characters (a 32-byte seed); how an app
     presents it stays the app's choice.
 - **Size.** Chains are larger (about 10 KB per rotation) and slower to
