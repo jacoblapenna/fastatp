@@ -118,18 +118,33 @@ path:
   Verification must reject high-S signatures.
 - Public keys in DID docs: Multikey / `did:key` multibase (base58btc, `z`
   prefix) with the correct multicodec prefix per curve (compressed point).
-- Use `cryptography` in Python. Never hand-roll primitives and never add a new
-  primitive dependency. There is no JWT record format and no `PyJWT`
-  dependency; record proofs are the one wire format.
+- Never hand-roll primitives and never add a new primitive dependency:
+  RustCrypto in the Rust core, `cryptography` in Python. Signing and
+  verification are moving into the Rust core (ADR 0005); a module that has
+  not been swapped yet still uses `cryptography`. Either way, keys at the
+  Python boundary are `cryptography` key objects.
+- There is no JWT record format and no `PyJWT` dependency; record proofs
+  are the one wire format.
 
 ### Project conventions
 
-- A single PEP 621 `pyproject.toml` (hatchling backend) holds metadata,
-  dependencies and all tool config. No `setup.py`, and no per-tool config
-  files unless a tool genuinely can't live in pyproject.
+- A single PEP 621 `pyproject.toml` holds metadata, dependencies and all
+  tool config. No `setup.py`, and no per-tool config files unless a tool
+  genuinely can't live in pyproject. The build backend is hatchling until
+  the first module is swapped to Rust, then maturin (ADR 0005).
+- Protocol logic has one implementation, in `rust/crates/fastatp-core`
+  (ADR 0005). Python binds it; Rust never calls Python; the core stays
+  socket-free. A swap deletes the Python copy in the same pull request and
+  leaves the public Python API, exceptions and tests unchanged. Don't add
+  a second implementation of anything two peers must agree on, and don't
+  add a pure-Python fallback.
+- The published Rust API only grows within a minor version. A change that
+  would break it, like one that would break the Python API, needs an ADR
+  first.
 - `uv` is the dev workflow (`uv venv`, `uv pip install -e ".[dev]"`,
   `uv run pytest`). It must never become a runtime dependency: plain
-  `pip install -e .` must keep working.
+  `pip install -e .` must keep working (with a Rust toolchain, once the
+  wheel carries the core).
 - Tests use `pytest` + `pytest-asyncio` + `pytest-cov`.
 - `.gitignore` may be extended, but never remove its `reference/` entry.
 - New modules follow the existing `fastatp/` layout. Public exports stay
