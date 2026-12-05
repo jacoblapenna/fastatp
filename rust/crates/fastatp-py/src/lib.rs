@@ -13,6 +13,7 @@ mod commit;
 mod convert;
 mod crypto;
 mod dagcbor;
+mod did;
 mod errors;
 mod mst;
 
@@ -42,6 +43,18 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(mst::mst_common_prefix_len, module)?)?;
     module.add_function(wrap_pyfunction!(commit::commit_from_map, module)?)?;
     module.add_function(wrap_pyfunction!(commit::commit_from_dag_cbor, module)?)?;
+    module.add_function(wrap_pyfunction!(did::continuity_rotation_key_hash, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        did::continuity_check_rotation_key_hash,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(did::continuity_derive_slug, module)?)?;
+    module.add_function(wrap_pyfunction!(did::continuity_page_payload, module)?)?;
+    module.add_function(wrap_pyfunction!(did::continuity_verify, module)?)?;
+    module.add_function(wrap_pyfunction!(did::continuity_prepare_append, module)?)?;
+    module.add_function(wrap_pyfunction!(did::plc_require_did, module)?)?;
+    module.add_function(wrap_pyfunction!(did::plc_derive_did, module)?)?;
+    module.add_function(wrap_pyfunction!(did::plc_verify_audit_log, module)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

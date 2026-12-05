@@ -32,36 +32,32 @@ under the context ``fastatp/continuity``. A key that has signed is spent: no
 later page may list its hash again. A key nobody has seen can't be derived, by
 a quantum computer or anyone else, so the rotation keys are safe until the
 moment they are used up.
+
+The rules are FastATP's Rust core: the hash, the slug, the bytes a page
+signs, and what makes a chain hold together. This module keeps the chain as
+Pydantic documents, hands them to the core as plain data, and does the
+signing, with a key the core never holds.
 """
 
 from __future__ import annotations
 
 import base64
-import hashlib
 from dataclasses import dataclass
 from typing import Any
 
-from fastatp import dagcbor, datamodel
-from fastatp.cid import CID
+from fastatp import _core
 from fastatp.crypto import (
     AnyPrivateKey,
     AnyPublicKey,
     PublicKey,
+    _public_bytes,
     decode_any_did_key,
     encode_any_did_key,
-    encode_any_multikey,
     sign_any,
-    verify_any,
 )
-from fastatp.did.document import (
-    DIDDocument,
-    build_did_document,
-    canonical_document_bytes,
-)
-from fastatp.exceptions import CryptoError, DIDDocumentInvalid
-from fastatp.lex.types import base58btc_decode, base58btc_encode
+from fastatp.did.document import DIDDocument, build_did_document
+from fastatp.exceptions import DIDDocumentInvalid
 
-_SLUG_HASH_BYTES = 20  # 160 bits -> exactly 32 base32 chars, no padding
 # The genesis names itself (its id contains the slug), so it is hashed with a
 # fixed placeholder in the slug position — the did:webvh {SCID} trick, but a
 # real base32-shaped token (32 chars, all valid base32) so it passes did:web
@@ -72,23 +68,13 @@ SCID_PLACEHOLDER = "scid" * 8
 #: signature can never be mistaken for any other signature the key could make.
 ROTATION_CONTEXT = b"fastatp/continuity"
 
-# multihash sha2-256 (0x12), 32-byte digest (0x20)
-_SHA256_MULTIHASH = b"\x12\x20"
-
-_OLD_FORMAT = (
-    "this chain lists public rotationKeys: it is the format before FastATP 0.4.0, "
-    "which a quantum computer could take over. 0.4.0 refuses it; move the identity "
-    "to a new one minted on 0.4.0 (ADR 0004)"
-)
-
 
 def rotation_key_hash(public_key: AnyPublicKey) -> str:
     """The hash a page lists for a rotation key: a base58btc multihash (sha2-256)
     of the key's multicodec-tagged bytes, the same bytes its ``did:key``
     carries. It names both algorithms, so either can change without a format
     change. Compute it off the serving box and only the hash ever reaches it."""
-    tagged = base58btc_decode(encode_any_multikey(public_key)[1:])
-    return "z" + base58btc_encode(_SHA256_MULTIHASH + hashlib.sha256(tagged).digest())
+    return _core.continuity_rotation_key_hash(*_public_bytes(public_key))
 
 
 def check_rotation_key_hash(value: str) -> None:
@@ -97,14 +83,7 @@ def check_rotation_key_hash(value: str) -> None:
     multihash (``0x12 0x20`` + 32 bytes). A ``did:key`` or any other string
     in a hash list is refused, so a page can't list a key nobody could ever
     match."""
-    try:
-        digest = base58btc_decode(value[1:]) if value.startswith("z") else b""
-    except ValueError:
-        digest = b""
-    if len(digest) != 2 + 32 or not digest.startswith(_SHA256_MULTIHASH):
-        raise DIDDocumentInvalid(
-            f"{value[:60]!r} is not a rotation key hash (a base58btc sha2-256 multihash)"
-        )
+    _core.continuity_check_rotation_key_hash(value)
 
 
 def _check_hashes(hashes: list[str]) -> None:
@@ -119,8 +98,7 @@ def derive_slug(placeholder_doc: DIDDocument) -> str:
     (its ``id`` is ``did:web:<domain>:<placeholder>``); everything else is the
     final genesis.
     """
-    digest = hashlib.sha256(canonical_document_bytes(placeholder_doc)).digest()
-    return base64.b32encode(digest[:_SLUG_HASH_BYTES]).decode("ascii").rstrip("=").lower()
+    return _core.continuity_derive_slug(placeholder_doc.to_json_dict())
 
 
 def _pretty_did(domain: str) -> str:
@@ -187,8 +165,7 @@ def build_pretty(domain: str, signing_key: PublicKey, twin_did: str) -> DIDDocum
 def page_payload(document: DIDDocument, previous: DIDDocument) -> bytes:
     """The bytes a page's rotation key signs: the page's document, tied to the
     exact page before it by that document's CID."""
-    prev = CID.for_dag_cbor(canonical_document_bytes(previous))
-    return dagcbor.encode({"document": datamodel.from_json(document.to_json_dict()), "prev": prev})
+    return _core.continuity_page_payload(document.to_json_dict(), previous.to_json_dict())
 
 
 @dataclass
@@ -263,30 +240,11 @@ class ContinuityChain:
         head lists, and append it. The key is spent by this: ``new_document``
         must list the hashes of the next keys, and none of them may be a key
         that has already signed. Every check runs before anything changes."""
-        head = self.head
-        if new_document.id != self.twin_did:
-            raise DIDDocumentInvalid(
-                f"a chain page must keep the twin id {self.twin_did!r}, got {new_document.id!r}"
-            )
-        if new_document.rotation_keys:
-            raise DIDDocumentInvalid(_OLD_FORMAT)
-        if not new_document.next_rotation_key_hashes:
-            raise DIDDocumentInvalid(
-                "a chain page must list the hash of at least one next rotation key"
-            )
-        _check_hashes(new_document.next_rotation_key_hashes)
         public = rotation_private_key.public_key()
-        used = rotation_key_hash(public)
-        if used not in head.next_rotation_key_hashes:
-            raise DIDDocumentInvalid("the supplied rotation key is not one the current head lists")
-        spent = self.spent_rotation_key_hashes() | {used}
-        if spent & set(new_document.next_rotation_key_hashes):
-            raise DIDDocumentInvalid(
-                "a rotation key that has signed a page can never be listed again"
-            )
-        signature = sign_any(
-            rotation_private_key, page_payload(new_document, head), context=ROTATION_CONTEXT
+        payload = _core.continuity_prepare_append(
+            self._pages(), new_document.to_json_dict(), *_public_bytes(public)
         )
+        signature = sign_any(rotation_private_key, payload, context=ROTATION_CONTEXT)
         page = ChainPage(new_document, signature, encode_any_did_key(public))
         self.pages.append(page)
         return page
@@ -299,83 +257,13 @@ class ContinuityChain:
         every later page is signed by a key the page before it listed, never by
         a key already spent, under a stable twin id. A valid chain returns
         None."""
-        for page in self.pages:
-            if page.document.rotation_keys:
-                raise DIDDocumentInvalid(_OLD_FORMAT)
-            _check_hashes(page.document.next_rotation_key_hashes)
-        genesis = self.genesis
-        if self.pages[0].signature is not None or self.pages[0].rotation_key is not None:
-            raise DIDDocumentInvalid("genesis page must not carry a rotation key or signature")
-        if genesis.also_known_as:
-            pretty = genesis.also_known_as[0]
-            if not genesis.id.startswith(pretty + ":"):
-                raise DIDDocumentInvalid(
-                    f"twin id {genesis.id!r} is not a path segment under its pretty DID {pretty!r}"
-                )
-            domain = pretty[len("did:web:") :]
-        else:
-            # twin-only: no pretty alias — the slug DID IS the
-            # identity (shelved shape). The domain comes from the twin id.
-            prefix, _, slug_part = genesis.id.rpartition(":")
-            if not prefix.startswith("did:web:") or not slug_part:
-                raise DIDDocumentInvalid(
-                    f"twin id {genesis.id!r} is not a did:web with a slug segment"
-                )
-            domain = prefix[len("did:web:") :]
-            if not domain:
-                raise DIDDocumentInvalid(f"twin id {genesis.id!r} carries no domain")
+        _core.continuity_verify(self._pages())
 
-        # 1. the slug self-certifies the genesis: recompute from the placeholder
-        recomputed = derive_slug(
-            build_did_document(
-                did=_placeholder_did(domain),
-                signing_key=genesis.get_verification_method().public_key(),
-                also_known_as=list(genesis.also_known_as),
-                next_rotation_key_hashes=list(genesis.next_rotation_key_hashes),
-            )
-        )
-        if recomputed != self.slug:
-            raise DIDDocumentInvalid(
-                f"slug {self.slug!r} does not match the genesis hash {recomputed!r} "
-                "(forged or tampered genesis)"
-            )
-        if not genesis.next_rotation_key_hashes:
-            raise DIDDocumentInvalid("the genesis lists no rotation key hash")
-
-        # 2. every later page is signed by a key its predecessor listed, never
-        #    by a spent one, and lists the next keys, under an unchanged twin id
-        spent: set[str] = set()
-        for i in range(1, len(self.pages)):
-            prev, page = self.pages[i - 1].document, self.pages[i]
-            if page.document.id != genesis.id:
-                raise DIDDocumentInvalid(
-                    f"chain page {i} changed the twin id to {page.document.id!r}"
-                )
-            if page.signature is None or page.rotation_key is None:
-                raise DIDDocumentInvalid(f"chain page {i} is missing its rotation key or signature")
-            try:
-                key = decode_any_did_key(page.rotation_key)
-            except CryptoError as e:
-                raise DIDDocumentInvalid(f"chain page {i}: bad rotation key: {e}") from None
-            used = rotation_key_hash(key)
-            if used not in prev.next_rotation_key_hashes:
-                raise DIDDocumentInvalid(
-                    f"chain page {i} is signed by a key page {i - 1} does not list "
-                    "(broken chain / unauthorized page)"
-                )
-            if used in spent:
-                raise DIDDocumentInvalid(f"chain page {i} is signed by a spent rotation key")
-            if not verify_any(
-                key, page_payload(page.document, prev), page.signature, context=ROTATION_CONTEXT
-            ):
-                raise DIDDocumentInvalid(
-                    f"chain page {i}'s signature does not verify (broken chain / unauthorized page)"
-                )
-            spent.add(used)
-            if not page.document.next_rotation_key_hashes:
-                raise DIDDocumentInvalid(f"chain page {i} lists no next rotation key hash")
-            if spent & set(page.document.next_rotation_key_hashes):
-                raise DIDDocumentInvalid(f"chain page {i} lists a spent rotation key again")
+    def _pages(self) -> list[tuple[dict[str, Any], str | None, bytes | None]]:
+        """The chain as the core takes it: plain data, a page at a time."""
+        return [
+            (page.document.to_json_dict(), page.rotation_key, page.signature) for page in self.pages
+        ]
 
     # --- serialization --------------------------------------------------------
 
