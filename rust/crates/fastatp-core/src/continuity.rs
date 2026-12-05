@@ -389,6 +389,9 @@ impl Chain {
         new_document: &Value,
         public: &AnyPublicKey,
     ) -> Result<Vec<u8>, ContinuityError> {
+        if self.pages.is_empty() {
+            return Err(ContinuityError::Empty);
+        }
         let twin = self.twin_did()?;
         let new_id = doc_str(new_document, "id")?;
         if new_id != twin {

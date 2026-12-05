@@ -289,6 +289,9 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 
 /// An RFC 3339 date-time (`2024-01-01T00:00:00.000Z`, or with a numeric
 /// offset). The directory writes `YYYY-MM-DDTHH:mm:ss.sssZ`, which is one.
+///
+/// Narrower than the RFC in two places, where atproto's own datetime syntax
+/// is too: the `Z` is upper case, and there is no year 0000.
 fn parse_timestamp(text: &str) -> Option<Instant> {
     let bytes = text.as_bytes();
     let number = |range: std::ops::Range<usize>| -> Option<i64> {
@@ -305,7 +308,7 @@ fn parse_timestamp(text: &str) -> Option<Instant> {
     }
     let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
     let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+    if year == 0 || !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
         return None;
     }
     if hour > 23 || minute > 59 || second > 59 {
@@ -326,7 +329,7 @@ fn parse_timestamp(text: &str) -> Option<Instant> {
             return None;
         }
     }
-    let offset = if is(at, b"Zz") && at + 1 == bytes.len() {
+    let offset = if is(at, b"Z") && at + 1 == bytes.len() {
         0
     } else if is(at, b"+-") && is(at + 3, b":") && at + 6 == bytes.len() {
         let (hours, minutes) = (number(at + 1..at + 3)?, number(at + 4..at + 6)?);
@@ -361,7 +364,9 @@ fn truthy(value: Option<&Value>) -> bool {
         Some(Value::Bool(flag)) => *flag,
         Some(Value::Integer(number)) => *number != 0,
         Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Bytes(bytes)) => !bytes.is_empty(),
+        // only a JSON object reads as bytes or a link (`{"$bytes": ...}`),
+        // and an object with a key in it is a yes
+        Some(Value::Bytes(_)) => true,
         Some(Value::Array(items)) => !items.is_empty(),
         Some(Value::Map(entries)) => !entries.is_empty(),
         Some(Value::Link(_)) => true,
@@ -558,6 +563,8 @@ mod tests {
             "2024-01-01T00:00:00+24:00",
             "20240101T000000Z",
             "2024-01-01T00:00:00\u{e9}",
+            "2024-01-01T00:00:00z",
+            "0000-01-01T00:00:00Z",
         ] {
             assert_eq!(parse_timestamp(bad), None, "{bad:?}");
         }

@@ -99,7 +99,10 @@ def _document_from_op(did: str, op: dict[str, Any]) -> DIDDocument:
     their map key as the fragment.
     """
     methods = []
-    for fragment, did_key in dict(op.get("verificationMethods") or {}).items():
+    declared = op.get("verificationMethods") or {}
+    if not isinstance(declared, dict):
+        raise DIDDocumentInvalid(f"{did}: malformed document data in chain head")
+    for fragment, did_key in declared.items():
         if not isinstance(did_key, str) or not did_key.startswith("did:key:z"):
             raise DIDDocumentInvalid(f"{did}: verification method {fragment!r} is not a did:key")
         methods.append(

@@ -145,6 +145,8 @@ def test_rfc_3339_timestamps_are_read(log, stamp):
         "2024-01-01T00:00:00+0100",
         "2024-01-01T00:00:00,5Z",
         "2023-02-29T00:00:00Z",
+        "2024-01-01T00:00:00z",
+        "0000-01-01T00:00:00Z",
         20240101,
         None,
     ],
@@ -154,6 +156,21 @@ def test_other_timestamps_are_refused(log, stamp):
     with pytest.raises(DIDDocumentInvalid) as caught:
         verify_audit_log(log[0]["did"], log)
     assert str(caught.value) == f"bad createdAt timestamp {stamp!r}"
+
+
+def test_a_nullified_flag_that_is_any_object_is_a_yes(log):
+    """`{"$bytes": ""}` is an object with a key in it, whatever it would decode to."""
+    log[-1]["nullified"] = {"$bytes": ""}
+    with pytest.raises(DIDDocumentInvalid, match="nullified flag disagrees"):
+        verify_audit_log(log[0]["did"], log)
+
+
+@pytest.mark.parametrize("methods", [[1], "x", 7])
+def test_verification_methods_that_are_not_an_object_are_refused(methods):
+    from fastatp.did.plc import _document_from_op
+
+    with pytest.raises(DIDDocumentInvalid, match="malformed document data in chain head"):
+        _document_from_op("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", {"verificationMethods": methods})
 
 
 # --- did:plc: the words stay the same -------------------------------------------------
@@ -281,3 +298,25 @@ def test_a_refused_page_changes_nothing():
     with pytest.raises(DIDDocumentInvalid, match="never be listed again"):
         chain.append(spent_again, rotation[1])
     assert chain.to_json() == before
+
+
+def test_a_rotation_key_that_is_not_text_is_no_did_key():
+    """JSON can hold a lone surrogate; a served chain with one is refused, not a crash."""
+    chain, _rotation, _hashes = _chain(pages=1)
+    served = json.loads(json.dumps(chain.to_json()))
+    served["chain"][1]["rotationKey"] = "\ud800"
+    with pytest.raises(DIDDocumentInvalid, match="bad rotation key"):
+        ContinuityChain.from_json(served).verify()
+
+
+def test_a_chain_emptied_by_its_caller_refuses_a_page():
+    chain, rotation, hashes = _chain(pages=1)
+    document = build_did_document(
+        did=chain.twin_did,
+        signing_key=crypto.generate_keypair("k256").public_key(),
+        also_known_as=list(chain.genesis.also_known_as),
+        next_rotation_key_hashes=[hashes[1]],
+    )
+    chain.pages.clear()
+    with pytest.raises(DIDDocumentInvalid):
+        chain.append(document, rotation[1])

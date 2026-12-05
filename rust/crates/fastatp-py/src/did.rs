@@ -11,7 +11,7 @@ use fastatp_core::crypto::{Algorithm, AnyPublicKey};
 use fastatp_core::dagcbor::Value;
 use fastatp_core::plc::{self, PlcError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyString};
 
 use crate::convert::{bytes_like, to_python, to_value};
 use crate::errors::Error;
@@ -26,11 +26,18 @@ fn public_key(algorithm: &str, public: &[u8]) -> Result<AnyPublicKey, Error> {
 fn chain(pages: &Bound<'_, PyAny>) -> PyResult<Chain> {
     let mut out = Vec::new();
     for page in pages.try_iter()? {
-        type Page<'py> = (Bound<'py, PyAny>, Option<String>, Option<Bound<'py, PyAny>>);
+        type Page<'py> = (
+            Bound<'py, PyAny>,
+            Option<Bound<'py, PyString>>,
+            Option<Bound<'py, PyAny>>,
+        );
         let (document, rotation_key, signature): Page<'_> = page?.extract()?;
         out.push(ChainPage {
             document: to_value(&document, 0)?,
-            rotation_key,
+            // A served chain is JSON, and JSON can hold a string that is not
+            // Unicode text (a lone surrogate). Such a key crosses with the
+            // bad part replaced, and the core refuses it as no did:key.
+            rotation_key: rotation_key.map(|key| key.to_string_lossy().into_owned()),
             signature: match signature {
                 Some(signature) => Some(bytes_like(&signature)?.into_owned()),
                 None => None,

@@ -65,15 +65,18 @@ To upgrade safely within one minor line, pin with `~=`, for example
   crash on: an operation with no `rotationKeys` (`KeyError`) or one that
   is not a list (`TypeError`), a rotation key that is not a string
   (`AttributeError`), a `sig` one character past a multiple of
-  four (`binascii.Error`), and an entry holding something the data model
-  has no place for, such as a float (`DataModelError`). The function's
+  four (`binascii.Error`), a `verificationMethods` that is not an object
+  (`TypeError`), and an entry holding something the data model has no
+  place for, such as a float (`DataModelError`). The function's
   contract is one error type, and a caller now gets it.
 - A `createdAt` in a did:plc audit log must be an RFC 3339 date-time with
   a zone, which is what the directory writes (`2024-01-01T00:00:00.000Z`).
   Other things Python's `datetime.fromisoformat` reads (a date alone, week
   dates, `20240101T000000Z`, a time with no zone) are refused as `bad
   createdAt timestamp`. A time with no zone could not be compared with one
-  that has a zone at all.
+  that has a zone at all. Times are now compared to the nanosecond where
+  they were cut to the microsecond, which only matters to a log that
+  writes finer times than the directory's milliseconds.
 - A did:plc with a newline after it is not a did:plc (`DIDNotFound`); the
   old pattern let one through.
 - A continuity genesis whose alias is not a `did:web` is refused as a bad
