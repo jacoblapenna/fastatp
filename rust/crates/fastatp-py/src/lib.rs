@@ -16,6 +16,7 @@ mod dagcbor;
 mod did;
 mod errors;
 mod mst;
+mod syntax;
 
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -55,6 +56,18 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(did::plc_require_did, module)?)?;
     module.add_function(wrap_pyfunction!(did::plc_derive_did, module)?)?;
     module.add_function(wrap_pyfunction!(did::plc_verify_audit_log, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_did, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_handle, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_at_identifier, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_nsid, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_tid, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_record_key, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_uri, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_datetime, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_language, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_cid, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_at_uri, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_grapheme_len, module)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

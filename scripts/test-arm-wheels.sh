@@ -18,10 +18,10 @@
 #   for it; the workflows run scripts/ci-arm32-emulator.sh first.
 #
 # The containers get the runtime dependencies from uv.lock, every file
-# hash-checked. On musl nothing may compile. On armv7 two dependencies, cffi
-# and regex, publish no wheel and are built from their (hash-checked) sdists
-# with the C compiler in the image; nothing else may be. What pip fetches to
-# build those two (setuptools and the like) is not in uv.lock and is not
+# hash-checked. On musl nothing may compile. On armv7 one dependency, cffi,
+# publishes no wheel and is built from its (hash-checked) sdist with the C
+# compiler in the image; nothing else may be. What pip fetches to build it
+# (setuptools and the like) is not in uv.lock and is not
 # hash-checked: it runs in a container that is thrown away, with nothing of
 # the runner mounted but the wheel, read-only, and nothing built there is
 # published.
@@ -89,6 +89,6 @@ fi
 
 for version in "$OLDEST" "$NEWEST"; do
     smoke linux/arm64 64 "python:$version-alpine" "$MUSL"
-    smoke linux/arm/v7 32 "python:$version-bookworm" "$ARMV7" --no-binary cffi,regex
+    smoke linux/arm/v7 32 "python:$version-bookworm" "$ARMV7" --no-binary cffi
 done
 echo "test-arm-wheels: all three ARM Linux wheels run"

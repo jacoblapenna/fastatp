@@ -35,6 +35,8 @@ ml-dsa = { version = "0.1.2", default-features = false, features = ["zeroize"] }
 bs58 = "0.5"
 data-encoding = "2"
 thiserror = "2"
+# grapheme clusters (UAX #29), for the Lexicon maxGraphemes and minGraphemes
+unicode-segmentation = "1.13"
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

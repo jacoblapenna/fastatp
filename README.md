@@ -204,11 +204,11 @@ That installs a ready-built wheel, with nothing to compile, on Linux (glibc:
 x86_64, aarch64, armv7; musl: x86_64, aarch64), macOS (Apple silicon and
 Intel) and Windows (x86_64), for every supported Python. Part of FastATP is
 written in Rust, so on any other platform pip builds it from source, which
-needs a [Rust toolchain](https://rustup.rs). On 32-bit ARM (armv7) two
-dependencies, `cffi` and `regex`, publish no wheel of their own, so pip
-builds those two with a C compiler (and libffi's headers) unless your
-index has them (Raspberry Pi OS's piwheels does). If you want a wheel for
-your platform, [open an issue](https://github.com/jacoblapenna/fastatp/issues).
+needs a [Rust toolchain](https://rustup.rs). On 32-bit ARM (armv7) one
+dependency, `cffi`, publishes no wheel of its own, so pip builds it with a
+C compiler (and libffi's headers) unless your index has it (Raspberry Pi
+OS's piwheels does). If you want a wheel for your platform,
+[open an issue](https://github.com/jacoblapenna/fastatp/issues).
 
 > **FastATP is 0.x: a minor release may break, a patch release never does.**
 > 0.2 to 0.3 can change or remove public API; 0.2.0 to 0.2.1 only fixes or
