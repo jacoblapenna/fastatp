@@ -15,6 +15,7 @@ use fastatp_core::dagcbor::DagCborError;
 use fastatp_core::dagcbor::Value;
 use fastatp_core::mst::MstError;
 use fastatp_core::plc::PlcError;
+use fastatp_core::syntax::SyntaxError;
 use fastatp_core::varint::VarintError;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -42,6 +43,7 @@ pub enum Error {
     Continuity(ContinuityError),
     /// A did:plc error, and the DID whose log it is about.
     Plc(String, PlcError),
+    Syntax(SyntaxError),
 }
 
 impl From<ContinuityError> for Error {
@@ -83,6 +85,12 @@ impl From<CarError> for Error {
 impl From<CoreCryptoError> for Error {
     fn from(error: CoreCryptoError) -> Self {
         Error::Crypto(error)
+    }
+}
+
+impl From<SyntaxError> for Error {
+    fn from(error: SyntaxError) -> Self {
+        Error::Syntax(error)
     }
 }
 
@@ -269,6 +277,8 @@ impl From<Error> for PyErr {
             Error::Commit(error) => commit_error(error),
             Error::Continuity(error) => continuity_error(error),
             Error::Plc(did, error) => plc_error(&did, error),
+            // a Pydantic validator says no with a ValueError
+            Error::Syntax(error) => PyValueError::new_err(error.0),
         }
     }
 }

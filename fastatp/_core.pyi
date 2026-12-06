@@ -188,3 +188,41 @@ def plc_verify_audit_log(did: str, log: Iterable[Any]) -> dict[str, Any] | None:
     """Verify a PLC audit log as the directory served it. Answers with the
     operation at its head in plc_operation form, or None for a tombstoned
     DID."""
+
+def syntax_did(value: str) -> None:
+    """ValueError unless ``value`` is a DID in the Lexicon string format."""
+
+def syntax_handle(value: str) -> None:
+    """ValueError unless ``value`` is a handle in the Lexicon string format."""
+
+def syntax_at_identifier(value: str) -> None:
+    """ValueError unless ``value`` is a DID or a handle in the Lexicon string format."""
+
+def syntax_nsid(value: str) -> None:
+    """ValueError unless ``value`` is an NSID in the Lexicon string format."""
+
+def syntax_tid(value: str) -> None:
+    """ValueError unless ``value`` is a TID in the Lexicon string format."""
+
+def syntax_record_key(value: str) -> None:
+    """ValueError unless ``value`` is a record key in the Lexicon string format."""
+
+def syntax_uri(value: str) -> None:
+    """ValueError unless ``value`` is a URI in the Lexicon string format."""
+
+def syntax_datetime(value: str) -> None:
+    """ValueError unless ``value`` is an atproto datetime in the Lexicon string format."""
+
+def syntax_language(value: str) -> None:
+    """ValueError unless ``value`` is a BCP 47 language tag in the Lexicon string format."""
+
+def syntax_cid(value: str) -> None:
+    """ValueError unless ``value`` is a CID string in the Lexicon string format."""
+
+def syntax_at_uri(value: str, strict: bool = True) -> None:
+    """ValueError unless ``value`` is an AT-URI; ``strict`` also refuses a
+    trailing slash, a query part and a record key that is not one."""
+
+def syntax_grapheme_len(value: str) -> int:
+    """How many extended grapheme clusters ``value`` holds, which is what
+    ``maxGraphemes`` and ``minGraphemes`` count."""

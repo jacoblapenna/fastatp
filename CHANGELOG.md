@@ -15,7 +15,26 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Changed
+- The Lexicon string formats (`did`, `handle`, `at-identifier`, `nsid`,
+  `tid`, `record-key`, `uri`, `at-uri`, `cid`, `datetime`, `language`) and
+  the grapheme count behind `MaxGraphemes` and `MinGraphemes` are checked
+  by the Rust core. The palette types, the `validate_*` functions, their
+  `ValueError` messages and the Lexicon JSON a model exports are the same.
+  The `regex` package is no longer a dependency, so nothing but `cffi` is
+  left to compile on 32-bit ARM.
+
 ### Fixed
+- A string format no longer accepts a value with a newline after it.
+  `validate_did("did:web:example.com\n")` passed, and the same for every
+  format but `tid` and `at-uri`, because the pattern's `$` also matches
+  before a final newline. No format allows one.
+- A `datetime` takes ASCII digits only. Digits from other scripts (`２`,
+  `٣`) passed the syntax check, which RFC 3339 does not allow.
+- Graphemes are counted by Unicode 17's rules (UAX #29). The count was one
+  short for a virama followed by a consonant with no consonant before it,
+  which the rules split in two, so `MaxGraphemes` let such a string run one
+  over.
 - A did:plc legacy `create` operation is a genesis and nothing else.
   `verify_audit_log` accepted one later in a log when a rotation key of
   the operation before it had signed it; the directory never does, since

@@ -11,13 +11,11 @@ from __future__ import annotations
 
 import base64
 import binascii
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any
 
-import regex as _regex
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -67,156 +65,50 @@ __all__ = [
 
 # ---------------------------------------------------------------------------
 # String-format validators. Each returns the (unmodified) value or raises
-# ValueError, so they plug directly into pydantic's AfterValidator.
+# ValueError, so they plug directly into pydantic's AfterValidator. The
+# checking itself is the core's (fastatp_core::syntax), so a Rust peer and
+# a Python peer refuse the same strings.
 # ---------------------------------------------------------------------------
-
-_DID_RE = re.compile(r"^did:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]$")
-_HANDLE_RE = re.compile(
-    r"^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+"
-    r"[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$"
-)
-_TID_RE = re.compile(r"^[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$")
-_RECORD_KEY_RE = re.compile(r"^[a-zA-Z0-9_~.:-]{1,512}$")
-_URI_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:(?://)?[^\s/][^\s]*$")
-_NSID_CHARSET_RE = re.compile(r"^[a-zA-Z0-9.-]*$")
 
 
 def validate_did(v: str) -> str:
-    if len(v) > 2048:
-        raise ValueError("DID is too long (2048 chars max)")
-    if not _DID_RE.match(v):
-        raise ValueError("DID syntax not valid")
+    _core.syntax_did(v)
     return v
 
 
 def validate_handle(v: str) -> str:
-    if len(v) > 253:
-        raise ValueError("handle is too long (253 chars max)")
-    if not _HANDLE_RE.match(v):
-        raise ValueError("handle syntax not valid")
+    _core.syntax_handle(v)
     return v
 
 
 def validate_at_identifier(v: str) -> str:
-    try:
-        return validate_did(v)
-    except ValueError:
-        pass
-    try:
-        return validate_handle(v)
-    except ValueError:
-        raise ValueError("not a valid DID or handle") from None
+    _core.syntax_at_identifier(v)
+    return v
 
 
 def validate_nsid(v: str) -> str:
-    if len(v) > 253 + 1 + 63:
-        raise ValueError("NSID is too long (317 chars max)")
-    if not _NSID_CHARSET_RE.match(v):
-        raise ValueError("disallowed characters in NSID")
-    segments = v.split(".")
-    if len(segments) < 3:
-        raise ValueError("NSID needs at least three parts")
-    for seg in segments:
-        if not seg:
-            raise ValueError("NSID parts can not be empty")
-        if len(seg) > 63:
-            raise ValueError("NSID part too long (max 63 chars)")
-        if seg[0] == "-" or seg[-1] == "-":
-            raise ValueError("NSID parts can not start or end with hyphen")
-    if segments[0][0].isdigit():
-        raise ValueError("NSID first part may not start with a digit")
-    name = segments[-1]
-    if name[0].isdigit() or "-" in name:
-        raise ValueError("NSID name must be letters/digits with no leading digit")
+    _core.syntax_nsid(v)
     return v
 
 
 def validate_tid(v: str) -> str:
-    if len(v) != 13 or not _TID_RE.match(v):
-        raise ValueError("TID syntax not valid")
+    _core.syntax_tid(v)
     return v
 
 
 def validate_record_key(v: str) -> str:
-    if v in (".", "..") or not _RECORD_KEY_RE.match(v):
-        raise ValueError("record key syntax not valid")
+    _core.syntax_record_key(v)
     return v
 
 
 def validate_uri(v: str) -> str:
-    if len(v) > 8192:
-        raise ValueError("URI is too long (8192 chars max)")
-    if not _URI_RE.match(v):
-        raise ValueError("URI syntax not valid")
+    _core.syntax_uri(v)
     return v
-
-
-# --- datetime ---------------------------------------------------------------
-
-_DATETIME_RE = re.compile(
-    r"^(?P<year>\d{4})-(?P<month>0[1-9]|1[012])-(?P<day>[0-2]\d|3[01])"
-    r"T(?P<hour>[01]\d|2[0-3]):(?P<minute>[0-5]\d):(?P<second>[0-5]\d|60)"
-    r"(?P<frac>\.\d+)?"
-    r"(?P<offset>Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$"
-)
-
-
-def _days_in_month(year: int, month: int) -> int:
-    if month == 2:
-        leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
-        return 29 if leap else 28
-    return 30 if month in (4, 6, 9, 11) else 31
-
-
-def _days_from_civil(y: int, m: int, d: int) -> int:
-    """Days since 0000-03-01 in the proleptic Gregorian calendar.
-
-    Howard Hinnant's algorithm; exact for all years >= 0, which Python's
-    datetime (years >= 1) cannot represent.
-    """
-    y -= m <= 2
-    era = y // 400
-    yoe = y - era * 400
-    doy = (153 * (m + (-3 if m > 2 else 9)) + 2) // 5 + d - 1
-    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
-    return era * 146097 + doe
-
-
-_DT_LOWER_BOUND = 0  # 0000-01-01T00:00:00Z
-_DT_UPPER_BOUND = None  # computed lazily: 10000-01-01T00:00:00Z
 
 
 def validate_datetime(v: str) -> str:
     """Strict atproto Lexicon datetime: RFC 3339 ∩ ISO 8601, timezone required."""
-    global _DT_UPPER_BOUND
-    if len(v) > 64:
-        raise ValueError("datetime is too long (64 chars max)")
-    if v.endswith("-00:00"):
-        raise ValueError('datetime can not use "-00:00" for UTC timezone')
-    m = _DATETIME_RE.match(v)
-    if not m:
-        raise ValueError("datetime syntax not valid")
-    year, month, day = int(m["year"]), int(m["month"]), int(m["day"])
-    hour, minute = int(m["hour"]), int(m["minute"])
-    second = int(m["second"])
-    if second == 60:
-        # RFC 3339 grammar allows :60, but the network reference (datetime.ts)
-        # rejects leap seconds at its semantic Date parse; agree with the wire.
-        raise ValueError("datetime leap second not allowed")
-    if day == 0 or day > _days_in_month(year, month):
-        raise ValueError("datetime day out of range for month")
-    offset = 0
-    if m["offset"] != "Z":
-        sign = 1 if m["offset"][0] == "+" else -1
-        offset = sign * (int(m["offset"][1:3]) * 3600 + int(m["offset"][4:6]) * 60)
-    epoch_days = _days_from_civil(year, month, day) - _days_from_civil(0, 1, 1)
-    total = epoch_days * 86400 + hour * 3600 + minute * 60 + second - offset
-    if _DT_UPPER_BOUND is None:
-        _DT_UPPER_BOUND = (_days_from_civil(10000, 1, 1) - _days_from_civil(0, 1, 1)) * 86400
-    if total < _DT_LOWER_BOUND:
-        raise ValueError("datetime normalized to a negative time")
-    if total >= _DT_UPPER_BOUND:
-        raise ValueError("datetime year is too far in the future")
+    _core.syntax_datetime(v)
     return v
 
 
@@ -227,66 +119,9 @@ def format_datetime(v: datetime) -> str:
     return v.isoformat().replace("+00:00", "Z")
 
 
-# --- language (BCP 47) -------------------------------------------------------
-
-_BCP47_RE = re.compile(
-    r"^((?P<grandfathered>(en-GB-oed|i-ami|i-bnn|i-default|i-enochian|i-hak|"
-    r"i-klingon|i-lux|i-mingo|i-navajo|i-pwn|i-tao|i-tay|i-tsu|sgn-BE-FR|"
-    r"sgn-BE-NL|sgn-CH-DE)|(art-lojban|cel-gaulish|no-bok|no-nyn|zh-guoyu|"
-    r"zh-hakka|zh-min|zh-min-nan|zh-xiang))"
-    # primary language subtag: conventional lowercase, 2-3 letters (optionally
-    # with extlang) or 5-8 letters; 4-letter subtags are reserved and rejected
-    # (the interop vectors are stricter than plain RFC 5646 well-formedness)
-    r"|((?P<language>([a-z]{2,3}(-(?P<extlang>[a-z]{3}(-[a-z]{3}){0,2}))?)"
-    r"|[a-z]{5,8})"
-    r"(-(?P<script>[A-Za-z]{4}))?"
-    r"(-(?P<region>[A-Za-z]{2}|[0-9]{3}))?"
-    r"(-(?P<variant>[A-Za-z0-9]{5,8}|[0-9][A-Za-z0-9]{3}))*"
-    r"(-(?P<extension>[0-9A-WY-Za-wy-z](-[A-Za-z0-9]{2,8})+))*"
-    r"(-(?P<privateUseA>[xX](-[A-Za-z0-9]{1,8})+))?)"
-    r"|(?P<privateUseB>[xX](-[A-Za-z0-9]{1,8})+))$"
-)
-
-
-def _has_duplicate_variant_or_singleton(v: str, groups: dict[str, Any]) -> bool:
-    if groups.get("grandfathered") or groups.get("privateUseB"):
-        return False
-    subtags = v.split("-")
-    i = 1
-    if len(subtags[0]) in (2, 3):
-        count = 0
-        while count < 3 and i < len(subtags) and re.fullmatch(r"[A-Za-z]{3}", subtags[i]):
-            i += 1
-            count += 1
-    if i < len(subtags) and re.fullmatch(r"[A-Za-z]{4}", subtags[i]):
-        i += 1
-    if i < len(subtags) and re.fullmatch(r"[A-Za-z]{2}|[0-9]{3}", subtags[i]):
-        i += 1
-    seen_variants: set[str] = set()
-    while i < len(subtags) and re.fullmatch(r"[A-Za-z0-9]{5,8}|[0-9][A-Za-z0-9]{3}", subtags[i]):
-        key = subtags[i].lower()
-        if key in seen_variants:
-            return True
-        seen_variants.add(key)
-        i += 1
-    seen_singletons: set[str] = set()
-    while i < len(subtags) and re.fullmatch(r"[0-9A-WYZa-wyz]", subtags[i]):
-        singleton = subtags[i].lower()
-        if singleton in seen_singletons:
-            return True
-        seen_singletons.add(singleton)
-        i += 1
-        while i < len(subtags) and re.fullmatch(r"[A-Za-z0-9]{2,8}", subtags[i]):
-            i += 1
-    return False
-
-
 def validate_language(v: str) -> str:
-    m = _BCP47_RE.match(v)
-    if not m:
-        raise ValueError("language tag syntax not valid (BCP 47)")
-    if _has_duplicate_variant_or_singleton(v, m.groupdict()):
-        raise ValueError("language tag has duplicate variant or singleton subtags")
+    """A BCP 47 language tag, as strict as the interop vectors."""
+    _core.syntax_language(v)
     return v
 
 
@@ -381,9 +216,6 @@ def validate_cid_bytes(data: bytes) -> bytes:
     return data
 
 
-_CID_RE = re.compile(r"^[a-zA-Z0-9+=]{8,256}$")
-
-
 def validate_cid(v: str) -> str:
     """Loose syntax check for CID strings (per the interop vectors).
 
@@ -391,70 +223,12 @@ def validate_cid(v: str) -> str:
     not multibase-decode. Strict binary validation lives in
     :func:`validate_cid_bytes` and is used wherever CIDs are decoded.
     """
-    if v.startswith("Qm"):
-        raise ValueError("CIDv0 is not supported")
-    if not _CID_RE.match(v):
-        raise ValueError("CID syntax not valid")
+    _core.syntax_cid(v)
     return v
 
 
-# --- AT-URI -------------------------------------------------------------------
-
-_ATURI_BAD_CHAR_RE = re.compile(r"[^a-zA-Z0-9._~:@!$&'()*+,;=%/\\\[\]#?-]")
-_ATURI_RE = re.compile(
-    r"^(?P<uri>at://(?P<authority>[^/?#\s]+)"
-    r"(?:/(?P<collection>[^/?#\s]+)(?:/(?P<rkey>[^/?#\s]+))?)?"
-    r"(?P<trailing_slash>/)?)"
-    r"(?:\?(?P<query>[^#\s]*))?"
-    r"(?:#(?P<hash>[^\s]*))?$"
-)
-_JSON_POINTER_RE = re.compile(r"^/[a-zA-Z0-9._~:@!$&')(*+,;=%\[\]/-]*$")
-_PERCENT_RE = re.compile(r"%(..)?")
-
-
-def _check_percent_encoding(v: str) -> None:
-    """Mirror decodeURIComponent(): %XX pairs must be hex and decode to UTF-8."""
-    out = bytearray()
-    i = 0
-    while i < len(v):
-        ch = v[i]
-        if ch == "%":
-            hexpair = v[i + 1 : i + 3]
-            if len(hexpair) != 2 or not re.fullmatch(r"[0-9a-fA-F]{2}", hexpair):
-                raise ValueError("invalid percent-encoding")
-            out.append(int(hexpair, 16))
-            i += 3
-        else:
-            out.extend(ch.encode("utf-8"))
-            i += 1
-    try:
-        out.decode("utf-8")
-    except UnicodeDecodeError:
-        raise ValueError("invalid percent-encoding") from None
-
-
 def validate_at_uri(v: str, strict: bool = True) -> str:
-    if len(v) > 8192:
-        raise ValueError("AT-URI exceeds maximum length")
-    if _ATURI_BAD_CHAR_RE.search(v):
-        raise ValueError("disallowed characters in AT-URI")
-    m = _ATURI_RE.match(v)
-    if not m:
-        raise ValueError("AT-URI does not match expected format")
-    validate_at_identifier(m["authority"])
-    if m["collection"] is not None:
-        validate_nsid(m["collection"])
-    if m["hash"] is not None:
-        if not _JSON_POINTER_RE.match(m["hash"]):
-            raise ValueError("AT-URI has invalid fragment")
-        _check_percent_encoding(m["hash"])
-    if strict:
-        if m["trailing_slash"] is not None:
-            raise ValueError("AT-URI can not have a trailing slash")
-        if m["query"] is not None:
-            raise ValueError("AT-URI query part is not allowed")
-        if m["rkey"] is not None:
-            validate_record_key(m["rkey"])
+    _core.syntax_at_uri(v, strict)
     return v
 
 
@@ -498,7 +272,7 @@ Datetime = Annotated[
 
 
 def _grapheme_len(s: str) -> int:
-    return len(_regex.findall(r"\X", s))
+    return _core.syntax_grapheme_len(s)
 
 
 @dataclass(frozen=True)

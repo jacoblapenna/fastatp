@@ -58,7 +58,6 @@ dependencies = [
     "cryptography>=50",
     "httpx>=0.27",
     "uvicorn>=0.29",
-    "regex>=2024.4.16",
     "websockets>=12",
 ]
 
@@ -176,10 +175,6 @@ exclude = ["reference/", "build/", "examples/"]
 [[tool.mypy.overrides]]
 module = "tests.*"
 disallow_untyped_defs = false
-
-[[tool.mypy.overrides]]
-module = "regex"
-ignore_missing_imports = true
 
 # The codegen half of the schema bridge builds models and annotations
 # dynamically; static typing of those constructions is not meaningful.
