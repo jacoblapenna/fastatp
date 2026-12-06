@@ -62,6 +62,11 @@ pub enum PlcError {
     ExtendsTombstone(usize),
     #[error("entry {0} is a legacy create operation after the genesis")]
     CreateAfterGenesis(usize),
+    /// The operation is not one the directory's schema admits: a field
+    /// outside its type's list, a listed field missing, or one of the wrong
+    /// shape.
+    #[error("entry {entry} operation {reason}")]
+    OperationShape { entry: usize, reason: String },
     #[error("recovery entry {0} timestamp is not monotonic")]
     RecoveryNotMonotonic(usize),
     #[error("recovery entry {0} is outside the 72h window")]
@@ -210,6 +215,101 @@ pub fn normalize_op(op: &Value) -> Result<Value, PlcError> {
         ("prev", field("prev")?.clone()),
         ("sig", field("sig")?.clone()),
     ]))
+}
+
+fn is_text(value: &Value) -> bool {
+    matches!(value, Value::String(_))
+}
+
+fn is_text_list(value: &Value) -> bool {
+    value
+        .as_array()
+        .is_some_and(|items| items.iter().all(is_text))
+}
+
+fn is_text_map(value: &Value) -> bool {
+    matches!(value, Value::Map(entries) if entries.iter().all(|(_, item)| is_text(item)))
+}
+
+/// A service as the directory admits one: a `type` and an `endpoint`, both
+/// text, and nothing else.
+fn is_service(value: &Value) -> bool {
+    matches!(value, Value::Map(entries) if entries.len() == 2
+        && ["type", "endpoint"]
+            .iter()
+            .all(|name| value.get(name).is_some_and(is_text)))
+}
+
+fn is_service_map(value: &Value) -> bool {
+    matches!(value, Value::Map(entries) if entries.iter().all(|(_, item)| is_service(item)))
+}
+
+fn is_null(value: &Value) -> bool {
+    matches!(value, Value::Null)
+}
+
+fn is_text_or_null(value: &Value) -> bool {
+    is_text(value) || is_null(value)
+}
+
+/// Hold an operation to the directory's schema for its type.
+///
+/// The reference directory's schemas are strict: every listed field is
+/// there, in its shape, and no other field is. It never admits an operation
+/// that fails this, so a log that carries one did not come through it, and
+/// a field this verifier does not know could mean something it would
+/// otherwise read past. The answer on failure says what is wrong.
+fn check_shape(op: &Value) -> Result<(), String> {
+    type Field = (&'static str, fn(&Value) -> bool);
+    const CREATE: &[Field] = &[
+        ("signingKey", is_text),
+        ("recoveryKey", is_text),
+        ("handle", is_text),
+        ("service", is_text),
+        ("prev", is_null),
+        ("sig", is_text),
+    ];
+    const OPERATION: &[Field] = &[
+        ("rotationKeys", is_text_list),
+        ("verificationMethods", is_text_map),
+        ("alsoKnownAs", is_text_list),
+        ("services", is_service_map),
+        ("prev", is_text_or_null),
+        ("sig", is_text),
+    ];
+    const TOMBSTONE: &[Field] = &[("prev", is_text), ("sig", is_text)];
+
+    let Value::Map(entries) = op else {
+        return Err("is not an object".to_owned());
+    };
+    let fields = match op_type(op) {
+        Some("create") => CREATE,
+        Some("plc_operation") => OPERATION,
+        Some("plc_tombstone") => TOMBSTONE,
+        // an operation of no known type was refused as that already
+        _ => return Ok(()),
+    };
+    for (name, fits) in fields {
+        match op.get(name) {
+            None => return Err(format!("has no '{name}' field")),
+            Some(value) if !fits(value) => {
+                return Err(format!("has a malformed '{name}' field"));
+            }
+            Some(_) => {}
+        }
+    }
+    // every listed field is there, so anything past them (and `type`) is
+    // one the schema does not list, or a field given twice
+    if let Some((name, _)) = entries
+        .iter()
+        .find(|(name, _)| name != "type" && !fields.iter().any(|(field, _)| field == name))
+    {
+        return Err(format!("has an unknown field '{name}'"));
+    }
+    if entries.len() != fields.len() + 1 {
+        return Err("gives a field twice".to_owned());
+    }
+    Ok(())
 }
 
 /// The rotation keys an operation lists, highest authority first.
@@ -396,6 +496,8 @@ struct Entry<'a> {
 ///   higher-authority key than the nullified branch's signer, within the
 ///   72h recovery window (exactly 72h is allowed), with a later timestamp
 ///   than everything active;
+/// - every operation, nullified ones included, must fit the directory's
+///   strict schema for its type: its fields, their shapes, and no others;
 /// - the served `nullified` flags must match the replay's outcome;
 /// - a tombstone can only ever sit at the head of the active chain.
 ///
@@ -499,6 +601,9 @@ pub fn verify_audit_log(did: &str, log: &[Value]) -> Result<Option<Value>, PlcEr
                 _ => return Err(PlcError::UnknownOperationType(op.get("type").cloned())),
             }
         }
+        // last, so a log that is wrong in a way it was already refused for
+        // is still refused for that
+        check_shape(op).map_err(|reason| PlcError::OperationShape { entry: i, reason })?;
         entries.push(Entry {
             op,
             cid,
@@ -528,6 +633,144 @@ pub fn verify_audit_log(did: &str, log: &[Value]) -> Result<Option<Value>, PlcEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn operation() -> Vec<(&'static str, Value)> {
+        vec![
+            ("type", Value::from("plc_operation")),
+            ("rotationKeys", Value::Array(vec![Value::from("did:key:a")])),
+            (
+                "verificationMethods",
+                Value::map(vec![("atproto", Value::from("did:key:b"))]),
+            ),
+            (
+                "alsoKnownAs",
+                Value::Array(vec![Value::from("at://a.test")]),
+            ),
+            (
+                "services",
+                Value::map(vec![(
+                    "atproto_pds",
+                    Value::map(vec![
+                        ("type", Value::from("AtprotoPersonalDataServer")),
+                        ("endpoint", Value::from("https://pds.test")),
+                    ]),
+                )]),
+            ),
+            ("prev", Value::Null),
+            ("sig", Value::from("sig")),
+        ]
+    }
+
+    fn with(mut fields: Vec<(&'static str, Value)>, name: &'static str, new: Value) -> Value {
+        match fields.iter_mut().find(|(field, _)| *field == name) {
+            Some((_, slot)) => *slot = new,
+            None => fields.push((name, new)),
+        }
+        Value::map(fields)
+    }
+
+    fn without(mut fields: Vec<(&'static str, Value)>, name: &str) -> Value {
+        fields.retain(|(field, _)| *field != name);
+        Value::map(fields)
+    }
+
+    #[test]
+    fn an_operation_of_each_type_fits_its_schema() {
+        assert_eq!(check_shape(&Value::map(operation())), Ok(()));
+        assert_eq!(
+            check_shape(&with(operation(), "prev", Value::from("bafyprev"))),
+            Ok(())
+        );
+        let tombstone = Value::map(vec![
+            ("type", Value::from("plc_tombstone")),
+            ("prev", Value::from("bafyprev")),
+            ("sig", Value::from("sig")),
+        ]);
+        assert_eq!(check_shape(&tombstone), Ok(()));
+        let create = Value::map(vec![
+            ("type", Value::from("create")),
+            ("signingKey", Value::from("did:key:a")),
+            ("recoveryKey", Value::from("did:key:b")),
+            ("handle", Value::from("a.test")),
+            ("service", Value::from("https://pds.test")),
+            ("prev", Value::Null),
+            ("sig", Value::from("sig")),
+        ]);
+        assert_eq!(check_shape(&create), Ok(()));
+    }
+
+    #[test]
+    fn a_field_the_schema_does_not_list_is_refused() {
+        let reason = check_shape(&with(operation(), "extra", Value::Integer(1))).unwrap_err();
+        assert_eq!(reason, "has an unknown field 'extra'");
+
+        // a tombstone carries nothing but what it ends
+        let tombstone = Value::map(vec![
+            ("type", Value::from("plc_tombstone")),
+            ("prev", Value::from("bafyprev")),
+            ("sig", Value::from("sig")),
+            ("rotationKeys", Value::Array(vec![])),
+        ]);
+        assert_eq!(
+            check_shape(&tombstone).unwrap_err(),
+            "has an unknown field 'rotationKeys'"
+        );
+
+        // and a service is a type and an endpoint, nothing more
+        let service = Value::map(vec![
+            ("type", Value::from("AtprotoPersonalDataServer")),
+            ("endpoint", Value::from("https://pds.test")),
+            ("priority", Value::Integer(1)),
+        ]);
+        let services = Value::map(vec![("atproto_pds", service)]);
+        assert_eq!(
+            check_shape(&with(operation(), "services", services)).unwrap_err(),
+            "has a malformed 'services' field"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_misshapen_field_is_refused() {
+        for name in [
+            "rotationKeys",
+            "verificationMethods",
+            "alsoKnownAs",
+            "services",
+            "prev",
+            "sig",
+        ] {
+            assert_eq!(
+                check_shape(&without(operation(), name)).unwrap_err(),
+                format!("has no '{name}' field")
+            );
+            assert_eq!(
+                check_shape(&with(operation(), name, Value::Integer(1))).unwrap_err(),
+                format!("has a malformed '{name}' field")
+            );
+        }
+        // a list of keys holds keys, and a tombstone always ends something
+        let keys = Value::Array(vec![Value::from("did:key:a"), Value::Null]);
+        assert!(check_shape(&with(operation(), "rotationKeys", keys)).is_err());
+        let tombstone = Value::map(vec![
+            ("type", Value::from("plc_tombstone")),
+            ("prev", Value::Null),
+            ("sig", Value::from("sig")),
+        ]);
+        assert_eq!(
+            check_shape(&tombstone).unwrap_err(),
+            "has a malformed 'prev' field"
+        );
+    }
+
+    #[test]
+    fn a_field_given_twice_is_refused() {
+        let mut fields = operation();
+        fields.push(("prev", Value::Null));
+        assert_eq!(
+            check_shape(&Value::map(fields)).unwrap_err(),
+            "gives a field twice"
+        );
+    }
 
     #[test]
     fn timestamps_parse_as_instants() {
