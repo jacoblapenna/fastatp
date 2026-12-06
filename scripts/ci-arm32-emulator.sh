@@ -22,9 +22,17 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 starts() { docker run --rm --platform linux/arm/v7 "$IMAGE" true; }
 
-if starts; then
+# Only "exec format error" means the host cannot run the code. Anything else
+# Docker says (no such image, no registry, no daemon) is that problem, and
+# an emulator would not help it.
+if output="$(starts 2>&1)"; then
     echo "ci-arm32-emulator: this host runs 32-bit ARM itself"
     exit 0
+fi
+echo "$output"
+if ! grep -q "exec format error" <<<"$output"; then
+    echo "ci-arm32-emulator: the 32-bit ARM container failed for another reason (above)" >&2
+    exit 1
 fi
 echo "ci-arm32-emulator: this host does not run 32-bit ARM; registering an emulator"
 
