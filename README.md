@@ -206,7 +206,7 @@ Intel) and Windows (x86_64), for every supported Python. Part of FastATP is
 written in Rust, so on any other platform pip builds it from source, which
 needs a [Rust toolchain](https://rustup.rs). On 32-bit ARM (armv7) two
 dependencies, `cffi` and `regex`, publish no wheel of their own, so pip
-builds those two with a C compiler unless your index has them (Raspberry Pi
+builds those two with a C compiler (and libffi's headers) unless your index has them (Raspberry Pi
 OS's piwheels does). If you want a wheel for your
 platform, [open an issue](https://github.com/jacoblapenna/fastatp/issues).
 

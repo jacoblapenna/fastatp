@@ -8,16 +8,21 @@
 # loads. This runs each where it is meant to be installed. It needs a 64-bit
 # ARM Linux host with uv and docker, and DIST-DIR holding the three wheels:
 #
-# - aarch64 glibc (manylinux): the whole suite against the installed wheel,
-#   on the oldest and the newest Python (scripts/test-wheel.sh);
+# - aarch64 glibc (manylinux): the suite against the installed wheel, on the
+#   oldest and the newest Python (scripts/test-wheel.sh, which says what it
+#   leaves out);
 # - aarch64 musl (musllinux): installed in an Alpine container and used
 #   (scripts/smoke-wheel.py), on the oldest and the newest Python;
 # - armv7 glibc (manylinux): the same in a 32-bit ARM Debian container.
 #
 # The containers get the runtime dependencies from uv.lock, every file
 # hash-checked. On musl nothing may compile. On armv7 two dependencies, cffi
-# and regex, publish no wheel and are built from their sdists with the C
-# compiler in the image; nothing else may be.
+# and regex, publish no wheel and are built from their (hash-checked) sdists
+# with the C compiler in the image; nothing else may be. What pip fetches to
+# build those two (setuptools and the like) is not in uv.lock and is not
+# hash-checked: it runs in a container that is thrown away, with nothing of
+# the runner mounted but the wheel, read-only, and nothing built there is
+# published.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

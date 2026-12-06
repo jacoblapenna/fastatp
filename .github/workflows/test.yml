@@ -186,7 +186,7 @@ jobs:
   arm-wheels:
     # A cross-compiled wheel that builds has not been shown to load. Each ARM
     # Linux wheel is installed and used on an ARM runner
-    # (scripts/test-arm-wheels.sh): the whole suite against the aarch64 glibc
+    # (scripts/test-arm-wheels.sh): the suite as installed against the aarch64 glibc
     # one, and the musl and 32-bit ones used in containers. The release runs
     # the same script on the wheels it is about to publish.
     name: wheels (ARM Linux, run on ARM)
