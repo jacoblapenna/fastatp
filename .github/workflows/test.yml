@@ -229,6 +229,15 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      # the workspace build turns every feature of `fastatp` on (the test
+      # tool asks for them), so its other shapes are built here: as
+      # `cargo add fastatp` gives it, and with no feature at all
+      - name: The fastatp crate with its default features, and with none
+        run: |
+          cargo clippy --locked -p fastatp --all-targets -- -D warnings
+          cargo test --locked -p fastatp
+          cargo clippy --locked -p fastatp --all-targets --no-default-features -- -D warnings
+          cargo test --locked -p fastatp --no-default-features
       - name: Core builds for wasm32 without OS entropy or clock
         run: cargo build --locked -p fastatp-core --no-default-features --target wasm32-unknown-unknown
       - name: Browser bindings build for wasm32

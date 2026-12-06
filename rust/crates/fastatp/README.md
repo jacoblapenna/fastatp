@@ -12,10 +12,12 @@ cargo add fastatp
 Today the crate offers identities (a `did:key`, or a `did:web` with a
 continuity chain and post-quantum rotation keys), the signed repository a
 DID publishes, and storage for it: SQLite built in, memory for tests, or
-your own database behind three small traits. Under those sit the atproto
-wire format: CIDs, TIDs, canonical DAG-CBOR and CAR files, checked against
-the atproto interop vectors. Servers, resolvers and following arrive
-release by release.
+your own database behind three small traits. Resolvers turn a DID into
+the document that names its keys (`did:key`, `did:web`, `did:plc`, with
+continuity checked), and a DID server serves a peer's documents and
+chain. Under those sit the atproto wire format: CIDs, TIDs, canonical
+DAG-CBOR and CAR files, checked against the atproto interop vectors. The
+peer server and following arrive release by release.
 
 ```rust
 use fastatp::dagcbor::Value;
@@ -56,6 +58,16 @@ generated or returned here at all; leave it out, as above, and the one
 A Rust peer and a Python peer keep the same state directory and the same
 built-in SQLite tables, so a device can switch from one to the other with
 no migration. Storage you bring yourself is your own format to carry.
+
+Resolvers and servers open no socket of their own. A resolver is given
+a `Fetch` (one HTTP GET) and a server answers a `Request` with a
+`Response`, so they run on whatever HTTP stack you have. Two features
+carry them for you, both off by default and both on tokio:
+
+| Feature | Gives |
+| --- | --- |
+| `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest |
+| `axum` | `DidServer::router()`, the server as an `axum::Router` |
 
 The `sqlite` feature is on by default and compiles SQLite in. To bring
 your own database and leave it out:

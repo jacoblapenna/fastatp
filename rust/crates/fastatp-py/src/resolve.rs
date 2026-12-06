@@ -21,12 +21,6 @@ pub fn resolve_did_web_url(did: &Bound<'_, PyString>) -> PyResult<String> {
     Ok(resolve::did_web_url(&did.to_string_lossy()).map_err(Error::from)?)
 }
 
-/// The host a did:web is fetched from, as a host policy is asked about it.
-#[pyfunction]
-pub fn resolve_did_web_host(did: &Bound<'_, PyString>) -> PyResult<String> {
-    Ok(resolve::did_web_host(&did.to_string_lossy()).map_err(Error::from)?)
-}
-
 /// Where a continuity twin's chain log is served.
 #[pyfunction]
 pub fn resolve_chain_url(twin: &Bound<'_, PyString>) -> PyResult<String> {

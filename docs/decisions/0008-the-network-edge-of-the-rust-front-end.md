@@ -1,0 +1,71 @@
+# 0008: The network edge of the Rust front end
+
+- Date: 2026-12-06
+- Status: accepted
+- Tenets served: transport-agnostic core (5); no trusted third party (1);
+  ship primitives, not applications (4)
+
+## Problem
+
+Resolvers fetch and servers listen. ADR 0007 says the `fastatp` crate
+brings no async runtime, and ADR 0005 says the core opens no socket and
+that Rust decides while Python carries. A Rust resolver or server has to
+meet a network somewhere, and the obvious way (build them on one HTTP
+client and one server framework) would choose a runtime for every Rust
+application and put a second copy of each decision beside Python's.
+
+## Decisions
+
+### 1. The decisions are in the core, for both languages
+
+Where a `did:web` is fetched from, what a status means, how long an
+answer may be cached, whether a continuity twin backs a served document,
+how a `did:plc` head becomes a document, and what a shelf takes in are
+functions of `fastatp-core` (`resolve`, `shelf`, `plc`). They take what
+was fetched and answer; none of them fetches.
+
+Python's resolvers and `DIDServer` now ask them. Their sockets, caches,
+Pydantic documents, exceptions and messages are what they were.
+
+### 2. A resolver takes a `Fetch`; a server answers a `Request`
+
+In the `fastatp` crate a resolver is given a `Fetch`, a trait with one
+method (an HTTP GET), and a server is a value with a `handle` method from
+a `Request` to a `Response`. Neither opens a socket. So the crate still
+brings no runtime, a server is tested with no network, and an application
+on any HTTP stack can carry them.
+
+### 3. reqwest and axum are features, off by default
+
+- `http` gives `resolver::HttpFetch`, a `Fetch` on reqwest with rustls: no
+  redirects followed, a time limit, a cap on what is read.
+- `axum` gives `DidServer::router`, the server as an `axum::Router`.
+
+They are the stacks most Rust applications already run, which is why they
+are the ones offered. Both run on tokio, so an application that turns
+either on is a tokio application; one that does not implements `Fetch` or
+calls `handle` from what it has. The application binds the listener and
+owns the runtime in every case.
+
+TLS for `http` is rustls with its default provider. That is a transport
+dependency of an optional feature, not a FastATP primitive: nothing
+FastATP signs or verifies goes through it.
+
+### 4. No hostname is shipped
+
+`PlcResolver::new` takes the directory to ask. There is no default
+directory, no default shelf and no module-level resolver in the crate:
+which service to ask is the operator's to say (the anti-registry rule).
+
+## Consequences
+
+- A refusal reads the same from either language's resolver or shelf,
+  because one function made it. The cross tests run both over real
+  sockets (`tests/test_cross_net.py`).
+- `Fetch`, `Resolver`, `Request`, `Response` and the feature names are
+  under the crate's grow-only promise from the release that ships them.
+- Concurrent resolutions of one DID are not coalesced in Rust as they are
+  in Python: without a runtime there is no task to share. Each fetches,
+  and the cache holds the answer for the next.
+- The peer server follows the same shape: it answers requests and hands
+  out a stream of frames, and a feature carries them over a WebSocket.

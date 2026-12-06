@@ -109,7 +109,7 @@ class WebResolver:
     async def _fetch(self, did: str) -> DIDDocument:
         url = did_web_url(did)
         if self._host_policy is not None:
-            host = _core.resolve_did_web_host(did)
+            host = httpx.URL(url).host
             if not self._host_policy(host):
                 raise DIDNotFound(f"{did}: host {host!r} refused by resolver host_policy")
         try:

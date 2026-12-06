@@ -35,6 +35,15 @@ To upgrade safely within one minor line, pin with `~=`, for example
   - `fastatp::crypto`: `Pen`, a signing key in memory or behind a
     `HardwareSigner`, and the key types and encodings.
   - `fastatp::json`: records between JSON and the data model.
+  - `fastatp::resolver`: `KeyResolver`, `WebResolver`, `PlcResolver`,
+    `ContinuityResolver` and `chain`, over the `Resolver` trait. A
+    resolver is given a `Fetch` (one HTTP GET) and opens no socket; the
+    `http` feature brings `HttpFetch`, built on reqwest. `PlcResolver`
+    takes the directory to ask: the crate ships no hostname.
+  - `fastatp::server`: `DidServer` serves DID documents and continuity
+    chains and can run a shelf intake. It answers a `Request` with a
+    `Response`; the `axum` feature turns it into an `axum::Router`
+    (ADR 0008).
 - A Rust peer and a Python peer keep the same state directory and the
   same built-in SQLite tables, so a device switches language with no
   migration. The test suite hands one directory back and forth between
@@ -42,6 +51,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Changed
 
+- What a DID resolver and a shelf decide moved into the Rust core, and
+  the Python resolvers and `DIDServer` ask it (ADR 0008): where a
+  `did:web` is fetched, what a status means, how long an answer is
+  cached, whether a continuity twin backs a document, and what a shelf
+  takes in. Results, exceptions and messages are unchanged.
 - The Rust crates' minimum supported Rust version is 1.89, up from 1.88:
   the SQLite binding behind `Storage::sqlite` needs it. The Python API
   and the published wheels are unchanged; building the Python package
