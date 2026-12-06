@@ -14,11 +14,12 @@ was this removed" stays answerable).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 
+from fastatp import _core
 from fastatp.lex.types import Cid, Datetime, Did, Nsid, RecordKey
 from fastatp.lexicon import Lexicon
-from fastatp.tid import decode_tid
 
 AUTH_NAMESPACE = "dev.fastatp.auth"
 """Namespace for the shipped capability lexicons.
@@ -54,12 +55,8 @@ class Capability(Lexicon):
     def is_expired(self, now: datetime | None = None) -> bool:
         if self.expires_at is None:
             return False
-        moment = now or datetime.now(UTC)
-        try:
-            expiry = datetime.fromisoformat(self.expires_at.replace("Z", "+00:00"))
-        except ValueError:
-            return True  # unparseable expiry fails closed
-        return expiry <= moment
+        # an expiry that cannot be read fails closed
+        return _core.authz_is_expired(self.expires_at, micros(now))
 
 
 class Revocation(Lexicon):
@@ -88,18 +85,34 @@ def live_capabilities(
     qualify). Supersession: when several unexpired capabilities exist for one
     subject, the newest rkey (TIDs sort chronologically) wins.
     """
-    newest: dict[str, tuple[str, Capability]] = {}
+    found: list[tuple[str, Capability]] = []
     for rkey, _cid in repo_like.list_records(Capability.nsid):  # type: ignore[attr-defined]
         data = repo_like.get_record(Capability.nsid, rkey)  # type: ignore[attr-defined]
-        if data is None:
-            continue
-        cap = Capability.from_json_dict(data)
-        if cap.is_expired(now):
-            continue
-        current = newest.get(cap.subject)
-        if current is None or rkey_sort_key(rkey) > rkey_sort_key(current[0]):
-            newest[cap.subject] = (rkey, cap)
-    return newest
+        if data is not None:
+            found.append((rkey, Capability.from_json_dict(data)))
+    grants = [(rkey, cap.subject, None, cap.expires_at) for rkey, cap in found]
+    return {found[at][1].subject: found[at] for at in newest_live(grants, now)}
+
+
+def newest_live(
+    grants: Sequence[tuple[str, str, str | None, str | None]],
+    now: datetime | None,
+    issuer: str | None = None,
+) -> list[int]:
+    """Which of ``grants`` (``(rkey, subject, issuer, expires_at)``, in the
+    repo's order) speak for their subjects: positions, one per subject. The
+    core decides; the clock is only read when a grant can expire."""
+    can_expire = any(expires_at is not None for _r, _s, _i, expires_at in grants)
+    return _core.authz_newest_live(grants, micros(now) if can_expire else 0, issuer)
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def micros(now: datetime | None) -> int:
+    """``now`` (or the present moment) as microseconds since the Unix epoch,
+    which is how the core is told the time."""
+    return ((now or datetime.now(UTC)) - _EPOCH) // timedelta(microseconds=1)
 
 
 def rkey_sort_key(rkey: str) -> tuple[int, str]:
@@ -107,11 +120,7 @@ def rkey_sort_key(rkey: str) -> tuple[int, str]:
 
     Shared supersession order for record lifecycles (capabilities,
     delegations): newest rkey wins."""
-    try:
-        timestamp_us, _clock = decode_tid(rkey)
-        return (timestamp_us, rkey)
-    except ValueError:
-        return (0, rkey)
+    return (_core.authz_rkey_minted(rkey), rkey)
 
 
 def now_iso() -> str:

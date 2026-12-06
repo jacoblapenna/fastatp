@@ -7,6 +7,7 @@
 
 use pyo3::prelude::*;
 
+mod authz;
 mod car;
 mod cid;
 mod commit;
@@ -68,6 +69,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(syntax::syntax_cid, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_at_uri, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_grapheme_len, module)?)?;
+    module.add_function(wrap_pyfunction!(authz::authz_is_expired, module)?)?;
+    module.add_function(wrap_pyfunction!(authz::authz_rkey_minted, module)?)?;
+    module.add_function(wrap_pyfunction!(authz::authz_newest_live, module)?)?;
+    module.add_class::<authz::DelegationWalk>()?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

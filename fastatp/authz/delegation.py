@@ -24,9 +24,10 @@ from __future__ import annotations
 import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 
-from fastatp.authz.capability import AUTH_NAMESPACE, rkey_sort_key
+from fastatp import _core
+from fastatp.authz.capability import AUTH_NAMESPACE, micros, newest_live
 from fastatp.lex.types import Datetime, Did
 from fastatp.lexicon import Lexicon
 
@@ -54,12 +55,8 @@ class Delegation(Lexicon):
     def is_expired(self, now: datetime | None = None) -> bool:
         if self.expires_at is None:
             return False
-        moment = now or datetime.now(UTC)
-        try:
-            expiry = datetime.fromisoformat(self.expires_at.replace("Z", "+00:00"))
-        except ValueError:
-            return True  # unparseable expiry fails closed
-        return expiry <= moment
+        # an expiry that cannot be read fails closed
+        return _core.authz_is_expired(self.expires_at, micros(now))
 
 
 RepoLike = object
@@ -95,20 +92,13 @@ def live_delegations(
     different issuer are dropped BEFORE supersession — a malformed newer
     record in someone else's name must not shadow an older valid one.
     """
-    newest: dict[str, tuple[str, Delegation]] = {}
+    found: list[tuple[str, Delegation]] = []
     for rkey, _cid in repo_like.list_records(Delegation.nsid):  # type: ignore[attr-defined]
         data = repo_like.get_record(Delegation.nsid, rkey)  # type: ignore[attr-defined]
-        if data is None:
-            continue
-        delegation = Delegation.from_json_dict(data)
-        if delegation.is_expired(now):
-            continue
-        if issuer is not None and delegation.issuer != issuer:
-            continue  # a repo cannot vouch in someone else's name
-        current = newest.get(delegation.subject)
-        if current is None or rkey_sort_key(rkey) > rkey_sort_key(current[0]):
-            newest[delegation.subject] = (rkey, delegation)
-    return newest
+        if data is not None:
+            found.append((rkey, Delegation.from_json_dict(data)))
+    grants = [(rkey, d.subject, d.issuer, d.expires_at) for rkey, d in found]
+    return {found[at][1].subject: found[at] for at in newest_live(grants, now, issuer)}
 
 
 async def walk_delegation_chain(
@@ -129,27 +119,20 @@ async def walk_delegation_chain(
     Depth is unbounded; a visited set makes cycles terminate and
     bounds the walk by the number of distinct delegator DIDs.
     """
-    if pen == root:
-        return []
-    visited: set[str] = set()
-
-    async def _walk(issuer: str) -> list[ChainLink] | None:
-        if issuer in visited:
-            return None
-        visited.add(issuer)
+    # the core walks; this reads the repo it names, one at a time
+    walk = _core.DelegationWalk(pen, root)
+    read: dict[str, dict[str, tuple[str, Delegation]]] = {}
+    while (issuer := walk.wanted()) is not None:
         repo = repo_source(issuer)
         if inspect.isawaitable(repo):
             repo = await repo
         if repo is None:
-            return None  # unreachable / refused / unknown: fail closed
+            walk.supply(None)  # unreachable / refused / unknown: fail closed
+            continue
         live = live_delegations(repo, now, issuer=issuer)
-        direct = live.get(pen)
-        if direct is not None:
-            return [ChainLink(issuer, direct[0], direct[1])]
-        for subject, (rkey, delegation) in live.items():
-            below = await _walk(subject)
-            if below is not None:
-                return [ChainLink(issuer, rkey, delegation), *below]
+        read[issuer] = live
+        walk.supply([(rkey, subject) for subject, (rkey, _delegation) in live.items()])
+    chain = walk.chain()
+    if chain is None:
         return None
-
-    return await _walk(root)
+    return [ChainLink(issuer, rkey, read[issuer][subject][1]) for issuer, rkey, subject in chain]

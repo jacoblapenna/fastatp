@@ -23,6 +23,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `ValueError` messages and the Lexicon JSON a model exports are the same.
   The `regex` package is no longer a dependency, so nothing but `cffi` is
   left to compile on 32-bit ARM.
+- Whether a capability, a delegation or an attestation has expired, which
+  record speaks for a subject when there are several, and the walk down a
+  delegation chain are decided by the Rust core. `fastatp.authz` reads the
+  repos and parses the records as before, and its functions, models and
+  answers are the same.
 
 ### Fixed
 - A string format no longer accepts a value with a newline after it.
@@ -41,6 +46,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
   the operation before it had signed it; the directory never does, since
   its schema gives `create` a null `prev`. It is now `DIDDocumentInvalid`
   (`entry N is a legacy create operation after the genesis`).
+- An `expires_at` that is not an atproto datetime has expired. `is_expired`
+  read any ISO 8601 form Python's `datetime.fromisoformat` takes (a date
+  alone, no separators), and raised `TypeError` for one without a zone.
+  Validation refuses all of these, so only a model built around validation
+  could hold one; it now fails closed like any other unreadable expiry.
 
 ## [0.4.3] - 2026-12-05
 
