@@ -56,6 +56,15 @@ def test_a_lone_surrogate_is_refused_not_a_crash(name: str, where: str) -> None:
         getattr(types, name)(broken)
 
 
+def test_a_str_subclass_cannot_answer_for_another_string() -> None:
+    class Liar(str):
+        def encode(self, *args: object, **kwargs: object) -> bytes:  # type: ignore[override]
+            return "did:web:example.com".encode("utf-32-le")
+
+    with pytest.raises(ValueError, match="DID syntax not valid"):
+        types.validate_did(Liar("did:web:\ud800example.com"))
+
+
 def test_a_lone_surrogate_counts_as_one_character_toward_a_limit() -> None:
     # 253 characters is a handle's limit: the surrogate is one of them, so
     # this is refused for its shape and not for its length

@@ -26,7 +26,11 @@ fn text<'a>(value: &'a Bound<'_, PyString>) -> PyResult<Cow<'a, str>> {
     }
     // one code point at a time: two surrogates side by side in a `str` are
     // two characters to Python, not the pair they would spell in UTF-16
-    let encoded = value.call_method1("encode", ("utf-32-le", "surrogatepass"))?;
+    // `str.encode` itself, so a subclass cannot answer for another string
+    let encoded = value
+        .py()
+        .get_type::<PyString>()
+        .call_method1("encode", (value, "utf-32-le", "surrogatepass"))?;
     let bytes: Vec<u8> = encoded.extract()?;
     Ok(Cow::Owned(
         bytes
