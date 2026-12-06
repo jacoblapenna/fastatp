@@ -15,7 +15,7 @@
 //!
 //! The resolvers decide and do not fetch: a [`Fetch`] makes the one HTTP
 //! GET they need. The `http` feature brings one built on `reqwest`
-//! ([`HttpFetch`]); without it, implement the one-method trait over the
+//! (`HttpFetch`); without it, implement the one-method trait over the
 //! client you already have. No resolver is configured with a hostname by
 //! this crate: which directory to ask is the operator's to say.
 //!
@@ -153,6 +153,7 @@ impl<R: Resolver + ?Sized> Resolver for Arc<R> {
 
 /// What an HTTP GET answered.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Response {
     /// The status code.
     pub status: u16,
@@ -160,6 +161,23 @@ pub struct Response {
     pub cache_control: Option<String>,
     /// The body.
     pub body: Vec<u8>,
+}
+
+impl Response {
+    /// An answer with a status and a body, and no `Cache-Control` header.
+    pub fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
+        Response {
+            status,
+            cache_control: None,
+            body: body.into(),
+        }
+    }
+
+    /// Set the `Cache-Control` header the server sent.
+    pub fn cache_control(mut self, value: impl Into<String>) -> Self {
+        self.cache_control = Some(value.into());
+        self
+    }
 }
 
 /// Why an HTTP GET gave no answer.
@@ -245,11 +263,17 @@ impl Cache {
     }
 
     fn put(&mut self, did: &str, document: &Value, seconds: f64) {
-        if seconds <= 0.0 || self.size == 0 {
+        if seconds.is_nan() || seconds <= 0.0 || self.size == 0 {
             return;
         }
+        // a time too far off to name (an age of `Duration::MAX`) is as far
+        // as the clock goes
+        let far = Duration::from_secs(u32::MAX as u64);
+        let age = Duration::try_from_secs_f64(seconds).unwrap_or(far).min(far);
+        let Some(expires) = Instant::now().checked_add(age) else {
+            return;
+        };
         self.clock += 1;
-        let expires = Instant::now() + Duration::from_secs_f64(seconds);
         self.held
             .insert(did.to_owned(), (expires, self.clock, document.clone()));
         while self.held.len() > self.size {
@@ -581,7 +605,10 @@ mod http {
     use super::*;
 
     /// A [`Fetch`] built on `reqwest`: no redirects followed, a time limit
-    /// on each request, and a cap on the size of a body.
+    /// on each request, and a cap on the size of a body. The client is
+    /// built here, so a redirect cannot be turned back on; an application
+    /// that needs its own client (a proxy, pinned certificates) implements
+    /// [`Fetch`] over it, and owns that choice.
     ///
     /// `reqwest` runs on tokio, so futures of a resolver using this are
     /// awaited on a tokio runtime.
@@ -609,15 +636,6 @@ mod http {
                 client,
                 max_body: 8 << 20,
             })
-        }
-
-        /// Use a client you built. Turn redirects off on it: a `did:web`
-        /// names the host that answers for it.
-        pub fn from_client(client: reqwest::Client) -> Self {
-            HttpFetch {
-                client,
-                max_body: 8 << 20,
-            }
         }
 
         /// The most bytes of a body that are read; a longer one fails.
@@ -655,11 +673,9 @@ mod http {
                     }
                     body.extend_from_slice(&chunk);
                 }
-                Ok(Response {
-                    status,
-                    cache_control,
-                    body,
-                })
+                let mut answer = Response::new(status, body);
+                answer.cache_control = cache_control;
+                Ok(answer)
             })
         }
     }

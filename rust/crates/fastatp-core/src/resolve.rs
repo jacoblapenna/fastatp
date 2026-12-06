@@ -10,7 +10,9 @@
 
 use thiserror::Error;
 
-use crate::continuity::{doc_signing_multikey, Chain, ContinuityError};
+use crate::continuity::{
+    doc_signing_multikey, Chain, ContinuityError, DID_CONTEXT, MULTIKEY_CONTEXT,
+};
 use crate::crypto::decode_multikey;
 use crate::dagcbor::Value;
 
@@ -27,6 +29,11 @@ pub enum ResolveError {
     /// A `did:web` with nothing where its host goes.
     #[error("did:web has empty host: {0:?}")]
     EmptyHost(String),
+    /// A `did:web` whose host or path, once decoded, is not a host name
+    /// with an optional port and plain path segments: it holds a character
+    /// that would change which server the URL reaches.
+    #[error("did:web does not name a host and path: {0:?}")]
+    BadHost(String),
     /// The DID is not a `did:key`.
     #[error("not a did:key: {0:?}")]
     NotDidKey(String),
@@ -90,6 +97,7 @@ impl ResolveError {
             self,
             ResolveError::NotDidWeb(_)
                 | ResolveError::EmptyHost(_)
+                | ResolveError::BadHost(_)
                 | ResolveError::NotDidKey(_)
                 | ResolveError::BadDidKey(_)
                 | ResolveError::HostRefused { .. }
@@ -129,6 +137,33 @@ fn web_segments(did: &str) -> Result<Vec<String>, ResolveError> {
     let segments: Vec<String> = id.split(':').map(unquote).collect();
     if segments[0].is_empty() {
         return Err(ResolveError::EmptyHost(did.to_owned()));
+    }
+    // What is decoded goes into a URL, and the host policy is asked about
+    // the host read here. A character that ends the authority or starts
+    // userinfo (`a.example:@evil.example`) would send the request somewhere
+    // the policy never saw, so the host is a name and an optional numeric
+    // port and nothing else, and a path segment stays one segment.
+    let plain = |text: &str, extra: &[char]| {
+        !text.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || "/?#\\@".contains(c) || extra.contains(&c)
+        })
+    };
+    let host = &segments[0];
+    let name = bare_host(host);
+    let port = &host[name.len()..];
+    let name_ok = match name.strip_prefix('[') {
+        Some(inner) => inner.ends_with(']') && plain(&inner[..inner.len() - 1], &['[', ']']),
+        None => plain(name, &['[', ']']),
+    };
+    let port_ok = port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    let path_ok = segments[1..].iter().all(|segment| {
+        !segment.is_empty() && segment != "." && segment != ".." && plain(segment, &[])
+    });
+    if !(name_ok && !name.is_empty() && port_ok && path_ok) {
+        return Err(ResolveError::BadHost(did.to_owned()));
     }
     Ok(segments)
 }
@@ -242,6 +277,8 @@ pub fn check_document_id(did: &str, document: &Value) -> Result<(), ResolveError
 /// The author of a document controls its `max-age`, so the cap is what
 /// bounds how long a rotated-away key can go on being trusted.
 pub fn cache_seconds(cache_control: &str, cap: f64) -> f64 {
+    // directive names are case-insensitive
+    let cache_control = &cache_control.to_ascii_lowercase();
     if cache_control.contains("no-store") || cache_control.contains("no-cache") {
         return 0.0;
     }
@@ -294,9 +331,18 @@ pub fn did_key_document(did: &str) -> Result<Value, ResolveError> {
         ("publicKeyMultibase", Value::from(multikey)),
     ]);
     Ok(Value::map(vec![
+        ("@context", document_context()),
         ("id", Value::from(did)),
         ("verificationMethod", Value::Array(vec![method])),
     ]))
+}
+
+/// The `@context` of a document whose keys are Multikeys.
+pub(crate) fn document_context() -> Value {
+    Value::Array(vec![
+        Value::from(DID_CONTEXT),
+        Value::from(MULTIKEY_CONTEXT),
+    ])
 }
 
 /// The continuity twin a document advertises: an `alsoKnownAs` entry that
@@ -375,26 +421,11 @@ pub fn check_twin(
             chain_twin,
         });
     }
-    if first_key(document)? != first_key(chain.head())? {
+    // the keys are compared decoded, so one key written two ways is one key
+    if doc_signing_multikey(document)? != doc_signing_multikey(chain.head())? {
         return Err(ResolveError::KeyNotAtHead(did.to_owned()));
     }
     Ok(())
-}
-
-/// The first verification method's key exactly as the document writes it:
-/// the served document and the chain's head must carry the same string.
-fn first_key(document: &Value) -> Result<String, ContinuityError> {
-    // read through the checked reader first, so a key that does not decode
-    // is refused and never compared as text
-    doc_signing_multikey(document)?;
-    Ok(document
-        .get("verificationMethod")
-        .and_then(Value::as_array)
-        .and_then(|methods| methods.first())
-        .and_then(|method| method.get("publicKeyMultibase"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned())
 }
 
 #[cfg(test)]
@@ -440,6 +471,29 @@ mod tests {
             did_web_url("did:web::a"),
             Err(ResolveError::EmptyHost(_))
         ));
+        // nothing decoded may change which server the URL reaches
+        for smuggled in [
+            "did:web:a.example%3A%40evil.example",
+            "did:web:a.example%40evil.example",
+            "did:web:a.example%2Fpath",
+            "did:web:a.example%3Fq",
+            "did:web:a.example%23f",
+            "did:web:a.example%5Cevil.example",
+            "did:web:a.example%3Aport",
+            "did:web:a.example%3A",
+            "did:web:a.example%3A80%3A81",
+            "did:web:a%20b.example",
+            "did:web:[%3A%3A1",
+            "did:web:[%3A%3A1]evil.example",
+            "did:web:a.example:x%2Fy",
+            "did:web:a.example:..",
+            "did:web:a.example:x%3Fq",
+            "did:web:a.example::x",
+        ] {
+            let refused = did_web_url(smuggled).unwrap_err();
+            assert!(matches!(refused, ResolveError::BadHost(_)), "{smuggled}");
+            assert!(did_web_host(smuggled).is_err() && chain_url(smuggled).is_err());
+        }
     }
 
     #[test]
@@ -495,6 +549,9 @@ mod tests {
         assert_eq!(cache_seconds("x-max-age=600", 3600.0), 0.0);
         assert_eq!(cache_seconds("max-age=99999999999999999999999", 10.0), 10.0);
         assert_eq!(cache_seconds("max-age=60", 0.0), 0.0);
+        // names are case-insensitive
+        assert_eq!(cache_seconds("Max-Age=60, No-Store", 3600.0), 0.0);
+        assert_eq!(cache_seconds("Max-Age=60", 3600.0), 60.0);
     }
 
     #[test]

@@ -103,6 +103,9 @@ async def python_server(tmp_path):
     uv = uvicorn.Server(uvicorn.Config(server.app, host="127.0.0.1", port=port, log_level="error"))
     task = asyncio.create_task(uv.serve())
     while not uv.started:
+        if task.done():
+            task.result()  # the server failed to start: say why
+            raise AssertionError("the server stopped before it started")
         await asyncio.sleep(0.01)
     yield {"port": port, "domain": domain, "identity": identity, "chains": chains}
     uv.should_exit = True
@@ -125,17 +128,19 @@ async def _rust_resolve(cross_bin, did: str, *flags: str) -> tuple[int, str, str
 
 async def test_python_resolves_a_did_a_rust_peer_serves(rust_server):
     web = WebResolver()
-    resolver = ContinuityResolver(web, strict=True)
-    document = await resolver(rust_server["did"])
-    assert document is not None
-    served = document.get_verification_method().public_key()
-    assert crypto.encode_multikey(served) == rust_server["key"]
-    # the twin and its chain are where a resolver looks for them
-    twin = await web(f"{rust_server['did']}:{rust_server['slug']}")
-    assert rust_server["did"] in twin.also_known_as
-    with pytest.raises(DIDNotFound):
-        await web(f"{rust_server['did']}:nobody")
-    await web.aclose()
+    try:
+        resolver = ContinuityResolver(web, strict=True)
+        document = await resolver(rust_server["did"])
+        assert document is not None
+        served = document.get_verification_method().public_key()
+        assert crypto.encode_multikey(served) == rust_server["key"]
+        # the twin and its chain are where a resolver looks for them
+        twin = await web(f"{rust_server['did']}:{rust_server['slug']}")
+        assert rust_server["did"] in twin.also_known_as
+        with pytest.raises(DIDNotFound):
+            await web(f"{rust_server['did']}:nobody")
+    finally:
+        await web.aclose()
 
 
 async def test_rust_resolves_a_did_a_python_peer_serves(python_server, cross_bin):
@@ -150,7 +155,7 @@ async def test_rust_resolves_a_did_a_python_peer_serves(python_server, cross_bin
     code, out, err = await _rust_resolve(cross_bin, identity.chain.twin_did)
     assert code == 0, err
     code, _out, err = await _rust_resolve(cross_bin, f"{identity.did}:nobody")
-    assert code == 1 and "no resolver produced a document" in err
+    assert code == 1 and "404" in err
 
 
 async def test_rust_refuses_a_python_served_did_whose_chain_is_gone(python_server, cross_bin):
@@ -165,9 +170,11 @@ async def test_python_refuses_a_rust_served_did_under_another_name(rust_server):
     """The same server answers on 127.0.0.1 too, where its document is for
     another DID: a resolver that asked for that name must not accept it."""
     web = WebResolver()
-    with pytest.raises(DIDDocumentInvalid, match="document id mismatch"):
-        await web(f"did:web:127.0.0.1%3A{rust_server['port']}")
-    await web.aclose()
+    try:
+        with pytest.raises(DIDDocumentInvalid, match="document id mismatch"):
+            await web(f"did:web:127.0.0.1%3A{rust_server['port']}")
+    finally:
+        await web.aclose()
 
 
 async def test_each_shelf_takes_a_chain_the_other_language_minted(

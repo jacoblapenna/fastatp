@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use fastatp::identity::Identity;
 use fastatp::json;
-use fastatp::resolver::{chain, ContinuityResolver, HttpFetch, KeyResolver, Resolver, WebResolver};
+use fastatp::resolver::{ContinuityResolver, HttpFetch, KeyResolver, Resolver, WebResolver};
 use fastatp::server::{DidServer, Documents};
 
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
@@ -70,8 +70,13 @@ pub fn resolve(args: &[String]) -> Result<(), String> {
     runtime()?.block_on(async {
         let fetch = HttpFetch::new().map_err(|e| e.to_string())?;
         let web = ContinuityResolver::new(WebResolver::new(fetch.clone()), fetch).strict(strict);
-        let resolver = chain(vec![Arc::new(KeyResolver), Arc::new(web)]);
-        let document = resolver.resolve(did).await.map_err(|e| e.to_string())?;
+        // by method, so each resolver's own refusal is what gets reported
+        let document = if did.starts_with("did:key:") {
+            KeyResolver.resolve(did).await
+        } else {
+            web.resolve(did).await
+        }
+        .map_err(|e| e.to_string())?;
         println!("{}", json::from_value(&document));
         Ok(())
     })

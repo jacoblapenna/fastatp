@@ -6,7 +6,7 @@
 //! socket and brings no runtime, and it is what makes a server testable
 //! with no network. To put one on a port, hand its requests to it from the
 //! HTTP stack you run. The `axum` feature does that for you:
-//! [`DidServer::router`] is an `axum::Router` to serve or to nest in your
+//! `DidServer::router()` is an `axum::Router` to serve or to nest in your
 //! own application.
 //!
 //! - [`DidServer`]: serves DID documents and continuity chains, and can
@@ -31,6 +31,7 @@ pub enum Method {
 
 /// An HTTP request, reduced to what a FastATP server reads.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Request {
     /// The method.
     pub method: Method,
@@ -43,24 +44,30 @@ pub struct Request {
 }
 
 impl Request {
-    /// A GET of `path` with no query.
-    pub fn get(path: impl Into<String>) -> Self {
+    /// A request with no query and no body.
+    pub fn new(method: Method, path: impl Into<String>) -> Self {
         Request {
-            method: Method::Get,
+            method,
             path: path.into(),
             query: Vec::new(),
             body: Vec::new(),
         }
     }
 
+    /// A GET of `path` with no query.
+    pub fn get(path: impl Into<String>) -> Self {
+        Request::new(Method::Get, path)
+    }
+
     /// A POST of `body` to `path`.
     pub fn post(path: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
-        Request {
-            method: Method::Post,
-            path: path.into(),
-            query: Vec::new(),
-            body: body.into(),
-        }
+        Request::new(Method::Post, path).with_body(body)
+    }
+
+    /// Set the body.
+    pub fn with_body(mut self, body: impl Into<Vec<u8>>) -> Self {
+        self.body = body.into();
+        self
     }
 
     /// Add a query parameter.
@@ -80,16 +87,26 @@ impl Request {
 
 /// An HTTP response.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Response {
     /// The status code.
     pub status: u16,
-    /// The headers, names in lower case.
+    /// The headers.
     pub headers: Vec<(&'static str, String)>,
     /// The body.
     pub body: Vec<u8>,
 }
 
 impl Response {
+    /// A status with no headers and no body.
+    pub fn new(status: u16) -> Self {
+        Response {
+            status,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
     /// A JSON body with a status.
     pub fn json(status: u16, body: &serde_json::Value) -> Self {
         Response {
@@ -114,11 +131,11 @@ impl Response {
         self
     }
 
-    /// The first value of a header.
+    /// The first value of a header, its name in any case.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
-            .find(|(key, _)| *key == name)
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
     }
 }
@@ -129,8 +146,10 @@ pub(crate) mod carry {
 
     use super::{Method, Request, Response};
 
-    /// The largest request body a server reads through axum.
-    pub const MAX_BODY: usize = 2 << 20;
+    /// The largest request body a server reads through axum: one byte
+    /// past the largest it takes in, so a body over that is refused by the
+    /// server in its own words and nothing longer is held.
+    pub const MAX_BODY: usize = fastatp_core::shelf::MAX_CHAIN_BYTES + 1;
 
     pub async fn request(
         incoming: axum::extract::Request,
@@ -151,12 +170,9 @@ pub(crate) mod carry {
                     "the body is too large",
                 ))
             })?;
-        Ok(Request {
-            method,
-            path,
-            query,
-            body: body.to_vec(),
-        })
+        let mut request = Request::new(method, path).with_body(body.to_vec());
+        request.query = query;
+        Ok(request)
     }
 
     pub fn response(answer: Response) -> axum::response::Response {

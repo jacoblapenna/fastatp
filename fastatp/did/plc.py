@@ -98,11 +98,10 @@ def _document_from_op(did: str, op: dict[str, Any]) -> DIDDocument:
     PLC-internal and never appear in the document; verification methods keep
     their map key as the fragment.
     """
+    rendered = _core.plc_document_from_op(did, op)  # refuses a malformed head
     try:
-        return DIDDocument.from_json_dict(_core.plc_document_from_op(did, op))
+        return DIDDocument.from_json_dict(rendered)
     except DIDDocumentInvalid:
-        raise
-    except Exception:
         # fail closed on malformed structure, per the documented contract
         raise DIDDocumentInvalid(f"{did}: malformed document data in chain head") from None
 

@@ -34,11 +34,8 @@ impl Net {
         self.serve_raw(url, status, cache_control, body);
     }
     fn serve_raw(&self, url: &str, status: u16, cache_control: Option<&str>, body: Vec<u8>) {
-        let response = Response {
-            status,
-            cache_control: cache_control.map(str::to_owned),
-            body,
-        };
+        let mut response = Response::new(status, body);
+        response.cache_control = cache_control.map(str::to_owned);
         self.pages
             .lock()
             .unwrap()
@@ -60,11 +57,7 @@ impl Fetch for Net {
                 Some(Ok(response)) => Ok(response.clone()),
                 Some(Err("timeout")) => Err(FetchError::Timeout("no answer".into())),
                 Some(Err(how)) => Err(FetchError::Failed((*how).into())),
-                None => Ok(Response {
-                    status: 404,
-                    cache_control: None,
-                    body: Vec::new(),
-                }),
+                None => Ok(Response::new(404, Vec::new())),
             }
         })
     }
@@ -118,15 +111,20 @@ fn a_did_web_is_fetched_checked_and_cached_as_long_as_allowed() {
         assert_eq!(net.asked().len(), 2);
 
         // no max-age, a cap of zero, or no-store: nothing is kept
+        // a cap past what a clock can hold caches, and does not panic
+        let forever = WebResolver::new(net.clone()).max_cache_age(Duration::MAX);
+        forever.resolve(DID).await.unwrap();
+        forever.resolve(DID).await.unwrap();
+        assert_eq!(net.asked().len(), 3);
         let uncached = WebResolver::new(net.clone()).max_cache_age(Duration::ZERO);
         uncached.resolve(DID).await.unwrap();
         uncached.resolve(DID).await.unwrap();
-        assert_eq!(net.asked().len(), 4);
+        assert_eq!(net.asked().len(), 5);
         net.serve(URL, 200, Some("max-age=60, no-store"), &document(DID, &pen));
         let resolver = WebResolver::new(net.clone());
         resolver.resolve(DID).await.unwrap();
         resolver.resolve(DID).await.unwrap();
-        assert_eq!(net.asked().len(), 6);
+        assert_eq!(net.asked().len(), 7);
     });
 }
 
@@ -179,6 +177,12 @@ fn a_host_policy_decides_before_anything_is_fetched() {
         assert!(refused
             .to_string()
             .contains("refused by resolver host_policy"));
+        assert!(net.asked().is_empty());
+        // a host written to look allowed and reach another is never fetched
+        let smuggled = resolver
+            .resolve("did:web:alice.example%3A%40evil.example")
+            .await;
+        assert!(smuggled.unwrap_err().is_not_found());
         assert!(net.asked().is_empty());
         resolver
             .resolve("did:web:Alice.Example%3A8443")

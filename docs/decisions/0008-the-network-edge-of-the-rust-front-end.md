@@ -30,8 +30,9 @@ Pydantic documents, exceptions and messages are what they were.
 ### 2. A resolver takes a `Fetch`; a server answers a `Request`
 
 In the `fastatp` crate a resolver is given a `Fetch`, a trait with one
-method (an HTTP GET), and a server is a value with a `handle` method from
-a `Request` to a `Response`. Neither opens a socket. So the crate still
+method (an HTTP GET), and a server is a value with an async `handle`
+method from a `Request` to a `Response`. Neither opens a socket, and both
+are awaited on whatever runtime the application runs. So the crate still
 brings no runtime, a server is tested with no network, and an application
 on any HTTP stack can carry them.
 
@@ -67,5 +68,7 @@ which service to ask is the operator's to say (the anti-registry rule).
 - Concurrent resolutions of one DID are not coalesced in Rust as they are
   in Python: without a runtime there is no task to share. Each fetches,
   and the cache holds the answer for the next.
-- The peer server follows the same shape: it answers requests and hands
-  out a stream of frames, and a feature carries them over a WebSocket.
+- Not decided here: the peer server, which is yet to be built. The
+  intent is the same shape (it answers requests and hands out a stream of
+  frames, and a feature carries them over a WebSocket), to be recorded
+  when it is.

@@ -58,7 +58,7 @@ fn main() -> ExitCode {
         Some("resolve") => net::resolve(&args[1..]),
         _ => Err(
             "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
-                  verify-chain|any-did-key|sign-any|verify-any|peer> ..."
+                  verify-chain|any-did-key|sign-any|verify-any|peer|serve-did|resolve> ..."
                 .into(),
         ),
     };

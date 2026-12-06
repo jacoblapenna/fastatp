@@ -15,16 +15,25 @@ use crate::convert::{to_python, to_value};
 use crate::did::chain;
 use crate::errors::Error;
 
+/// A did:web as text. One that is not Unicode text (a lone surrogate) names
+/// no host, and is refused here before anything could be fetched for it.
+fn did_web_text(did: &Bound<'_, PyString>) -> Result<String, Error> {
+    match did.to_str() {
+        Ok(text) => Ok(text.to_owned()),
+        Err(_) => Err(resolve::ResolveError::BadHost(did.to_string_lossy().into_owned()).into()),
+    }
+}
+
 /// Where a did:web's document is served.
 #[pyfunction]
 pub fn resolve_did_web_url(did: &Bound<'_, PyString>) -> PyResult<String> {
-    Ok(resolve::did_web_url(&did.to_string_lossy()).map_err(Error::from)?)
+    Ok(resolve::did_web_url(&did_web_text(did)?).map_err(Error::from)?)
 }
 
 /// Where a continuity twin's chain log is served.
 #[pyfunction]
 pub fn resolve_chain_url(twin: &Bound<'_, PyString>) -> PyResult<String> {
-    Ok(resolve::chain_url(&twin.to_string_lossy()).map_err(Error::from)?)
+    Ok(resolve::chain_url(&did_web_text(twin)?).map_err(Error::from)?)
 }
 
 /// Raise for a document fetch whose status is not a document.

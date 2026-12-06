@@ -97,9 +97,9 @@ fn a_peers_documents_and_chain_are_served_where_a_resolver_looks() {
             .handle(Request::post(SHELF_INTAKE_PATH, chain_body(&served)))
             .await;
         assert_eq!(post.status, 404);
-        let mut put = Request::get("/.well-known/did.json");
-        put.method = Method::Other;
+        let put = Request::new(Method::Other, "/.well-known/did.json");
         assert_eq!(server.handle(put).await.status, 405);
+        assert_eq!(root.header("Cache-Control"), Some("max-age=60"));
     });
 }
 

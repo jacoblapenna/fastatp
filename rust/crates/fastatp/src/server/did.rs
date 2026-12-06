@@ -1,7 +1,7 @@
 //! [`DidServer`]: DID documents and continuity chains over HTTP.
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use fastatp_core::continuity::Chain;
 use fastatp_core::dagcbor::Value;
@@ -88,11 +88,16 @@ impl Documents {
     /// the twin's slug. Call it again after a rotation.
     pub fn publish(&self, identity: &Identity) -> Result<(), IdentityError> {
         let pretty = identity.pretty_document()?;
-        let chain = identity.chain().cloned();
-        self.put_document("", pretty);
-        if let Some(chain) = chain {
-            let slug = chain.slug().map_err(IdentityError::from)?;
-            self.put_chain(&slug, chain);
+        let twin = match identity.chain() {
+            Some(chain) => Some((chain.slug().map_err(IdentityError::from)?, chain.clone())),
+            None => None,
+        };
+        // one write: a reader never sees the new key beside the old chain
+        let mut held = self.write();
+        held.documents.insert(String::new(), pretty);
+        if let Some((slug, chain)) = twin {
+            held.documents.insert(slug.clone(), chain.head().clone());
+            held.chains.insert(slug, chain);
         }
         Ok(())
     }
@@ -194,10 +199,11 @@ pub struct DidServer {
     domain: String,
     source: Arc<dyn DidSource>,
     shelf: Option<Arc<dyn ShelfStore>>,
-    // rollback check, policy and store are one critical section: two posts
-    // at once could both pass the length check and the shorter chain could
-    // be stored last
-    intake: async_lock::Mutex<()>,
+    // rollback check, policy and store are one critical section for a
+    // slug: two posts at once could both pass the length check and the
+    // shorter chain could be stored last. A slug's lock is here only while
+    // someone holds or waits for it.
+    intake: Mutex<HashMap<String, Arc<async_lock::Mutex<()>>>>,
 }
 
 impl DidServer {
@@ -207,7 +213,7 @@ impl DidServer {
             domain: domain.into(),
             source: Arc::new(source),
             shelf: None,
-            intake: async_lock::Mutex::new(()),
+            intake: Mutex::new(HashMap::new()),
         }
     }
 
@@ -275,16 +281,30 @@ impl DidServer {
         let slug = shelf::admit(&self.domain, &chain)
             .map_err(|error| ShelfRefusal::Invalid(error.to_string()))??;
 
-        let _one_at_a_time = self.intake.lock().await;
-        let served = match self.source.chain(&slug).await {
+        let lock = self.slug_lock(&slug);
+        let taken = {
+            let _one_at_a_time = lock.lock().await;
+            self.shelve(&**store, &slug, &chain).await
+        };
+        self.release(&slug, lock);
+        taken
+    }
+
+    async fn shelve(
+        &self,
+        store: &dyn ShelfStore,
+        slug: &str,
+        chain: &Chain,
+    ) -> Result<Response, ShelfRefusal> {
+        let served = match self.source.chain(slug).await {
             Ok(served) => served.map(|chain| chain.pages.len()),
             Err(error) => return Ok(unavailable(&error)),
         };
         shelf::check_rollback(served, chain.pages.len())?;
-        if !store.accept(&slug, &chain).await {
+        if !store.accept(slug, chain).await {
             return Err(ShelfRefusal::NotAccepted);
         }
-        if let Err(error) = store.store(&slug, &chain).await {
+        if let Err(error) = store.store(slug, chain).await {
             return Ok(unavailable(&error));
         }
         let twin = format!("did:web:{}:{slug}", self.domain);
@@ -292,6 +312,29 @@ impl DidServer {
             201,
             &serde_json::json!({"twin": twin, "slug": slug}),
         ))
+    }
+
+    fn locks(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<async_lock::Mutex<()>>>> {
+        self.intake
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn slug_lock(&self, slug: &str) -> Arc<async_lock::Mutex<()>> {
+        self.locks().entry(slug.to_owned()).or_default().clone()
+    }
+
+    /// Forget a slug's lock once nobody else holds or waits for it, so
+    /// posts for many slugs do not grow the table.
+    fn release(&self, slug: &str, lock: Arc<async_lock::Mutex<()>>) {
+        let mut locks = self.locks();
+        drop(lock);
+        if locks
+            .get(slug)
+            .is_some_and(|held| Arc::strong_count(held) == 1)
+        {
+            locks.remove(slug);
+        }
     }
 }
 
@@ -301,7 +344,7 @@ fn not_found(message: &str) -> Response {
 
 fn unavailable(error: &StorageError) -> Response {
     log::error!(target: "fastatp::server", "the DID server's storage failed: {error}");
-    Response::error(503, "Unavailable", "the server could not read its storage")
+    Response::error(503, "Unavailable", "the server could not use its storage")
 }
 
 #[cfg(feature = "axum")]

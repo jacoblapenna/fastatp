@@ -55,7 +55,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   the Python resolvers and `DIDServer` ask it (ADR 0008): where a
   `did:web` is fetched, what a status means, how long an answer is
   cached, whether a continuity twin backs a document, and what a shelf
-  takes in. Results, exceptions and messages are unchanged.
+  takes in. Results, exceptions and messages are unchanged, apart from
+  the three entries under Fixed.
 - The Rust crates' minimum supported Rust version is 1.89, up from 1.88:
   the SQLite binding behind `Storage::sqlite` needs it. The Python API
   and the published wheels are unchanged; building the Python package
@@ -63,6 +64,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A `did:web` whose host or path, once percent-decoded, holds a
+  character that changes where its URL leads (`@`, `/`, `?`, `#`, a
+  backslash, a space, a port that is not a number) is refused with
+  `DIDNotFound` before anything is fetched. `did:web:a.example%3A%40b.example`
+  used to become a URL for `b.example`.
+- `Cache-Control` directives are read in any case: `No-Store` is honoured
+  and `Max-Age=60` is a max-age.
+- A continuity twin is checked against the served signing key as a key,
+  not as text, so one key written as a Multikey and as a 2019-style key
+  is one key.
 - A batch that writes one path more than once (`apply_writes` with a
   delete and a create of the same record, or two updates) announced one
   op per write, which a follower could not verify: a commit is checked

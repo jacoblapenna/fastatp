@@ -163,6 +163,9 @@ fn resolve_error(error: ResolveError) -> PyErr {
         ResolveError::NotDidWeb(did) => format!("not a did:web: {}", repr(&did)),
         ResolveError::EmptyHost(did) => format!("did:web has empty host: {}", repr(&did)),
         ResolveError::NotDidKey(did) => format!("not a did:key: {}", repr(&did)),
+        ResolveError::BadHost(did) => {
+            format!("did:web does not name a host and path: {}", repr(&did))
+        }
         ResolveError::HostRefused { did, host } => {
             format!(
                 "{did}: host {} refused by resolver host_policy",

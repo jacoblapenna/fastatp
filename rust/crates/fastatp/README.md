@@ -13,8 +13,8 @@ Today the crate offers identities (a `did:key`, or a `did:web` with a
 continuity chain and post-quantum rotation keys), the signed repository a
 DID publishes, and storage for it: SQLite built in, memory for tests, or
 your own database behind three small traits. Resolvers turn a DID into
-the document that names its keys (`did:key`, `did:web`, `did:plc`, with
-continuity checked), and a DID server serves a peer's documents and
+the document that names its keys (`did:key`, `did:plc`, and `did:web`
+with its continuity chain checked), and a DID server serves a peer's documents and
 chain. Under those sit the atproto wire format: CIDs, TIDs, canonical
 DAG-CBOR and CAR files, checked against the atproto interop vectors. The
 peer server and following arrive release by release.

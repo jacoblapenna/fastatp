@@ -352,6 +352,25 @@ def test_decode_car_invalid_cid_raises_repo_error():
         decode_car(bytes(broken))
 
 
+@pytest.mark.parametrize(
+    "did",
+    [
+        "did:web:a.example%3A%40evil.example",
+        "did:web:a.example%40evil.example",
+        "did:web:a.example%2Fpath",
+        "did:web:a.example%3Fq",
+        "did:web:a.example%23f",
+        "did:web:a.example%3Aport",
+        "did:web:a.example:x%2Fy",
+        "did:web:a.example:..",
+    ],
+)
+def test_a_did_web_cannot_smuggle_another_host_into_its_url(did):
+    """What is decoded goes into a URL: nothing in it may change the server."""
+    with pytest.raises(DIDNotFound, match="does not name a host and path"):
+        did_web_url(did)
+
+
 async def test_web_resolver_host_policy():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=_doc_for("did:web:allowed.example"))
