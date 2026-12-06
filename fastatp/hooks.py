@@ -199,10 +199,13 @@ _reported: OrderedDict[tuple[str, str], None] = OrderedDict()
 
 
 def report_deprecated_key(seen: DeprecatedKey) -> None:
-    """Say, once per key in this process, that a key of a deprecated type
-    was seen. The deprecation is the library's judgement, so the library
-    says it whether or not a handler is registered, and through the logger
-    because Python hides a library's ``DeprecationWarning`` by default."""
+    """Say that a key of a deprecated type was seen, once for each DID and
+    key type while it is among the last few thousand reported (the memory
+    of what was said is bounded, so a flood of pens cannot grow it).
+
+    The deprecation is the library's judgement, so the library says it
+    whether or not a handler is registered, and through the logger because
+    Python hides a library's ``DeprecationWarning`` by default."""
     key = (seen.did, seen.algorithm)
     if key in _reported:
         return

@@ -44,7 +44,7 @@ from fastatp.authz.wireguard import (
 )
 from fastatp.cid import CID
 from fastatp.crypto import encode_did_key, generate_keypair
-from fastatp.exceptions import FastATPError, FirehoseErrorFrame
+from fastatp.exceptions import DIDError, FastATPError, FirehoseErrorFrame
 from fastatp.lexicon import Lexicon, parse_record
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo
 from fastatp.repo.sync import RepoMirror, decode_frame
@@ -429,6 +429,10 @@ class PeerApp:
           handler refused the key that signed the commit. Ignore.
         - ``"bad-event"``: any other refused event. Ignore.
 
+        An event that could not be checked because the producer's DID
+        document could not be fetched is not a refusal: it is dropped and
+        no handler is asked.
+
         The handler gets a :class:`fastatp.hooks.Refusal` and answers with
         one of three words. All three leave the refused event refused:
 
@@ -450,9 +454,10 @@ class PeerApp:
         ``"commit-gap"``, however sound it is: an event carries one commit
         and names the one before it, so the next one follows the commit
         that was refused, not the one this app holds. A reconnect does not
-        change that. It replays from the last event applied, which catches
-        up on what was missed while away, and sends the refused commit
-        again.
+        change that. It resumes from the cursor, the last event applied,
+        which catches up on what was missed while away (by replay, or by a
+        checkpoint if that was too long ago), and a replay sends the
+        refused commit again.
 
         The app never unfollows on its own; that is always the handler's
         to choose. A handler that raises, or answers anything else, is
@@ -871,6 +876,17 @@ class PeerApp:
                     # — recover state explicitly, never silently drop
                     log.warning("peerapp: %s sent %s; recovering via checkpoint", producer_did, e)
                     await self._recover(producer_did, source, mirror)
+                    continue
+                except DIDError as e:
+                    # the producer's DID document could not be fetched, so
+                    # nothing could be checked. That is not a refusal of the
+                    # event, and it may pass: no handler is asked, since one
+                    # that unfollows would do so for a network blip
+                    log.warning(
+                        "peerapp: could not resolve %s to check its event (%s); dropping it",
+                        producer_did,
+                        e,
+                    )
                     continue
                 except Exception as e:
                     # the event was refused. What happens next is the

@@ -357,11 +357,15 @@ Which one fits depends on the kind:
   before it, so the next one follows the commit you refused, not the one
   you hold. By default that gap is then recovered from.
 
-  This is not the catch-up after a restart. A follower that reconnects
-  names the last event it applied, and the producer replays everything
-  after it, in order, so nothing is missing and there is no gap. A replay
-  sends the same commits again, though, the refused one included: it
-  closes a gap left by being away, not one left by a refusal.
+  This is not the catch-up after being away. A follower that reconnects
+  with a cursor (the last event it applied) is sent what came after it,
+  in order, so nothing is missing and there is no gap; if it was away
+  longer than the producer keeps events for, it is sent a checkpoint of
+  the whole repo instead. A dropped connection resumes this way by
+  itself. After a restart of your process it is yours to do: save the
+  cursor and pass it as `start_cursor`. Either way a replay sends the
+  same commits again, the refused one included: it closes a gap left by
+  being away, not one left by a refusal.
 
 A handler decides what happens next, never what counts as valid.
 

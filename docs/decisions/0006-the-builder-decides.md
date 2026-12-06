@@ -65,9 +65,12 @@ async def decide(seen): ...
 A new kind is a new name. No handler already written sees it, so adding
 one is never a breaking change.
 
-In Rust the same registration is a method that takes an enum value and a
-closure. The enums are `#[non_exhaustive]`, so a new variant does not
-break code that matches on them.
+In Rust the same registration will be a method that takes an enum value
+and a closure. The enums exist from this record on, in `fastatp-core`'s
+`policy` module, and are `#[non_exhaustive]`, so a new variant does not
+break code that matches on them. The registering methods arrive with the
+Rust peer, which is where a Rust builder would call them; there is no
+Rust `PeerApp` to put them on yet.
 
 ### 3. `PeerApp.on_refusal(kind)`: a followed peer's event was refused
 
@@ -108,10 +111,17 @@ follows, whether the one in between was lost on the way or refused on
 arrival.
 
 A reconnect is a different thing and already works: the follower names
-the last event it applied (its cursor) and the producer replays what came
-after, in order, so a follower that was away catches up with no gap. A
-replay sends the same commits again, the refused one included, so it does
-not close a gap left by a refusal.
+the last event it applied (its cursor) and the producer sends what came
+after, in order, or a checkpoint of the whole repo if that is further
+back than it keeps events for. A dropped connection resumes this way by
+itself; across a restart of the process the builder saves the cursor and
+passes it back. A replay sends the same commits again, the refused one
+included, so it does not close a gap left by a refusal.
+
+An event that could not be checked at all, because the producer's DID
+document could not be fetched, is not a refusal. It is logged and
+dropped, and no handler is asked: the failure is often a passing one,
+and a handler that unfollows would do so for a network blip.
 
 The default for a refused event is to drop it and keep following,
 because a refusal does not show the producer is bad. A producer that has
@@ -186,11 +196,16 @@ noise.
 ### 5. The library says so itself
 
 Deprecation is the library's judgement, so the library reports it whether
-or not a handler is registered: one `WARNING` line through the `fastatp`
-logger the first time a given key is seen in a process, naming the DID,
-the algorithm and its successor. Later sightings of the same key are
-silent. The `DeprecationWarning` stays, for tests and for operators who
-filter on it.
+or not a handler is registered: one `WARNING` line through the
+`fastatp.hooks` logger the first time a given DID is seen with a key of
+that type, naming the DID, the algorithm and its successor. Later
+sightings are silent for as long as it is among the few thousand most
+recently reported: the memory of what was said is bounded.
+
+This is a second channel beside the `DeprecationWarning`, on purpose.
+Python hides that category when it is raised from library code, so a
+running server shows nothing unless its operator has turned warnings on.
+The warning stays, for tests and for operators who filter on it.
 
 Every refusal a handler is asked about is logged as it is today.
 

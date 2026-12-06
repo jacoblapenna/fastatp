@@ -288,6 +288,27 @@ async def test_a_sync_with_a_malformed_tree_reaches_its_handler():
     assert DID in app._followed  # the library never unfollows on its own
 
 
+async def test_a_producer_that_cannot_be_resolved_is_not_a_refusal(caplog):
+    """Nothing could be checked, and it may pass: no handler is asked, so
+    none can unfollow over a network blip."""
+    key, frames, checkpoint = await _gapped()
+    source = _Scripted(frames[:1], checkpoint)
+    app = await _app(key)
+
+    async def nobody(did):
+        return None  # the resolver finds no document
+
+    app.resolver = nobody
+    asked: list[str] = []
+    for kind in hooks.REFUSALS:
+        app.on_refusal(kind)(lambda refusal: asked.append(refusal.kind) or "unfollow")
+    with caplog.at_level(logging.WARNING, logger="fastatp.peerapp"):
+        await _run(app, source)
+    assert asked == []
+    assert DID in app._followed
+    assert "could not resolve" in caplog.text
+
+
 @pytest.mark.parametrize("answer", ["accept", None, True, "RECOVER"])
 async def test_an_answer_that_is_not_one_gets_the_default(answer, caplog):
     key, frames, checkpoint = await _gapped()
