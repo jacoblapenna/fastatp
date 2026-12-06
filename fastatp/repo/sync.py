@@ -60,20 +60,17 @@ def commit_frame_body(did: str, seq: int, event: CommitEvent) -> dict[str, Any]:
     ``rebase`` and ``blobs`` are deprecated in the lexicon but still listed
     as required fields there (the reference PDS emits both) — so they stay.
     """
-    return {
-        "seq": seq,
-        "rebase": False,
-        "tooBig": False,
-        "repo": did,
-        "commit": event.commit_cid,
-        "rev": event.rev,
-        "since": event.since,
-        "blocks": event.blocks_car(),
-        "ops": [dict(op) for op in event.ops],
-        "blobs": [],
-        "time": event.time,
-        "prevData": event.prev_data,
-    }
+    return _core.frame_commit_body(
+        did,
+        seq,
+        event.commit_cid,
+        event.rev,
+        event.since,
+        event.blocks_car(),
+        event.ops,
+        event.time,
+        event.prev_data,
+    )
 
 
 def sync_frame_body(did: str, seq: int, rev: str, car: bytes, time: str) -> dict[str, Any]:
@@ -83,7 +80,7 @@ def sync_frame_body(did: str, seq: int, rev: str, car: bytes, time: str) -> dict
     commit CID): a #sync asserts current state; consumers re-fetch contents
     via ``getRepo``.
     """
-    return {"seq": seq, "did": did, "blocks": car, "rev": rev, "time": time}
+    return _core.frame_sync_body(did, seq, rev, car, time)
 
 
 def account_frame_body(
@@ -94,20 +91,14 @@ def account_frame_body(
     Relays ignore #commit/#sync events for accounts they do not know to be
     ``active``, so a host announces activation before commits flow.
     """
-    body: dict[str, Any] = {"seq": seq, "did": did, "time": time, "active": active}
-    if status is not None:
-        body["status"] = status
-    return body
+    return _core.frame_account_body(did, seq, time, active, status)
 
 
 def identity_frame_body(
     did: str, seq: int, time: str, *, handle: str | None = None
 ) -> dict[str, Any]:
     """A com.atproto.sync.subscribeRepos#identity body (identity-cache prod)."""
-    body: dict[str, Any] = {"seq": seq, "did": did, "time": time}
-    if handle is not None:
-        body["handle"] = handle
-    return body
+    return _core.frame_identity_body(did, seq, time, handle)
 
 
 def verify_commit_inversion(body: dict[str, Any]) -> CID | None:

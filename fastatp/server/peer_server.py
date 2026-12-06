@@ -61,13 +61,20 @@ from fastatp.repo.sync import (
 
 log = logging.getLogger("fastatp.peerserver")
 
-FIREHOSE_PATH = "/xrpc/com.atproto.sync.subscribeRepos"
-GET_REPO_PATH = "/xrpc/com.atproto.sync.getRepo"
-LIST_REPOS_PATH = "/xrpc/com.atproto.sync.listRepos"
-GET_LATEST_COMMIT_PATH = "/xrpc/com.atproto.sync.getLatestCommit"
-GET_RECORD_PATH = "/xrpc/com.atproto.sync.getRecord"
-GET_BLOB_PATH = "/xrpc/com.atproto.sync.getBlob"
-LIST_BLOBS_PATH = "/xrpc/com.atproto.sync.listBlobs"
+# the routes, media types and headers are the core's, so a Rust peer server
+# answers at the same paths
+_SERVE = _core.serve_constants()
+FIREHOSE_PATH: str = _SERVE["FIREHOSE_PATH"]
+GET_REPO_PATH: str = _SERVE["GET_REPO_PATH"]
+LIST_REPOS_PATH: str = _SERVE["LIST_REPOS_PATH"]
+GET_LATEST_COMMIT_PATH: str = _SERVE["GET_LATEST_COMMIT_PATH"]
+GET_RECORD_PATH: str = _SERVE["GET_RECORD_PATH"]
+GET_BLOB_PATH: str = _SERVE["GET_BLOB_PATH"]
+LIST_BLOBS_PATH: str = _SERVE["LIST_BLOBS_PATH"]
+_CAR_MEDIA_TYPE: str = _SERVE["CAR_MEDIA_TYPE"]
+_BLOB_MEDIA_TYPE: str = _SERVE["BLOB_MEDIA_TYPE"]
+_SEQ_HEADER: str = _SERVE["SEQ_HEADER"]
+_REV_HEADER: str = _SERVE["REV_HEADER"]
 
 _EVICTED = -1  # queue sentinel: subscriber fell behind and was evicted
 _LOOPBACK = frozenset({None, "127.0.0.1", "::1", "localhost"})
@@ -114,14 +121,24 @@ the host knows better — e.g. from the identity's chain head, which names a
 freshly rotated pen before it has signed anything."""
 
 
-def _not_served(did: str | None) -> str:
-    """One message for "not hosted" and "hosted, gated, refused": a gated
+Refusal = tuple[int, str, str]
+"""A refusal as the core words it: HTTP status, error name, message."""
+
+
+def _refused(refusal: Refusal) -> JSONResponse:
+    status, error, message = refusal
+    return JSONResponse({"error": error, "message": message}, status_code=status)
+
+
+def _refusal_frame(refusal: Refusal) -> bytes:
+    _status, error, message = refusal
+    return encode_error_frame(error, message)
+
+
+def _repo_not_found(did: str | None) -> Refusal:
+    """One answer for "not hosted" and "hosted, gated, refused": a gated
     repo's existence is never leaked to a stranger."""
-    return f"no repo {did!r} is served to this caller"
-
-
-def _repo_not_found(did: str | None) -> JSONResponse:
-    return JSONResponse({"error": "RepoNotFound", "message": _not_served(did)}, status_code=404)
+    return _core.serve_refusal("repo-not-found", did)
 
 
 def _now_iso() -> str:
@@ -281,24 +298,12 @@ class _HostedRepo:
             return self.seq  # live tail only
         assert cursor is not None
         if plan == "future":
-            await websocket.send_bytes(
-                encode_error_frame(
-                    "FutureCursor", f"cursor {cursor} is ahead of the stream ({self.seq})"
-                )
-            )
+            await websocket.send_bytes(_refusal_frame(_core.serve_future_cursor(cursor, self.seq)))
             await websocket.close()
             return None
         if plan == "checkpoint":
             # gap beyond the retained window: checkpoint fallback
-            await websocket.send_bytes(
-                encode_frame(
-                    "#info",
-                    {
-                        "name": "OutdatedCursor",
-                        "message": "cursor is older than the backfill window; sending checkpoint",
-                    },
-                )
-            )
+            await websocket.send_bytes(_core.frame_outdated_cursor())
             # capture the seq the frame was built at BEFORE any await: a
             # concurrent emit() during send would otherwise advance seq and
             # make the caller skip the very frame that emit enqueued
@@ -940,14 +945,18 @@ class PeerServer:
         did = request.query_params.get("did")
         host = await self._open_read(request, did)
         if host is None:
-            return _repo_not_found(did)
+            return _refused(_repo_not_found(did))
         return Response(
             host.repo.export_car(),
-            media_type="application/vnd.ipld.car",
-            headers={"x-fastatp-seq": str(host.seq), "x-fastatp-rev": host.repo.rev},
+            media_type=_CAR_MEDIA_TYPE,
+            headers={_SEQ_HEADER: str(host.seq), _REV_HEADER: host.repo.rev},
         )
 
     # --- relay discovery / resync routes (com.atproto.sync) --------------------
+    #
+    # Which parameters a route needs, how a list is paged, the bodies and the
+    # words of every refusal are the core's, so a Rust peer server answers
+    # the same. What is here reads the repos and asks the doorman.
 
     async def _list_repos(self, request: Request) -> Response:
         """com.atproto.sync.listRepos: enumerate hosted repos.
@@ -956,19 +965,14 @@ class PeerServer:
         gated repo it is admitted to — a gated repo's existence is never
         leaked to strangers.
         """
-        try:
-            limit = int(request.query_params.get("limit", "500"))
-        except ValueError:
-            return JSONResponse(
-                {"error": "InvalidRequest", "message": "limit must be an integer"},
-                status_code=400,
-            )
-        limit = max(1, min(limit, 1000))
+        limit = _core.serve_limit(request.query_params.get("limit"))
+        if not isinstance(limit, int):
+            return _refused(limit)
         cursor = request.query_params.get("cursor")
         # resolve the caller ONCE for the whole listing: a browser knock is a
         # single-use nonce, and resolving per repo would spend it on the first
         caller = await self._resolve_caller(request)
-        visible = []
+        visible: dict[str, _HostedRepo] = {}
         for did in sorted(self._hosts):
             if cursor is not None and did <= cursor:
                 continue
@@ -976,36 +980,25 @@ class PeerServer:
             if host is None:
                 continue
             allowed, _reason = self._admit_caller(request, caller, host)
-            if not allowed:
-                continue
-            visible.append(host)
-        page = visible[:limit]
-        body: dict[str, Any] = {
-            "repos": [
-                {
-                    "did": h.did,
-                    "head": h.repo.commit_cid.encode(),
-                    "rev": h.repo.rev,
-                    "active": True,
-                }
-                for h in page
-            ]
-        }
-        if len(visible) > limit and page:
-            body["cursor"] = page[-1].did
-        return JSONResponse(body)
+            if allowed:
+                visible[did] = host
+        page, next_cursor = _core.serve_page_after(list(visible), cursor, limit)
+        listed = [
+            (did, visible[did].repo.commit_cid.encode(), visible[did].repo.rev) for did in page
+        ]
+        return JSONResponse(_core.serve_list_repos_body(listed, next_cursor))
 
     async def _get_latest_commit(self, request: Request) -> Response:
         """com.atproto.sync.getLatestCommit: current commit CID + rev."""
         did = request.query_params.get("did")
-        if did is None:
-            return JSONResponse(
-                {"error": "InvalidRequest", "message": "did is required"}, status_code=400
-            )
+        if missing := _core.serve_require([("did", did is not None)]):
+            return _refused(missing)
         host = await self._open_read(request, did)
         if host is None:
-            return _repo_not_found(did)
-        return JSONResponse({"cid": host.repo.commit_cid.encode(), "rev": host.repo.rev})
+            return _refused(_repo_not_found(did))
+        return JSONResponse(
+            _core.serve_latest_commit_body(host.repo.commit_cid.encode(), host.repo.rev)
+        )
 
     async def _get_record(self, request: Request) -> Response:
         """com.atproto.sync.getRecord: a record's existence proof — the body
@@ -1013,49 +1006,43 @@ class PeerServer:
         did = request.query_params.get("did")
         collection = request.query_params.get("collection")
         rkey = request.query_params.get("rkey")
-        if did is None or collection is None or rkey is None:
-            return JSONResponse(
-                {"error": "InvalidRequest", "message": "did, collection, and rkey are required"},
-                status_code=400,
-            )
+        need = [
+            ("did", did is not None),
+            ("collection", collection is not None),
+            ("rkey", rkey is not None),
+        ]
+        if missing := _core.serve_require(need):
+            return _refused(missing)
+        assert collection is not None and rkey is not None
         host = await self._open_read(request, did)
         if host is None:
-            return _repo_not_found(did)
+            return _refused(_repo_not_found(did))
         try:
             car = host.repo.prove(collection, rkey)
         except RepoError:
-            return JSONResponse(
-                {"error": "RecordNotFound", "message": f"no record at {collection}/{rkey}"},
-                status_code=404,
-            )
-        return Response(car, media_type="application/vnd.ipld.car")
+            return _refused(_core.serve_refusal("record-not-found", collection, rkey))
+        return Response(car, media_type=_CAR_MEDIA_TYPE)
 
     async def _get_blob(self, request: Request) -> Response:
         """com.atproto.sync.getBlob: the full blob as originally stored."""
         did = request.query_params.get("did")
         cid_param = request.query_params.get("cid")
-        if did is None or cid_param is None:
-            return JSONResponse(
-                {"error": "InvalidRequest", "message": "did and cid are required"},
-                status_code=400,
-            )
+        need = [("did", did is not None), ("cid", cid_param is not None)]
+        if missing := _core.serve_require(need):
+            return _refused(missing)
+        assert cid_param is not None
         host = await self._open_read(request, did)
         if host is None:
-            return _repo_not_found(did)
+            return _refused(_repo_not_found(did))
         try:
             cid = CID.decode(cid_param)
         except ValueError:
-            return JSONResponse(
-                {"error": "InvalidRequest", "message": "cid is not a valid CID"},
-                status_code=400,
-            )
+            return _refused(_core.serve_refusal("bad-cid"))
         data = host.repo.get_blob(cid)
         if data is None:
-            return JSONResponse(
-                {"error": "BlobNotFound", "message": f"no blob {cid_param}"}, status_code=404
-            )
+            return _refused(_core.serve_refusal("blob-not-found", cid_param))
         info = host.repo.blob_info(cid)
-        media = "application/octet-stream"
+        media = _BLOB_MEDIA_TYPE
         if info is not None and info.mime_type:
             media = info.mime_type
         return Response(data, media_type=media)
@@ -1064,42 +1051,23 @@ class PeerServer:
         """com.atproto.sync.listBlobs: blob CIDs, optionally since a rev.
 
         ``since`` filters on each blob's add-time rev stamp (the honest
-        sovereign-peer approximation of "referenced since").
+        sovereign-peer approximation of "referenced since"); a blob stamped
+        with exactly ``since`` is included, since that stamp is the head rev
+        before the commit that references it.
         """
         did = request.query_params.get("did")
-        if did is None:
-            return JSONResponse(
-                {"error": "InvalidRequest", "message": "did is required"}, status_code=400
-            )
+        if missing := _core.serve_require([("did", did is not None)]):
+            return _refused(missing)
         host = await self._open_read(request, did)
         if host is None:
-            return _repo_not_found(did)
-        try:
-            limit = int(request.query_params.get("limit", "500"))
-        except ValueError:
-            return JSONResponse(
-                {"error": "InvalidRequest", "message": "limit must be an integer"},
-                status_code=400,
-            )
-        limit = max(1, min(limit, 1000))
-        since = request.query_params.get("since")
-        cursor = request.query_params.get("cursor")
-        infos = host.repo.list_blobs()  # sorted by CID string
-        # >= not >: a blob's stamp is the head rev BEFORE the commit that
-        # references it, so a relay whose cursor equals the stamp has NOT yet
-        # seen the referencing commit and must receive the blob
-        cids = [
-            b.cid.encode()
-            for b in infos
-            if (since is None or (b.rev is not None and b.rev >= since))
-        ]
-        if cursor is not None:
-            cids = [c for c in cids if c > cursor]
-        page = cids[:limit]
-        body: dict[str, Any] = {"cids": page}
-        if len(cids) > limit and page:
-            body["cursor"] = page[-1]
-        return JSONResponse(body)
+            return _refused(_repo_not_found(did))
+        limit = _core.serve_limit(request.query_params.get("limit"))
+        if not isinstance(limit, int):
+            return _refused(limit)
+        blobs = [(b.cid.encode(), b.rev) for b in host.repo.list_blobs()]  # sorted by CID
+        cids = _core.serve_blobs_since(blobs, request.query_params.get("since"))
+        page, next_cursor = _core.serve_page_after(cids, request.query_params.get("cursor"), limit)
+        return JSONResponse(_core.serve_list_blobs_body(page, next_cursor))
 
     # --- firehose --------------------------------------------------------------
 
@@ -1108,20 +1076,14 @@ class PeerServer:
         did = websocket.query_params.get("did")
         host = await self._open_read(websocket, did)
         if host is None:
-            await websocket.send_bytes(encode_error_frame("RepoNotFound", _not_served(did)))
+            await websocket.send_bytes(_refusal_frame(_repo_not_found(did)))
             await websocket.close()
             return
-        cursor_param = websocket.query_params.get("cursor")
-        cursor: int | None = None
-        if cursor_param is not None:
-            try:
-                cursor = int(cursor_param)
-            except ValueError:
-                await websocket.send_bytes(
-                    encode_error_frame("InvalidRequest", "cursor must be an integer")
-                )
-                await websocket.close()
-                return
+        cursor = _core.serve_cursor(websocket.query_params.get("cursor"))
+        if isinstance(cursor, tuple):
+            await websocket.send_bytes(_refusal_frame(cursor))
+            await websocket.close()
+            return
 
         queue: asyncio.Queue[tuple[int, bytes]] = asyncio.Queue(
             maxsize=max(host.backfill_window, 8)
@@ -1144,11 +1106,7 @@ class PeerServer:
                     break
                 seq, frame = getter.result()
                 if seq == _EVICTED:
-                    await websocket.send_bytes(
-                        encode_error_frame(
-                            "ConsumerTooSlow", "subscriber fell behind; reconnect with cursor"
-                        )
-                    )
+                    await websocket.send_bytes(_refusal_frame(_core.serve_refusal("too-slow")))
                     break
                 if seq <= last_sent:
                     continue

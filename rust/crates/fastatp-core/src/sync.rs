@@ -78,6 +78,129 @@ pub fn encode_error_frame(error: &str, message: Option<&str>) -> Result<Vec<u8>,
     Ok(frame)
 }
 
+/// What a `#commit` frame says about one commit.
+#[derive(Debug, Clone)]
+pub struct CommitFrame<'a> {
+    pub did: &'a str,
+    pub seq: i64,
+    pub commit: &'a Cid,
+    pub rev: &'a str,
+    /// The rev of the commit it replaced (`None` for a genesis).
+    pub since: Option<&'a str>,
+    /// The commit's blocks as a CAR whose root is the commit.
+    pub blocks: &'a [u8],
+    /// The ops, each shaped as [`op_value`] shapes one.
+    pub ops: Vec<Value>,
+    pub time: &'a str,
+    /// The tree root of the commit it replaced (`None` for a genesis).
+    pub prev_data: Option<&'a Cid>,
+}
+
+/// One op of a `#commit` body: a create names its record, a delete names
+/// the record it removed, an update names both.
+pub fn op_value(action: &str, path: &str, cid: Option<&Cid>, prev: Option<&Cid>) -> Value {
+    let link = |cid: Option<&Cid>| cid.map_or(Value::Null, |cid| Value::Link(cid.clone()));
+    let mut op = vec![
+        ("action", Value::String(action.to_owned())),
+        ("path", Value::String(path.to_owned())),
+        ("cid", link(cid)),
+    ];
+    if prev.is_some() {
+        op.push(("prev", link(prev)));
+    }
+    Value::map(op)
+}
+
+/// A `com.atproto.sync.subscribeRepos#commit` body.
+///
+/// `rebase` and `blobs` are deprecated in the lexicon but still listed as
+/// required there (the reference PDS emits both), so they stay.
+pub fn commit_frame_body(frame: CommitFrame<'_>) -> Value {
+    let text = |text: &str| Value::String(text.to_owned());
+    Value::map(vec![
+        ("seq", Value::Integer(frame.seq)),
+        ("rebase", Value::Bool(false)),
+        ("tooBig", Value::Bool(false)),
+        ("repo", text(frame.did)),
+        ("commit", Value::Link(frame.commit.clone())),
+        ("rev", text(frame.rev)),
+        ("since", frame.since.map_or(Value::Null, text)),
+        ("blocks", Value::Bytes(frame.blocks.to_vec())),
+        ("ops", Value::Array(frame.ops)),
+        ("blobs", Value::Array(Vec::new())),
+        ("time", text(frame.time)),
+        (
+            "prevData",
+            frame
+                .prev_data
+                .map_or(Value::Null, |cid| Value::Link(cid.clone())),
+        ),
+    ])
+}
+
+/// A `com.atproto.sync.subscribeRepos#sync` body.
+///
+/// Per the sync spec `car` holds the commit block only (its root is the
+/// commit): a `#sync` asserts the current state, and a consumer that needs
+/// the contents fetches them with `getRepo`.
+pub fn sync_frame_body(did: &str, seq: i64, rev: &str, car: &[u8], time: &str) -> Value {
+    Value::map(vec![
+        ("seq", Value::Integer(seq)),
+        ("did", Value::String(did.to_owned())),
+        ("blocks", Value::Bytes(car.to_vec())),
+        ("rev", Value::String(rev.to_owned())),
+        ("time", Value::String(time.to_owned())),
+    ])
+}
+
+/// A `com.atproto.sync.subscribeRepos#account` body: the hosting status.
+///
+/// Relays ignore `#commit` and `#sync` events for accounts they do not
+/// know to be active, so a host announces activation before commits flow.
+pub fn account_frame_body(
+    did: &str,
+    seq: i64,
+    time: &str,
+    active: bool,
+    status: Option<&str>,
+) -> Value {
+    let mut body = vec![
+        ("seq", Value::Integer(seq)),
+        ("did", Value::String(did.to_owned())),
+        ("time", Value::String(time.to_owned())),
+        ("active", Value::Bool(active)),
+    ];
+    if let Some(status) = status {
+        body.push(("status", Value::String(status.to_owned())));
+    }
+    Value::map(body)
+}
+
+/// A `com.atproto.sync.subscribeRepos#identity` body: a prod to refresh
+/// what is cached about the DID.
+pub fn identity_frame_body(did: &str, seq: i64, time: &str, handle: Option<&str>) -> Value {
+    let mut body = vec![
+        ("seq", Value::Integer(seq)),
+        ("did", Value::String(did.to_owned())),
+        ("time", Value::String(time.to_owned())),
+    ];
+    if let Some(handle) = handle {
+        body.push(("handle", Value::String(handle.to_owned())));
+    }
+    Value::map(body)
+}
+
+/// An `#info` frame: a note to the subscriber, not an event.
+pub fn encode_info_frame(name: &str, message: &str) -> Result<Vec<u8>, DagCborError> {
+    encode_frame(
+        "#info",
+        &Value::map(vec![
+            ("name", Value::String(name.to_owned())),
+            ("message", Value::String(message.to_owned())),
+        ]),
+    )
+}
+
 /// The header and body of an event frame.
 pub fn decode_frame(data: &[u8]) -> Result<(Value, Value), FrameError> {
     let (header, rest) = dagcbor::decode_first(data).map_err(FrameError::Malformed)?;
@@ -492,6 +615,87 @@ mod tests {
         let (header, read) = decode_frame(&frame).unwrap();
         assert_eq!(header.get("t").and_then(Value::as_str), Some("#commit"));
         assert_eq!(read, body);
+    }
+
+    #[test]
+    fn frame_bodies_have_the_lexicon_fields() {
+        let commit = Cid::from_dag_cbor(b"commit");
+        let record = Cid::from_dag_cbor(b"record");
+        let old = Cid::from_dag_cbor(b"old");
+        let ops = vec![
+            op_value("create", "a.b/1", Some(&record), None),
+            op_value("update", "a.b/2", Some(&record), Some(&old)),
+            op_value("delete", "a.b/3", None, Some(&old)),
+        ];
+        // a create names no prev at all; a delete's cid is null
+        assert!(ops[0].get("prev").is_none());
+        assert_eq!(ops[1].get("prev"), Some(&Value::Link(old.clone())));
+        assert_eq!(ops[2].get("cid"), Some(&Value::Null));
+
+        let body = commit_frame_body(CommitFrame {
+            did: "did:web:a.example",
+            seq: 3,
+            commit: &commit,
+            rev: "3k",
+            since: None,
+            blocks: b"car",
+            ops,
+            time: "2026-12-06T00:00:00Z",
+            prev_data: None,
+        });
+        assert_eq!(body.get("seq"), Some(&Value::Integer(3)));
+        assert_eq!(
+            body.get("repo").and_then(Value::as_str),
+            Some("did:web:a.example")
+        );
+        assert_eq!(body.get("commit"), Some(&Value::Link(commit)));
+        // a genesis has no since and no prevData: both are there, and null
+        assert_eq!(body.get("since"), Some(&Value::Null));
+        assert_eq!(body.get("prevData"), Some(&Value::Null));
+        assert_eq!(body.get("rebase"), Some(&Value::Bool(false)));
+        assert_eq!(body.get("tooBig"), Some(&Value::Bool(false)));
+        assert_eq!(body.get("blobs"), Some(&Value::Array(vec![])));
+        assert_eq!(
+            body.get("ops")
+                .and_then(Value::as_array)
+                .map(<[Value]>::len),
+            Some(3)
+        );
+
+        let sync = sync_frame_body("did:web:a.example", 4, "3k", b"car", "t");
+        assert_eq!(
+            sync.get("blocks").and_then(Value::as_bytes),
+            Some(&b"car"[..])
+        );
+        assert_eq!(
+            sync.get("did").and_then(Value::as_str),
+            Some("did:web:a.example")
+        );
+
+        let account = account_frame_body("did:web:a.example", 5, "t", true, None);
+        assert_eq!(account.get("active"), Some(&Value::Bool(true)));
+        assert!(account.get("status").is_none());
+        let gone = account_frame_body("did:web:a.example", 6, "t", false, Some("deactivated"));
+        assert_eq!(
+            gone.get("status").and_then(Value::as_str),
+            Some("deactivated")
+        );
+
+        let identity = identity_frame_body("did:web:a.example", 7, "t", None);
+        assert!(identity.get("handle").is_none());
+        let named = identity_frame_body("did:web:a.example", 7, "t", Some("a.example"));
+        assert_eq!(
+            named.get("handle").and_then(Value::as_str),
+            Some("a.example")
+        );
+
+        let info = encode_info_frame("OutdatedCursor", "old").unwrap();
+        let (header, body) = decode_frame(&info).unwrap();
+        assert_eq!(header.get("t").and_then(Value::as_str), Some("#info"));
+        assert_eq!(
+            body.get("name").and_then(Value::as_str),
+            Some("OutdatedCursor")
+        );
     }
 
     #[test]
