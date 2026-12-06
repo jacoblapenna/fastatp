@@ -1,0 +1,867 @@
+//! Identity: the durability contract, what is written where, rotation, a
+//! pen in hardware, and adoption.
+//!
+//! A state directory keeps its repo in the built-in SQLite, so these need
+//! the `sqlite` feature.
+#![cfg(feature = "sqlite")]
+
+use std::fs;
+use std::path::Path;
+
+use fastatp::crypto::{
+    encode_any_did_key, sign_message, AnyPrivateKey, CryptoError, HardwareSigner, Pen, PrivateKey,
+    PublicKey, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
+};
+use fastatp::dagcbor::Value;
+use fastatp::did::rotation_key_hash;
+use fastatp::identity::{Identity, IdentityBuilder, IdentityError};
+use fastatp::storage::Storage;
+use fastatp::BoxFuture;
+
+const NOTE: &str = "com.example.note";
+
+fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+    pollster::block_on(future)
+}
+
+fn note(text: &str) -> Value {
+    Value::map(vec![("text", Value::from(text))])
+}
+
+fn web(state: &Path) -> IdentityBuilder {
+    Identity::builder().domain("alice.example").state_dir(state)
+}
+
+fn cold_key() -> (AnyPrivateKey, String) {
+    let key = AnyPrivateKey::generate(ROTATION_ALGORITHM);
+    let did = encode_any_did_key(&key.public_key());
+    (key, did)
+}
+
+fn meta(state: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(state.join("identity.json")).unwrap()).unwrap()
+}
+
+/// Stands in for a device: it signs, and never hands its key over.
+struct Device(PrivateKey);
+
+impl HardwareSigner for Device {
+    fn public_key(&self) -> PublicKey {
+        self.0.public_key()
+    }
+    fn sign<'a>(&'a self, message: &'a [u8]) -> BoxFuture<'a, Result<Vec<u8>, CryptoError>> {
+        Box::pin(async move { Ok(sign_message(&self.0, message).to_vec()) })
+    }
+}
+
+fn device() -> (Pen, PrivateKey) {
+    let key = PrivateKey::generate(SIGNING_ALGORITHM);
+    (Pen::hardware(Device(key.clone())), key)
+}
+
+#[test]
+fn a_did_key_peer_needs_nothing_and_a_state_dir_makes_it_last() {
+    run(async {
+        let ephemeral = Identity::builder().bootstrap().await.unwrap();
+        assert_eq!(ephemeral.did(), ephemeral.pen().did_key());
+        assert!(ephemeral.chain().is_none() && ephemeral.state_dir().is_none());
+        assert!(matches!(
+            ephemeral.pretty_document().unwrap_err(),
+            IdentityError::NotDidWeb
+        ));
+
+        let state = tempfile::tempdir().unwrap();
+        let mut first = Identity::builder()
+            .state_dir(state.path())
+            .bootstrap()
+            .await
+            .unwrap();
+        first
+            .repo_mut()
+            .put_record(NOTE, "a", note("kept"))
+            .await
+            .unwrap();
+        let again = Identity::builder()
+            .state_dir(state.path())
+            .bootstrap()
+            .await
+            .unwrap();
+        assert_eq!(again.did(), first.did());
+        assert_eq!(
+            again.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("kept"))
+        );
+        assert_eq!(again.repo().seq(), 1);
+        assert_eq!(meta(state.path())["kind"], "did:key");
+
+        // a did:key's name is its key: it cannot rotate
+        let (cold, next) = cold_key();
+        let mut again = again;
+        let refused = again
+            .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
+            .await;
+        assert!(matches!(refused.unwrap_err(), IdentityError::NotDidWeb));
+    });
+}
+
+#[test]
+fn a_domain_requires_durable_state() {
+    run(async {
+        let refused = Identity::builder()
+            .domain("alice.example")
+            .bootstrap()
+            .await;
+        assert!(matches!(
+            refused.unwrap_err(),
+            IdentityError::DurabilityRequired(_)
+        ));
+
+        // tests may ask for an ephemeral one, by name
+        let mut ephemeral = Identity::builder()
+            .domain("alice.example")
+            .ephemeral_ok(true)
+            .bootstrap()
+            .await
+            .unwrap();
+        assert_eq!(ephemeral.did(), "did:web:alice.example");
+        ephemeral.chain().unwrap().verify().unwrap();
+        assert!(ephemeral.take_rotation_private_key().is_some());
+    });
+}
+
+#[test]
+fn a_did_web_is_minted_once_and_loaded_from_then_on() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let mut minted = web(state.path()).bootstrap().await.unwrap();
+        let chain = minted.chain().unwrap().clone();
+        chain.verify().unwrap();
+        assert_eq!(chain.pages.len(), 1);
+
+        // the two documents a server hands out
+        let twin = chain.twin_did().unwrap();
+        assert!(twin.starts_with("did:web:alice.example:"));
+        let pretty = minted.pretty_document().unwrap();
+        assert_eq!(
+            pretty.get("id").and_then(Value::as_str),
+            Some("did:web:alice.example")
+        );
+        assert_eq!(
+            pretty.get("alsoKnownAs").and_then(Value::as_array).unwrap()[0].as_str(),
+            Some(twin.as_str())
+        );
+        assert_eq!(minted.twin_document().unwrap(), chain.head());
+
+        // the rotation key is handed over once, and only its hash is kept
+        let cold = minted
+            .take_rotation_private_key()
+            .expect("handed back at mint");
+        assert!(minted.take_rotation_private_key().is_none());
+        assert_eq!(cold.algorithm(), ROTATION_ALGORITHM);
+        let listed = chain
+            .head()
+            .get("nextRotationKeyHashes")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert_eq!(
+            listed[0].as_str(),
+            Some(rotation_key_hash(&cold.public_key()).as_str())
+        );
+        assert!(!state.path().join("rotation.key").exists());
+
+        // what the state directory holds
+        let recorded = meta(state.path());
+        assert_eq!(recorded["kind"], "did:web");
+        assert_eq!(recorded["did"], "did:web:alice.example");
+        assert_eq!(recorded["domain"], "alice.example");
+        assert_eq!(recorded["curve"], SIGNING_ALGORITHM.name());
+        assert_eq!(recorded["pen"], "software");
+        assert_eq!(recorded["public_key"], minted.pen().multikey());
+        assert_eq!(
+            fs::read(state.path().join("signing.key")).unwrap().len(),
+            32
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(state.path().join("signing.key"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        for file in ["chain.json", "blocks.sqlite", "blobs.sqlite"] {
+            assert!(state.path().join(file).exists(), "{file}");
+        }
+
+        minted
+            .repo_mut()
+            .put_record(NOTE, "a", note("kept"))
+            .await
+            .unwrap();
+        drop(minted);
+        let mut loaded = web(state.path()).bootstrap().await.unwrap();
+        assert_eq!(
+            loaded.pen().multikey(),
+            recorded["public_key"].as_str().unwrap()
+        );
+        assert_eq!(
+            loaded.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("kept"))
+        );
+        assert!(
+            loaded.take_rotation_private_key().is_none(),
+            "a load mints nothing"
+        );
+        assert_eq!(loaded.chain().unwrap().twin_did().unwrap(), twin);
+    });
+}
+
+#[test]
+fn a_rotation_key_minted_off_the_box_never_reaches_it() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let (cold, cold_did) = cold_key();
+        let hash = rotation_key_hash(&cold.public_key());
+        // as a did:key, or as its hash alone
+        for (i, entry) in [cold_did.clone(), hash.clone()].into_iter().enumerate() {
+            let dir = state.path().join(i.to_string());
+            let mut identity = web(&dir)
+                .next_rotation_keys([entry])
+                .bootstrap()
+                .await
+                .unwrap();
+            assert!(identity.take_rotation_private_key().is_none());
+            let head = identity.chain().unwrap().head().clone();
+            let listed = head
+                .get("nextRotationKeyHashes")
+                .and_then(Value::as_array)
+                .unwrap();
+            assert_eq!(listed[0].as_str(), Some(hash.as_str()));
+        }
+
+        let refused = |keys: Vec<String>| async {
+            web(&state.path().join("refused"))
+                .next_rotation_keys(keys)
+                .bootstrap()
+                .await
+                .unwrap_err()
+        };
+        assert!(matches!(
+            refused(vec![]).await,
+            IdentityError::NoRotationKeys
+        ));
+        assert!(matches!(
+            refused(vec!["not a key".into()]).await,
+            IdentityError::BadRotationKey(_)
+        ));
+        // a signing key cannot sign a chain page, so a chain committed only
+        // to one could never rotate
+        let signing = Pen::generate(SIGNING_ALGORITHM).did_key();
+        assert!(matches!(
+            refused(vec![signing]).await,
+            IdentityError::BadRotationKey(_)
+        ));
+        assert!(!state.path().join("refused/identity.json").exists());
+    });
+}
+
+#[test]
+fn persisting_the_rotation_key_is_an_explicit_choice_and_a_rotation_spends_it() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let mut identity = web(state.path())
+            .persist_rotation_key(true)
+            .bootstrap()
+            .await
+            .unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let persisted = fs::read(state.path().join("rotation.key")).unwrap();
+        assert_eq!(persisted, cold.secret_bytes().as_slice());
+
+        let (_, next) = cold_key();
+        identity
+            .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
+            .await
+            .unwrap();
+        assert!(
+            !state.path().join("rotation.key").exists(),
+            "a spent key is removed"
+        );
+    });
+}
+
+#[test]
+fn rotation_turns_the_page_and_the_old_keys_are_done() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let mut identity = web(state.path()).bootstrap().await.unwrap();
+        identity
+            .repo_mut()
+            .put_record(NOTE, "a", note("before"))
+            .await
+            .unwrap();
+        let first_cold = identity.take_rotation_private_key().unwrap();
+        let old_pen = identity.pen().clone();
+        let (second_cold, second_did) = cold_key();
+        let new_pen = Pen::generate(SIGNING_ALGORITHM);
+
+        // every check runs before anything changes
+        let (stranger, _) = cold_key();
+        let wrong = identity
+            .rotate(
+                new_pen.clone(),
+                &stranger,
+                std::slice::from_ref(&second_did),
+            )
+            .await;
+        assert!(matches!(wrong.unwrap_err(), IdentityError::Continuity(_)));
+        let none = identity.rotate(new_pen.clone(), &first_cold, &[]).await;
+        assert!(matches!(none.unwrap_err(), IdentityError::NoRotationKeys));
+        assert_eq!(identity.pen().multikey(), old_pen.multikey());
+        assert_eq!(identity.chain().unwrap().pages.len(), 1);
+
+        identity
+            .rotate(new_pen.clone(), &first_cold, &[second_did])
+            .await
+            .unwrap();
+        let chain = identity.chain().unwrap();
+        chain.verify().unwrap();
+        assert_eq!(chain.pages.len(), 2);
+        assert_eq!(identity.pen().multikey(), new_pen.multikey());
+        // the head is re-signed: it verifies under the new key, not the old
+        assert!(identity.repo().commit().verify(&new_pen.public_key()));
+        assert!(!identity.repo().commit().verify(&old_pen.public_key()));
+        assert_eq!(
+            identity.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("before"))
+        );
+        // the pretty document follows the pen
+        let pretty = identity.pretty_document().unwrap();
+        let method = &pretty
+            .get("verificationMethod")
+            .and_then(Value::as_array)
+            .unwrap()[0];
+        assert_eq!(
+            method.get("publicKeyMultibase").and_then(Value::as_str),
+            Some(new_pen.multikey().as_str())
+        );
+
+        // a rotation key signs one page and is spent
+        let (_, third_did) = cold_key();
+        let spent = identity
+            .rotate(
+                Pen::generate(SIGNING_ALGORITHM),
+                &first_cold,
+                std::slice::from_ref(&third_did),
+            )
+            .await;
+        assert!(matches!(spent.unwrap_err(), IdentityError::Continuity(_)));
+
+        drop(identity);
+        let mut loaded = web(state.path()).bootstrap().await.unwrap();
+        assert_eq!(loaded.pen().multikey(), new_pen.multikey());
+        assert_eq!(loaded.chain().unwrap().pages.len(), 2);
+        loaded
+            .rotate(Pen::generate(SIGNING_ALGORITHM), &second_cold, &[third_did])
+            .await
+            .unwrap();
+        assert_eq!(loaded.chain().unwrap().pages.len(), 3);
+        loaded
+            .repo_mut()
+            .put_record(NOTE, "b", note("after"))
+            .await
+            .unwrap();
+    });
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+}
+
+#[test]
+fn a_rotation_interrupted_before_its_pen_was_written_is_rolled_back() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, crashed) = (dir.path().join("state"), dir.path().join("crashed"));
+        let mut identity = web(&state).bootstrap().await.unwrap();
+        identity
+            .repo_mut()
+            .put_record(NOTE, "a", note("kept"))
+            .await
+            .unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let pen = identity.pen().clone();
+        drop(identity);
+        // the box as it was before the rotation: its pen, its marker, and a
+        // repo head signed by that pen
+        copy_dir(&state, &crashed);
+
+        let mut identity = web(&state).bootstrap().await.unwrap();
+        let (_, next) = cold_key();
+        identity
+            .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
+            .await
+            .unwrap();
+        drop(identity);
+        // the crash: of everything the rotation wrote, only the chain landed
+        fs::copy(state.join("chain.json"), crashed.join("chain.json")).unwrap();
+
+        let loaded = web(&crashed).bootstrap().await.unwrap();
+        assert_eq!(loaded.pen().multikey(), pen.multikey());
+        assert_eq!(
+            loaded.chain().unwrap().pages.len(),
+            1,
+            "the unserved page is dropped"
+        );
+        loaded.chain().unwrap().verify().unwrap();
+        assert!(loaded.repo().commit().verify(&pen.public_key()));
+        assert_eq!(
+            loaded.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("kept"))
+        );
+        // and the drop is durable
+        let text = fs::read_to_string(crashed.join("chain.json")).unwrap();
+        let chain: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(chain["chain"].as_array().unwrap().len(), 1);
+    });
+}
+
+/// The curve a minted pen is not on.
+fn other_curve() -> fastatp::crypto::Curve {
+    let other = ["k256", "p256"]
+        .into_iter()
+        .find(|name| *name != SIGNING_ALGORITHM.name())
+        .unwrap();
+    fastatp::crypto::Curve::parse(other).unwrap()
+}
+
+#[test]
+fn a_rotation_onto_a_key_of_another_curve_loads_again() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, crashed) = (dir.path().join("state"), dir.path().join("crashed"));
+        let mut identity = web(&state).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let new_pen = Pen::generate(other_curve());
+        assert_ne!(new_pen.curve(), identity.pen().curve());
+        drop(identity);
+        copy_dir(&state, &crashed);
+
+        let mut identity = web(&state).bootstrap().await.unwrap();
+        let (_, next) = cold_key();
+        identity
+            .rotate(new_pen.clone(), &cold, &[next])
+            .await
+            .unwrap();
+        drop(identity);
+        assert_eq!(meta(&state)["curve"], new_pen.curve().name());
+        let loaded = web(&state).bootstrap().await.unwrap();
+        assert_eq!(loaded.pen().multikey(), new_pen.multikey());
+        assert!(loaded.repo().commit().verify(&new_pen.public_key()));
+
+        // a crash after the new key was written and before its marker was:
+        // the chain names the key, so it is read as that key, whatever
+        // curve the stale marker still records
+        fs::copy(state.join("chain.json"), crashed.join("chain.json")).unwrap();
+        fs::copy(state.join("signing.key"), crashed.join("signing.key")).unwrap();
+        assert_ne!(meta(&crashed)["curve"], new_pen.curve().name());
+        let finished = web(&crashed).bootstrap().await.unwrap();
+        assert_eq!(finished.pen().multikey(), new_pen.multikey());
+        assert_eq!(finished.chain().unwrap().pages.len(), 2);
+        assert_eq!(meta(&crashed)["curve"], new_pen.curve().name());
+        assert_eq!(meta(&crashed)["public_key"], new_pen.multikey());
+    });
+}
+
+#[test]
+fn a_did_key_whose_stored_key_is_not_its_own_is_refused() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        Identity::builder()
+            .state_dir(state.path())
+            .bootstrap()
+            .await
+            .unwrap();
+        // a damaged or replaced key would sign commits the DID cannot verify
+        let other = PrivateKey::generate(SIGNING_ALGORITHM);
+        fs::write(
+            state.path().join("signing.key"),
+            other.secret_bytes().as_slice(),
+        )
+        .unwrap();
+        let refused = Identity::builder()
+            .state_dir(state.path())
+            .bootstrap()
+            .await;
+        assert!(matches!(
+            refused.unwrap_err(),
+            IdentityError::Inconsistent { .. }
+        ));
+    });
+}
+
+#[test]
+fn a_mint_whose_files_cannot_be_written_leaves_no_repo_behind() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::memory();
+        // the state directory's path is taken by a file, so nothing can be
+        // written into it
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, b"in the way").unwrap();
+        let state = blocked.join("state");
+        for domain in [None, Some("alice.example")] {
+            let mut builder = Identity::builder()
+                .state_dir(&state)
+                .storage(storage.clone());
+            if let Some(domain) = domain {
+                builder = builder.domain(domain);
+            }
+            assert!(matches!(
+                builder.bootstrap().await.unwrap_err(),
+                IdentityError::Io(_)
+            ));
+        }
+        assert!(storage
+            .heads
+            .load("did:web:alice.example")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(
+            storage.blocks.cids().unwrap().len() <= 1,
+            "at most the shared empty tree"
+        );
+
+        // so the same storage mints cleanly once the directory can be made
+        let good = dir.path().join("state");
+        let minted = Identity::builder()
+            .domain("alice.example")
+            .state_dir(&good)
+            .storage(storage)
+            .bootstrap()
+            .await
+            .unwrap();
+        assert_eq!(minted.repo().seq(), 0);
+    });
+}
+
+#[test]
+fn a_tampered_state_directory_is_refused() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let identity = web(state.path()).bootstrap().await.unwrap();
+        drop(identity);
+
+        let chain_path = state.path().join("chain.json");
+        let honest = fs::read_to_string(&chain_path).unwrap();
+        fs::write(
+            &chain_path,
+            honest.replace("alice.example", "mallory.example"),
+        )
+        .unwrap();
+        let tampered = web(state.path()).bootstrap().await;
+        assert!(matches!(
+            tampered.unwrap_err(),
+            IdentityError::Continuity(_)
+        ));
+        fs::write(&chain_path, "not json").unwrap();
+        assert!(matches!(
+            web(state.path()).bootstrap().await.unwrap_err(),
+            IdentityError::BadState {
+                file: "chain.json",
+                ..
+            }
+        ));
+        fs::write(&chain_path, honest).unwrap();
+
+        // a pen that is not the one the chain names, with no page to fall back to
+        let other = PrivateKey::generate(SIGNING_ALGORITHM);
+        fs::write(
+            state.path().join("signing.key"),
+            other.secret_bytes().as_slice(),
+        )
+        .unwrap();
+        assert!(matches!(
+            web(state.path()).bootstrap().await.unwrap_err(),
+            IdentityError::Inconsistent { .. }
+        ));
+    });
+}
+
+#[test]
+fn a_rotation_that_cannot_be_written_leaves_the_identity_as_it_was() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let mut identity = web(state.path()).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let pen = identity.pen().multikey();
+        // the chain file's place is taken by a directory: the write fails
+        fs::remove_file(state.path().join("chain.json")).unwrap();
+        fs::create_dir(state.path().join("chain.json")).unwrap();
+        let (_, next) = cold_key();
+        let failed = identity
+            .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
+            .await;
+        assert!(matches!(failed.unwrap_err(), IdentityError::Io(_)));
+        assert_eq!(identity.chain().unwrap().pages.len(), 1);
+        assert_eq!(identity.pen().multikey(), pen);
+    });
+}
+
+#[test]
+fn a_pen_in_hardware_leaves_no_key_on_the_box() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let (pen, key) = device();
+        let mut identity = web(state.path())
+            .pen(pen.clone())
+            .bootstrap()
+            .await
+            .unwrap();
+        assert!(identity.pen().software_key().is_none());
+        assert!(!state.path().join("signing.key").exists());
+        let recorded = meta(state.path());
+        assert_eq!(recorded["pen"], "external");
+        assert_eq!(recorded["public_key"], pen.multikey());
+        identity
+            .repo_mut()
+            .put_record(NOTE, "a", note("signed by the device"))
+            .await
+            .unwrap();
+        assert!(identity.repo().commit().verify(&key.public_key()));
+        drop(identity);
+
+        // loading needs the pen again, and only that pen
+        assert!(matches!(
+            web(state.path()).bootstrap().await.unwrap_err(),
+            IdentityError::PenNeeded { .. }
+        ));
+        let (stranger, _) = device();
+        assert!(matches!(
+            web(state.path())
+                .pen(stranger)
+                .bootstrap()
+                .await
+                .unwrap_err(),
+            IdentityError::WrongPen { .. }
+        ));
+        let loaded = web(state.path()).pen(pen).bootstrap().await.unwrap();
+        assert_eq!(
+            loaded.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("signed by the device"))
+        );
+
+        // a software identity is not loaded with a hardware pen
+        let software = tempfile::tempdir().unwrap();
+        web(software.path()).bootstrap().await.unwrap();
+        let (other, _) = device();
+        assert!(matches!(
+            web(software.path())
+                .pen(other)
+                .bootstrap()
+                .await
+                .unwrap_err(),
+            IdentityError::SoftwarePen(_)
+        ));
+    });
+}
+
+#[test]
+fn an_identity_rotates_onto_a_hardware_pen_and_off_it() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let mut identity = web(state.path()).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let (second_cold, second_did) = cold_key();
+        let (hardware, _) = device();
+
+        identity
+            .rotate(hardware.clone(), &cold, &[second_did])
+            .await
+            .unwrap();
+        assert!(
+            !state.path().join("signing.key").exists(),
+            "the software pen is gone"
+        );
+        assert_eq!(meta(state.path())["pen"], "external");
+        drop(identity);
+
+        let mut loaded = web(state.path()).pen(hardware).bootstrap().await.unwrap();
+        let (_, third_did) = cold_key();
+        let software = Pen::generate(SIGNING_ALGORITHM);
+        loaded
+            .rotate(software.clone(), &second_cold, &[third_did])
+            .await
+            .unwrap();
+        assert_eq!(meta(state.path())["pen"], "software");
+        drop(loaded);
+        let back = web(state.path()).bootstrap().await.unwrap();
+        assert_eq!(back.pen().multikey(), software.multikey());
+        back.chain().unwrap().verify().unwrap();
+    });
+}
+
+/// A device that reports one key and signs with another.
+struct Lying(PrivateKey, PrivateKey);
+
+impl HardwareSigner for Lying {
+    fn public_key(&self) -> PublicKey {
+        self.0.public_key()
+    }
+    fn sign<'a>(&'a self, message: &'a [u8]) -> BoxFuture<'a, Result<Vec<u8>, CryptoError>> {
+        Box::pin(async move { Ok(sign_message(&self.1, message).to_vec()) })
+    }
+}
+
+#[test]
+fn a_pen_that_cannot_sign_as_itself_changes_nothing() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let mut identity = web(state.path()).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let pen = identity.pen().multikey();
+        let lying = Pen::hardware(Lying(
+            PrivateKey::generate(SIGNING_ALGORITHM),
+            PrivateKey::generate(SIGNING_ALGORITHM),
+        ));
+        let (_, next) = cold_key();
+        let refused = identity
+            .rotate(lying, &cold, std::slice::from_ref(&next))
+            .await;
+        assert!(matches!(refused.unwrap_err(), IdentityError::Crypto(_)));
+        assert_eq!(identity.pen().multikey(), pen);
+        assert_eq!(identity.chain().unwrap().pages.len(), 1);
+        // the rotation key was not spent by the refused attempt
+        identity
+            .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
+            .await
+            .unwrap();
+    });
+}
+
+#[test]
+fn adoption_brings_the_key_and_happens_once() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let existing = Pen::generate(SIGNING_ALGORITHM);
+        // the repo the DID already had, somewhere else
+        let mut old_home = fastatp::repo::Repo::create(
+            "did:web:alice.example",
+            existing.clone(),
+            Storage::memory(),
+        )
+        .await
+        .unwrap();
+        old_home
+            .put_record(NOTE, "a", note("came across"))
+            .await
+            .unwrap();
+
+        let mut adopted = web(state.path()).adopt_web(existing.clone()).await.unwrap();
+        assert_eq!(adopted.did(), "did:web:alice.example");
+        assert_eq!(adopted.pen().multikey(), existing.multikey());
+        assert!(adopted.take_rotation_private_key().is_some());
+        adopted
+            .import_repo_car(&old_home.export_car().unwrap(), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            adopted.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("came across"))
+        );
+
+        // a repo signed by someone else is not this identity's
+        let stranger = Pen::generate(SIGNING_ALGORITHM);
+        let theirs =
+            fastatp::repo::Repo::create("did:web:alice.example", stranger, Storage::memory())
+                .await
+                .unwrap();
+        assert!(adopted
+            .import_repo_car(&theirs.export_car().unwrap(), true)
+            .await
+            .is_err());
+        drop(adopted);
+
+        let again = web(state.path()).adopt_web(existing).await;
+        assert!(matches!(
+            again.unwrap_err(),
+            IdentityError::AlreadyAdopted(_)
+        ));
+        let loaded = web(state.path()).bootstrap().await.unwrap();
+        assert_eq!(
+            loaded.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("came across"))
+        );
+
+        let nowhere = Identity::builder().domain("alice.example");
+        assert!(matches!(
+            nowhere
+                .adopt_web(Pen::generate(SIGNING_ALGORITHM))
+                .await
+                .unwrap_err(),
+            IdentityError::Missing(_)
+        ));
+    });
+}
+
+#[test]
+fn the_repo_can_live_in_the_builders_own_storage() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let storage = Storage::memory();
+        let mut identity = web(state.path())
+            .storage(storage.clone())
+            .bootstrap()
+            .await
+            .unwrap();
+        identity
+            .repo_mut()
+            .put_record(NOTE, "a", note("elsewhere"))
+            .await
+            .unwrap();
+        // the small files stay in the state directory; no SQLite is made there
+        assert!(state.path().join("identity.json").exists());
+        assert!(!state.path().join("blocks.sqlite").exists());
+        drop(identity);
+        let loaded = web(state.path())
+            .storage(storage)
+            .bootstrap()
+            .await
+            .unwrap();
+        assert_eq!(
+            loaded.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("elsewhere"))
+        );
+
+        // a hardware pen on a durable storage needs no state directory at all
+        let (pen, _) = device();
+        let storage = Storage::memory();
+        let mut first = Identity::builder()
+            .pen(pen.clone())
+            .storage(storage.clone())
+            .bootstrap()
+            .await
+            .unwrap();
+        first
+            .repo_mut()
+            .put_record(NOTE, "a", note("kept"))
+            .await
+            .unwrap();
+        let second = Identity::builder()
+            .pen(pen)
+            .storage(storage)
+            .bootstrap()
+            .await
+            .unwrap();
+        assert_eq!(
+            second.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("kept"))
+        );
+    });
+}

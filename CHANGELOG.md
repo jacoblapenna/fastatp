@@ -15,6 +15,57 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Added
+
+- The `fastatp` crate can stand up a peer's identity and repo in Rust
+  alone (ADR 0007). Nothing changes for a Python user.
+  - `fastatp::identity`: `Identity::builder()` mints an identity as a
+    `did:key` or a `did:web` with its continuity chain. With a
+    `state_dir` it is minted on the first run and loaded on every later
+    one; without one a `did:key` lasts as long as the process, and a
+    `did:web` is refused unless `ephemeral_ok(true)` says a test wants
+    that, as in Python. `rotate`, `adopt_web` and `import_repo_car` as
+    well.
+  - `fastatp::repo`: `Repo`, the signed repository over a storage, with
+    the head moved by compare-and-swap, frozen repos, checkpoints, record
+    proofs and blobs.
+  - `fastatp::storage`: `Storage::sqlite` (the `sqlite` feature, on by
+    default), `Storage::memory`, and the `BlockStore`, `HeadStore` and
+    `BlobStore` traits for a builder's own database.
+  - `fastatp::crypto`: `Pen`, a signing key in memory or behind a
+    `HardwareSigner`, and the key types and encodings.
+  - `fastatp::json`: records between JSON and the data model.
+- A Rust peer and a Python peer keep the same state directory and the
+  same built-in SQLite tables, so a device switches language with no
+  migration. The test suite hands one directory back and forth between
+  the two. A builder's own storage is the builder's format to carry.
+
+### Changed
+
+- The Rust crates' minimum supported Rust version is 1.89, up from 1.88:
+  the SQLite binding behind `Storage::sqlite` needs it. The Python API
+  and the published wheels are unchanged; building the Python package
+  from source now needs Rust 1.89.
+
+### Fixed
+
+- A batch that writes one path more than once (`apply_writes` with a
+  delete and a create of the same record, or two updates) announced one
+  op per write, which a follower could not verify: a commit is checked
+  by inverting its ops against the tree, where a path changes once. The
+  commit now announces each path's net change (a replacement is one
+  update; a create the same batch deletes again is nothing), and the
+  records the batch replaced on the way are no longer left in the store.
+  The repo's contents were always right; only the announcement was not.
+- Rotating a `did:web` onto a signing key of the other curve left the
+  old curve recorded in the `state_dir`, and the next load refused it as
+  inconsistent. The record now follows the pen, and a load recovers a
+  `state_dir` an earlier release left that way, or that a crash left
+  between writing the key and recording its curve.
+- A `did:key` identity whose `signing.key` is not the key its DID names
+  (a damaged or replaced file) is refused on load with `IdentityError`,
+  not loaded to sign commits its name cannot verify.
+
 ## [0.4.4] - 2026-12-06
 
 ### Added

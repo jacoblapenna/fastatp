@@ -1,6 +1,6 @@
 [package]
 name = "fastatp-core"
-version = "0.4.4"
+version = "0.4.5-dev.0"
 description = "The protocol logic of FastATP: atproto wire format (dag-cbor, CID, TID, MST, CAR, signed commits), keys and continuity, socket-free"
 documentation = "https://docs.rs/fastatp-core"
 readme = "README.md"
@@ -20,7 +20,7 @@ authors.workspace = true
 # the core uses --no-default-features: browser keys come from WebCrypto,
 # never from linear-memory keygen.
 default = ["rand"]
-rand = ["k256/getrandom", "p256/getrandom"]
+rand = ["k256/getrandom", "p256/getrandom", "dep:getrandom"]
 
 [dependencies]
 sha2 = "0.11"
@@ -32,6 +32,10 @@ ecdsa = { version = "0.17", default-features = false, features = ["der"] }
 # ML-DSA-87 (FIPS 204) for post-quantum rotation keys (ADR 0004). Keys come
 # from 32-byte seeds the caller supplies, so no RNG feature; zeroize wipes them.
 ml-dsa = { version = "0.1.2", default-features = false, features = ["zeroize"] }
+# OS randomness for an ML-DSA seed, and wiping key bytes handed to a caller.
+# Both are already in the graph (k256 and ml-dsa pull them in).
+getrandom = { version = "0.4", optional = true }
+zeroize = "1"
 bs58 = "0.5"
 data-encoding = "2"
 thiserror = "2"

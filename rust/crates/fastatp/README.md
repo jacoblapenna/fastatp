@@ -9,21 +9,59 @@ carry the same version.
 cargo add fastatp
 ```
 
-Today the crate offers the atproto wire format: CIDs, TIDs, canonical
-DAG-CBOR and CAR files, checked against the atproto interop vectors. The
-rest of a peer (repos, signing, identity, servers) arrives release by
-release.
+Today the crate offers identities (a `did:key`, or a `did:web` with a
+continuity chain and post-quantum rotation keys), the signed repository a
+DID publishes, and storage for it: SQLite built in, memory for tests, or
+your own database behind three small traits. Under those sit the atproto
+wire format: CIDs, TIDs, canonical DAG-CBOR and CAR files, checked against
+the atproto interop vectors. Servers, resolvers and following arrive
+release by release.
 
 ```rust
-use fastatp::cid::Cid;
-use fastatp::dagcbor::{decode, encode, Value};
+use fastatp::dagcbor::Value;
+use fastatp::identity::Identity;
 
-let record = Value::map(vec![("text", Value::String("hello".into()))]);
-let bytes = encode(&record).unwrap();
-assert_eq!(decode(&bytes).unwrap(), record);
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // mint on the first run, load on every later one
+    let mut alice = Identity::builder()
+        .domain("alice.example")
+        .state_dir("state")
+        .bootstrap()
+        .await?;
 
-// a record's address is the hash of its bytes
-let cid = Cid::from_dag_cbor(&bytes);
+    // the first run mints the key that can rotate this identity and hands
+    // it over once: store it offline, it is not kept in the state directory
+    if let Some(rotation_key) = alice.take_rotation_private_key() {
+        store_offline(rotation_key); // yours to write: a hardware token, paper, a vault
+    }
+
+    let note = Value::map(vec![("text", Value::from("hello"))]);
+    alice.repo_mut().put_record("com.example.note", "first", note).await?;
+
+    // signed mail: a proof anyone can check with alice's public key alone
+    let proof = alice.repo().prove("com.example.note", "first")?;
+    Ok(())
+}
+```
+
+The crate brings no async runtime: await `run()` on yours (tokio,
+async-std, smol), or `pollster::block_on(run())` in a small program.
+
+A `did:web` can lose its signing key and carry on, because a cold rotation
+key signs the next page of its continuity chain. Mint that key yourself
+and pass its name with `next_rotation_keys(..)`, and no private key is
+generated or returned here at all; leave it out, as above, and the one
+`bootstrap()` mints is yours to keep from `take_rotation_private_key()`.
+
+A Rust peer and a Python peer keep the same state directory and the same
+built-in SQLite tables, so a device can switch from one to the other with
+no migration. Storage you bring yourself is your own format to carry.
+
+The `sqlite` feature is on by default and compiles SQLite in. To bring
+your own database and leave it out:
+
+```sh
+cargo add fastatp --no-default-features
 ```
 
 Within a minor version this crate's API only grows.

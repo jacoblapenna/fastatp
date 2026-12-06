@@ -23,7 +23,7 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 fn no_other_module_picks_a_curve() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut files = Vec::new();
-    for name in ["fastatp-core", "fastatp-wasm"] {
+    for name in ["fastatp-core", "fastatp-wasm", "fastatp"] {
         rust_sources(&crates.join(name).join("src"), &mut files);
     }
     let mut offenders = Vec::new();

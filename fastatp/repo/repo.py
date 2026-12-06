@@ -128,6 +128,37 @@ def _check_rev(rev: str) -> None:
         raise RepoError(f"head commit rev {rev!r} is not a TID: {e}") from None
 
 
+def _ops_between(
+    writes: list[WriteOp], before: dict[str, CID], after: dict[str, CID]
+) -> list[dict[str, Any]]:
+    """The ops a commit announces: one for each path it changed, from the
+    record there before the commit to the record there after it, in the order
+    the paths were first written.
+
+    A batch may write one path more than once (a delete then a create is a
+    replacement). A follower verifies a commit by inverting its ops against
+    the tree, where a path can change only once, so the writes are announced
+    as their net effect: a replacement is one update, and a create that the
+    same batch deletes again is nothing."""
+    ops: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for write in writes:
+        path = write.path
+        if path in seen:
+            continue
+        seen.add(path)
+        prev, cid = before.get(path), after.get(path)
+        if prev is None and cid is None:
+            continue
+        if prev is None:
+            ops.append({"action": "create", "path": path, "cid": cid})
+        elif cid is None:
+            ops.append({"action": "delete", "path": path, "cid": None, "prev": prev})
+        else:
+            ops.append({"action": "update", "path": path, "cid": cid, "prev": prev})
+    return ops
+
+
 class Repo:
     """A DID's signed, present-state repository over a block store."""
 
@@ -506,23 +537,28 @@ class Repo:
         prev_data = self._root
 
         new_entries = dict(self._entries)
-        ops: list[dict[str, Any]] = []
-        new_record_blocks: dict[CID, bytes] = {}
+        written: dict[CID, bytes] = {}
+        # the record blocks this batch brought into the store: one already
+        # there is someone's (a store may be shared) and is never taken back
+        brought: set[CID] = set()
         for write in writes:
-            prev_cid = old_entries.get(write.path)
             if write.action == "delete":
                 del new_entries[write.path]
-                ops.append({"action": "delete", "path": write.path, "cid": None, "prev": prev_cid})
                 continue
             data = _record_bytes(write.record)  # type: ignore[arg-type]
             cid = CID.for_dag_cbor(data)
+            if cid not in written and self.store.get(cid) is None:
+                brought.add(cid)
             self.store.put(cid, data)
-            new_record_blocks[cid] = data
+            written[cid] = data
             new_entries[write.path] = cid
-            op = {"action": write.action, "path": write.path, "cid": cid}
-            if write.action == "update":
-                op["prev"] = prev_cid
-            ops.append(op)
+        ops = _ops_between(writes, old_entries, new_entries)
+        # a batch may write a path more than once: only the record it leaves
+        # there is in the commit, and the ones it replaced on the way are dropped
+        kept = set(new_entries.values())
+        new_record_blocks = {cid: data for cid, data in written.items() if cid in kept}
+        for cid in brought - kept:
+            self.store.delete(cid)
 
         root = self.mst.build(new_entries)
         staged_nodes = self.mst.node_cids(root)  # before yielding: an import may GC them
@@ -536,7 +572,7 @@ class Repo:
                     "landed); nothing was committed, retry on the new head"
                 )
         except BaseException:
-            self._drop_staged(staged_nodes, new_record_blocks)
+            self._drop_staged(staged_nodes, brought)
             raise
         commit_bytes = commit.to_dag_cbor()
         commit_cid = commit.cid()
@@ -561,7 +597,7 @@ class Repo:
         for cid in needed:
             block = self.store.get(cid)
             if block is None:  # a custom BlockStore violating its contract
-                self._drop_staged(staged_nodes | {commit_cid}, new_record_blocks)
+                self._drop_staged(staged_nodes | {commit_cid}, brought)
                 raise RepoError(f"store lost freshly written MST block {cid}")
             event_blocks[cid] = block
         event_blocks.update(new_record_blocks)
@@ -573,7 +609,7 @@ class Repo:
             current = await self.head_store.load(self.did)
             if current is not None:
                 await self._reload()
-            self._drop_staged(staged_nodes | {commit_cid}, new_record_blocks)
+            self._drop_staged(staged_nodes | {commit_cid}, brought)
             raise HeadMoved(current)
         self._head = new_head
         self._entries = new_entries
@@ -603,13 +639,14 @@ class Repo:
         self._collect_orphans(old_reachable)
         return event
 
-    def _drop_staged(self, staged_nodes: set[CID], record_blocks: dict[CID, bytes]) -> None:
+    def _drop_staged(self, staged_nodes: set[CID], brought: set[CID]) -> None:
         """A commit that will not land leaves no blocks behind: its new MST
-        nodes and record blocks go, except any the current head reaches."""
+        nodes and the record blocks it brought into the store go, except any
+        the current head reaches."""
         keep: set[CID] = set(self._mst_nodes) | set(self._entries.values())
         if self._commit_cid is not None:
             keep.add(self._commit_cid)
-        for cid in (staged_nodes | set(record_blocks)) - keep:
+        for cid in (staged_nodes | brought) - keep:
             self.store.delete(cid)
 
     def _reachable(self) -> set[CID]:

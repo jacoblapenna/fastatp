@@ -1,0 +1,962 @@
+//! Identity: mint once, load forever, and the durability contract.
+//!
+//! [`Identity::builder`] is how a durable peer is stood up. Its
+//! [`bootstrap`](IdentityBuilder::bootstrap) mints on the first call and
+//! loads on every later one, and it enforces the durability contract:
+//!
+//! - **No domain: a `did:key` peer.** The name is the key, so no durability
+//!   is required. A state directory is optional (it makes the same
+//!   `did:key` survive restarts).
+//! - **A domain: durable state is required.** A domain is a promise of
+//!   continuity, a name others resolve again and pin against, so ephemeral
+//!   keys under it are the self-inflicted "new occupant looks like a
+//!   rotation" event. Without a state directory (and without
+//!   [`ephemeral_ok`](IdentityBuilder::ephemeral_ok), for tests) bootstrap
+//!   fails loudly; it never silently mints a genesis under a durable name.
+//!
+//! Where the repo lives is one decision: the builder's own
+//! [`Storage`], else the built-in SQLite in the state directory, else
+//! memory. The identity's small files (the document chain, the pen when it
+//! is a software key, `identity.json`) always live in the state directory.
+//! They are the files the Python package writes, so a device can switch
+//! between a Python peer and a Rust one with no migration.
+//!
+//! The pen may live in hardware: give the builder a [`Pen::hardware`], and
+//! nothing is minted, no key bytes are written, and the state directory
+//! records only the pen's public key. Loading such an identity needs the
+//! pen again, and one whose public key is not the recorded one is refused.
+//!
+//! The rotation key is post-quantum and external by default. Only its hash
+//! goes into the genesis; the private half is handed back once
+//! ([`Identity::take_rotation_private_key`]) and never written to the state
+//! directory unless [`persist_rotation_key`](IdentityBuilder::persist_rotation_key)
+//! says so. Or give [`next_rotation_keys`](IdentityBuilder::next_rotation_keys)
+//! minted off the box, so the secret never touches the serving machine. A
+//! rotation key signs one page and is spent.
+//!
+//! ```
+//! use fastatp::identity::Identity;
+//!
+//! # #[cfg(feature = "sqlite")]
+//! # pollster::block_on(async {
+//! let state = tempfile::tempdir().unwrap();
+//!
+//! // first boot: mint
+//! let mut minted = Identity::builder()
+//!     .domain("alice.example")
+//!     .state_dir(state.path())
+//!     .bootstrap()
+//!     .await?;
+//! assert_eq!(minted.did(), "did:web:alice.example");
+//! let cold_key = minted.take_rotation_private_key().expect("handed back once");
+//! # drop(cold_key);
+//!
+//! // every later boot: load the same identity
+//! let loaded = Identity::builder()
+//!     .domain("alice.example")
+//!     .state_dir(state.path())
+//!     .bootstrap()
+//!     .await?;
+//! assert_eq!(loaded.pen().multikey(), minted.pen().multikey());
+//! # Ok::<(), fastatp::identity::IdentityError>(())
+//! # }).unwrap();
+//! ```
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use fastatp_core::cid::Cid;
+use fastatp_core::continuity::{
+    build_document, check_rotation_key_hash, doc_signing_multikey, rotation_key_hash, Chain,
+    ContinuityError,
+};
+use fastatp_core::crypto::{
+    decode_any_did_key, AnyPrivateKey, CryptoError, Curve, PrivateKey, ROTATION_ALGORITHM,
+    SIGNING_ALGORITHM,
+};
+use fastatp_core::dagcbor::Value;
+use thiserror::Error;
+
+use crate::json;
+use crate::pen::Pen;
+use crate::repo::{Import, Repo, RepoError};
+use crate::storage::{Head, Storage, StorageError};
+
+const META: &str = "identity.json";
+const SIGNING_KEY: &str = "signing.key";
+const ROTATION_KEY: &str = "rotation.key";
+const CHAIN: &str = "chain.json";
+/// The head file from before 0.3, folded into the head store on first load.
+const LEGACY_HEAD: &str = "repo_head";
+
+/// Why an identity could not be minted, loaded or rotated.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum IdentityError {
+    /// A domain was given with nowhere durable to keep its keys.
+    #[error(
+        "domain {0:?} promises continuity, which requires a durable state_dir (keys, genesis \
+         and chain). Refusing to mint an ephemeral genesis under a durable name: that is the \
+         'new occupant looks like rotation' event this gate prevents. Give a state_dir, or \
+         ephemeral_ok(true) for tests only."
+    )]
+    DurabilityRequired(String),
+    /// Adoption found an identity already in the state directory.
+    #[error(
+        "state_dir {0} already holds an identity; refusing to clobber. Adoption is a one-time \
+         migration; bootstrap() loads it from now on."
+    )]
+    AlreadyAdopted(PathBuf),
+    /// The identity's pen is in hardware and none was given to load it.
+    #[error(
+        "{did}'s pen is in hardware (recorded public key {recorded}); its state_dir holds no \
+         key. Give the builder the pen to load it."
+    )]
+    PenNeeded {
+        /// The identity.
+        did: String,
+        /// The public key its state directory recorded.
+        recorded: String,
+    },
+    /// The pen given is not the one the identity recorded.
+    #[error("the pen given for {did} is not its pen: it holds {given}, the identity recorded {recorded}")]
+    WrongPen {
+        /// The identity.
+        did: String,
+        /// The public key of the pen that was given.
+        given: String,
+        /// The public key its state directory recorded.
+        recorded: String,
+    },
+    /// A hardware pen was given for an identity whose pen is a software key.
+    #[error(
+        "{0}'s pen is a software key in its state_dir; a hardware pen does not apply. To move \
+         the pen into hardware, rotate() onto it."
+    )]
+    SoftwarePen(String),
+    /// The key in the state directory is not the identity's.
+    #[error(
+        "{did}'s state_dir is inconsistent: the key in signing.key is not the one {named} \
+         names"
+    )]
+    Inconsistent {
+        /// The identity.
+        did: String,
+        /// What names the key it had to be: the DID, or the chain's pages.
+        named: String,
+    },
+    /// Rotation was asked of a `did:key`, whose name is its key.
+    #[error(
+        "only a did:web identity rotates; a did:key's name is its key (a lost did:key is a \
+         new did:key, which is a new identity)"
+    )]
+    NotDidWeb,
+    /// An operation needed a field the builder was not given.
+    #[error("{0}")]
+    Missing(&'static str),
+    /// No next rotation key was given.
+    #[error("at least one next rotation key is needed")]
+    NoRotationKeys,
+    /// A next rotation key is not a rotation key's `did:key` or its hash.
+    #[error("next rotation key {0}")]
+    BadRotationKey(String),
+    /// A file in the state directory is not what this library writes.
+    #[error("{file} in the state_dir is malformed: {why}")]
+    BadState {
+        /// The file.
+        file: &'static str,
+        /// What is wrong with it.
+        why: String,
+    },
+    /// The built-in storage was asked for and the `sqlite` feature is off.
+    #[error(
+        "a state_dir keeps its repo in SQLite, and this build has the `sqlite` feature off: \
+         give the builder a storage"
+    )]
+    NoSqlite,
+    /// The state directory could not be read or written.
+    #[error("state_dir: {0}")]
+    Io(#[from] io::Error),
+    /// A key could not be read, made or used.
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    /// The continuity chain refused.
+    #[error(transparent)]
+    Continuity(#[from] ContinuityError),
+    /// The repo refused.
+    #[error(transparent)]
+    Repo(#[from] RepoError),
+    /// The storage failed.
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
+fn bad_state(file: &'static str, why: impl ToString) -> IdentityError {
+    IdentityError::BadState {
+        file,
+        why: why.to_string(),
+    }
+}
+
+/// Next-rotation-key entries as the hashes a chain page lists. Each entry is
+/// a rotation key's `did:key` (hashed here) or that hash itself, made off
+/// the box so the key never reaches it. Anything else is refused, and so is
+/// a `did:key` of an algorithm that cannot sign a chain page.
+fn rotation_hashes(keys: &[String]) -> Result<Vec<String>, IdentityError> {
+    let mut hashes = Vec::with_capacity(keys.len());
+    for entry in keys {
+        let short: String = entry.chars().take(40).collect();
+        if !entry.starts_with("did:key:") {
+            check_rotation_key_hash(entry).map_err(|e| {
+                IdentityError::BadRotationKey(format!("{short}: {e}; give a did:key or its hash"))
+            })?;
+            hashes.push(entry.clone());
+            continue;
+        }
+        let key = decode_any_did_key(entry)
+            .map_err(|e| IdentityError::BadRotationKey(format!("{short}... is bad: {e}")))?;
+        if key.algorithm() != ROTATION_ALGORITHM {
+            return Err(IdentityError::BadRotationKey(format!(
+                "{short}... is {}; a rotation key must be {}",
+                key.algorithm().name(),
+                ROTATION_ALGORITHM.name()
+            )));
+        }
+        hashes.push(rotation_key_hash(&key));
+    }
+    Ok(hashes)
+}
+
+/// Create the file readable by its owner alone from the start: writing it
+/// and tightening it afterwards would leave a private key readable under the
+/// default umask for the moment in between.
+fn write_secret(path: &Path, raw: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(raw)?;
+    file.sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // tighten again, in case the file was already there and looser
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+type Meta = serde_json::Map<String, serde_json::Value>;
+
+fn read_meta(sdir: &Path) -> Result<Meta, IdentityError> {
+    let text = fs::read_to_string(sdir.join(META))?;
+    match serde_json::from_str(&text) {
+        Ok(serde_json::Value::Object(meta)) => Ok(meta),
+        Ok(_) => Err(bad_state(META, "not a JSON object")),
+        Err(e) => Err(bad_state(META, e)),
+    }
+}
+
+fn meta_str<'a>(meta: &'a Meta, key: &str) -> Option<&'a str> {
+    meta.get(key).and_then(serde_json::Value::as_str)
+}
+
+fn new_meta(kind: &str, did: &str, domain: Option<&str>, curve: Curve) -> Meta {
+    let mut meta = Meta::new();
+    meta.insert("kind".into(), kind.into());
+    meta.insert("did".into(), did.into());
+    meta.insert("domain".into(), domain.into());
+    meta.insert("curve".into(), curve.name().into());
+    meta
+}
+
+/// Persist the pen the only way it can be: a software key as bytes, a
+/// hardware pen as its public key alone (the application brings the pen
+/// back on the next load). `meta` is updated and written.
+fn write_pen(sdir: &Path, pen: &Pen, meta: &mut Meta) -> Result<(), IdentityError> {
+    let key = pen.software_key();
+    let kind = if key.is_some() {
+        "software"
+    } else {
+        "external"
+    };
+    meta.insert("pen".into(), kind.into());
+    meta.insert("public_key".into(), pen.multikey().into());
+    // a rotation may move to a key on another curve
+    meta.insert("curve".into(), pen.curve().name().into());
+    if let Some(key) = key {
+        write_secret(&sdir.join(SIGNING_KEY), key.secret_bytes().as_slice())?;
+    }
+    // the marker is durable before...
+    fs::write(
+        sdir.join(META),
+        serde_json::Value::Object(meta.clone()).to_string(),
+    )?;
+    if key.is_none() {
+        remove_if_there(&sdir.join(SIGNING_KEY))?; // ...the old software pen goes
+    }
+    Ok(())
+}
+
+fn write_chain(sdir: &Path, chain: &Chain) -> io::Result<()> {
+    fs::write(
+        sdir.join(CHAIN),
+        json::from_value(&chain.to_value()).to_string(),
+    )
+}
+
+fn read_chain(sdir: &Path) -> Result<Chain, IdentityError> {
+    let text = fs::read_to_string(sdir.join(CHAIN))?;
+    let parsed: serde_json::Value = serde_json::from_str(&text).map_err(|e| bad_state(CHAIN, e))?;
+    let value = json::to_value(&parsed).map_err(|e| bad_state(CHAIN, e))?;
+    let chain = Chain::from_value(&value)?;
+    chain.verify()?; // fail closed on a corrupt or tampered persisted chain
+    Ok(chain)
+}
+
+/// The one storage decision: the builder's own database, else the built-in
+/// SQLite in the state directory, else memory (an ephemeral peer).
+fn storage_for(sdir: Option<&Path>, storage: Option<Storage>) -> Result<Storage, IdentityError> {
+    match (storage, sdir) {
+        (Some(storage), _) => Ok(storage),
+        #[cfg(feature = "sqlite")]
+        (None, Some(sdir)) => Ok(Storage::sqlite(sdir)?),
+        #[cfg(not(feature = "sqlite"))]
+        (None, Some(_)) => Err(IdentityError::NoSqlite),
+        (None, None) => Ok(Storage::memory()),
+    }
+}
+
+/// A `repo_head` file from before 0.3 is read once and folded into the head
+/// store (its seq starts at 0).
+async fn fold_legacy_head(sdir: &Path, did: &str, storage: &Storage) -> Result<(), IdentityError> {
+    let legacy = sdir.join(LEGACY_HEAD);
+    if !legacy.exists() || storage.heads.load(did).await?.is_some() {
+        return Ok(());
+    }
+    let cid =
+        Cid::parse(fs::read_to_string(&legacy)?.trim()).map_err(|e| bad_state(LEGACY_HEAD, e))?;
+    storage.heads.swap(did, None, &Head { cid, seq: 0 }).await?;
+    Ok(())
+}
+
+/// What a peer needs to stand up an identity. Made by
+/// [`Identity::builder`]; finished by [`bootstrap`](Self::bootstrap) or
+/// [`adopt_web`](Self::adopt_web).
+#[derive(Debug, Default)]
+pub struct IdentityBuilder {
+    domain: Option<String>,
+    state_dir: Option<PathBuf>,
+    ephemeral_ok: bool,
+    next_rotation_keys: Option<Vec<String>>,
+    persist_rotation_key: bool,
+    curve: Option<Curve>,
+    pen: Option<Pen>,
+    storage: Option<Storage>,
+}
+
+impl IdentityBuilder {
+    /// The domain of a `did:web` identity. Without one the identity is a
+    /// `did:key`.
+    pub fn domain(mut self, domain: impl Into<String>) -> Self {
+        self.domain = Some(domain.into());
+        self
+    }
+
+    /// Where the identity's files live, and (unless a storage is given)
+    /// its repo. Required with a domain.
+    pub fn state_dir(mut self, state_dir: impl Into<PathBuf>) -> Self {
+        self.state_dir = Some(state_dir.into());
+        self
+    }
+
+    /// Allow a domain with no state directory: everything in memory,
+    /// nothing persisted. For tests only.
+    pub fn ephemeral_ok(mut self, ephemeral_ok: bool) -> Self {
+        self.ephemeral_ok = ephemeral_ok;
+        self
+    }
+
+    /// The keys that may sign the first rotation, as `did:key` strings or
+    /// their hashes, minted off the box so the secret never reaches it.
+    /// Without this a rotation key is generated and handed back once.
+    pub fn next_rotation_keys<K: Into<String>>(
+        mut self,
+        keys: impl IntoIterator<Item = K>,
+    ) -> Self {
+        self.next_rotation_keys = Some(keys.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Write the generated rotation private key into the state directory.
+    /// A loud, explicit opt-in: a compromise of the box is then also a
+    /// compromise of the authority to rotate.
+    pub fn persist_rotation_key(mut self, persist: bool) -> Self {
+        self.persist_rotation_key = persist;
+        self
+    }
+
+    /// The curve of a pen minted here. A pen that is given decides its own.
+    pub fn curve(mut self, curve: Curve) -> Self {
+        self.curve = Some(curve);
+        self
+    }
+
+    /// The pen to sign with, in place of a minted key. For a pen in
+    /// hardware, nothing secret is written, and it must be given again on
+    /// every load.
+    pub fn pen(mut self, pen: Pen) -> Self {
+        self.pen = Some(pen);
+        self
+    }
+
+    /// Keep the repo in the builder's own database. It must be given again
+    /// on every load; without it the repo lives in the state directory's
+    /// SQLite.
+    pub fn storage(mut self, storage: Storage) -> Self {
+        self.storage = Some(storage);
+        self
+    }
+
+    /// Stand up the identity: mint on the first call, load on every later
+    /// one.
+    pub async fn bootstrap(self) -> Result<Identity, IdentityError> {
+        let Some(domain) = self.domain.clone() else {
+            return self.bootstrap_did_key().await;
+        };
+        let Some(sdir) = self.state_dir.clone() else {
+            if !self.ephemeral_ok {
+                return Err(IdentityError::DurabilityRequired(domain));
+            }
+            return self.mint_did_web(&domain, None, None).await;
+        };
+        if sdir.join(META).exists() {
+            return load(&sdir, self.pen, self.storage).await;
+        }
+        fs::create_dir_all(&sdir)?;
+        self.mint_did_web(&domain, Some(&sdir), None).await
+    }
+
+    /// Adopt an existing `did:web` into FastATP: same DID, same signing
+    /// key.
+    ///
+    /// The one difference from a fresh mint is that the signing key is
+    /// brought, not generated. A fresh continuity chain binds the domain to
+    /// the current key, a fresh rotation key is handed back once (or
+    /// [`next_rotation_keys`](Self::next_rotation_keys) are given), and an
+    /// empty repo is created ([`Identity::import_repo_car`] brings an
+    /// existing one across).
+    ///
+    /// Because the key is unchanged, ordinary `did:web` resolvers observe
+    /// nothing: old records keep verifying. The chain certifies custody from
+    /// adoption forward; it cannot attest what came before, and whoever
+    /// holds this key at adoption is who the chain binds. Adopt with a key
+    /// you still exclusively control.
+    ///
+    /// Needs a domain and a state directory, and refuses a state directory
+    /// that already holds an identity: adoption is a one-time migration.
+    pub async fn adopt_web(self, pen: Pen) -> Result<Identity, IdentityError> {
+        let domain = self
+            .domain
+            .clone()
+            .ok_or(IdentityError::Missing("adopt_web needs a domain"))?;
+        let sdir = self
+            .state_dir
+            .clone()
+            .ok_or(IdentityError::Missing("adopt_web needs a state_dir"))?;
+        if sdir.join(META).exists() {
+            return Err(IdentityError::AlreadyAdopted(sdir));
+        }
+        fs::create_dir_all(&sdir)?;
+        self.mint_did_web(&domain, Some(&sdir), Some(pen)).await
+    }
+
+    fn mint_pen(&self) -> Pen {
+        Pen::generate(self.curve.unwrap_or(SIGNING_ALGORITHM))
+    }
+
+    async fn bootstrap_did_key(self) -> Result<Identity, IdentityError> {
+        let sdir = self.state_dir.clone();
+        if let Some(sdir) = &sdir {
+            if sdir.join(META).exists() {
+                return load(sdir, self.pen, self.storage).await;
+            }
+        }
+        let pen = self.pen.clone().unwrap_or_else(|| self.mint_pen());
+        let did = pen.did_key();
+        let storage = storage_for(sdir.as_deref(), self.storage)?;
+        let repo = match &sdir {
+            // no state directory means no marker file: the storage itself
+            // says whether this pen's repo exists already (a hardware pen
+            // on a durable storage boots this way every time)
+            None if storage.heads.load(&did).await?.is_some() => {
+                Repo::open(&*did, Some(pen.clone()), storage).await?
+            }
+            _ => Repo::create(&*did, pen.clone(), storage).await?,
+        };
+        if let Some(sdir) = &sdir {
+            let written = fs::create_dir_all(sdir)
+                .map_err(IdentityError::from)
+                .and_then(|()| {
+                    write_pen(
+                        sdir,
+                        &pen,
+                        &mut new_meta("did:key", &did, None, pen.curve()),
+                    )
+                });
+            if let Err(error) = written {
+                undo_mint(&repo).await;
+                return Err(error);
+            }
+        }
+        Ok(Identity {
+            did,
+            pen,
+            repo,
+            domain: None,
+            chain: None,
+            state_dir: sdir,
+            rotation_private_key: None,
+        })
+    }
+
+    async fn mint_did_web(
+        self,
+        domain: &str,
+        sdir: Option<&Path>,
+        brought: Option<Pen>,
+    ) -> Result<Identity, IdentityError> {
+        let pen = brought
+            .or_else(|| self.pen.clone())
+            .unwrap_or_else(|| self.mint_pen());
+        let mut rotation_private = None;
+        let hashes = match &self.next_rotation_keys {
+            Some(keys) if keys.is_empty() => return Err(IdentityError::NoRotationKeys),
+            // minted off the box; the secret is never here
+            Some(keys) => rotation_hashes(keys)?,
+            None => {
+                let key = AnyPrivateKey::generate(ROTATION_ALGORITHM);
+                let hash = rotation_key_hash(&key.public_key());
+                rotation_private = Some(key);
+                vec![hash]
+            }
+        };
+        let chain = Chain::create(domain, &pen.multikey(), &hashes, true)?;
+        let did = format!("did:web:{domain}");
+        let storage = storage_for(sdir, self.storage)?;
+        let repo = Repo::create(&*did, pen.clone(), storage).await?;
+        if let Some(sdir) = sdir {
+            let write = || -> Result<(), IdentityError> {
+                write_chain(sdir, &chain)?;
+                if let (true, Some(key)) = (self.persist_rotation_key, &rotation_private) {
+                    log::warn!(
+                        target: "fastatp::identity",
+                        "persist_rotation_key writes the rotation private key (the recovery \
+                         pen) onto the serving box. The durability model recommends holding \
+                         it colder than the box; a box compromise is now also a \
+                         rotation-authority compromise. Prefer the key handed back, or \
+                         next_rotation_keys."
+                    );
+                    write_secret(&sdir.join(ROTATION_KEY), key.secret_bytes().as_slice())?;
+                }
+                // identity.json last: it is what bootstrap treats as "an
+                // identity lives here", so nothing is loadable until
+                // everything is written
+                write_pen(
+                    sdir,
+                    &pen,
+                    &mut new_meta("did:web", &did, Some(domain), pen.curve()),
+                )
+            };
+            if let Err(error) = write() {
+                undo_mint(&repo).await;
+                return Err(error);
+            }
+        }
+        Ok(Identity {
+            did,
+            pen,
+            repo,
+            domain: Some(domain.to_owned()),
+            chain: Some(chain),
+            state_dir: sdir.map(Path::to_owned),
+            rotation_private_key: rotation_private,
+        })
+    }
+}
+
+/// A mint whose files could not be written leaves no repo behind: the head
+/// it just made would otherwise turn every later bootstrap into "this repo
+/// already exists", for an identity nothing can load. Best effort, since
+/// the write's own error is the one to report.
+async fn undo_mint(repo: &Repo) {
+    let storage = repo.storage();
+    // only the genesis this mint made: a head that has moved on is someone
+    // else's commit and stays
+    let ours = match storage.heads.load(repo.did()).await {
+        Ok(Some(head)) => head.seq == 0 && &head.cid == repo.commit_cid(),
+        _ => false,
+    };
+    if ours && storage.heads.delete(repo.did()).await.is_ok() {
+        let _ = storage.blocks.delete(repo.commit_cid());
+    }
+}
+
+async fn load(
+    sdir: &Path,
+    given: Option<Pen>,
+    storage: Option<Storage>,
+) -> Result<Identity, IdentityError> {
+    let mut meta = read_meta(sdir)?;
+    let did = meta_str(&meta, "did")
+        .ok_or_else(|| bad_state(META, "no did"))?
+        .to_owned();
+    let recorded = meta_str(&meta, "public_key").map(str::to_owned);
+    let mut chain = match meta_str(&meta, "kind") {
+        Some("did:web") => Some(read_chain(sdir)?),
+        _ => None,
+    };
+    let head_key = chain
+        .as_ref()
+        .map(|chain| doc_signing_multikey(chain.head()))
+        .transpose()?;
+
+    let pen = if meta_str(&meta, "pen") == Some("external") {
+        let recorded = recorded.clone().unwrap_or_default();
+        let Some(pen) = given else {
+            return Err(IdentityError::PenNeeded { did, recorded });
+        };
+        if pen.multikey() != recorded {
+            return Err(IdentityError::WrongPen {
+                did,
+                given: pen.multikey(),
+                recorded,
+            });
+        }
+        // a rotation onto hardware writes the marker before removing the old
+        // software key; a crash between the two leaves that key here
+        remove_if_there(&sdir.join(SIGNING_KEY))?;
+        pen
+    } else if let Some(pen) = given {
+        if pen.software_key().is_some() || head_key.as_deref() != Some(&pen.multikey()) {
+            return Err(IdentityError::SoftwarePen(did));
+        }
+        // a rotation onto this hardware pen was interrupted after the chain
+        // named it and before the pen was recorded: the pen is in hand, so
+        // finish the rotation now
+        write_pen(sdir, &pen, &mut meta)?;
+        pen
+    } else {
+        // The key is read as the key it must be, never as whatever the
+        // bytes happen to be on a curve recorded beside them: the chain
+        // names it (its head, or the page before, when a rotation was
+        // interrupted), and a did:key is its own name.
+        let previous = match chain.as_ref().map(|chain| chain.pages.len()) {
+            Some(n) if n > 1 => {
+                let pages = &chain.as_ref().expect("counted above").pages;
+                Some(doc_signing_multikey(&pages[n - 2].document)?)
+            }
+            _ => None,
+        };
+        let own_name = did
+            .strip_prefix("did:key:")
+            .map(str::to_owned)
+            .or(recorded.clone());
+        let names: Vec<&str> = match &head_key {
+            Some(head_key) => std::iter::once(head_key.as_str())
+                .chain(previous.as_deref())
+                .collect(),
+            None => own_name.as_deref().into_iter().collect(),
+        };
+        let raw = fs::read(sdir.join(SIGNING_KEY))?;
+        let Some(key) = PrivateKey::from_secret_bytes_matching(&raw, &names) else {
+            let named = match &head_key {
+                Some(_) => "the chain's head, or the page before it,".to_owned(),
+                None => "the DID".to_owned(),
+            };
+            return Err(IdentityError::Inconsistent { did, named });
+        };
+        Pen::software(key)
+    };
+
+    let pen_key = pen.multikey();
+    if let (Some(pages), Some(head_key)) = (&mut chain, &head_key) {
+        if head_key != &pen_key {
+            // the chain was extended but the pen it names was never
+            // persisted: a rotation interrupted between its two writes. The
+            // page was never served (the pen that would sign under it was
+            // lost with the crash), so drop it and carry on with the pen
+            // the box holds, which the page before must name.
+            let before = match pages.pages.len() {
+                n if n > 1 => Some(doc_signing_multikey(&pages.pages[n - 2].document)?),
+                _ => None,
+            };
+            if before.as_deref() != Some(pen_key.as_str()) {
+                return Err(IdentityError::Inconsistent {
+                    did,
+                    named: "the chain's head, or the page before it,".to_owned(),
+                });
+            }
+            pages.pages.pop();
+            write_chain(sdir, pages)?;
+            log::warn!(
+                target: "fastatp::identity",
+                "{did}: a rotation onto {head_key} was interrupted before that pen was \
+                 persisted; its chain page was dropped and the identity continues on \
+                 {pen_key}. Rotate again."
+            );
+        }
+    }
+    if recorded.as_deref() != Some(pen_key.as_str()) {
+        // the pen's key was written and its marker was not (a rotation
+        // interrupted between the two), or the marker predates recording
+        // it: finish the record
+        write_pen(sdir, &pen, &mut meta)?;
+        if recorded.is_some() && head_key.as_deref() == Some(pen_key.as_str()) {
+            // another pen was recorded and the chain has moved to this one:
+            // the rotation finished here spent the rotation key, and
+            // stopped before removing a persisted one
+            remove_if_there(&sdir.join(ROTATION_KEY))?;
+        }
+    }
+
+    let storage = storage_for(Some(sdir), storage)?;
+    fold_legacy_head(sdir, &did, &storage).await?;
+    let repo = Repo::open(&*did, Some(pen.clone()), storage).await?;
+    Ok(Identity {
+        did,
+        pen,
+        repo,
+        domain: meta_str(&meta, "domain").map(str::to_owned),
+        chain,
+        state_dir: Some(sdir.to_owned()),
+        rotation_private_key: None,
+    })
+}
+
+/// A bootstrapped identity: its DID, its pen, its durable repo, and (for a
+/// `did:web` identity) its self-certifying continuity chain.
+pub struct Identity {
+    did: String,
+    pen: Pen,
+    repo: Repo,
+    domain: Option<String>,
+    chain: Option<Chain>,
+    state_dir: Option<PathBuf>,
+    rotation_private_key: Option<AnyPrivateKey>,
+}
+
+impl Identity {
+    /// Start describing an identity to mint or load.
+    pub fn builder() -> IdentityBuilder {
+        IdentityBuilder::default()
+    }
+
+    /// The identity's DID.
+    pub fn did(&self) -> &str {
+        &self.did
+    }
+
+    /// What this identity signs with.
+    pub fn pen(&self) -> &Pen {
+        &self.pen
+    }
+
+    /// The identity's repo.
+    pub fn repo(&self) -> &Repo {
+        &self.repo
+    }
+
+    /// The identity's repo, to write to.
+    pub fn repo_mut(&mut self) -> &mut Repo {
+        &mut self.repo
+    }
+
+    /// Where the repo is kept.
+    pub fn storage(&self) -> &Storage {
+        self.repo.storage()
+    }
+
+    /// The domain of a `did:web` identity; `None` for a `did:key`.
+    pub fn domain(&self) -> Option<&str> {
+        self.domain.as_deref()
+    }
+
+    /// The continuity chain of a `did:web` identity; `None` for a `did:key`.
+    pub fn chain(&self) -> Option<&Chain> {
+        self.chain.as_ref()
+    }
+
+    /// Where the identity's files live, when it has anywhere.
+    pub fn state_dir(&self) -> Option<&Path> {
+        self.state_dir.as_deref()
+    }
+
+    /// The freshly generated rotation private key, handed over exactly once
+    /// at mint: store it cold, it is the recovery key. `None` when the next
+    /// rotation keys were given, when the identity was loaded, or once this
+    /// has been called.
+    pub fn take_rotation_private_key(&mut self) -> Option<AnyPrivateKey> {
+        self.rotation_private_key.take()
+    }
+
+    // --- served documents ----------------------------------------------------
+
+    fn web(&self) -> Result<(&str, &Chain), IdentityError> {
+        match (&self.domain, &self.chain) {
+            (Some(domain), Some(chain)) => Ok((domain, chain)),
+            _ => Err(IdentityError::NotDidWeb),
+        }
+    }
+
+    /// The `did:web:<domain>` document: the signing key, and `alsoKnownAs`
+    /// pointing at the twin. Its key must match the chain head, which a
+    /// resolver enforces.
+    pub fn pretty_document(&self) -> Result<Value, IdentityError> {
+        let (domain, chain) = self.web()?;
+        Ok(build_document(
+            &format!("did:web:{domain}"),
+            &self.pen.multikey(),
+            &[chain.twin_did()?],
+            &[],
+        ))
+    }
+
+    /// The twin's current document: the head of the continuity chain.
+    pub fn twin_document(&self) -> Result<&Value, IdentityError> {
+        Ok(self.web()?.1.head())
+    }
+
+    // --- rotation ------------------------------------------------------------
+
+    /// Turn the page: sign a new document (naming the new pen) with the cold
+    /// rotation key, append it to the chain, switch the serving pen, and
+    /// re-sign the repo head under it.
+    ///
+    /// The rotation key is spent by this: it can never sign again.
+    /// `next_rotation_keys` names the keys that may sign the next page, as
+    /// `did:key` strings or their hashes. Mint and store the next cold key
+    /// before rotating, so a crash can never leave an identity no key can
+    /// rotate. Every check runs before anything changes. `new_pen` may be a
+    /// hardware pen: an identity can rotate onto one, or off one.
+    ///
+    /// The identity turns its page before the repo head is re-signed, and a
+    /// page once written is not taken back (its rotation key is spent). If
+    /// the re-signing then fails, the error is returned with the identity
+    /// on the new pen and the head still under the old key: the repo reads
+    /// as before, and the next commit, or `repo_mut().recommit()`, signs
+    /// under the new one.
+    pub async fn rotate(
+        &mut self,
+        new_pen: Pen,
+        rotation_private_key: &AnyPrivateKey,
+        next_rotation_keys: &[String],
+    ) -> Result<(), IdentityError> {
+        let Some(current) = &self.chain else {
+            return Err(IdentityError::NotDidWeb);
+        };
+        // the page is added to a copy: the identity keeps the chain it had
+        // unless everything below succeeds
+        let mut chain = current.clone();
+        // prove the new pen before anything changes: a hardware pen that is
+        // unavailable, or signs with a key other than the one it reports,
+        // fails here, with the chain, the state_dir and the head untouched
+        new_pen.sign(b"fastatp: rotation probe").await?;
+        if next_rotation_keys.is_empty() {
+            return Err(IdentityError::NoRotationKeys);
+        }
+        let also_known_as: Vec<String> = chain
+            .head()
+            .get("alsoKnownAs")
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|aka| aka.as_str().map(str::to_owned))
+            .collect();
+        let new_document = build_document(
+            &chain.twin_did()?,
+            &new_pen.multikey(),
+            &also_known_as,
+            &rotation_hashes(next_rotation_keys)?,
+        );
+        chain.append(new_document, rotation_private_key)?; // refuses a wrong or spent key
+
+        // Persist the identity state (the extended chain, then the new pen)
+        // before re-signing the repo head, so a crash mid-rotation always
+        // reloads a consistent identity. The chain goes first and the pen's
+        // marker last: a crash between them leaves a chain whose head names
+        // a pen the box does not hold, which a load recognises and either
+        // completes (the pen is handed in) or rolls back (the page is
+        // dropped). The repo head loads by content address either way.
+        if let Some(sdir) = &self.state_dir {
+            write_chain(sdir, &chain)?;
+            write_pen(sdir, &new_pen, &mut read_meta(sdir)?)?;
+            let persisted = sdir.join(ROTATION_KEY);
+            if persisted.exists() {
+                // the persisted rotation key just signed: it is spent, and
+                // the next one never came through here to replace it
+                fs::remove_file(&persisted)?;
+                log::warn!(
+                    target: "fastatp::identity",
+                    "the persisted rotation key was spent by this rotation and removed from \
+                     the state_dir; the next one is wherever you minted it"
+                );
+            }
+        }
+        self.chain = Some(chain);
+        self.rotation_private_key = None;
+        self.pen = new_pen.clone();
+        self.repo.set_pen(Some(new_pen));
+        self.repo.recommit().await?; // re-sign the head under the new key
+        Ok(())
+    }
+
+    // --- repo migration ------------------------------------------------------
+
+    /// Bring an existing repo's full CAR into this identity. With `verify`
+    /// the CAR's head commit must verify against this identity's pen: the
+    /// adopt-your-did:web story, where the key is the same, so the existing
+    /// commit is already valid and nothing needs re-signing.
+    pub async fn import_repo_car(
+        &mut self,
+        data: &[u8],
+        verify: bool,
+    ) -> Result<(), IdentityError> {
+        let key = self.pen.public_key();
+        self.repo
+            .import_car(
+                data,
+                Import {
+                    verify_key: verify.then_some(&key),
+                    ..Import::default()
+                },
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for Identity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // never the rotation key: only whether one is waiting to be taken
+        f.debug_struct("Identity")
+            .field("did", &self.did)
+            .field("pen", &self.pen)
+            .field("state_dir", &self.state_dir)
+            .field("holds_rotation_key", &self.rotation_private_key.is_some())
+            .finish_non_exhaustive()
+    }
+}

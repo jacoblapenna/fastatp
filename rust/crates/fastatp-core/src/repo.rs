@@ -114,16 +114,6 @@ pub enum WriteAction {
     Delete,
 }
 
-impl WriteAction {
-    fn name(self) -> &'static str {
-        match self {
-            WriteAction::Create => "create",
-            WriteAction::Update => "update",
-            WriteAction::Delete => "delete",
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct WriteOp {
     pub action: WriteAction,
@@ -172,6 +162,44 @@ pub struct RepoOp {
     pub path: String,
     pub cid: Option<Cid>,
     pub prev: Option<Cid>,
+}
+
+/// The ops a commit announces: one for each path it changed, from the record
+/// there before the commit to the record there after it, in the order the
+/// paths were first written.
+///
+/// A batch may write one path more than once (a delete then a create is a
+/// replacement). A follower verifies a commit by inverting its ops against
+/// the tree, where a path can change only once, so the writes are announced
+/// as their net effect: a replacement is one update, and a create that the
+/// same batch deletes again is nothing.
+pub fn ops_between(
+    writes: &[WriteOp],
+    before: &BTreeMap<String, Cid>,
+    after: &BTreeMap<String, Cid>,
+) -> Vec<RepoOp> {
+    let mut seen = HashSet::new();
+    let mut ops = Vec::new();
+    for write in writes {
+        let path = write.path();
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let (prev, cid) = (before.get(&path).cloned(), after.get(&path).cloned());
+        let action = match (&prev, &cid) {
+            (None, None) => continue,
+            (None, Some(_)) => "create",
+            (Some(_), Some(_)) => "update",
+            (Some(_), None) => "delete",
+        };
+        ops.push(RepoOp {
+            action,
+            path,
+            cid,
+            prev,
+        });
+    }
+    ops
 }
 
 /// Everything a firehose needs to announce one commit.
@@ -427,38 +455,24 @@ impl<S: Signer> Repo<S> {
         };
 
         let mut new_entries = self.entries.clone();
-        let mut ops = Vec::new();
         let mut new_record_blocks: Vec<(Cid, Vec<u8>)> = Vec::new();
         for write in &writes {
             let path = write.path();
-            let prev_cid = old_entries.get(&path).cloned();
-            if write.action == WriteAction::Delete {
-                new_entries.remove(&path);
-                ops.push(RepoOp {
-                    action: "delete",
-                    path,
-                    cid: None,
-                    prev: prev_cid,
-                });
-                continue;
-            }
-            let record = write.record.as_ref().expect("validated in apply_writes");
+            // the action decides, never whether a record came along
+            let record = match (&write.action, &write.record) {
+                (WriteAction::Delete, _) | (_, None) => {
+                    new_entries.remove(&path);
+                    continue;
+                }
+                (_, Some(record)) => record,
+            };
             let data = dagcbor::encode(record)?;
             let cid = Cid::from_dag_cbor(&data);
             self.store.put(cid.clone(), data.clone());
             new_record_blocks.push((cid.clone(), data));
-            new_entries.insert(path.clone(), cid.clone());
-            ops.push(RepoOp {
-                action: write.action.name(),
-                path,
-                cid: Some(cid),
-                prev: if write.action == WriteAction::Update {
-                    prev_cid
-                } else {
-                    None
-                },
-            });
+            new_entries.insert(path, cid);
         }
+        let ops = ops_between(&writes, &old_entries, &new_entries);
 
         let root = mst::build(self.store.as_mut(), &new_entries)?;
         let rev = self.clock.next_rev();

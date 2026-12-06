@@ -141,7 +141,11 @@ def _write_pen(sdir: Path, pen: PrivateKey | Signer, meta: dict[str, Any]) -> No
     the next load). ``meta`` is updated in place and written."""
     key = _software_key(pen)
     meta["pen"] = "software" if key is not None else "external"
-    meta["public_key"] = encode_multikey(as_signer(pen).public_key)
+    public = as_signer(pen).public_key
+    meta["public_key"] = encode_multikey(public)
+    # the pen decides the curve: a rotation may move to a key of another one,
+    # and the bytes in signing.key are read back by this name
+    meta["curve"] = curve_name(public.curve)
     if key is not None:
         _write_secret(sdir / _SIGNING_KEY, _key_bytes(key))
     (sdir / _META).write_text(json.dumps(meta))  # the marker is durable before...
@@ -293,6 +297,7 @@ class Identity:
         self.rotation_private_key = None
         self.signing_key = _software_key(new_signing_key)
         self.signer = new_signer
+        self.curve = curve_name(new_signer.public_key.curve)
         self.repo.signer = new_signer
         await self.repo.recommit()  # re-sign the head under the new key (persists new head)
 
@@ -582,9 +587,22 @@ class Identity:
                     f"{did}'s pen is a software key in its state_dir; signer= does not "
                     "apply. To move the pen into hardware, rotate() onto the signer."
                 )
-            signing_key = load_private_key_bytes((sdir / _SIGNING_KEY).read_bytes(), curve)
-            curve_name(signing_key.curve)  # sanity: the key matches the persisted curve
+            raw = (sdir / _SIGNING_KEY).read_bytes()
+            signing_key = load_private_key_bytes(raw, curve)
             signing = as_signer(signing_key)
+            if chain is not None and head_key != encode_multikey(signing.public_key):
+                # a rotation onto a key of another curve writes the key, then
+                # its curve; a crash between the two leaves bytes the recorded
+                # curve misreads. The chain's head says which curve they are on
+                head_curve = curve_name(chain.head.get_verification_method().public_key().curve)
+                if head_curve != curve:
+                    named = load_private_key_bytes(raw, head_curve)
+                    if encode_multikey(as_signer(named).public_key) == head_key:
+                        signing_key, signing, curve = named, as_signer(named), head_curve
+                        _write_pen(sdir, signing_key, meta)  # finish the record
+                        # that rotation spent the rotation key, and stopped
+                        # before removing a persisted one
+                        (sdir / _ROTATION_KEY).unlink(missing_ok=True)
 
         if chain is not None and head_key != encode_multikey(signing.public_key):
             # the chain was extended but the pen it names was never persisted:
@@ -609,6 +627,14 @@ class Identity:
                 f"persisted; its chain page was dropped and the identity continues on "
                 f"{pen_key}. Rotate again.",
                 stacklevel=2,
+            )
+
+        if chain is None and encode_did_key(signing.public_key) != did:
+            # a did:key's name is its key: a key file that is not that key
+            # (damaged, or replaced) would sign what the name cannot verify
+            raise IdentityError(
+                f"{did}'s state_dir is inconsistent: the pen it holds is "
+                f"{encode_multikey(signing.public_key)}, which is not the key the DID names"
             )
 
         kept = _storage_for(sdir, storage)

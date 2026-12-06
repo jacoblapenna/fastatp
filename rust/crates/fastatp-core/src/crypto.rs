@@ -20,6 +20,7 @@ use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::ecdsa::signature::{Signer as _, Verifier as _};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -236,6 +237,28 @@ impl PrivateKey {
             Curve::P256 => Self::P256(p256::ecdsa::SigningKey::generate()),
         }
     }
+
+    /// Load a raw 32-byte private scalar as the key one of `multikeys`
+    /// names, on whichever curve that is; `None` when it is none of them.
+    ///
+    /// A stored key is read this way when what it must be is known (a DID
+    /// document names it): the bytes are then checked against the name, not
+    /// trusted to be on a curve recorded beside them.
+    pub fn from_secret_bytes_matching(data: &[u8], multikeys: &[&str]) -> Option<Self> {
+        [Curve::K256, Curve::P256]
+            .into_iter()
+            .filter_map(|curve| Self::from_secret_bytes(data, curve).ok())
+            .find(|key| multikeys.contains(&encode_multikey(&key.public_key()).as_str()))
+    }
+
+    /// The raw 32-byte private scalar, as [`PrivateKey::from_secret_bytes`]
+    /// reads it (mirrors `private_key_bytes`). Wiped when dropped.
+    pub fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(match self {
+            Self::K256(sk) => sk.to_bytes().into(),
+            Self::P256(sk) => sk.to_bytes().into(),
+        })
+    }
 }
 
 // --- Multikey / did:key -------------------------------------------------------
@@ -380,6 +403,31 @@ impl AnyPrivateKey {
                     ml_dsa::SigningKey::<MlDsa87>::from_seed(&seed),
                 )))
             }
+        }
+    }
+
+    /// Generate a new private key of any algorithm from OS randomness
+    /// (mirrors `generate_key`). Like [`PrivateKey::generate`], it panics if
+    /// the operating system has no randomness to give.
+    #[cfg(feature = "rand")]
+    pub fn generate(algorithm: Algorithm) -> Self {
+        match algorithm {
+            Algorithm::Ecdsa(curve) => Self::Ecdsa(PrivateKey::generate(curve)),
+            Algorithm::MlDsa87 => {
+                let mut seed = Zeroizing::new([0u8; 32]);
+                getrandom::fill(seed.as_mut_slice()).expect("the OS gives randomness");
+                Self::from_secret_bytes(seed.as_slice(), algorithm)
+                    .expect("32 bytes are an ML-DSA seed")
+            }
+        }
+    }
+
+    /// The 32 bytes a private key is kept as: an ML-DSA seed, or an ECDSA
+    /// scalar (mirrors `private_key_bytes`). Wiped when dropped.
+    pub fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
+        match self {
+            Self::Ecdsa(key) => key.secret_bytes(),
+            Self::MlDsa87(key) => Zeroizing::new(key.to_seed().into()),
         }
     }
 
@@ -694,6 +742,33 @@ mod tests {
                 .is_err());
         }
         assert!(decode_legacy_2019_key("Multikey", "z").is_none());
+    }
+
+    #[test]
+    fn a_private_key_of_any_algorithm_round_trips_through_its_32_bytes() {
+        for algorithm in [K256, P256, Algorithm::MlDsa87] {
+            let key = AnyPrivateKey::generate(algorithm);
+            let bytes = key.secret_bytes();
+            let again = AnyPrivateKey::from_secret_bytes(bytes.as_slice(), algorithm).unwrap();
+            assert_eq!(
+                encode_any_multikey(&again.public_key()),
+                encode_any_multikey(&key.public_key())
+            );
+        }
+    }
+
+    #[test]
+    fn a_stored_key_is_read_as_the_key_it_is_named_to_be() {
+        for curve in [Curve::K256, Curve::P256] {
+            let key = PrivateKey::generate(curve);
+            let name = encode_multikey(&key.public_key());
+            let other = encode_multikey(&PrivateKey::generate(curve).public_key());
+            let bytes = key.secret_bytes();
+            let read = PrivateKey::from_secret_bytes_matching(bytes.as_slice(), &[&other, &name]);
+            assert_eq!(read.unwrap().curve(), curve);
+            assert!(PrivateKey::from_secret_bytes_matching(bytes.as_slice(), &[&other]).is_none());
+            assert!(PrivateKey::from_secret_bytes_matching(&bytes[..31], &[&name]).is_none());
+        }
     }
 
     #[test]

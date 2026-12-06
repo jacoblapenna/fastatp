@@ -12,8 +12,9 @@ members = [
 edition = "2021"
 license = "MIT"
 authors = ["Jacob Lapenna"]
-# Highest MSRV in the dependency graph (sha2 0.11.1); verified with
-# `cargo +1.88 check --workspace --all-targets` and the wasm32 build.
-rust-version = "1.88"
+# Highest MSRV in the dependency graph (rusqlite 0.43, the built-in SQLite
+# storage of the `fastatp` crate); verified with
+# `cargo +1.89 check --workspace --all-targets` and the wasm32 build.
+rust-version = "1.89"
 repository = "https://github.com/jacoblapenna/fastatp"
 homepage = "https://fastatp.com"

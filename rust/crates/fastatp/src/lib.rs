@@ -4,22 +4,78 @@
 //! of [FastATP](https://fastatp.com); the Python package `fastatp` is the
 //! other, and the two carry the same version.
 //!
-//! Today it offers the atproto wire format: [`cid`], [`tid`], [`dagcbor`] and
-//! [`car`]. The rest of a peer (repos, signing, identity, servers) arrives
-//! here release by release. Within a minor version this crate's API only
-//! grows.
+//! What is here today:
+//!
+//! - [`identity`]: mint an identity as a `did:key` or a `did:web` with a
+//!   continuity chain, and rotate its keys. Given a state directory it is
+//!   minted once and loaded on every later run; without one it lasts as
+//!   long as the process.
+//! - [`repo`]: the signed repository of records a DID publishes.
+//! - [`storage`]: where a repo is kept. SQLite is built in (the `sqlite`
+//!   feature, on by default), memory is for tests, and three small traits
+//!   put it in your own database.
+//! - [`crypto`]: the [`Pen`](crypto::Pen) a peer signs with, in memory or
+//!   in hardware, and keys as DID documents carry them.
+//! - the atproto wire format: [`cid`], [`tid`], [`dagcbor`], [`car`], and
+//!   [`json`] for records as JSON.
+//!
+//! Servers, resolvers and following arrive release by release. Within a
+//! minor version this crate's API only grows.
+//!
+//! A peer written in Rust and one written in Python keep the same files:
+//! the same state directory and the same SQLite tables. A device can switch
+//! from one to the other with no migration.
+//!
+//! The crate needs no async runtime of its own. Its futures are `Send`, so
+//! they run on whichever runtime the application uses.
 //!
 //! ```
-//! use fastatp::cid::Cid;
-//! use fastatp::dagcbor::{decode, encode, Value};
+//! use fastatp::dagcbor::Value;
+//! use fastatp::identity::Identity;
 //!
-//! let record = Value::map(vec![("text", Value::String("hello".into()))]);
-//! let bytes = encode(&record).unwrap();
-//! assert_eq!(decode(&bytes).unwrap(), record);
+//! # pollster::block_on(async {
+//! // an ephemeral did:key peer; give a domain and a state_dir for a durable one
+//! let mut alice = Identity::builder().bootstrap().await?;
 //!
-//! // a record's address is the hash of its bytes
-//! let cid = Cid::from_dag_cbor(&bytes);
-//! assert_eq!(Cid::parse(&cid.to_string()).unwrap(), cid);
+//! let note = Value::map(vec![("text", Value::from("hello"))]);
+//! alice.repo_mut().put_record("com.example.note", "first", note).await?;
+//!
+//! // signed mail: a proof anyone can check with alice's public key alone
+//! let proof = alice.repo().prove("com.example.note", "first")?;
+//! # assert!(!proof.is_empty());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! # }).unwrap();
 //! ```
 
 pub use fastatp_core::{car, cid, dagcbor, tid};
+
+pub mod identity;
+pub mod json;
+mod pen;
+pub mod repo;
+pub mod storage;
+
+pub use pen::BoxFuture;
+
+/// Keys and signatures: the pen a peer signs with, public keys as a DID
+/// document carries them, and the algorithms FastATP knows.
+pub mod crypto {
+    pub use crate::pen::{HardwareSigner, Pen};
+    pub use fastatp_core::crypto::{
+        decode_any_did_key, decode_any_multikey, decode_did_key, decode_multikey,
+        encode_any_did_key, encode_any_multikey, encode_did_key, encode_multikey, sign_message,
+        verify_any, verify_signature, Algorithm, AnyPrivateKey, AnyPublicKey, CryptoError, Curve,
+        PrivateKey, PublicKey, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
+    };
+}
+
+/// DID documents and the continuity chain that makes a `did:web`
+/// self-certifying.
+pub mod did {
+    pub use fastatp_core::continuity::{rotation_key_hash, Chain, ChainPage, ContinuityError};
+}
+
+/// A repo's signed commit.
+pub mod commit {
+    pub use fastatp_core::commit::{Commit, CommitError};
+}

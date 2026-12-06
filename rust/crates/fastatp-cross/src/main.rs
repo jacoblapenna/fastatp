@@ -20,6 +20,9 @@
 //!       Sign with a key of any algorithm; print the signature as hex.
 //!   verify-any <did_key> <context> <message_hex> <signature_hex>
 //!       Exit 1 unless the signature verifies under that key and context.
+//!   peer <state_dir> <domain|-> <action> ...
+//!       A Rust peer over a state directory, on the `fastatp` crate alone
+//!       (see `peer.rs`).
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -33,6 +36,8 @@ use fastatp_core::crypto::{
 use fastatp_core::dagcbor::Value;
 use fastatp_core::repo::{verify_proof, Repo};
 
+mod peer;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
@@ -44,9 +49,10 @@ fn main() -> ExitCode {
         Some("any-did-key") => any_did_key(&args[1..]),
         Some("sign-any") => sign_any_command(&args[1..]),
         Some("verify-any") => verify_any_command(&args[1..]),
+        Some("peer") => peer::run(&args[1..]),
         _ => Err(
             "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
-                  verify-chain|any-did-key|sign-any|verify-any> ..."
+                  verify-chain|any-did-key|sign-any|verify-any|peer> ..."
                 .into(),
         ),
     };

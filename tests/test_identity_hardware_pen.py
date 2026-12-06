@@ -200,6 +200,41 @@ async def test_a_rotation_interrupted_before_the_pen_is_persisted_rolls_back(tmp
     assert len(loaded.chain.pages) == 2
 
 
+def _other_curve(ident):
+    return next(name for name in ("k256", "p256") if name != ident.curve)
+
+
+async def test_a_rotation_onto_a_key_of_another_curve_loads_again(tmp_path):
+    sdir = tmp_path / "id"
+    ident = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
+    minted, other = ident.curve, _other_curve(ident)
+    new = crypto.generate_keypair(other)
+    await ident.rotate(new, ident.rotation_private_key, next_rotation_keys=_next())
+    assert ident.curve == other != minted
+
+    loaded = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
+    assert loaded.signer.public_key == new.public_key()
+    assert loaded.curve == ident.curve
+    assert json.loads((sdir / "identity.json").read_text())["curve"] == ident.curve
+
+
+async def test_a_rotation_interrupted_before_the_new_curve_is_recorded_completes(tmp_path):
+    """The chain and the key were written, the crash came before the record of
+    the pen: the bytes are on the curve the chain's head names."""
+    sdir = tmp_path / "id"
+    ident = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
+    record = (sdir / "identity.json").read_bytes()
+    new = crypto.generate_keypair(_other_curve(ident))
+    await ident.rotate(new, ident.rotation_private_key, next_rotation_keys=_next())
+    (sdir / "identity.json").write_bytes(record)  # the old pen's record, the new pen's key
+
+    loaded = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
+    assert loaded.signer.public_key == new.public_key()
+    assert loaded.chain is not None and len(loaded.chain.pages) == 2
+    assert json.loads((sdir / "identity.json").read_text())["curve"] == loaded.curve
+    assert (await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)).curve == loaded.curve
+
+
 async def test_an_interrupted_hardware_rotation_completes_when_the_pen_is_handed_back(tmp_path):
     sdir = tmp_path / "id"
     ident = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
