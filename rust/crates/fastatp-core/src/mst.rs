@@ -105,6 +105,26 @@ impl MemoryBlockStore {
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
+
+    /// Every block held, by CID.
+    pub fn blocks(&self) -> &HashMap<Cid, Vec<u8>> {
+        &self.blocks
+    }
+}
+
+impl From<HashMap<Cid, Vec<u8>>> for MemoryBlockStore {
+    fn from(blocks: HashMap<Cid, Vec<u8>>) -> Self {
+        MemoryBlockStore { blocks }
+    }
+}
+
+impl FromIterator<(Cid, Vec<u8>)> for MemoryBlockStore {
+    /// A CID that comes twice keeps its last block.
+    fn from_iter<I: IntoIterator<Item = (Cid, Vec<u8>)>>(blocks: I) -> Self {
+        MemoryBlockStore {
+            blocks: blocks.into_iter().collect(),
+        }
+    }
 }
 
 impl BlockStore for MemoryBlockStore {

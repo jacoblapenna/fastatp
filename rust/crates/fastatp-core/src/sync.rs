@@ -29,7 +29,7 @@ use crate::car::{decode_car, CarError};
 use crate::cid::Cid;
 use crate::commit::{Commit, CommitError};
 use crate::dagcbor::{self, DagCborError, Value};
-use crate::mst::{self, BlockStore, Change, MemoryBlockStore, MstError};
+use crate::mst::{self, Change, MemoryBlockStore, MstError};
 
 // --- frames -------------------------------------------------------------------
 
@@ -174,8 +174,8 @@ pub struct Event {
     pub commit: Commit,
     /// The commit block as it arrived.
     pub commit_block: Vec<u8>,
-    /// Every block the event carried.
-    pub blocks: Blocks,
+    /// Every block the event carried, held once and read in place.
+    store: MemoryBlockStore,
 }
 
 fn field<'a>(
@@ -220,7 +220,7 @@ impl Event {
             kind,
             commit,
             commit_block,
-            blocks,
+            store: MemoryBlockStore::from(blocks),
         })
     }
 
@@ -247,18 +247,15 @@ impl Event {
         )
     }
 
-    fn store(&self) -> MemoryBlockStore {
-        let mut store = MemoryBlockStore::new();
-        for (cid, block) in &self.blocks {
-            store.put(cid.clone(), block.clone());
-        }
-        store
+    /// Every block the event carried, by CID.
+    pub fn blocks(&self) -> &Blocks {
+        self.store.blocks()
     }
 
     /// The whole key to CID map under the commit, when the event carries
     /// the whole tree.
     pub fn load(&self) -> Result<BTreeMap<String, Cid>, MstError> {
-        mst::load(&self.store(), &self.commit.data)
+        mst::load(&self.store, &self.commit.data)
     }
 
     /// What a verified `#sync` means for a follower whose tree root is
@@ -272,10 +269,13 @@ impl Event {
         }
         match self.load() {
             Ok(entries) => Ok(Synced::Loaded(entries)),
-            // bytes that are there and are wrong are an error; a tree that
-            // is simply not all there is the commit-only #sync the spec
-            // describes, and the state must be fetched
-            Err(error @ (MstError::InvalidKey(_) | MstError::DagCbor(_))) => Err(error.into()),
+            // a key that is no key, or a node that is not DAG-CBOR, is
+            // malformed event data. Any other tree that cannot be read
+            // through (a block not sent, as in the commit-only #sync the
+            // spec describes, or a node that is wrong) leaves the follower
+            // knowing only that a signed commit names a state it does not
+            // hold: nothing is adopted, and the state must be fetched and
+            // verified on its own
             Err(_) => Ok(Synced::Resync),
         }
     }
@@ -335,7 +335,7 @@ impl Event {
             let named = field(op, "cid", "commit op")?;
             let Some((cid, block)) = named
                 .as_link()
-                .and_then(|cid| Some((cid, self.blocks.get(cid)?)))
+                .and_then(|cid| Some((cid, self.blocks().get(cid)?)))
             else {
                 return Err(SyncError::RecordBlockMissing(named.clone()));
             };
@@ -407,7 +407,7 @@ impl Event {
             }
             return Ok(Some(self.commit.data.clone()));
         }
-        let inverted = mst::invert_changes(&self.store(), &self.commit.data, &changes)?;
+        let inverted = mst::invert_changes(&self.store, &self.commit.data, &changes)?;
         if prev_data.as_link() != Some(&inverted) {
             return Err(SyncError::InversionMismatch {
                 inverted,

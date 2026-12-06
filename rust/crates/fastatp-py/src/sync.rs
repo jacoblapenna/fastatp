@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use fastatp_core::cid::Cid;
 use fastatp_core::dagcbor::Value;
 use fastatp_core::sync::{self, Event, Synced};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
@@ -130,7 +131,7 @@ impl SyncEvent {
 
     /// Every block the event carried, by CID.
     fn blocks<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        blocks_dict(py, &self.event.blocks)
+        blocks_dict(py, self.event.blocks())
     }
 
     /// The whole key to CID map under the commit, when the event carries
@@ -183,7 +184,13 @@ impl SyncEvent {
         let local_rev = local_rev.map(|rev| rev.to_string_lossy().into_owned());
         let local = match (&local_rev, local_data) {
             (Some(rev), Some(data)) => Some((rev.as_str(), &data.get().inner)),
-            _ => None,
+            (None, None) => None,
+            // half a state would skip the checks that need the other half
+            _ => {
+                return Err(PyValueError::new_err(
+                    "local_rev and local_data are one commit: give both or neither",
+                ))
+            }
         };
         let applied = self
             .event

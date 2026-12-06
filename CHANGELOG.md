@@ -31,9 +31,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - Firehose frames are read and written, and `RepoMirror` checks a `#commit`
   (by induction and by operation inversion), a `#sync` and a checkpoint, in
   the Rust core. The mirror's state, the websocket and DID resolution stay
-  in Python, and `fastatp.repo.sync` keeps its functions, its exceptions
-  and the bytes it writes. Messages for an event with a field of the wrong
-  type are worded differently.
+  in Python, and `fastatp.repo.sync` keeps its functions and the bytes it
+  writes, and raises what it raised for anything a producer can send. For
+  an event built by hand with a field of the wrong type, the message is
+  worded differently, and `verify_commit_inversion` called on its own may
+  raise `RepoError` or `TypeError` where Python's own error surfaced.
 
 ### Fixed
 - A string format no longer accepts a value with a newline after it.

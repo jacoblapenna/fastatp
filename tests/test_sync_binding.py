@@ -104,6 +104,11 @@ async def test_an_opened_event_names_its_commit_before_anything_is_trusted() -> 
     assert list(blocks) == [cid]
     # a verdict changes nothing: the mirror still holds what it held
     assert path not in mirror.entries
+    # half a local state is refused, not read as none
+    with pytest.raises(ValueError, match="both or neither"):
+        opened.apply_commit(mirror.entries, mirror.commit.rev, None)
+    with pytest.raises(ValueError, match="both or neither"):
+        opened.apply_commit(mirror.entries, None, mirror.commit.data)
 
 
 async def test_a_refused_commit_leaves_the_mirror_as_it_was() -> None:

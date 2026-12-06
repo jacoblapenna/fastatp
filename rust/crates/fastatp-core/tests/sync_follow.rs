@@ -267,7 +267,7 @@ fn a_diff_that_cannot_be_inverted_is_refused() {
         .filter_map(|op| op.get("cid").and_then(Value::as_link).cloned())
         .collect();
     let kept: Vec<(Cid, Vec<u8>)> = event
-        .blocks
+        .blocks()
         .iter()
         .filter(|(cid, _)| *cid == commit_cid || records.contains(cid))
         .map(|(cid, block)| (cid.clone(), block.clone()))
