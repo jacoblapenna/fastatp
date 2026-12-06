@@ -572,7 +572,7 @@ class Repo:
                     "landed); nothing was committed, retry on the new head"
                 )
         except BaseException:
-            self._drop_staged(staged_nodes, new_record_blocks)
+            self._drop_staged(staged_nodes, brought)
             raise
         commit_bytes = commit.to_dag_cbor()
         commit_cid = commit.cid()
@@ -597,7 +597,7 @@ class Repo:
         for cid in needed:
             block = self.store.get(cid)
             if block is None:  # a custom BlockStore violating its contract
-                self._drop_staged(staged_nodes | {commit_cid}, new_record_blocks)
+                self._drop_staged(staged_nodes | {commit_cid}, brought)
                 raise RepoError(f"store lost freshly written MST block {cid}")
             event_blocks[cid] = block
         event_blocks.update(new_record_blocks)
@@ -609,7 +609,7 @@ class Repo:
             current = await self.head_store.load(self.did)
             if current is not None:
                 await self._reload()
-            self._drop_staged(staged_nodes | {commit_cid}, new_record_blocks)
+            self._drop_staged(staged_nodes | {commit_cid}, brought)
             raise HeadMoved(current)
         self._head = new_head
         self._entries = new_entries
@@ -639,13 +639,14 @@ class Repo:
         self._collect_orphans(old_reachable)
         return event
 
-    def _drop_staged(self, staged_nodes: set[CID], record_blocks: dict[CID, bytes]) -> None:
+    def _drop_staged(self, staged_nodes: set[CID], brought: set[CID]) -> None:
         """A commit that will not land leaves no blocks behind: its new MST
-        nodes and record blocks go, except any the current head reaches."""
+        nodes and the record blocks it brought into the store go, except any
+        the current head reaches."""
         keep: set[CID] = set(self._mst_nodes) | set(self._entries.values())
         if self._commit_cid is not None:
             keep.add(self._commit_cid)
-        for cid in (staged_nodes | set(record_blocks)) - keep:
+        for cid in (staged_nodes | brought) - keep:
             self.store.delete(cid)
 
     def _reachable(self) -> set[CID]:

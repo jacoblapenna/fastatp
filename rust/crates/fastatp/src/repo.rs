@@ -789,7 +789,7 @@ impl Repo {
         let (commit, mut staged_nodes, mut event_blocks) = match staged {
             Ok(staged) => staged,
             Err((nodes, error)) => {
-                self.drop_staged(nodes, &record_blocks)?;
+                self.drop_staged(nodes, &brought)?;
                 return Err(error);
             }
         };
@@ -826,7 +826,7 @@ impl Repo {
                 self.reload().await?;
             }
             staged_nodes.insert(commit_cid);
-            self.drop_staged(staged_nodes, &record_blocks)?;
+            self.drop_staged(staged_nodes, &brought)?;
             return Err(RepoError::HeadMoved(current));
         }
         self.head = new_head;
@@ -908,18 +908,11 @@ impl Repo {
     }
 
     /// A commit that will not land leaves no blocks behind: its new tree
-    /// nodes, its commit and its record blocks go, except any the current
-    /// head reaches.
-    fn drop_staged(
-        &self,
-        staged: HashSet<Cid>,
-        record_blocks: &[(Cid, Vec<u8>)],
-    ) -> Result<(), RepoError> {
+    /// nodes, its commit and the record blocks it brought into the store
+    /// go, except any the current head reaches.
+    fn drop_staged(&self, staged: HashSet<Cid>, brought: &[Cid]) -> Result<(), RepoError> {
         let keep = self.reachable();
-        for cid in staged
-            .iter()
-            .chain(record_blocks.iter().map(|(cid, _)| cid))
-        {
+        for cid in staged.iter().chain(brought) {
             if !keep.contains(cid) {
                 self.storage.blocks.delete(cid)?;
             }
