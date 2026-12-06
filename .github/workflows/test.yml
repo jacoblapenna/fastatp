@@ -529,10 +529,23 @@ jobs:
     # quietly stop running. See scripts/check_all_tests_ran.py. Rust tests
     # are not in scope: the rust job runs the whole cargo workspace.
     name: all tests ran
-    # `tutorials` is here for the last step only (it writes no JUnit report):
-    # a guide that does not play fails this job, which is the one the
-    # main-branch ruleset requires.
-    needs: [python, browser-peer, interop-oracles, wireguard-netns, tutorials]
+    # This is the one job the main-branch ruleset requires, so every other job
+    # is listed here, and the last step fails unless each of them succeeded.
+    # The first four write the JUnit reports this job merges; the rest are
+    # here for that last step only (a guide that does not play, a wheel that
+    # does not load on ARM, a failing cargo test). A new job goes in this
+    # list, or nothing stops a pull request that breaks it from merging.
+    needs:
+      - python
+      - browser-peer
+      - interop-oracles
+      - wireguard-netns
+      - tutorials
+      - pip-install
+      - wheel
+      - arm-wheels-build
+      - arm-wheels
+      - rust
     # run even when a test job failed, so the report names what never ran
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -551,7 +564,7 @@ jobs:
           python-version: "3.15"
       - name: Every Python test passed in at least one job
         run: uv run --no-project python scripts/check_all_tests_ran.py "$RUNNER_TEMP/junit" tests
-      - name: Every test job succeeded
+      - name: Every job succeeded
         # after the coverage check, so a failed run still reports what never ran
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
