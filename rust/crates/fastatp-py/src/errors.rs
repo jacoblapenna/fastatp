@@ -15,6 +15,7 @@ use fastatp_core::dagcbor::DagCborError;
 use fastatp_core::dagcbor::Value;
 use fastatp_core::mst::MstError;
 use fastatp_core::plc::PlcError;
+use fastatp_core::repo::ProofError;
 use fastatp_core::sync::{FrameError, SyncError};
 use fastatp_core::syntax::SyntaxError;
 use fastatp_core::varint::VarintError;
@@ -32,6 +33,7 @@ import_exception!(fastatp.exceptions, CryptoError);
 import_exception!(fastatp.exceptions, DIDDocumentInvalid);
 import_exception!(fastatp.exceptions, DIDNotFound);
 import_exception!(fastatp.exceptions, CommitGap);
+import_exception!(fastatp.exceptions, SignatureInvalid);
 import_exception!(fastatp.exceptions, FirehoseErrorFrame);
 
 /// A core error on its way to Python.
@@ -49,6 +51,13 @@ pub enum Error {
     Syntax(SyntaxError),
     Frame(FrameError),
     Sync(SyncError),
+    Proof(ProofError),
+}
+
+impl From<ProofError> for Error {
+    fn from(error: ProofError) -> Self {
+        Error::Proof(error)
+    }
 }
 
 impl From<FrameError> for Error {
@@ -356,6 +365,38 @@ fn sync_error(error: SyncError) -> PyErr {
     RepoError::new_err(message)
 }
 
+/// What an exception says, for quoting inside another.
+fn said(error: PyErr) -> String {
+    Python::attach(|py| {
+        error
+            .value(py)
+            .str()
+            .map_or_else(|_| "unreadable".to_owned(), |text| text.to_string())
+    })
+}
+
+/// A proof that does not prove is one error to a verifier, whatever was
+/// wrong with it.
+fn proof_error(error: ProofError) -> PyErr {
+    let message = match error {
+        ProofError::MalformedCommit(inner) => {
+            format!("malformed commit: {}", said(commit_error(inner)))
+        }
+        ProofError::MalformedTree(inner) => {
+            format!("malformed MST blocks in proof: {}", said(mst_error(inner)))
+        }
+        ProofError::NotWitnessed(path) => {
+            format!("proof does not witness a record at {}", repr(&path))
+        }
+        ProofError::EmptyProof => "proof witnesses 0 records; pass path= to select one".to_owned(),
+        ProofError::Ambiguous(count) => {
+            format!("proof witnesses {count} records; pass path= to select one")
+        }
+        other => other.to_string(),
+    };
+    SignatureInvalid::new_err(message)
+}
+
 impl From<Error> for PyErr {
     fn from(error: Error) -> PyErr {
         match error {
@@ -373,6 +414,7 @@ impl From<Error> for PyErr {
             Error::Syntax(error) => PyValueError::new_err(error.0),
             Error::Frame(error) => frame_error(error),
             Error::Sync(error) => sync_error(error),
+            Error::Proof(error) => proof_error(error),
         }
     }
 }

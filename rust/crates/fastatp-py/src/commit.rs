@@ -14,7 +14,7 @@ use crate::cid::PyCid;
 use crate::convert::bytes_like;
 use crate::errors::{Error, RepoError};
 
-type Fields<'py> = (
+pub(crate) type Fields<'py> = (
     String,
     Bound<'py, PyCid>,
     String,
@@ -22,7 +22,7 @@ type Fields<'py> = (
     Option<Bound<'py, PyCid>>,
 );
 
-fn fields<'py>(py: Python<'py>, commit: Commit) -> PyResult<Fields<'py>> {
+pub(crate) fn fields<'py>(py: Python<'py>, commit: Commit) -> PyResult<Fields<'py>> {
     Ok((
         commit.did,
         Bound::new(py, PyCid { inner: commit.data })?,

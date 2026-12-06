@@ -36,7 +36,6 @@ from __future__ import annotations
 import base64
 import binascii
 import inspect
-import re
 import secrets
 import time
 from collections import OrderedDict
@@ -45,24 +44,17 @@ from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from fastatp import _core
 from fastatp.authz.delegation import RepoSource, walk_delegation_chain
-from fastatp.crypto import decode_did_key, verify_signature
 from fastatp.server.peer_server import CallerResolver, PeerServer, ResolvedCaller
 
 CHALLENGE_PATH = "/xrpc/dev.fastatp.auth.getChallenge"
 
 # The one knock. First line of every challenge message; bump the suffix,
-# never reuse it. The Rust core (``fastatp_core::challenge``) builds the
-# identical bytes, and both test suites pin the same vector.
+# never reuse it. The message itself is built by the core
+# (``fastatp_core::challenge``), the one place its bytes are decided.
 CHALLENGE_LABEL = "fastatp-challenge-v1"
 MAX_NONCE_LEN = 256
-
-# atproto DID syntax (spec: did): lowercase method, id from [A-Za-z0-9._:%-],
-# not ending in ':' or '%'. Syntax only; resolving is the app's business.
-# fullmatch, never match()+$: "$" would accept a trailing newline, which the
-# Rust side refuses, and the framing depends on neither field holding one
-_DID_RE = re.compile(r"did:[a-z]+:[A-Za-z0-9._:%-]*[A-Za-z0-9._-]")
-_NONCE_RE = re.compile(rf"[A-Za-z0-9_-]{{1,{MAX_NONCE_LEN}}}")
 
 
 def challenge_message(repo_did: str, nonce: str) -> bytes:
@@ -71,11 +63,7 @@ def challenge_message(repo_did: str, nonce: str) -> bytes:
     tricked into signing anything else (a commit, a proof, another repo's
     challenge); neither field may hold a newline, so the framing is
     unambiguous. Raises ``ValueError`` on a malformed DID or nonce."""
-    if len(repo_did) > 2048 or not _DID_RE.fullmatch(repo_did):
-        raise ValueError(f"not a valid DID: {repo_did!r}")
-    if not _NONCE_RE.fullmatch(nonce):
-        raise ValueError(f"not a valid nonce (base64url, 1..={MAX_NONCE_LEN} chars): {nonce!r}")
-    return f"{CHALLENGE_LABEL}\n{repo_did}\n{nonce}".encode("ascii")
+    return _core.challenge_message(repo_did, nonce)
 
 
 _DEFAULT_TTL = 60.0
@@ -167,15 +155,15 @@ class BrowserGate:
         if not self._consume(nonce):  # consume FIRST: a bad signature still burns it
             return None
         try:
-            message = challenge_message(repo_did, nonce)  # bound to THIS request's repo
-            public_key = decode_did_key(pen)
             signature = base64.urlsafe_b64decode(sig + "=" * (-len(sig) % 4))
         except (ValueError, binascii.Error):
             return None
-        if not verify_signature(public_key, message, signature):
+        # the signature must be the pen's, over the challenge for THIS
+        # request's repo; a malformed DID, nonce or pen is the same no
+        if not _core.knock_verify(repo_did, nonce, pen, signature):
             return None
-        issuer = params.get("iss")
-        if issuer is None or issuer == pen:
+        issuer = _core.knock_speaker(pen, params.get("iss"))
+        if issuer is None:
             # a documentless did:key speaks only for itself, and proved it
             return ResolvedCaller(pen, proof="signature")
         if self._repo_source is None:
