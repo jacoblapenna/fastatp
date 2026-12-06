@@ -32,9 +32,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
     admitted by default, since it is still a valid key. Nothing is
     deprecated today.
   - A key of a deprecated type is logged through the `fastatp.hooks`
-    logger each time it is seen, handler or not, and the library
-    remembers none of them: how often is the operator's to count. Python hides a library's
-    `DeprecationWarning` by default, so a running server showed nothing.
+    logger each time it is seen, handler or not. The library remembers
+    none of them, so counting them is up to the operator. Python hides a
+    library's `DeprecationWarning` by default, so a running server
+    showed nothing.
   - `fastatp.hooks` holds the `Refusal` and `DeprecatedKey` values a
     handler receives.
 - Three exceptions under `RepoError`, so a refusal can be told apart:
