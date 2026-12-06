@@ -28,7 +28,7 @@ follow each language:
 | Python | Rust |
 | --- | --- |
 | keyword arguments: `Identity.bootstrap(domain=, state_dir=)` | a builder: `Identity::builder().domain(..).state_dir(..).bootstrap()` |
-| exceptions under `FastATPError` | `Result`, with one `#[non_exhaustive]` error enum per module |
+| exceptions under `FastATPError` | `Result`, with an error type per module: a `#[non_exhaustive]` enum where a caller tells cases apart, and `StorageError`, a struct that wraps the backend's own error |
 | a `Protocol` to duck-type (`Storage`, `Signer`) | a trait to implement (`BlockStore`, `HeadStore`, `BlobStore`, `HardwareSigner`) |
 | `warnings.warn` | a line through the `log` crate |
 | optional extras | Cargo features |
@@ -61,15 +61,31 @@ device.
 ### 4. The pen is one type
 
 `Pen` is the key a peer signs with: a software key, or a `HardwareSigner`
-whose key the process never sees. Everything that signs takes a `Pen`, so
-rotating between software and hardware changes no types. A `Pen`
-normalizes and verifies every signature a device returns before it is
-used, as `sign_with` does in Python.
+whose key the process never sees. Everything a peer signs day to day
+(commits, record proofs, the rotation probe) takes a `Pen`, so rotating
+between software and hardware changes no types. A `Pen` normalizes and
+verifies every signature a device returns before it is used, as
+`sign_with` does in Python.
+
+The cold rotation key is not a pen. It signs one continuity page and is
+spent, it is of another algorithm, and it is not meant to be on the
+device: `rotate` takes it as an `AnyPrivateKey`, as Python does.
 
 ### 5. One peer's files open from either language
 
-The state directory (`identity.json`, `chain.json`, `signing.key`) and the
-SQLite tables are the same in both languages, and the Python suite hands
+The state directory and the built-in SQLite tables are the same in both
+languages. What a directory holds depends on the identity:
+
+| File | Present when |
+| --- | --- |
+| `identity.json` | always: the DID, the pen's kind, curve and public key |
+| `signing.key` | the pen is a software key; a hardware pen leaves no key file |
+| `chain.json` | the identity is a `did:web`; a `did:key` has no chain |
+| `rotation.key` | a `did:web` was minted with `persist_rotation_key(true)`, until a rotation spends it |
+| `blocks.sqlite`, `blobs.sqlite` | the repo is in the built-in storage, not the builder's own |
+
+A builder's own `Storage` is the builder's format: nothing here carries it
+between languages. The Python suite hands
 one directory back and forth between a Python peer and a Rust one
 (`tests/test_cross_peer.py`). A change to either side's files that the
 other cannot read fails there.
@@ -87,8 +103,13 @@ other database driver is a dependency.
 `fastatp-core` has no stable API. `fastatp` re-exports from it by name,
 only what a builder needs to use the modules above (keys and encodings,
 `Commit`, `Chain`, the data model). Each re-export falls under the
-grow-only promise, so the list grows a todo at a time and never by
+grow-only promise, so the list grows a change at a time and never by
 re-exporting a whole core module that was not already public here.
+
+An application depends on `fastatp` and nothing else. One that reaches
+into `fastatp-core` for something not offered here is outside the
+promise, and pins the core to an exact version (`=0.4.5`), since any
+release may reshape it.
 
 ## Consequences
 
@@ -101,4 +122,4 @@ re-exporting a whole core module that was not already public here.
   are the guard, and a behaviour worth sharing is moved into the core
   instead of being written twice.
 - Records are data-model values for now. Typed records in Rust
-  (`#[derive(Lexicon)]`) are their own todo.
+  (`#[derive(Lexicon)]`) are a change of their own.

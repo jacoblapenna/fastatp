@@ -21,23 +21,41 @@ release by release.
 use fastatp::dagcbor::Value;
 use fastatp::identity::Identity;
 
-// mint on the first run, load on every later one
-let mut alice = Identity::builder()
-    .domain("alice.example")
-    .state_dir("state")
-    .bootstrap()
-    .await?;
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // mint on the first run, load on every later one
+    let mut alice = Identity::builder()
+        .domain("alice.example")
+        .state_dir("state")
+        .bootstrap()
+        .await?;
 
-let note = Value::map(vec![("text", Value::from("hello"))]);
-alice.repo_mut().put_record("com.example.note", "first", note).await?;
+    // the first run mints the key that can rotate this identity and hands
+    // it over once: store it offline, it is not kept in the state directory
+    if let Some(rotation_key) = alice.take_rotation_private_key() {
+        store_offline(rotation_key);
+    }
 
-// signed mail: a proof anyone can check with alice's public key alone
-let proof = alice.repo().prove("com.example.note", "first")?;
+    let note = Value::map(vec![("text", Value::from("hello"))]);
+    alice.repo_mut().put_record("com.example.note", "first", note).await?;
+
+    // signed mail: a proof anyone can check with alice's public key alone
+    let proof = alice.repo().prove("com.example.note", "first")?;
+    Ok(())
+}
 ```
 
-A Rust peer and a Python peer keep the same files, so a device can switch
-from one to the other with no migration. The crate brings no async runtime:
-its futures run on yours.
+The crate brings no async runtime: await `run()` on yours (tokio,
+async-std, smol), or `pollster::block_on(run())` in a small program.
+
+A `did:web` can lose its signing key and carry on, because a cold rotation
+key signs the next page of its continuity chain. Mint that key yourself
+and pass its name with `next_rotation_keys(..)`, and no private key is
+generated or returned here at all; leave it out, as above, and the one
+`bootstrap()` mints is yours to keep from `take_rotation_private_key()`.
+
+A Rust peer and a Python peer keep the same state directory and the same
+built-in SQLite tables, so a device can switch from one to the other with
+no migration. Storage you bring yourself is your own format to carry.
 
 The `sqlite` feature is on by default and compiles SQLite in. To bring
 your own database and leave it out:
