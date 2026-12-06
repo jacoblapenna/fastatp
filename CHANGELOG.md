@@ -46,9 +46,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
     (ADR 0008).
   - `http` and `axum` are on by default, like `sqlite`, so
     `cargo add fastatp` gives a peer that stores, resolves and serves.
-    The defaults need a C compiler to build and run on tokio;
-    `default-features = false` leaves out whichever you name your own
-    replacement for.
+    Building the defaults needs a C compiler (SQLite and the TLS
+    library are compiled in), and `http` and `axum` run on tokio. Set
+    `default-features = false` to drop all three and name the ones you
+    want.
 - A Rust peer and a Python peer keep the same state directory and the
   same built-in SQLite tables, so a device switches language with no
   migration. The test suite hands one directory back and forth between

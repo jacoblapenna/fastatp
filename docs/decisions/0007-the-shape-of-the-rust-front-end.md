@@ -52,6 +52,10 @@ store are awaited, and every future the crate returns is `Send`, so a
 builder runs them on tokio or anything else. A test fails the build if a
 future stops being `Send`.
 
+Revised by ADR 0008 (decision 3): the crate's default features now bring
+tokio. The types above still call no runtime, and with the defaults off
+the crate depends on none.
+
 The traits a builder implements are used as trait objects
 (`Arc<dyn HeadStore>`), so `Identity` and `Repo` carry no type parameters.
 Their async methods therefore return a boxed future (`BoxFuture`). That

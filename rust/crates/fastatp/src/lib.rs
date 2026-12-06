@@ -12,7 +12,9 @@
 //!   long as the process.
 //! - [`repo`]: the signed repository of records a DID publishes.
 //! - [`resolver`]: from a DID to the document that names its keys, for
-//!   `did:key`, `did:plc`, and `did:web` with its continuity checked. The
+//!   `did:key`, `did:plc` and `did:web`, and a wrapper
+//!   ([`ContinuityResolver`](resolver::ContinuityResolver)) that checks a
+//!   `did:web`'s continuity chain. The
 //!   `http` feature (on by default) brings an HTTP client; without it you
 //!   bring yours.
 //! - [`server`]: a DID server for a peer's documents and chain, and a

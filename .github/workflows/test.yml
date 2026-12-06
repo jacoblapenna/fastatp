@@ -238,6 +238,7 @@ jobs:
           cargo test --locked -p fastatp --no-default-features
           for feature in sqlite http axum; do
             cargo clippy --locked -p fastatp --all-targets --no-default-features --features "$feature" -- -D warnings
+            cargo test --locked -p fastatp --no-default-features --features "$feature"
           done
       - name: Core builds for wasm32 without OS entropy or clock
         run: cargo build --locked -p fastatp-core --no-default-features --target wasm32-unknown-unknown

@@ -155,7 +155,7 @@ async def test_rust_resolves_a_did_a_python_peer_serves(python_server, cross_bin
     code, out, err = await _rust_resolve(cross_bin, identity.chain.twin_did)
     assert code == 0, err
     code, _out, err = await _rust_resolve(cross_bin, f"{identity.did}:nobody")
-    assert code == 1 and "404" in err
+    assert code == 1 and f"{identity.did}:nobody: 404 from" in err
 
 
 async def test_rust_refuses_a_python_served_did_whose_chain_is_gone(python_server, cross_bin):

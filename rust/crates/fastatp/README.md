@@ -13,9 +13,9 @@ Today the crate offers identities (a `did:key`, or a `did:web` with a
 continuity chain and post-quantum rotation keys), the signed repository a
 DID publishes, and storage for it: SQLite built in, memory for tests, or
 your own database behind three small traits. Resolvers turn a DID into
-the document that names its keys (`did:key`, `did:plc`, and `did:web`
-with its continuity chain checked), and a DID server serves a peer's documents and
-chain. Under those sit the atproto wire format: CIDs, TIDs, canonical
+the document that names its keys (`did:key`, `did:plc` and `did:web`;
+wrap a resolver in `ContinuityResolver` to have a `did:web`'s continuity
+chain checked), and a DID server serves a peer's documents and chain. Under those sit the atproto wire format: CIDs, TIDs, canonical
 DAG-CBOR and CAR files, checked against the atproto interop vectors. The
 peer server and following arrive release by release.
 
@@ -77,12 +77,18 @@ and binds the listener.
 
 Building the defaults needs a C compiler, because SQLite and the TLS
 library are compiled in. A Linux server, a NAS or a Raspberry Pi with a
-build toolchain has one. If your target does not (a cross build with no
-C toolchain, say), or you run another HTTP stack, another runtime or
-your own database, turn the defaults off and name what you want:
+build toolchain has one. If you run another HTTP stack or another
+runtime, turn the defaults off and name what you keep:
 
 ```sh
 cargo add fastatp --no-default-features --features sqlite
+```
+
+If your target has no C compiler (a cross build with no C toolchain,
+say), keep none of them:
+
+```sh
+cargo add fastatp --no-default-features
 ```
 
 With `http` off, implement `Fetch` over the client you have. With `axum`

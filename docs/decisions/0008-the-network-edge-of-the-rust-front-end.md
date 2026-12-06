@@ -32,9 +32,9 @@ Pydantic documents, exceptions and messages are what they were.
 In the `fastatp` crate a resolver is given a `Fetch`, a trait with one
 method (an HTTP GET), and a server is a value with an async `handle`
 method from a `Request` to a `Response`. Neither opens a socket, and both
-are awaited on whatever runtime the application runs. So the crate still
-brings no runtime, a server is tested with no network, and an application
-on any HTTP stack can carry them.
+are awaited on whatever runtime the application runs. So these types
+need no runtime of their own, a server is tested with no network, and an
+application on any HTTP stack can carry them.
 
 ### 3. reqwest and axum are features, on by default
 
@@ -55,9 +55,14 @@ a NAS or a small board, where a build toolchain is ordinary. The cases
 the defaults do not fit (a target with no C compiler, another HTTP stack
 or runtime) are special cases whose builders know they are, and the
 crate's README says what each needs: `default-features = false` and the
-features wanted. This does not change decision 2 or ADR 0007: the types
-that decide still open no socket and start no runtime, with the features
-on or off.
+features wanted.
+
+This revises decision 3 of ADR 0007, which said the crate depends on no
+async runtime. As installed by default it now depends on tokio, through
+these two features. What still holds, with the features on or off, is
+narrower: the types that decide (identities, repos, resolvers, a
+server's `handle`) open no socket, call no runtime and start none, and
+with the defaults off the crate depends on no runtime at all.
 
 TLS for `http` is rustls with its default provider, which needs a C
 compiler to build. That is a transport dependency of an optional feature, not a FastATP primitive: nothing

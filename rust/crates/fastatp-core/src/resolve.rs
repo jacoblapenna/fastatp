@@ -152,7 +152,10 @@ fn web_segments(did: &str) -> Result<Vec<String>, ResolveError> {
     let name = bare_host(host);
     let port = &host[name.len()..];
     let name_ok = match name.strip_prefix('[') {
-        Some(inner) => inner.ends_with(']') && plain(&inner[..inner.len() - 1], &['[', ']']),
+        // in brackets, an IPv6 address and nothing else
+        Some(inner) => inner
+            .strip_suffix(']')
+            .is_some_and(|address| address.parse::<std::net::Ipv6Addr>().is_ok()),
         None => plain(name, &['[', ']']),
     };
     let port_ok = port.is_empty()
@@ -484,6 +487,9 @@ mod tests {
             "did:web:a.example%3A80%3A81",
             "did:web:a%20b.example",
             "did:web:[%3A%3A1",
+            "did:web:[]",
+            "did:web:[a.example]",
+            "did:web:[127.0.0.1]",
             "did:web:[%3A%3A1]evil.example",
             "did:web:a.example:x%2Fy",
             "did:web:a.example:..",
