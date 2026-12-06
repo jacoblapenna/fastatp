@@ -2,7 +2,7 @@
 
 The protocol logic of [FastATP](https://fastatp.com): atproto's wire
 format (CID, TID, DAG-CBOR, MST, CAR, signed commits), keys and
-signatures, and did:web continuity chains. It opens no socket. It builds
+signatures, did:web continuity chains, and did:plc audit logs. It opens no socket. It builds
 for native targets, and for `wasm32` with `--no-default-features` (the
 default `rand` feature generates keys from OS randomness, which a browser
 does not have).
