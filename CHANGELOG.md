@@ -58,8 +58,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   end in `RecursionError`. `node_cids` visits each node once and needs
   neither check. A valid tree is read exactly as before.
 - A continuity genesis must be exactly the document its slug certifies.
-  The slug is a hash of the domain, the signing key, the alias and the next
-  rotation key hashes, and `verify()` checked only those: whoever served a
+  The slug is a hash of the document built from the domain, the signing
+  key, the alias and the next rotation key hashes, and `verify()` rebuilt
+  that document from those four alone: whoever served a
   chain that had not rotated yet could add a `service` entry (or change
   the `@context`, or the key's id) and it still verified. Such a genesis
   is now `DIDDocumentInvalid`. No twin id changes, and a genesis FastATP
