@@ -159,7 +159,7 @@ jobs:
     # request builds its one wheel with. The Linux ones are cross-compiled
     # with zig; macOS (Apple silicon and Intel) and Windows build on their
     # own runners, and those wheels are installed and imported before they
-    # are kept.
+    # are kept. The ARM Linux ones are run by the next job.
     name: wheel ${{ matrix.target }}
     needs: build
     runs-on: ${{ matrix.os }}
@@ -244,10 +244,38 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  arm-wheels:
+    # The ARM Linux wheels are cross-compiled, so nothing above has loaded
+    # one. They are installed and used on an ARM runner before anything
+    # publishes (scripts/test-arm-wheels.sh): the suite as installed against the
+    # aarch64 glibc wheel, and the musl and 32-bit ones used in containers.
+    name: run the ARM Linux wheels
+    needs: wheels
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.15"
+          enable-cache: false
+      - name: Tag must match the package version (an rc tag builds as its rc)
+        # the suite runs from this tree against the wheel, so both say the
+        # same version
+        run: uv run --no-project python scripts/release_tag_version.py "$GITHUB_REF_NAME"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*-unknown-linux-*
+          merge-multiple: true
+          path: dist/
+      - run: scripts/test-arm-wheels.sh dist
+
   testpypi:
     name: publish to TestPyPI
     if: contains(github.ref_name, 'rc')
-    needs: [build, wheels]
+    needs: [build, wheels, arm-wheels]
     runs-on: ubuntu-24.04
     environment:
       name: testpypi
@@ -268,7 +296,7 @@ jobs:
   pypi:
     name: publish to PyPI
     if: ${{ !contains(github.ref_name, 'rc') }}
-    needs: [build, wheels]
+    needs: [build, wheels, arm-wheels]
     runs-on: ubuntu-24.04
     environment:
       name: pypi
