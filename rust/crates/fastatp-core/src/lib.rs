@@ -30,5 +30,6 @@ pub mod dagcbor;
 pub mod mst;
 pub mod plc;
 pub mod repo;
+pub mod syntax;
 pub mod tid;
 pub mod varint;
