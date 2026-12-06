@@ -181,14 +181,14 @@ dependencies = [
 
 [[package]]
 name = "fastatp"
-version = "0.4.4-dev.0"
+version = "0.4.4"
 dependencies = [
  "fastatp-core",
 ]
 
 [[package]]
 name = "fastatp-core"
-version = "0.4.4-dev.0"
+version = "0.4.4"
 dependencies = [
  "bs58",
  "data-encoding",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-cross"
-version = "0.4.4-dev.0"
+version = "0.4.4"
 dependencies = [
  "data-encoding",
  "fastatp-core",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-py"
-version = "0.4.4-dev.0"
+version = "0.4.4"
 dependencies = [
  "data-encoding",
  "fastatp-core",
@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-wasm"
-version = "0.4.4-dev.0"
+version = "0.4.4"
 dependencies = [
  "data-encoding",
  "fastatp-core",
