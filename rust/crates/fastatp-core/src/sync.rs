@@ -1,0 +1,586 @@
+//! Firehose frames, and what a follower checks before it believes one.
+//!
+//! A frame is two DAG-CBOR items back to back: a header `{"op": 1, "t":
+//! "#commit" | "#sync" | ...}` (or `{"op": -1}` for an error) and a body
+//! shaped like `com.atproto.sync.subscribeRepos`.
+//!
+//! A follower keeps the producer's current key to CID map and its last
+//! commit. Each `#commit` is checked two ways before that state moves:
+//!
+//! - **by induction**: the announced ops, applied to the map the follower
+//!   holds, must rebuild exactly the tree root the commit signs (the tree
+//!   is deterministic, so there is one right answer); and
+//! - **by inversion**, the check a sync v1.1 relay runs: the event's own
+//!   blocks, with the ops applied in reverse, must lead back to `prevData`.
+//!   This catches a diff that does not carry enough of the tree, which the
+//!   first check, working from local state, cannot see.
+//!
+//! Nothing here opens a socket, resolves a DID or keeps state. An
+//! [`Event`] is a body opened far enough to name its signed commit; the
+//! caller checks that commit's signature against keys it resolved
+//! ([`Commit::verify`]), then asks for the rest with the state it holds,
+//! and applies what comes back.
+
+use std::collections::{BTreeMap, HashMap};
+
+use thiserror::Error;
+
+use crate::car::{decode_car, CarError};
+use crate::cid::Cid;
+use crate::commit::{Commit, CommitError};
+use crate::dagcbor::{self, DagCborError, Value};
+use crate::mst::{self, BlockStore, Change, MemoryBlockStore, MstError};
+
+// --- frames -------------------------------------------------------------------
+
+/// Why a frame was not read.
+#[derive(Debug, Error, PartialEq)]
+pub enum FrameError {
+    #[error("malformed frame: {0}")]
+    Malformed(DagCborError),
+    #[error("trailing bytes after frame body")]
+    Trailing,
+    /// The header or the body is not a map.
+    #[error("malformed frame")]
+    NotMaps,
+    /// The producer sent an error frame (`op` -1): its `error` and
+    /// `message`, as the body gave them.
+    #[error("firehose error frame")]
+    ErrorFrame {
+        error: Option<Value>,
+        message: Option<Value>,
+    },
+    /// The event-stream spec reserves every other op. A frame with one is
+    /// not applied as if it were op 1, whatever its `t` says.
+    #[error("ignoring frame with unknown op")]
+    UnknownOp(Option<Value>),
+}
+
+/// One event frame: the header for type `t`, then `body`.
+pub fn encode_frame(t: &str, body: &Value) -> Result<Vec<u8>, DagCborError> {
+    let header = Value::map(vec![
+        ("op", Value::Integer(1)),
+        ("t", Value::String(t.to_owned())),
+    ]);
+    let mut frame = dagcbor::encode(&header)?;
+    frame.extend(dagcbor::encode(body)?);
+    Ok(frame)
+}
+
+/// An error frame. An empty `message` is left out.
+pub fn encode_error_frame(error: &str, message: Option<&str>) -> Result<Vec<u8>, DagCborError> {
+    let mut body = vec![("error", Value::String(error.to_owned()))];
+    if let Some(message) = message.filter(|message| !message.is_empty()) {
+        body.push(("message", Value::String(message.to_owned())));
+    }
+    let mut frame = dagcbor::encode(&Value::map(vec![("op", Value::Integer(-1))]))?;
+    frame.extend(dagcbor::encode(&Value::map(body))?);
+    Ok(frame)
+}
+
+/// The header and body of an event frame.
+pub fn decode_frame(data: &[u8]) -> Result<(Value, Value), FrameError> {
+    let (header, rest) = dagcbor::decode_first(data).map_err(FrameError::Malformed)?;
+    let (body, remainder) = dagcbor::decode_first(rest).map_err(FrameError::Malformed)?;
+    if !remainder.is_empty() {
+        return Err(FrameError::Trailing);
+    }
+    if !matches!(header, Value::Map(_)) || !matches!(body, Value::Map(_)) {
+        return Err(FrameError::NotMaps);
+    }
+    match header.get("op") {
+        Some(Value::Integer(1)) => Ok((header, body)),
+        Some(Value::Integer(-1)) => Err(FrameError::ErrorFrame {
+            error: body.get("error").cloned(),
+            message: body.get("message").cloned(),
+        }),
+        other => Err(FrameError::UnknownOp(other.cloned())),
+    }
+}
+
+// --- events -------------------------------------------------------------------
+
+/// Which kind of body an [`Event`] was opened from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Commit,
+    Sync,
+    Checkpoint,
+}
+
+/// Why an event was refused.
+#[derive(Debug, Error)]
+pub enum SyncError {
+    #[error("{place} is missing required field '{key}'")]
+    MissingField {
+        place: &'static str,
+        key: &'static str,
+    },
+    /// A field holds a kind of value the event format has no reading for.
+    #[error("{0}")]
+    Malformed(&'static str),
+    #[error("{0}")]
+    Car(#[from] CarError),
+    #[error("#commit blocks CAR is missing the commit block")]
+    CommitBlockMissing,
+    #[error("#sync CAR is missing its commit block")]
+    SyncCommitBlockMissing,
+    #[error("checkpoint CAR is missing its commit block")]
+    CheckpointCommitBlockMissing,
+    #[error("{0}")]
+    Commit(#[from] CommitError),
+    #[error("frame rev does not match the signed commit")]
+    RevMismatch,
+    #[error("#sync rev does not match the signed commit")]
+    SyncRevMismatch,
+    /// The event does not follow the commit held: `since` is not its rev.
+    #[error("commit gap")]
+    Gap {
+        since: Option<Value>,
+        local_rev: String,
+    },
+    /// The event does not start from the tree held.
+    #[error("prevData mismatch")]
+    PrevDataMismatch { event: Option<Value>, local: Cid },
+    #[error("commit op has invalid path: {0}")]
+    InvalidPath(MstError),
+    #[error("delete for unknown record {0}")]
+    UnknownDelete(String),
+    #[error("unknown op action")]
+    UnknownAction(Value),
+    /// A create or update names a record the event's blocks do not carry.
+    #[error("record block missing from event blocks")]
+    RecordBlockMissing(Value),
+    #[error("record block {cid} is not valid DAG-CBOR: {error}")]
+    BadRecord { cid: Cid, error: DagCborError },
+    #[error("ops do not reproduce the signed MST root (derived {derived}, commit says {signed})")]
+    RootMismatch { derived: Cid, signed: Cid },
+    #[error("{0}")]
+    Mst(#[from] MstError),
+    #[error("#commit has since but no prevData (required for inversion)")]
+    SinceWithoutPrevData,
+    #[error("empty ops but the data root changed")]
+    EmptyOpsRootChanged,
+    #[error("operation inversion does not re-derive prevData")]
+    InversionMismatch { inverted: Cid, event: Value },
+}
+
+/// A body opened far enough to name the commit it carries. The commit is
+/// parsed, not yet trusted: check its `did` and its signature before
+/// asking the event for anything else.
+#[derive(Debug, Clone)]
+pub struct Event {
+    pub kind: Kind,
+    pub commit: Commit,
+    /// The commit block as it arrived.
+    pub commit_block: Vec<u8>,
+    /// Every block the event carried.
+    pub blocks: Blocks,
+}
+
+fn field<'a>(
+    map: &'a Value,
+    key: &'static str,
+    place: &'static str,
+) -> Result<&'a Value, SyncError> {
+    // a value that is not a map has no fields
+    map.get(key).ok_or(SyncError::MissingField { place, key })
+}
+
+/// A field that may be absent, with null read as absent.
+fn optional<'a>(map: &'a Value, key: &str) -> Option<&'a Value> {
+    map.get(key).filter(|value| **value != Value::Null)
+}
+
+/// The blocks an event carried, by CID.
+pub type Blocks = HashMap<Cid, Vec<u8>>;
+
+fn open_car(data: &Value) -> Result<(Vec<Cid>, Blocks), SyncError> {
+    let Value::Bytes(car) = data else {
+        return Err(SyncError::Malformed("blocks is not a CAR in bytes"));
+    };
+    let (roots, blocks) = decode_car(car)?;
+    // a CID that comes twice keeps its last block
+    Ok((roots, blocks.into_iter().collect()))
+}
+
+impl Event {
+    fn open(kind: Kind, blocks: Blocks, commit_cid: Option<&Cid>) -> Result<Event, SyncError> {
+        let missing = || match kind {
+            Kind::Commit => SyncError::CommitBlockMissing,
+            Kind::Sync => SyncError::SyncCommitBlockMissing,
+            Kind::Checkpoint => SyncError::CheckpointCommitBlockMissing,
+        };
+        let commit_block = commit_cid
+            .and_then(|cid| blocks.get(cid))
+            .ok_or_else(missing)?
+            .clone();
+        let commit = Commit::from_dag_cbor(&commit_block)?;
+        Ok(Event {
+            kind,
+            commit,
+            commit_block,
+            blocks,
+        })
+    }
+
+    /// Open a `#commit` body: its blocks, and the commit block it names.
+    pub fn open_commit(body: &Value) -> Result<Event, SyncError> {
+        let (_roots, blocks) = open_car(field(body, "blocks", "#commit body")?)?;
+        let commit_cid = field(body, "commit", "#commit body")?.as_link();
+        Event::open(Kind::Commit, blocks, commit_cid)
+    }
+
+    /// Open a `#sync` body: the commit is the CAR's first root.
+    pub fn open_sync(body: &Value) -> Result<Event, SyncError> {
+        let (roots, blocks) = open_car(field(body, "blocks", "#sync body")?)?;
+        Event::open(Kind::Sync, blocks, roots.first())
+    }
+
+    /// Open a full current-state CAR (a `getRepo` body).
+    pub fn open_checkpoint(car: &[u8]) -> Result<Event, SyncError> {
+        let (roots, blocks) = decode_car(car)?;
+        Event::open(
+            Kind::Checkpoint,
+            blocks.into_iter().collect(),
+            roots.first(),
+        )
+    }
+
+    fn store(&self) -> MemoryBlockStore {
+        let mut store = MemoryBlockStore::new();
+        for (cid, block) in &self.blocks {
+            store.put(cid.clone(), block.clone());
+        }
+        store
+    }
+
+    /// The whole key to CID map under the commit, when the event carries
+    /// the whole tree.
+    pub fn load(&self) -> Result<BTreeMap<String, Cid>, MstError> {
+        mst::load(&self.store(), &self.commit.data)
+    }
+
+    /// What a verified `#sync` means for a follower whose tree root is
+    /// `local_data` (None when it holds nothing yet).
+    pub fn apply_sync(&self, body: &Value, local_data: Option<&Cid>) -> Result<Synced, SyncError> {
+        if body.get("rev").and_then(Value::as_str) != Some(self.commit.rev.as_str()) {
+            return Err(SyncError::SyncRevMismatch);
+        }
+        if local_data == Some(&self.commit.data) {
+            return Ok(Synced::Confirmed);
+        }
+        match self.load() {
+            Ok(entries) => Ok(Synced::Loaded(entries)),
+            // bytes that are there and are wrong are an error; a tree that
+            // is simply not all there is the commit-only #sync the spec
+            // describes, and the state must be fetched
+            Err(error @ (MstError::InvalidKey(_) | MstError::DagCbor(_))) => Err(error.into()),
+            Err(_) => Ok(Synced::Resync),
+        }
+    }
+
+    /// Check a verified `#commit` against the state a follower holds:
+    /// `entries` is its key to CID map, `local` the rev and tree root of
+    /// its last commit (None when it holds nothing yet). Answers with what
+    /// to change; nothing is changed here.
+    pub fn apply_commit(
+        &self,
+        body: &Value,
+        entries: &BTreeMap<String, Cid>,
+        local: Option<(&str, &Cid)>,
+    ) -> Result<Applied, SyncError> {
+        let commit = &self.commit;
+        if body.get("rev").and_then(Value::as_str) != Some(commit.rev.as_str()) {
+            return Err(SyncError::RevMismatch);
+        }
+        if let Some((local_rev, local_data)) = local {
+            let since = optional(body, "since");
+            if since.and_then(Value::as_str) != Some(local_rev) {
+                return Err(SyncError::Gap {
+                    since: since.cloned(),
+                    local_rev: local_rev.to_owned(),
+                });
+            }
+            let prev_data = optional(body, "prevData");
+            if prev_data.and_then(Value::as_link) != Some(local_data) {
+                return Err(SyncError::PrevDataMismatch {
+                    event: prev_data.cloned(),
+                    local: local_data.clone(),
+                });
+            }
+        }
+
+        let mut entries = entries.clone();
+        let mut applied = Applied::default();
+        for op in ops(body)? {
+            let path = field(op, "path", "commit op")?;
+            let action = field(op, "action", "commit op")?;
+            let Some(path) = path.as_str() else {
+                return Err(SyncError::Malformed("commit op path is not a string"));
+            };
+            mst::validate_mst_key(path).map_err(SyncError::InvalidPath)?;
+            let action = match action.as_str() {
+                Some("delete") => {
+                    if entries.remove(path).is_none() {
+                        return Err(SyncError::UnknownDelete(path.to_owned()));
+                    }
+                    applied.changes.push((path.to_owned(), None));
+                    continue;
+                }
+                Some("create") => "create",
+                Some("update") => "update",
+                _ => return Err(SyncError::UnknownAction(action.clone())),
+            };
+            let named = field(op, "cid", "commit op")?;
+            let Some((cid, block)) = named
+                .as_link()
+                .and_then(|cid| Some((cid, self.blocks.get(cid)?)))
+            else {
+                return Err(SyncError::RecordBlockMissing(named.clone()));
+            };
+            let record = dagcbor::decode(block).map_err(|error| SyncError::BadRecord {
+                cid: cid.clone(),
+                error,
+            })?;
+            entries.insert(path.to_owned(), cid.clone());
+            applied.changes.push((path.to_owned(), Some(cid.clone())));
+            applied.blocks.insert(cid.clone(), block.clone());
+            applied.records.push(NewRecord {
+                path: path.to_owned(),
+                action,
+                cid: cid.clone(),
+                record,
+            });
+        }
+
+        // by induction: the tree over the announced keys is the signed one
+        let derived = mst::build(&mut MemoryBlockStore::new(), &entries)?;
+        if derived != commit.data {
+            return Err(SyncError::RootMismatch {
+                derived,
+                signed: commit.data.clone(),
+            });
+        }
+        // by inversion: the event's own blocks lead back to prevData
+        self.invert(body)?;
+        Ok(applied)
+    }
+
+    /// The inversion check on this event's blocks. See
+    /// [`verify_commit_inversion`].
+    fn invert(&self, body: &Value) -> Result<Option<Cid>, SyncError> {
+        let Some(prev_data) = optional(body, "prevData") else {
+            if optional(body, "since").is_some() {
+                return Err(SyncError::SinceWithoutPrevData);
+            }
+            return Ok(None);
+        };
+        let mut changes = Vec::new();
+        for op in ops(body)? {
+            let key = match op.get("path") {
+                Some(Value::String(key)) => key.clone(),
+                _ => return Err(SyncError::Malformed("commit op path is not a string")),
+            };
+            let link = |name: &str| match optional(op, name) {
+                None => Ok(None),
+                Some(Value::Link(cid)) => Ok(Some(cid.clone())),
+                Some(_) => Err(SyncError::Malformed(
+                    "commit op names a record that is not a CID",
+                )),
+            };
+            let (cid, prev) = (link("cid")?, link("prev")?);
+            let action = op.get("action").cloned().unwrap_or(Value::Null);
+            changes.push(match action.as_str() {
+                Some("create") => Change::Create { key, cid },
+                Some("update") => Change::Update { key, cid, prev },
+                Some("delete") => Change::Delete { key, prev },
+                _ => return Err(SyncError::UnknownAction(action)),
+            });
+        }
+        if changes.is_empty() {
+            // an empty commit (a fresh rev or signature) must not move the
+            // tree; there is nothing to invert and no tree blocks to ask
+            // for (the reference PDS sends the commit block alone)
+            if prev_data.as_link() != Some(&self.commit.data) {
+                return Err(SyncError::EmptyOpsRootChanged);
+            }
+            return Ok(Some(self.commit.data.clone()));
+        }
+        let inverted = mst::invert_changes(&self.store(), &self.commit.data, &changes)?;
+        if prev_data.as_link() != Some(&inverted) {
+            return Err(SyncError::InversionMismatch {
+                inverted,
+                event: prev_data.clone(),
+            });
+        }
+        Ok(Some(inverted))
+    }
+}
+
+/// The ops of a `#commit` body; none when the field is absent.
+fn ops(body: &Value) -> Result<&[Value], SyncError> {
+    match body.get("ops") {
+        None => Ok(&[]),
+        Some(Value::Array(ops)) => Ok(ops),
+        Some(_) => Err(SyncError::Malformed("ops is not a list")),
+    }
+}
+
+/// What a verified `#sync` asks of a follower.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Synced {
+    /// It asserts the tree already held (perhaps signed afresh): keep the
+    /// state, adopt the commit.
+    Confirmed,
+    /// It carried the whole tree: adopt these entries and its blocks.
+    Loaded(BTreeMap<String, Cid>),
+    /// It carried the commit alone, as the spec says it should: fetch the
+    /// repo and open it with [`Event::open_checkpoint`].
+    Resync,
+}
+
+/// A record a commit created or updated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewRecord {
+    pub path: String,
+    pub action: &'static str,
+    pub cid: Cid,
+    pub record: Value,
+}
+
+/// What a verified `#commit` changes in a follower's state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Applied {
+    /// Each op in order: the path, and its record's CID or None for a
+    /// delete.
+    pub changes: Vec<(String, Option<Cid>)>,
+    /// The records created or updated, decoded.
+    pub records: Vec<NewRecord>,
+    /// Their blocks, to store.
+    pub blocks: Blocks,
+}
+
+/// Verify a `#commit` body by operation inversion, the algorithm a sync
+/// v1.1 relay runs: read `blocks` as a partial tree rooted at the commit's
+/// `data`, apply `ops` in reverse, and require the root that gives to be
+/// `prevData`.
+///
+/// Answers with that previous root, or None for a genesis commit, which
+/// carries no `prevData` and has nothing to lead back to. An error is a
+/// relay's exact reason to refuse the event: the diff cannot support the
+/// inversion, or the ops are not what happened.
+pub fn verify_commit_inversion(body: &Value) -> Result<Option<Cid>, SyncError> {
+    Event::open_commit(body)?.invert(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_round_trips() {
+        let body = Value::map(vec![("seq", Value::Integer(7))]);
+        let frame = encode_frame("#commit", &body).unwrap();
+        let (header, read) = decode_frame(&frame).unwrap();
+        assert_eq!(header.get("t").and_then(Value::as_str), Some("#commit"));
+        assert_eq!(read, body);
+    }
+
+    #[test]
+    fn an_error_frame_is_an_error() {
+        let frame = encode_error_frame("FutureCursor", Some("too far")).unwrap();
+        assert_eq!(
+            decode_frame(&frame),
+            Err(FrameError::ErrorFrame {
+                error: Some(Value::String("FutureCursor".to_owned())),
+                message: Some(Value::String("too far".to_owned())),
+            })
+        );
+        let bare = encode_error_frame("Boom", Some("")).unwrap();
+        assert_eq!(
+            decode_frame(&bare),
+            Err(FrameError::ErrorFrame {
+                error: Some(Value::String("Boom".to_owned())),
+                message: None,
+            })
+        );
+    }
+
+    fn frame(header: Value, body: Value) -> Vec<u8> {
+        let mut frame = dagcbor::encode(&header).unwrap();
+        frame.extend(dagcbor::encode(&body).unwrap());
+        frame
+    }
+
+    #[test]
+    fn only_op_one_is_an_event() {
+        let body = Value::map(Vec::<(&str, Value)>::new());
+        for op in [
+            Value::Integer(2),
+            Value::Integer(0),
+            Value::Bool(true),
+            Value::Null,
+        ] {
+            let header = Value::map(vec![
+                ("op", op.clone()),
+                ("t", Value::String("#commit".into())),
+            ]);
+            assert_eq!(
+                decode_frame(&frame(header, body.clone())),
+                Err(FrameError::UnknownOp(Some(op)))
+            );
+        }
+        let header = Value::map(vec![("t", Value::String("#commit".into()))]);
+        assert_eq!(
+            decode_frame(&frame(header, body)),
+            Err(FrameError::UnknownOp(None))
+        );
+    }
+
+    #[test]
+    fn a_frame_is_two_maps_and_nothing_more() {
+        let good = encode_frame("#info", &Value::map(Vec::<(&str, Value)>::new())).unwrap();
+        let mut long = good.clone();
+        long.push(0);
+        assert_eq!(decode_frame(&long), Err(FrameError::Trailing));
+        assert!(matches!(
+            decode_frame(&good[..good.len() - 1]),
+            Err(FrameError::Malformed(_))
+        ));
+        assert!(matches!(decode_frame(b""), Err(FrameError::Malformed(_))));
+        let header = Value::map(vec![("op", Value::Integer(1))]);
+        assert_eq!(
+            decode_frame(&frame(header, Value::Array(vec![]))),
+            Err(FrameError::NotMaps)
+        );
+    }
+
+    #[test]
+    fn a_body_without_its_fields_does_not_open() {
+        let empty = Value::map(Vec::<(&str, Value)>::new());
+        assert!(matches!(
+            Event::open_commit(&empty).unwrap_err(),
+            SyncError::MissingField {
+                place: "#commit body",
+                key: "blocks"
+            }
+        ));
+        assert!(matches!(
+            Event::open_sync(&Value::Null).unwrap_err(),
+            SyncError::MissingField {
+                place: "#sync body",
+                key: "blocks"
+            }
+        ));
+        let text = Value::map(vec![("blocks", Value::String("car".into()))]);
+        assert!(matches!(
+            Event::open_commit(&text).unwrap_err(),
+            SyncError::Malformed(_)
+        ));
+        assert!(matches!(
+            Event::open_checkpoint(b"not a car").unwrap_err(),
+            SyncError::Car(_)
+        ));
+    }
+}
