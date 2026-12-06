@@ -149,6 +149,12 @@ def test_published_crates_carry_the_license() -> None:
 BUNDLE = REPO / "fastatp/browser/static/VERSION"
 
 
+def _other_packages(lock_text: str) -> set[tuple[str, str]]:
+    """The (name, version) of every package in a Cargo.lock that is not ours."""
+    found = re.findall(r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"', lock_text)
+    return {(name, version) for name, version in found if not name.startswith("fastatp")}
+
+
 @pytest.mark.skipif(
     shutil.which("cargo") is None or not BUNDLE.exists(),
     reason="needs cargo and its fetched crates (the job that builds the wasm bundle)",
@@ -163,12 +169,26 @@ def test_an_rc_stamp_keeps_the_cargo_lock_in_step(tmp_path: Path) -> None:
         shutil.copy(REPO / name, work)
     current = re.search(r'^version = "([^"]+)"$', (REPO / "pyproject.toml").read_text(), re.M)
     assert current is not None
-    edited = [work / "pyproject.toml", work / "uv.lock", work / "rust/Cargo.lock"]
-    for path in edited + list((work / "rust/crates").glob("*/Cargo.toml")):
+    spellings = {current.group(1), _to_cargo(current.group(1))}
+    manifests = list((work / "rust/crates").glob("*/Cargo.toml"))
+    for path in [work / "pyproject.toml", work / "uv.lock", *manifests]:
         text = path.read_text()
-        for spelling in {current.group(1), _to_cargo(current.group(1))}:
+        for spelling in spellings:
             text = text.replace(f'"{spelling}"', '"9.8.7"').replace(f'"={spelling}"', '"=9.8.7"')
         path.write_text(text)
+    # In the lock only the workspace's own packages move: a dependency can be
+    # at the very version this tree is (getrandom was, at 0.4.3), and it must
+    # stay there.
+    lock = work / "rust/Cargo.lock"
+    text = lock.read_text()
+    theirs = _other_packages(text)
+    for manifest in manifests:
+        for spelling in spellings:
+            text = text.replace(
+                f'name = "{manifest.parent.name}"\nversion = "{spelling}"',
+                f'name = "{manifest.parent.name}"\nversion = "9.8.7"',
+            )
+    lock.write_text(text)
 
     assert release_tag_version.main(["x", "v9.8.7rc1"], root=work) == 0
     done = subprocess.run(
@@ -180,3 +200,4 @@ def test_an_rc_stamp_keeps_the_cargo_lock_in_step(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     assert '"version":"9.8.7-rc.1"' in done.stdout
     assert '"version":"9.8.7"' not in done.stdout
+    assert _other_packages(lock.read_text()) == theirs, "the stamp moved a dependency"
