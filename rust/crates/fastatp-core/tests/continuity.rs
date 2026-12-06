@@ -7,11 +7,12 @@
 //! never signs or is listed again.
 
 use fastatp_core::continuity::{
-    build_document, check_rotation_key_hash, rotation_key_hash, Chain, ContinuityError,
-    ROTATION_CONTEXT, SCID_PLACEHOLDER,
+    build_document, check_rotation_key_hash, page_payload, rotation_key_hash, Chain, ChainPage,
+    ContinuityError, ROTATION_CONTEXT, SCID_PLACEHOLDER,
 };
 use fastatp_core::crypto::{
-    encode_did_key, encode_multikey, AnyPrivateKey, Curve, PrivateKey, ROTATION_ALGORITHM,
+    encode_any_did_key, encode_did_key, encode_multikey, sign_any, AnyPrivateKey, Curve,
+    PrivateKey, ROTATION_ALGORITHM,
 };
 use fastatp_core::dagcbor::Value;
 
@@ -155,6 +156,46 @@ fn a_page_must_list_next_keys() {
 }
 
 #[test]
+fn a_served_page_that_lists_no_next_keys_does_not_verify() {
+    // append refuses to make one, so sign it by hand, as a forger would
+    let (mut chain, rotation) = mint();
+    let document = next_page(&chain, &[]);
+    let payload = page_payload(&document, chain.head()).unwrap();
+    let signature = sign_any(&rotation, &payload, ROTATION_CONTEXT).unwrap();
+    chain.pages.push(ChainPage {
+        document,
+        rotation_key: Some(encode_any_did_key(&rotation.public_key())),
+        signature: Some(signature),
+    });
+    match chain.verify() {
+        Err(ContinuityError::NoNextKeys(1)) => {}
+        other => panic!("expected NoNextKeys, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_alias_with_no_domain_is_refused() {
+    let signing = PrivateKey::generate(Curve::P256);
+    let genesis = build_document(
+        "did:web::abc",
+        &encode_multikey(&signing.public_key()),
+        &["did:web:".to_owned()],
+        &[hash_of(&rotation_key(1))],
+    );
+    let chain = Chain {
+        pages: vec![ChainPage {
+            document: genesis,
+            rotation_key: None,
+            signature: None,
+        }],
+    };
+    match chain.verify() {
+        Err(ContinuityError::NoDomain(_)) => {}
+        other => panic!("expected NoDomain, got {other:?}"),
+    }
+}
+
+#[test]
 fn a_spent_key_cannot_be_listed_again() {
     let (mut chain, rotation) = mint();
     let doc = next_page(&chain, &[hash_of(&rotation)]);
@@ -166,7 +207,7 @@ fn a_spent_key_cannot_be_listed_again() {
 }
 
 #[test]
-fn a_spent_key_cannot_sign_again() {
+fn a_spent_key_is_not_a_listed_key() {
     // forge it past append: page three signed by the key page two revealed
     let (mut chain, first) = mint();
     let second = rotation_key(2);

@@ -463,10 +463,13 @@ impl Chain {
                     pretty: pretty.clone(),
                 });
             }
-            pretty
+            let domain = pretty
                 .strip_prefix("did:web:")
-                .ok_or_else(|| ContinuityError::BadTwinId(twin.clone()))?
-                .to_owned()
+                .ok_or_else(|| ContinuityError::BadTwinId(twin.clone()))?;
+            if domain.is_empty() {
+                return Err(ContinuityError::NoDomain(twin.clone()));
+            }
+            domain.to_owned()
         } else {
             // twin-only: the domain comes from the twin id itself
             let (prefix, slug_part) = twin

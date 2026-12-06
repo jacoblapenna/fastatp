@@ -677,6 +677,24 @@ mod tests {
     const P256: Algorithm = Algorithm::Ecdsa(Curve::P256);
 
     #[test]
+    fn a_2019_verification_key_is_its_bare_curve_point() {
+        for (curve, kind) in [
+            (Curve::K256, "EcdsaSecp256k1VerificationKey2019"),
+            (Curve::P256, "EcdsaSecp256r1VerificationKey2019"),
+        ] {
+            let key = PrivateKey::generate(curve).public_key();
+            let bare = format!("z{}", bs58::encode(key.compressed_point()).into_string());
+            let read = decode_legacy_2019_key(kind, &bare).unwrap().unwrap();
+            assert_eq!(encode_multikey(&read), encode_multikey(&key));
+            // a Multikey carries a prefix the bare point does not
+            assert!(decode_legacy_2019_key(kind, &encode_multikey(&key))
+                .unwrap()
+                .is_err());
+        }
+        assert!(decode_legacy_2019_key("Multikey", "z").is_none());
+    }
+
+    #[test]
     fn nothing_is_deprecated_today() {
         for algorithm in [K256, P256, Algorithm::MlDsa87] {
             assert_eq!(algorithm.deprecated_successor(), None);

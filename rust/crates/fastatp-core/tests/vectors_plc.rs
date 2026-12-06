@@ -81,11 +81,47 @@ fn valid_vectors_verify() {
 
 #[test]
 fn invalid_vectors_are_refused() {
-    for (name, log) in logs("invalid") {
-        assert!(
-            plc::verify_audit_log(&did_of(&log), &log).is_err(),
-            "{name} verified"
-        );
+    // each vector is refused for the thing it was made wrong in, not for a
+    // log this code failed to read
+    let reasons = [
+        ("log_invalid_nullification_reused_key", "does not verify"),
+        (
+            "log_invalid_nullification_too_slow",
+            "outside the 72h window",
+        ),
+        (
+            "log_invalid_sig_b64_newline",
+            "not canonical unpadded base64url",
+        ),
+        (
+            "log_invalid_sig_b64_padding_bits",
+            "non-zero base64url padding bits",
+        ),
+        (
+            "log_invalid_sig_b64_padding_chars",
+            "not canonical unpadded base64url",
+        ),
+        ("log_invalid_sig_der", "does not verify"),
+        ("log_invalid_sig_k256_high_s", "does not verify"),
+        ("log_invalid_sig_p256_high_s", "does not verify"),
+        ("log_invalid_update_nullified", "is not an active operation"),
+        ("log_invalid_update_tombstoned", "extends a tombstone"),
+    ];
+    let vectors = logs("invalid");
+    assert_eq!(
+        vectors.len(),
+        reasons.len(),
+        "a vector has no reason listed"
+    );
+    for (name, log) in vectors {
+        let error = plc::verify_audit_log(&did_of(&log), &log)
+            .expect_err(&format!("{name} verified"))
+            .to_string();
+        let (_, reason) = reasons
+            .iter()
+            .find(|(vector, _)| *vector == name)
+            .unwrap_or_else(|| panic!("{name} has no reason listed"));
+        assert!(error.contains(reason), "{name}: {error}");
     }
 }
 

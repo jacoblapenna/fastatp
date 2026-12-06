@@ -58,16 +58,22 @@ def test_rotation_keys_that_are_not_a_list_are_refused(log, keys):
         verify_audit_log(log[0]["did"], log)
 
 
-def test_a_rotation_key_that_is_not_a_string_is_passed_over(log):
-    """It cannot have made the signature; the real keys still verify."""
-    document = verify_audit_log(log[0]["did"], copy.deepcopy(log))
-    assert document is not None
-    log[0]["operation"]["rotationKeys"].append({"not": "a key"})
-    _resign_cid(log[0])
-    # the genesis no longer hashes to the DID, but its signature was checked
-    # against the keys that are keys before that was found
-    with pytest.raises(DIDDocumentInvalid, match=r"does not verify|hashes to"):
-        verify_audit_log(log[0]["did"], log)
+def test_a_rotation_key_that_is_not_a_string_is_passed_over():
+    """It cannot have made the signature; the key beside it still verifies."""
+    key = crypto.generate_keypair("k256")
+    genesis = _signed(
+        {
+            "type": "plc_operation",
+            "rotationKeys": [7, crypto.encode_did_key(key.public_key())],
+            "verificationMethods": {},
+            "alsoKnownAs": [],
+            "services": {},
+            "prev": None,
+        },
+        key,
+    )
+    did = derive_did(genesis)
+    assert verify_audit_log(did, [_entry(did, genesis, "2024-01-01T00:00:00.000Z")]) is not None
 
 
 def test_a_sig_one_character_past_a_multiple_of_four_is_refused(log):
@@ -165,7 +171,7 @@ def test_a_nullified_flag_that_is_any_object_is_a_yes(log):
         verify_audit_log(log[0]["did"], log)
 
 
-@pytest.mark.parametrize("methods", [[1], "x", 7])
+@pytest.mark.parametrize("methods", [[1], "x", 7, [], "", 0, False])
 def test_verification_methods_that_are_not_an_object_are_refused(methods):
     from fastatp.did.plc import _document_from_op
 
@@ -320,3 +326,42 @@ def test_a_chain_emptied_by_its_caller_refuses_a_page():
     chain.pages.clear()
     with pytest.raises(DIDDocumentInvalid):
         chain.append(document, rotation[1])
+
+
+def test_a_did_that_is_not_text_is_not_a_did_plc(log):
+    """A lone surrogate cannot cross as text; it is still just not a did:plc."""
+    with pytest.raises(DIDNotFound):
+        verify_audit_log("did:plc:\ud800", log)
+
+
+def _signed(op: dict, key) -> dict:
+    import base64
+
+    signature = crypto.sign_message(key, dagcbor_encode(op))
+    return {**op, "sig": base64.urlsafe_b64encode(signature).rstrip(b"=").decode()}
+
+
+def _entry(did: str, op: dict, stamp: str) -> dict:
+    entry = {"did": did, "operation": op, "createdAt": stamp, "nullified": False}
+    _resign_cid(entry)
+    return entry
+
+
+def test_an_operation_of_no_known_type_is_refused_wherever_it_sits():
+    """Even where a later recovery would have nullified it."""
+    key = crypto.generate_keypair("k256")
+    body = {
+        "type": "plc_operation",
+        "rotationKeys": [crypto.encode_did_key(key.public_key())],
+        "verificationMethods": {},
+        "alsoKnownAs": [],
+        "services": {},
+        "prev": None,
+    }
+    genesis = _signed(body, key)
+    did = derive_did(genesis)
+    first = _entry(did, genesis, "2024-01-01T00:00:00.000Z")
+    odd = _signed({**body, "type": "something_else", "prev": first["cid"]}, key)
+    log = [first, _entry(did, odd, "2024-01-01T01:00:00.000Z")]
+    with pytest.raises(DIDDocumentInvalid, match="unknown operation type 'something_else'"):
+        verify_audit_log(did, log)

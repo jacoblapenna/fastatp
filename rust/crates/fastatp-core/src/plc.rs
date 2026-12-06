@@ -487,6 +487,14 @@ pub fn verify_audit_log(did: &str, log: &[Value]) -> Result<Option<Value>, PlcEr
             } else {
                 verify_op_sig(&last_keys, op)?;
             }
+            // an operation of no known type is no operation, even one a
+            // later recovery would go on to nullify
+            if !matches!(
+                op_type(op),
+                Some("plc_operation" | "plc_tombstone" | "create")
+            ) {
+                return Err(PlcError::UnknownOperationType(op.get("type").cloned()));
+            }
         }
         entries.push(Entry {
             op,

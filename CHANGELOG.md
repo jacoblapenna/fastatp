@@ -74,9 +74,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
   Other things Python's `datetime.fromisoformat` reads (a date alone, week
   dates, `20240101T000000Z`, a time with no zone) are refused as `bad
   createdAt timestamp`. A time with no zone could not be compared with one
-  that has a zone at all. Times are now compared to the nanosecond where
-  they were cut to the microsecond, which only matters to a log that
-  writes finer times than the directory's milliseconds.
+  that has a zone at all. Times with digits past the microsecond are now
+  compared to the nanosecond, where they were cut off at the microsecond;
+  the directory writes milliseconds, so its logs are unaffected.
+- A did:plc operation of no known type is refused wherever it sits in the
+  log. One that a later recovery nullified used to pass unread.
+- A continuity genesis whose alias is `did:web:` with no domain is refused,
+  as a twin id with no domain already was.
 - A did:plc with a newline after it is not a did:plc (`DIDNotFound`); the
   old pattern let one through.
 - A continuity genesis whose alias is not a `did:web` is refused as a bad

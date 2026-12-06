@@ -163,13 +163,13 @@ def continuity_page_payload(document: Mapping[str, Any], previous: Mapping[str, 
     the page before it by that document's CID."""
 
 def continuity_verify(
-    pages: Iterable[tuple[Mapping[str, Any], str | None, bytes | None]],
+    pages: Iterable[tuple[Mapping[str, Any], str | None, bytes | bytearray | memoryview | None]],
 ) -> None:
     """Raise unless the chain holds together from its genesis to its head.
     Each page is (document, rotation_key, signature)."""
 
 def continuity_prepare_append(
-    pages: Iterable[tuple[Mapping[str, Any], str | None, bytes | None]],
+    pages: Iterable[tuple[Mapping[str, Any], str | None, bytes | bytearray | memoryview | None]],
     new_document: Mapping[str, Any],
     algorithm: str,
     public: bytes,

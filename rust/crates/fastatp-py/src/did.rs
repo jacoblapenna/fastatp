@@ -109,8 +109,10 @@ pub fn continuity_prepare_append<'py>(
 
 /// A did:plc in lower case; `DIDNotFound` when it is not one.
 #[pyfunction]
-pub fn plc_require_did(did: &str) -> PyResult<String> {
-    Ok(plc::require_did_plc(did).map_err(|error| Error::Plc(did.to_owned(), error))?)
+pub fn plc_require_did(did: &Bound<'_, PyString>) -> PyResult<String> {
+    // a string that is not Unicode text (a lone surrogate) is no did:plc
+    let did = did.to_string_lossy();
+    Ok(plc::require_did_plc(&did).map_err(|error| Error::Plc(did.into_owned(), error))?)
 }
 
 /// The DID a genesis operation certifies for itself.
@@ -126,9 +128,10 @@ pub fn plc_derive_did(genesis_op: &Bound<'_, PyAny>) -> PyResult<String> {
 #[pyfunction]
 pub fn plc_verify_audit_log<'py>(
     py: Python<'py>,
-    did: &str,
+    did: &Bound<'py, PyString>,
     log: &Bound<'py, PyAny>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let did = &*did.to_string_lossy();
     let fail = |error: PlcError| Error::Plc(did.to_owned(), error);
     // no log at all (`None`, an empty body) is an empty log
     if !log.is_truthy()? {
