@@ -20,6 +20,11 @@ homepage.workspace = true
 # `default-features = false`.
 default = ["sqlite"]
 sqlite = ["dep:rusqlite"]
+# `http` is an HTTP client for the resolvers (`resolver::HttpFetch`), built
+# on reqwest with rustls. It is off by default: a resolver takes any
+# `Fetch`, so an application with its own client implements that one
+# method and leaves this out. reqwest runs on tokio.
+http = ["dep:reqwest"]
 
 [dependencies]
 # Exact pin: the two crates are released together under one version, and
@@ -30,6 +35,7 @@ serde_json = "1"
 data-encoding = "2"
 log = "0.4"
 rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
 
 [dev-dependencies]
 pollster = "1.0"

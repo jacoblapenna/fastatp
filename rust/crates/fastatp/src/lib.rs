@@ -11,6 +11,9 @@
 //!   minted once and loaded on every later run; without one it lasts as
 //!   long as the process.
 //! - [`repo`]: the signed repository of records a DID publishes.
+//! - [`resolver`]: from a DID to the document that names its keys, for
+//!   `did:key`, `did:web` and `did:plc`, with continuity checked. The
+//!   `http` feature brings an HTTP client; without it you bring yours.
 //! - [`storage`]: where a repo is kept. SQLite is built in (the `sqlite`
 //!   feature, on by default), memory is for tests, and three small traits
 //!   put it in your own database.
@@ -53,6 +56,7 @@ pub mod identity;
 pub mod json;
 mod pen;
 pub mod repo;
+pub mod resolver;
 pub mod storage;
 
 pub use pen::BoxFuture;
