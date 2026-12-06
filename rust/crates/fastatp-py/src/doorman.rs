@@ -43,8 +43,9 @@ pub fn challenge_message<'py>(
     }
 }
 
-/// Whether `signature` is the pen `pen` (a did:key) answering the
-/// challenge `nonce` for `repo_did`. Anything malformed is False.
+/// Check that `signature` is the pen `pen` (a did:key) answering the
+/// challenge `nonce` for `repo_did`. A knock that verifies answers with the
+/// algorithm of the pen's key; anything else, malformed or not, is None.
 #[pyfunction]
 pub fn knock_verify(
     repo_did: &Bound<'_, PyString>,
