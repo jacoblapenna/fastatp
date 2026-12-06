@@ -204,6 +204,12 @@ jobs:
         with:
           name: arm-wheels
           path: dist/
+      - name: Make sure a 32-bit ARM container can start here
+        # Some of GitHub's ARM hosts execute 32-bit ARM and some do not
+        # ("exec format error"). On one that does not, this registers
+        # Ubuntu's own emulator, so the armv7 wheel is run whichever host
+        # this job draws.
+        run: scripts/ci-arm32-emulator.sh python:3.15-bookworm
       - run: scripts/test-arm-wheels.sh dist
 
   rust:
