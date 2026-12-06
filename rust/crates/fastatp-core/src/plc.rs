@@ -601,8 +601,8 @@ pub fn verify_audit_log(did: &str, log: &[Value]) -> Result<Option<Value>, PlcEr
                 _ => return Err(PlcError::UnknownOperationType(op.get("type").cloned())),
             }
         }
-        // last, so a log that is wrong in a way it was already refused for
-        // is still refused for that
+        // the last check on an entry, so an entry that was already refused
+        // is still refused for the same thing
         check_shape(op).map_err(|reason| PlcError::OperationShape { entry: i, reason })?;
         entries.push(Entry {
             op,

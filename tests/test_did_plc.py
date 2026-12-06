@@ -318,6 +318,24 @@ def test_field_the_directory_would_refuse_is_refused(keys):
         verify_audit_log(did, [first, _entry(did, tombstone, later)])
 
 
+def test_nullified_operation_is_held_to_the_schema_too(keys):
+    """The directory admitted a nullified operation before a recovery
+    undid it, so it passed the schema then. One that could not have is
+    refused, though it is not part of the identity's state."""
+    recovery, rotation, signing = keys
+    did, log, t0 = _genesis_chain(recovery, rotation, signing)
+
+    attacker = crypto.generate_keypair("k256")
+    takeover = _plc_op([attacker], attacker, log[0]["cid"])
+    takeover["extra"] = 1
+    bad = _entry(did, _sign_op(takeover, rotation), t0 + timedelta(hours=1))
+    bad["nullified"] = True
+    recovery_op = _sign_op(_plc_op([recovery], signing, log[0]["cid"]), recovery)
+    log += [bad, _entry(did, recovery_op, t0 + timedelta(hours=2))]
+    with pytest.raises(DIDDocumentInvalid, match="entry 1 operation has an unknown field 'extra'"):
+        verify_audit_log(did, log)
+
+
 def test_field_of_the_wrong_shape_is_refused(keys):
     recovery, rotation, signing = keys
     op = _plc_op([recovery, rotation], signing, None)
