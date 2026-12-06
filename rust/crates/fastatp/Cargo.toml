@@ -13,7 +13,24 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+# `sqlite` is the built-in durable storage (`Storage::sqlite`), the same
+# files the Python package's `SqliteStorage` keeps. It compiles SQLite in,
+# so nothing has to be installed. Turn it off to bring your own database:
+# `default-features = false`.
+default = ["sqlite"]
+sqlite = ["dep:rusqlite"]
+
 [dependencies]
 # Exact pin: the two crates are released together under one version, and
 # `fastatp` is the crate to depend on (see README.md).
 fastatp-core = { path = "../fastatp-core", version = "=0.4.5-dev.0" }
+thiserror = "2"
+serde_json = "1"
+data-encoding = "2"
+log = "0.4"
+rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+
+[dev-dependencies]
+pollster = "1.0"
+tempfile = "3"

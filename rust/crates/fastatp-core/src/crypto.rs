@@ -20,6 +20,7 @@ use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::ecdsa::signature::{Signer as _, Verifier as _};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -48,6 +49,8 @@ pub enum CryptoError {
     EcdsaContext,
     #[error("an ML-DSA-87 public key is {MLDSA87_PUBLIC_KEY_LEN} bytes, not {0}")]
     BadMlDsaPublicKeyLength(usize),
+    #[error("the operating system gave no randomness")]
+    NoRandomness,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +134,11 @@ impl Algorithm {
 /// follows atproto, never FastATP's own choice.
 // Replace here when atproto moves to post-quantum signing.
 pub const SIGNING_ALGORITHM: Curve = Curve::K256;
+
+/// The curve of an identity whose `identity.json` was written before the
+/// curve was recorded. This is history, not a default: it never follows
+/// [`SIGNING_ALGORITHM`].
+pub const UNRECORDED_CURVE: Curve = Curve::K256;
 
 /// The algorithm of a rotation key: the cold key that signs a new page of an
 /// identity's continuity chain. The chain is FastATP's own, so this is
@@ -235,6 +243,15 @@ impl PrivateKey {
             Curve::K256 => Self::K256(k256::ecdsa::SigningKey::generate()),
             Curve::P256 => Self::P256(p256::ecdsa::SigningKey::generate()),
         }
+    }
+
+    /// The raw 32-byte private scalar, as [`PrivateKey::from_secret_bytes`]
+    /// reads it (mirrors `private_key_bytes`). Wiped when dropped.
+    pub fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(match self {
+            Self::K256(sk) => sk.to_bytes().into(),
+            Self::P256(sk) => sk.to_bytes().into(),
+        })
     }
 }
 
@@ -380,6 +397,29 @@ impl AnyPrivateKey {
                     ml_dsa::SigningKey::<MlDsa87>::from_seed(&seed),
                 )))
             }
+        }
+    }
+
+    /// Generate a new private key of any algorithm from OS randomness
+    /// (mirrors `generate_key`).
+    #[cfg(feature = "rand")]
+    pub fn generate(algorithm: Algorithm) -> Result<Self, CryptoError> {
+        match algorithm {
+            Algorithm::Ecdsa(curve) => Ok(Self::Ecdsa(PrivateKey::generate(curve))),
+            Algorithm::MlDsa87 => {
+                let mut seed = Zeroizing::new([0u8; 32]);
+                getrandom::fill(seed.as_mut_slice()).map_err(|_| CryptoError::NoRandomness)?;
+                Self::from_secret_bytes(seed.as_slice(), algorithm)
+            }
+        }
+    }
+
+    /// The 32 bytes a private key is kept as: an ML-DSA seed, or an ECDSA
+    /// scalar (mirrors `private_key_bytes`). Wiped when dropped.
+    pub fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
+        match self {
+            Self::Ecdsa(key) => key.secret_bytes(),
+            Self::MlDsa87(key) => Zeroizing::new(key.to_seed().into()),
         }
     }
 
@@ -694,6 +734,19 @@ mod tests {
                 .is_err());
         }
         assert!(decode_legacy_2019_key("Multikey", "z").is_none());
+    }
+
+    #[test]
+    fn a_private_key_of_any_algorithm_round_trips_through_its_32_bytes() {
+        for algorithm in [K256, P256, Algorithm::MlDsa87] {
+            let key = AnyPrivateKey::generate(algorithm).unwrap();
+            let bytes = key.secret_bytes();
+            let again = AnyPrivateKey::from_secret_bytes(bytes.as_slice(), algorithm).unwrap();
+            assert_eq!(
+                encode_any_multikey(&again.public_key()),
+                encode_any_multikey(&key.public_key())
+            );
+        }
     }
 
     #[test]

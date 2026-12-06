@@ -9,21 +9,41 @@ carry the same version.
 cargo add fastatp
 ```
 
-Today the crate offers the atproto wire format: CIDs, TIDs, canonical
-DAG-CBOR and CAR files, checked against the atproto interop vectors. The
-rest of a peer (repos, signing, identity, servers) arrives release by
-release.
+Today the crate offers identities (a `did:key`, or a `did:web` with a
+continuity chain and post-quantum rotation keys), the signed repository a
+DID publishes, and storage for it: SQLite built in, memory for tests, or
+your own database behind three small traits. Under those sit the atproto
+wire format: CIDs, TIDs, canonical DAG-CBOR and CAR files, checked against
+the atproto interop vectors. Servers, resolvers and following arrive
+release by release.
 
 ```rust
-use fastatp::cid::Cid;
-use fastatp::dagcbor::{decode, encode, Value};
+use fastatp::dagcbor::Value;
+use fastatp::identity::Identity;
 
-let record = Value::map(vec![("text", Value::String("hello".into()))]);
-let bytes = encode(&record).unwrap();
-assert_eq!(decode(&bytes).unwrap(), record);
+// mint on the first run, load on every later one
+let mut alice = Identity::builder()
+    .domain("alice.example")
+    .state_dir("state")
+    .bootstrap()
+    .await?;
 
-// a record's address is the hash of its bytes
-let cid = Cid::from_dag_cbor(&bytes);
+let note = Value::map(vec![("text", Value::from("hello"))]);
+alice.repo_mut().put_record("com.example.note", "first", note).await?;
+
+// signed mail: a proof anyone can check with alice's public key alone
+let proof = alice.repo().prove("com.example.note", "first")?;
+```
+
+A Rust peer and a Python peer keep the same files, so a device can switch
+from one to the other with no migration. The crate brings no async runtime:
+its futures run on yours.
+
+The `sqlite` feature is on by default and compiles SQLite in. To bring
+your own database and leave it out:
+
+```sh
+cargo add fastatp --no-default-features
 ```
 
 Within a minor version this crate's API only grows.

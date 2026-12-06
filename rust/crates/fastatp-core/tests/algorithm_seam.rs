@@ -2,8 +2,10 @@
 //! `fastatp_core::crypto`, and no other module picks a curve.
 //!
 //! Allowed outside it: the browser's WebCrypto key (P-256 is all atproto and
-//! WebCrypto share), named once as `WEBCRYPTO_CURVE`, and the `fastatp-cross`
-//! harness, which exercises both curves on purpose.
+//! WebCrypto share), named once as `WEBCRYPTO_CURVE`; the `fastatp-cross`
+//! harness, which exercises both curves on purpose; and the one line of
+//! `fastatp::identity` that reads back the curve an identity recorded when
+//! it was minted, which picks nothing.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,7 +25,7 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 fn no_other_module_picks_a_curve() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut files = Vec::new();
-    for name in ["fastatp-core", "fastatp-wasm"] {
+    for name in ["fastatp-core", "fastatp-wasm", "fastatp"] {
         rust_sources(&crates.join(name).join("src"), &mut files);
     }
     let mut offenders = Vec::new();
@@ -41,8 +43,10 @@ fn no_other_module_picks_a_curve() {
                 || line.contains("Curve::P256")
                 || line.contains("Curve::parse(")
                 || line.contains("Algorithm::parse(");
-            let allowed = rel == "fastatp-wasm/src/webcrypto.rs"
-                && line.trim() == "const WEBCRYPTO_CURVE: Curve = Curve::P256;";
+            let allowed = (rel == "fastatp-wasm/src/webcrypto.rs"
+                && line.trim() == "const WEBCRYPTO_CURVE: Curve = Curve::P256;")
+                || (rel == "fastatp/src/identity.rs"
+                    && line.trim() == "Some(recorded) => Curve::parse(recorded)?,");
             if picks && !allowed {
                 offenders.push(format!("{rel}:{}: {}", number + 1, line.trim()));
             }

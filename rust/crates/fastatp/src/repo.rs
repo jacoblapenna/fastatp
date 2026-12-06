@@ -1,0 +1,1171 @@
+//! A DID's signed repository, kept in the builder's storage.
+//!
+//! A repo is present state: the current tree of records and one signed
+//! commit over it, nothing else. One DID is one repo holding many
+//! collections. Commits carry no history chain; every commit collects the
+//! blocks it orphaned, so the size on disk tracks current records, never
+//! total writes.
+//!
+//! [`Repo::create`] signs the genesis commit; [`Repo::open`] loads the head
+//! the storage holds. Every write is awaited, because the pen may be a
+//! device that takes tens of milliseconds to sign.
+//!
+//! The head lives in the storage's [`HeadStore`](crate::storage::HeadStore)
+//! and moves by compare-and-swap, so several processes behind one database
+//! can never fork a repo: a commit that loses the swap reloads the new head
+//! and retries on it (a write the other process already made, byte for
+//! byte, is then a no-op).
+//!
+//! A repo opened with no pen is **frozen**: it reads, serves and takes
+//! verified pushes through [`Repo::import_car`], and refuses every commit.
+//! That is the shape of a host serving a repo whose pen lives elsewhere.
+//! Frozen is not what keeps a repo honest; signatures are, and it is always
+//! the consumer's job to verify that a commit was signed by the identity's
+//! pen. Frozen adds that the host itself has no path that makes a commit
+//! the owner did not sign.
+//!
+//! ```
+//! use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
+//! use fastatp::dagcbor::Value;
+//! use fastatp::repo::Repo;
+//! use fastatp::storage::Storage;
+//!
+//! # pollster::block_on(async {
+//! let pen = Pen::generate(SIGNING_ALGORITHM);
+//! let mut repo = Repo::create(pen.did_key(), pen, Storage::memory()).await?;
+//!
+//! let note = Value::map(vec![("text", Value::from("hello"))]);
+//! repo.put_record("com.example.note", "first", note.clone()).await?;
+//! assert_eq!(repo.get_record("com.example.note", "first")?, Some(note));
+//! assert_eq!(repo.seq(), 1); // the genesis is 0; the first write is 1
+//! # Ok::<(), fastatp::repo::RepoError>(())
+//! # }).unwrap();
+//! ```
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use fastatp_core::car;
+use fastatp_core::cid::Cid;
+use fastatp_core::commit::{Commit, CommitError};
+use fastatp_core::crypto::PublicKey;
+use fastatp_core::dagcbor::{self, DagCborError, Value};
+use fastatp_core::mst::{self, MstError};
+use fastatp_core::repo::{read_car, RepoError as CoreRepoError};
+use fastatp_core::syntax;
+use fastatp_core::tid::{self, TidClock};
+use thiserror::Error;
+
+pub use fastatp_core::repo::{RepoOp, WriteAction, WriteOp};
+
+use crate::pen::Pen;
+use crate::storage::{BlobInfo, BlobStore, BlockStore, Head, Storage, StorageError};
+
+/// Why a repo refused, or could not finish, what it was asked.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum RepoError {
+    /// The repo has no pen on this host, so it serves and never commits.
+    #[error(
+        "this repo is frozen: it has no pen on this host, so it serves and never commits; \
+         a push still lands through import_car"
+    )]
+    Frozen,
+    /// Another process moved the head first. Nothing became visible. The
+    /// repo has already reloaded to the head given here, so the caller
+    /// re-reads and retries; [`Repo::apply_writes`] retries a few times
+    /// itself before letting this out. `None` means the store no longer
+    /// holds a head for this DID at all: reopen or recreate the repo.
+    #[error("the head moved under this write; it is now {0:?}")]
+    HeadMoved(Option<Head>),
+    /// A checkpoint whose head rev is not newer than the one asked for: a
+    /// replay, or an older copy. Refused before any state changed.
+    #[error("checkpoint rev {rev} is not newer than {newer_than}")]
+    StaleCheckpoint {
+        /// The checkpoint's head rev.
+        rev: String,
+        /// The rev it had to be newer than.
+        newer_than: String,
+    },
+    /// [`Repo::create`] found a head already stored for the DID.
+    #[error("the storage already holds a head for {0}; open it with Repo::open instead of creating it again")]
+    AlreadyExists(String),
+    /// [`Repo::open`] found no head stored for the DID.
+    #[error("the storage holds no head for {0}: create the repo with Repo::create first")]
+    NoHead(String),
+    /// A write named a path that holds no record.
+    #[error("no record at {0}")]
+    NoRecord(String),
+    /// A create named a path that already holds a record.
+    #[error("record already exists at {0}")]
+    RecordExists(String),
+    /// A block the head reaches is not in the store.
+    #[error("block {0} missing from store")]
+    MissingBlock(Cid),
+    /// The repo has no blob store.
+    #[error("this repo has no blob store; give its Storage one to enable media")]
+    NoBlobStore,
+    /// The request, or the stored repo, is not valid.
+    #[error("{0}")]
+    Invalid(String),
+    /// The storage failed.
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    /// The tree could not be read or built.
+    #[error("MST error: {0}")]
+    Mst(#[from] MstError),
+    /// A commit could not be read, made or signed.
+    #[error("commit error: {0}")]
+    Commit(#[from] CommitError),
+    /// A record is not valid DAG-CBOR data.
+    #[error("DAG-CBOR error: {0}")]
+    DagCbor(#[from] DagCborError),
+}
+
+impl From<CoreRepoError> for RepoError {
+    fn from(error: CoreRepoError) -> Self {
+        match error {
+            CoreRepoError::Invalid(why) => RepoError::Invalid(why),
+            CoreRepoError::NoRecord(path) => RepoError::NoRecord(path),
+            CoreRepoError::RecordExists(path) => RepoError::RecordExists(path),
+            CoreRepoError::MissingBlock(cid) => RepoError::MissingBlock(cid),
+            CoreRepoError::Mst(e) => RepoError::Mst(e),
+            CoreRepoError::Commit(e) => RepoError::Commit(e),
+            CoreRepoError::DagCbor(e) => RepoError::DagCbor(e),
+            other => RepoError::Invalid(other.to_string()),
+        }
+    }
+}
+
+/// Everything a firehose needs to announce one commit.
+#[derive(Debug, Clone)]
+pub struct CommitEvent {
+    /// The signed commit.
+    pub commit: Commit,
+    /// Its CID.
+    pub commit_cid: Cid,
+    /// Its rev.
+    pub rev: String,
+    /// The rev of the commit it replaced (`None` for a genesis).
+    pub since: Option<String>,
+    /// The tree root of the commit it replaced (`None` for a genesis).
+    pub prev_data: Option<Cid>,
+    /// The writes it made.
+    pub ops: Vec<RepoOp>,
+    /// The commit, the tree nodes new in it, its new records, and the
+    /// covering proof for every written path, so a consumer can verify the
+    /// change by inverting it.
+    pub blocks: Vec<(Cid, Vec<u8>)>,
+    /// The firehose seq the head store assigned this commit.
+    pub seq: u64,
+}
+
+impl CommitEvent {
+    /// The event's blocks as a CAR whose root is the commit.
+    pub fn blocks_car(&self) -> Vec<u8> {
+        car::encode_car(std::slice::from_ref(&self.commit_cid), &self.blocks)
+    }
+}
+
+/// A reference to a stored blob, to embed in a record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobRef {
+    /// The blob's CID (raw codec and sha-256).
+    pub cid: Cid,
+    /// Its content type.
+    pub mime_type: String,
+    /// Its size in bytes.
+    pub size: u64,
+}
+
+impl BlobRef {
+    /// The typed blob object a record carries:
+    /// `{"$type": "blob", "ref": <link>, "mimeType": ..., "size": ...}`.
+    pub fn to_value(&self) -> Value {
+        Value::map(vec![
+            ("$type", Value::from("blob")),
+            ("ref", Value::Link(self.cid.clone())),
+            ("mimeType", Value::from(self.mime_type.as_str())),
+            ("size", Value::Integer(self.size as i64)),
+        ])
+    }
+}
+
+/// How [`Repo::import_car`] takes a checkpoint.
+#[derive(Debug, Clone, Default)]
+pub struct Import<'a> {
+    /// Check the commit's signature against this key. A frozen repo takes
+    /// only verified imports.
+    pub verify_key: Option<&'a PublicKey>,
+    /// Refuse a checkpoint whose head rev is not strictly greater than this
+    /// one (normally the repo's current rev), before any state changes.
+    pub newer_than: Option<&'a str>,
+    /// Leave the blocks the import orphaned in the store, for a later
+    /// [`Repo::collect_garbage`].
+    pub keep_orphans: bool,
+}
+
+/// The core's tree functions read through this: the builder's store, with
+/// its failures kept for the caller, since the core's own trait cannot
+/// carry them.
+struct View<'a> {
+    blocks: &'a dyn BlockStore,
+    failed: RefCell<Option<StorageError>>,
+}
+
+impl View<'_> {
+    fn note<T>(&self, result: Result<T, StorageError>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.failed.borrow_mut().get_or_insert(error);
+                None
+            }
+        }
+    }
+}
+
+impl mst::BlockStore for View<'_> {
+    fn get(&self, cid: &Cid) -> Option<Vec<u8>> {
+        self.note(self.blocks.get(cid)).flatten()
+    }
+
+    fn put(&mut self, cid: Cid, data: Vec<u8>) {
+        // a block is its content: one already stored needs no second write
+        if self.note(self.blocks.has(&cid)) == Some(false) {
+            self.note(self.blocks.put(&cid, &data));
+        }
+    }
+
+    fn delete(&mut self, cid: &Cid) {
+        self.note(self.blocks.delete(cid));
+    }
+
+    fn cids(&self) -> Vec<Cid> {
+        self.note(self.blocks.cids()).unwrap_or_default()
+    }
+}
+
+/// The state a head commit gives a repo.
+struct Loaded {
+    commit: Commit,
+    commit_cid: Cid,
+    entries: BTreeMap<String, Cid>,
+    mst_nodes: HashSet<Cid>,
+}
+
+/// A DID's signed, present-state repository over a [`Storage`].
+pub struct Repo {
+    did: String,
+    pen: Option<Pen>,
+    storage: Storage,
+    clock: TidClock,
+    /// The store's view of the head: what the next swap expects.
+    head: Head,
+    commit: Commit,
+    commit_cid: Cid,
+    entries: BTreeMap<String, Cid>,
+    mst_nodes: HashSet<Cid>,
+}
+
+/// How many times a write is retried on a head another process moved.
+const RETRIES: usize = 3;
+
+fn check_rev(rev: &str) -> Result<(), RepoError> {
+    tid::decode_tid(rev)
+        .map(|_| ())
+        .map_err(|e| RepoError::Invalid(format!("head commit rev {rev:?} is not a TID: {e}")))
+}
+
+fn observe(clock: &TidClock, rev: &str) {
+    if let Ok((timestamp_us, _)) = tid::decode_tid(rev) {
+        clock.observe_us(timestamp_us);
+    }
+}
+
+/// Ask the core about the tree in `blocks`, surfacing a storage failure
+/// ahead of whatever the core made of the missing answer.
+fn tree<T>(
+    blocks: &dyn BlockStore,
+    ask: impl FnOnce(&mut View<'_>) -> Result<T, MstError>,
+) -> Result<T, RepoError> {
+    let mut view = View {
+        blocks,
+        failed: RefCell::new(None),
+    };
+    let answer = ask(&mut view);
+    if let Some(error) = view.failed.into_inner() {
+        return Err(error.into());
+    }
+    Ok(answer?)
+}
+
+/// Read the state the commit at `head_cid` gives, from blocks already in
+/// the store. Integrity is by content address (the block must hash to
+/// `head_cid`), not by signature: after a key rotation the head is signed
+/// by the new key, and tying loadability to the current pen would make a
+/// crash mid-rotation unrecoverable.
+fn load_head(blocks: &dyn BlockStore, did: &str, head_cid: &Cid) -> Result<Loaded, RepoError> {
+    let block = blocks.get(head_cid)?.ok_or_else(|| {
+        RepoError::Invalid(format!(
+            "cannot load repo: head commit {head_cid} not in store"
+        ))
+    })?;
+    if &Cid::from_dag_cbor(&block) != head_cid {
+        return Err(RepoError::Invalid(format!(
+            "stored head block does not hash to {head_cid} (corruption)"
+        )));
+    }
+    let commit = Commit::from_dag_cbor(&block)?;
+    if commit.did != did {
+        return Err(RepoError::Invalid(format!(
+            "stored repo is for {}, not {did}",
+            commit.did
+        )));
+    }
+    check_rev(&commit.rev)?;
+    let entries = tree(blocks, |view| mst::load(view, &commit.data))?;
+    let mst_nodes = tree(blocks, |view| mst::node_cids(view, &commit.data))?;
+    Ok(Loaded {
+        commit,
+        commit_cid: head_cid.clone(),
+        entries,
+        mst_nodes,
+    })
+}
+
+fn record_bytes(record: &Value) -> Result<(Cid, Vec<u8>), RepoError> {
+    let data = dagcbor::encode(record)?;
+    Ok((Cid::from_dag_cbor(&data), data))
+}
+
+fn walk_blob_refs(value: &Value, out: &mut HashSet<Cid>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| walk_blob_refs(item, out)),
+        Value::Map(entries) => {
+            if value.get("$type").and_then(Value::as_str) == Some("blob") {
+                if let Some(cid) = value.get("ref").and_then(Value::as_link) {
+                    out.insert(cid.clone());
+                }
+            }
+            entries
+                .iter()
+                .for_each(|(_, item)| walk_blob_refs(item, out));
+        }
+        _ => {}
+    }
+}
+
+impl Repo {
+    /// A new repo with its genesis commit: a signed empty tree, at seq 0.
+    /// Fails with [`RepoError::AlreadyExists`] when the storage already
+    /// holds a head for `did`; [`Repo::open`] that one instead.
+    pub async fn create(
+        did: impl Into<String>,
+        pen: Pen,
+        storage: Storage,
+    ) -> Result<Repo, RepoError> {
+        let did = did.into();
+        let clock = TidClock::random();
+        let entries = BTreeMap::new();
+        // The empty tree is the same block for everyone, so a repo already
+        // in this store may reach it. Build it aside and add only what the
+        // store lacks: a genesis that is refused then takes back exactly
+        // what it added.
+        let mut scratch = mst::MemoryBlockStore::new();
+        let root = mst::build(&mut scratch, &entries)?;
+        let mut added = Vec::new();
+        for (cid, data) in scratch.blocks() {
+            if !storage.blocks.has(cid)? {
+                storage.blocks.put(cid, data)?;
+                added.push(cid.clone());
+            }
+        }
+        let mst_nodes: HashSet<Cid> = scratch.blocks().keys().cloned().collect();
+        let commit = Commit::create(did.clone(), root, clock.now(), &pen).await?;
+        let commit_cid = commit.cid();
+        storage.blocks.put(&commit_cid, &commit.to_dag_cbor())?; // blocks before head, always
+        added.push(commit_cid.clone());
+        let head = Head {
+            cid: commit_cid.clone(),
+            seq: 0,
+        };
+        if !storage.heads.swap(&did, None, &head).await? {
+            for cid in &added {
+                storage.blocks.delete(cid)?;
+            }
+            return Err(RepoError::AlreadyExists(did));
+        }
+        Ok(Repo {
+            did,
+            pen: Some(pen),
+            storage,
+            clock,
+            head,
+            commit,
+            commit_cid,
+            entries,
+            mst_nodes,
+        })
+    }
+
+    /// Load `did`'s current head from the storage. `pen: None` opens it
+    /// frozen: it reads and takes verified imports, and never commits.
+    pub async fn open(
+        did: impl Into<String>,
+        pen: Option<Pen>,
+        storage: Storage,
+    ) -> Result<Repo, RepoError> {
+        let did = did.into();
+        let head = storage
+            .heads
+            .load(&did)
+            .await?
+            .ok_or_else(|| RepoError::NoHead(did.clone()))?;
+        let loaded = load_head(&*storage.blocks, &did, &head.cid)?;
+        let clock = TidClock::random();
+        observe(&clock, &loaded.commit.rev);
+        Ok(Repo {
+            did,
+            pen,
+            storage,
+            clock,
+            head,
+            commit: loaded.commit,
+            commit_cid: loaded.commit_cid,
+            entries: loaded.entries,
+            mst_nodes: loaded.mst_nodes,
+        })
+    }
+
+    /// Take the head the store holds now (after a lost swap).
+    async fn reload(&mut self) -> Result<(), RepoError> {
+        let head = self
+            .storage
+            .heads
+            .load(&self.did)
+            .await?
+            .ok_or_else(|| RepoError::NoHead(self.did.clone()))?;
+        if head.cid != self.commit_cid {
+            let loaded = load_head(&*self.storage.blocks, &self.did, &head.cid)?;
+            observe(&self.clock, &loaded.commit.rev);
+            self.adopt(loaded);
+        }
+        self.head = head;
+        Ok(())
+    }
+
+    fn adopt(&mut self, loaded: Loaded) {
+        self.commit = loaded.commit;
+        self.commit_cid = loaded.commit_cid;
+        self.entries = loaded.entries;
+        self.mst_nodes = loaded.mst_nodes;
+    }
+
+    // --- state ---------------------------------------------------------------
+
+    /// The DID this repo belongs to.
+    pub fn did(&self) -> &str {
+        &self.did
+    }
+
+    /// The storage this repo keeps everything in.
+    pub fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
+    /// The pen this repo signs with; `None` when it is frozen.
+    pub fn pen(&self) -> Option<&Pen> {
+        self.pen.as_ref()
+    }
+
+    /// Sign later commits with `pen` (after a key rotation), or freeze the
+    /// repo with `None`. Nothing is re-signed until [`Repo::recommit`] or
+    /// the next write.
+    pub fn set_pen(&mut self, pen: Option<Pen>) {
+        self.pen = pen;
+    }
+
+    /// True when this host holds no pen for the repo: reads and imports
+    /// work, every commit is refused.
+    pub fn frozen(&self) -> bool {
+        self.pen.is_none()
+    }
+
+    /// The head commit.
+    pub fn commit(&self) -> &Commit {
+        &self.commit
+    }
+
+    /// The head commit's CID.
+    pub fn commit_cid(&self) -> &Cid {
+        &self.commit_cid
+    }
+
+    /// The head commit's rev.
+    pub fn rev(&self) -> &str {
+        &self.commit.rev
+    }
+
+    /// The root of the record tree.
+    pub fn root(&self) -> &Cid {
+        &self.commit.data
+    }
+
+    /// The last firehose seq used on this repo (0 after the genesis).
+    pub fn seq(&self) -> u64 {
+        self.head.seq
+    }
+
+    /// How many records the repo holds, in one collection or in all.
+    pub fn record_count(&self, collection: Option<&str>) -> usize {
+        match collection {
+            None => self.entries.len(),
+            Some(collection) => {
+                let prefix = format!("{collection}/");
+                self.entries
+                    .keys()
+                    .filter(|key| key.starts_with(&prefix))
+                    .count()
+            }
+        }
+    }
+
+    /// A collection's records as `(rkey, record CID)`, sorted by rkey.
+    pub fn list_records(&self, collection: &str) -> Vec<(String, Cid)> {
+        let prefix = format!("{collection}/");
+        self.entries
+            .iter()
+            .filter_map(|(key, cid)| {
+                key.strip_prefix(&prefix)
+                    .map(|rkey| (rkey.to_owned(), cid.clone()))
+            })
+            .collect()
+    }
+
+    /// The record at `collection/rkey`, or `None` when there is none.
+    pub fn get_record(&self, collection: &str, rkey: &str) -> Result<Option<Value>, RepoError> {
+        let Some(cid) = self.entries.get(&format!("{collection}/{rkey}")) else {
+            return Ok(None);
+        };
+        let data = self.block(cid)?;
+        Ok(Some(dagcbor::decode(&data)?))
+    }
+
+    fn block(&self, cid: &Cid) -> Result<Vec<u8>, RepoError> {
+        self.storage
+            .blocks
+            .get(cid)?
+            .ok_or_else(|| RepoError::MissingBlock(cid.clone()))
+    }
+
+    // --- writes --------------------------------------------------------------
+
+    /// Write a record: a create when the path is free, an update when it
+    /// holds one. `None` means another process already wrote exactly this.
+    pub async fn put_record(
+        &mut self,
+        collection: &str,
+        rkey: &str,
+        record: Value,
+    ) -> Result<Option<CommitEvent>, RepoError> {
+        let op = if self.entries.contains_key(&format!("{collection}/{rkey}")) {
+            WriteOp::update(collection, rkey, record)
+        } else {
+            WriteOp::create(collection, rkey, record)
+        };
+        self.apply_writes(vec![op]).await
+    }
+
+    /// Delete a record. Its absence is the whole of it: nothing is left to
+    /// say it was ever there.
+    pub async fn delete_record(
+        &mut self,
+        collection: &str,
+        rkey: &str,
+    ) -> Result<Option<CommitEvent>, RepoError> {
+        self.apply_writes(vec![WriteOp::delete(collection, rkey)])
+            .await
+    }
+
+    /// Re-sign the current state under the current pen (no data change).
+    /// Used after a key rotation, so the stored head verifies under the new
+    /// key.
+    pub async fn recommit(&mut self) -> Result<CommitEvent, RepoError> {
+        for attempt in 0..=RETRIES {
+            match self.commit_now(&[]).await {
+                Err(RepoError::HeadMoved(_)) if attempt < RETRIES => continue,
+                other => return other,
+            }
+        }
+        unreachable!("the last attempt returns")
+    }
+
+    /// Commit `writes` as one signed change.
+    ///
+    /// Across processes the head store decides: the commit lands only if
+    /// the store's head is still the one it was built on. When it is not,
+    /// the repo reloads the new head and retries the writes on it, a few
+    /// times, validating again each time. A write the other process already
+    /// made byte for byte is dropped as done, and if nothing is left this
+    /// returns `None` (the repo already holds exactly this). A create whose
+    /// path now holds different bytes fails as it always has. Contention
+    /// beyond the retries surfaces as [`RepoError::HeadMoved`].
+    pub async fn apply_writes(
+        &mut self,
+        writes: Vec<WriteOp>,
+    ) -> Result<Option<CommitEvent>, RepoError> {
+        if writes.is_empty() {
+            return Err(RepoError::Invalid(
+                "apply_writes requires at least one write".into(),
+            ));
+        }
+        let mut pending = writes.clone();
+        for attempt in 0..=RETRIES {
+            if attempt > 0 {
+                pending = self.still_needed(&writes)?;
+                if pending.is_empty() {
+                    return Ok(None); // the other writer did exactly this already
+                }
+            }
+            self.check_writes(&pending)?;
+            match self.commit_now(&pending).await {
+                Err(RepoError::HeadMoved(_)) if attempt < RETRIES => continue,
+                other => return other.map(Some),
+            }
+        }
+        unreachable!("the last attempt returns")
+    }
+
+    /// On a retry, the writes the reloaded head does not already hold.
+    ///
+    /// Decided per path from the batch's final intent, never op by op: a
+    /// delete then a create of one path is a replacement, and dropping only
+    /// its create would delete the path. A bare create keeps its meaning
+    /// (it fails if the path now holds other bytes); a replacement becomes
+    /// an update.
+    fn still_needed(&self, writes: &[WriteOp]) -> Result<Vec<WriteOp>, RepoError> {
+        let mut order: Vec<String> = Vec::new();
+        let mut by_path: HashMap<String, Vec<&WriteOp>> = HashMap::new();
+        for write in writes {
+            let path = write.path();
+            if !by_path.contains_key(&path) {
+                order.push(path.clone());
+            }
+            by_path.entry(path).or_default().push(write);
+        }
+        let mut needed = Vec::new();
+        for path in order {
+            let ops = &by_path[&path];
+            let last = ops[ops.len() - 1];
+            let current = self.entries.get(&path);
+            if last.action == WriteAction::Delete {
+                if current.is_some() {
+                    needed.push(WriteOp::delete(&last.collection, &last.rkey));
+                }
+                continue;
+            }
+            let record = last
+                .record
+                .clone()
+                .ok_or_else(|| RepoError::Invalid("a write requires a record".into()))?;
+            if current == Some(&record_bytes(&record)?.0) {
+                continue; // the other writer put exactly this here
+            }
+            let replaces = ops[..ops.len() - 1]
+                .iter()
+                .any(|op| op.action == WriteAction::Delete);
+            let update = current.is_some() && (last.action == WriteAction::Update || replaces);
+            needed.push(if update {
+                WriteOp::update(&last.collection, &last.rkey, record)
+            } else {
+                // free path, or a bare create on an occupied one: still refused
+                WriteOp::create(&last.collection, &last.rkey, record)
+            });
+        }
+        Ok(needed)
+    }
+
+    /// Validate against the accumulated batch state, not just the committed
+    /// state: two creates for one path in a batch is a protocol error.
+    fn check_writes(&self, writes: &[WriteOp]) -> Result<(), RepoError> {
+        let mut pending: HashSet<String> = self.entries.keys().cloned().collect();
+        for write in writes {
+            syntax::nsid(&write.collection)
+                .map_err(|e| RepoError::Invalid(format!("invalid collection: {e}")))?;
+            let path = write.path();
+            mst::validate_mst_key(&path)?;
+            match write.action {
+                WriteAction::Create => {
+                    if write.record.is_none() {
+                        return Err(RepoError::Invalid("create requires a record".into()));
+                    }
+                    if !pending.insert(path.clone()) {
+                        return Err(RepoError::RecordExists(path));
+                    }
+                }
+                WriteAction::Update => {
+                    if write.record.is_none() {
+                        return Err(RepoError::Invalid("update requires a record".into()));
+                    }
+                    if !pending.contains(&path) {
+                        return Err(RepoError::NoRecord(path));
+                    }
+                }
+                WriteAction::Delete => {
+                    if !pending.remove(&path) {
+                        return Err(RepoError::NoRecord(path));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn commit_now(&mut self, writes: &[WriteOp]) -> Result<CommitEvent, RepoError> {
+        let pen = self.pen.clone().ok_or(RepoError::Frozen)?;
+        let old_reachable = self.reachable();
+        let since = self.commit.rev.clone();
+        let prev_data = self.commit.data.clone();
+
+        let mut new_entries = self.entries.clone();
+        let mut ops = Vec::with_capacity(writes.len());
+        let mut record_blocks: Vec<(Cid, Vec<u8>)> = Vec::new();
+        for write in writes {
+            let path = write.path();
+            let prev = self.entries.get(&path).cloned();
+            let Some(record) = &write.record else {
+                new_entries.remove(&path);
+                ops.push(RepoOp {
+                    action: "delete",
+                    path,
+                    cid: None,
+                    prev,
+                });
+                continue;
+            };
+            let (cid, data) = record_bytes(record)?;
+            self.storage.blocks.put(&cid, &data)?;
+            new_entries.insert(path.clone(), cid.clone());
+            let update = write.action == WriteAction::Update;
+            ops.push(RepoOp {
+                action: if update { "update" } else { "create" },
+                path,
+                cid: Some(cid.clone()),
+                prev: if update { prev } else { None },
+            });
+            record_blocks.push((cid, data));
+        }
+
+        // From here every early return drops what this commit staged. A
+        // future dropped while the pen signs leaves its staged blocks
+        // behind; they are unreachable, and collect_garbage removes them.
+        let staged = self.stage(&new_entries, writes, &pen).await;
+        let (commit, mut staged_nodes, mut event_blocks) = match staged {
+            Ok(staged) => staged,
+            Err((nodes, error)) => {
+                self.drop_staged(nodes, &record_blocks)?;
+                return Err(error);
+            }
+        };
+        let commit_cid = commit.cid();
+        event_blocks.extend(record_blocks.iter().cloned());
+
+        // The event is assembled before the head moves: once it has, another
+        // process may commit on top and collect the proof nodes this one
+        // reads back, and a commit must never be durable with no event to
+        // announce it.
+        let new_head = Head {
+            cid: commit_cid.clone(),
+            seq: self.head.seq + 1,
+        };
+        let swapped = self
+            .storage
+            .heads
+            .swap(&self.did, Some(&self.head), &new_head)
+            .await?;
+        if !swapped {
+            // another process extended this head first: take its head, then
+            // drop what this commit staged, except what the new head reaches
+            // (the same record written by both has the same blocks)
+            let current = self.storage.heads.load(&self.did).await?;
+            if current.is_some() {
+                self.reload().await?;
+            }
+            staged_nodes.insert(commit_cid);
+            self.drop_staged(staged_nodes, &record_blocks)?;
+            return Err(RepoError::HeadMoved(current));
+        }
+        self.head = new_head;
+        self.entries = new_entries;
+        self.commit = commit.clone();
+        self.commit_cid = commit_cid.clone();
+        self.mst_nodes = staged_nodes;
+
+        // the head is durable before the old commit's blocks go: a crash
+        // between the two leaks blocks, and never names a deleted one
+        self.collect_orphans(old_reachable)?;
+        Ok(CommitEvent {
+            rev: commit.rev.clone(),
+            commit,
+            commit_cid,
+            since: Some(since),
+            prev_data: Some(prev_data),
+            ops,
+            blocks: event_blocks,
+            seq: self.head.seq,
+        })
+    }
+
+    /// Build the tree for `new_entries`, sign the commit over it, store the
+    /// commit, and gather the event's blocks (all but the records). On
+    /// failure, the tree nodes staged so far come back with the error.
+    #[allow(clippy::type_complexity)]
+    async fn stage(
+        &self,
+        new_entries: &BTreeMap<String, Cid>,
+        writes: &[WriteOp],
+        pen: &Pen,
+    ) -> Result<(Commit, HashSet<Cid>, Vec<(Cid, Vec<u8>)>), (HashSet<Cid>, RepoError)> {
+        let blocks = &*self.storage.blocks;
+        let none = |error: RepoError| (HashSet::new(), error);
+        let root = tree(blocks, |view| mst::build(view, new_entries)).map_err(none)?;
+        let mut staged = tree(blocks, |view| mst::node_cids(view, &root)).map_err(none)?;
+        let fail = |staged: &HashSet<Cid>, error: RepoError| (staged.clone(), error);
+
+        let commit = Commit::create(self.did.clone(), root.clone(), self.clock.now(), pen)
+            .await
+            .map_err(|e| fail(&staged, e.into()))?;
+        let commit_cid = commit.cid();
+        let commit_bytes = commit.to_dag_cbor();
+        blocks
+            .put(&commit_cid, &commit_bytes) // blocks before head, always
+            .map_err(|e| fail(&staged, e.into()))?;
+
+        // event blocks: the commit, the tree nodes new in this commit, and
+        // (the repository spec's diff rules) the covering proof for every
+        // written path, so consumers can verify by operation inversion
+        let mut needed: HashSet<Cid> = staged.difference(&self.mst_nodes).cloned().collect();
+        staged.insert(commit_cid.clone());
+        for write in writes {
+            let proof = tree(blocks, |view| {
+                mst::covering_proof(view, &root, &write.path())
+            })
+            .map_err(|e| fail(&staged, e))?;
+            needed.extend(proof);
+        }
+        let mut event_blocks = vec![(commit_cid, commit_bytes)];
+        for cid in needed {
+            let block = blocks
+                .get(&cid)
+                .map_err(RepoError::from)
+                .and_then(|found| {
+                    found.ok_or_else(|| {
+                        RepoError::Invalid(format!("store lost freshly written MST block {cid}"))
+                    })
+                })
+                .map_err(|e| fail(&staged, e))?;
+            event_blocks.push((cid, block));
+        }
+        staged.remove(&event_blocks[0].0);
+        Ok((commit, staged, event_blocks))
+    }
+
+    /// A commit that will not land leaves no blocks behind: its new tree
+    /// nodes, its commit and its record blocks go, except any the current
+    /// head reaches.
+    fn drop_staged(
+        &self,
+        staged: HashSet<Cid>,
+        record_blocks: &[(Cid, Vec<u8>)],
+    ) -> Result<(), RepoError> {
+        let keep = self.reachable();
+        for cid in staged
+            .iter()
+            .chain(record_blocks.iter().map(|(cid, _)| cid))
+        {
+            if !keep.contains(cid) {
+                self.storage.blocks.delete(cid)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every block the current head reaches.
+    fn reachable(&self) -> HashSet<Cid> {
+        let mut reachable = self.mst_nodes.clone();
+        reachable.insert(self.commit_cid.clone());
+        reachable.extend(self.entries.values().cloned());
+        reachable
+    }
+
+    /// Delete what the head move orphaned: blocks the old head reached and
+    /// the new one does not. Scoped to this repo's own history, so a store
+    /// shared with other repos or other processes loses nothing of theirs.
+    fn collect_orphans(&self, old_reachable: HashSet<Cid>) -> Result<(), RepoError> {
+        let reachable = self.reachable();
+        for cid in old_reachable.difference(&reachable) {
+            self.storage.blocks.delete(cid)?;
+        }
+        Ok(())
+    }
+
+    /// Sweep the store: drop every block the current head does not reach.
+    ///
+    /// Commits and imports already collect what they orphan, per repo. The
+    /// sweep is for a store this repo has to itself: it also removes blocks
+    /// a crash left staged, and what an import that kept its orphans left.
+    /// Never run it over a store shared with other repos, or with other
+    /// processes on this repo.
+    pub fn collect_garbage(&self) -> Result<(), RepoError> {
+        let reachable = self.reachable();
+        for cid in self.storage.blocks.cids()? {
+            if !reachable.contains(&cid) {
+                self.storage.blocks.delete(&cid)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Take the next firehose seq for a frame that is not a commit (an
+    /// account, identity or sync announcement): the head stays, the seq
+    /// moves, through the same swap, so the number is durable before the
+    /// frame it stamps is delivered.
+    pub async fn advance_seq(&mut self) -> Result<u64, RepoError> {
+        for _ in 0..=RETRIES {
+            let new_head = Head {
+                cid: self.commit_cid.clone(),
+                seq: self.head.seq + 1,
+            };
+            let swapped = self
+                .storage
+                .heads
+                .swap(&self.did, Some(&self.head), &new_head)
+                .await?;
+            if swapped {
+                self.head = new_head;
+                return Ok(self.head.seq);
+            }
+            self.reload().await?;
+        }
+        Err(RepoError::HeadMoved(
+            self.storage.heads.load(&self.did).await?,
+        ))
+    }
+
+    // --- blobs (the optional media capability) ------------------------------
+
+    fn blobs(&self) -> Result<&dyn BlobStore, RepoError> {
+        self.storage.blobs.as_deref().ok_or(RepoError::NoBlobStore)
+    }
+
+    /// Store blob bytes and get the reference to embed in a record
+    /// ([`BlobRef::to_value`]). The CID is raw codec and sha-256, never
+    /// dag-cbor.
+    pub fn add_blob(&self, data: &[u8], mime_type: &str) -> Result<BlobRef, RepoError> {
+        let cid = Cid::from_raw(data);
+        // the rev stamp is the head's now, the rev before the commit that
+        // references this blob: a relay cursored at exactly this rev has
+        // not seen that commit
+        self.blobs()?
+            .put(&cid, data, Some(mime_type), Some(&self.commit.rev))?;
+        Ok(BlobRef {
+            cid,
+            mime_type: mime_type.to_owned(),
+            size: data.len() as u64,
+        })
+    }
+
+    /// A blob's bytes, or `None` when the repo does not hold it.
+    pub fn get_blob(&self, cid: &Cid) -> Result<Option<Vec<u8>>, RepoError> {
+        match &self.storage.blobs {
+            Some(blobs) => Ok(blobs.get(cid)?),
+            None => Ok(None),
+        }
+    }
+
+    /// What is known about a blob, or `None` when the repo does not hold it.
+    pub fn blob_info(&self, cid: &Cid) -> Result<Option<BlobInfo>, RepoError> {
+        match &self.storage.blobs {
+            Some(blobs) => Ok(blobs.info(cid)?),
+            None => Ok(None),
+        }
+    }
+
+    /// All stored blobs, sorted by CID string.
+    pub fn list_blobs(&self) -> Result<Vec<BlobInfo>, RepoError> {
+        let Some(blobs) = &self.storage.blobs else {
+            return Ok(Vec::new());
+        };
+        let mut infos = blobs.infos()?;
+        infos.sort_by_key(|info| info.cid.to_string());
+        Ok(infos)
+    }
+
+    /// Blob CIDs the current records reference (walks every record).
+    pub fn blob_refs(&self) -> Result<HashSet<Cid>, RepoError> {
+        let mut refs = HashSet::new();
+        let records: HashSet<&Cid> = self.entries.values().collect();
+        for cid in records {
+            walk_blob_refs(&dagcbor::decode(&self.block(cid)?)?, &mut refs);
+        }
+        Ok(refs)
+    }
+
+    /// Delete blobs no current record references; returns how many went.
+    /// Explicit, not per commit: blob retention is the application's
+    /// policy, like record retention.
+    pub fn gc_blobs(&self) -> Result<usize, RepoError> {
+        let Some(blobs) = &self.storage.blobs else {
+            return Ok(0);
+        };
+        let live = self.blob_refs()?;
+        let mut dropped = 0;
+        for info in blobs.infos()? {
+            if !live.contains(&info.cid) {
+                blobs.delete(&info.cid)?;
+                dropped += 1;
+            }
+        }
+        Ok(dropped)
+    }
+
+    // --- CAR export / import / prove ----------------------------------------
+
+    fn car_of(&self, cids: impl IntoIterator<Item = Cid>) -> Result<Vec<u8>, RepoError> {
+        let mut blocks = Vec::new();
+        let mut seen = HashSet::new();
+        for cid in cids {
+            if seen.insert(cid.clone()) {
+                let data = self.block(&cid)?;
+                blocks.push((cid, data));
+            }
+        }
+        Ok(car::encode_car(
+            std::slice::from_ref(&self.commit_cid),
+            &blocks,
+        ))
+    }
+
+    /// A CAR carrying the current commit block only.
+    pub fn commit_car(&self) -> Result<Vec<u8>, RepoError> {
+        self.car_of([self.commit_cid.clone()])
+    }
+
+    /// The whole current state as a CAR: the commit, and every block it
+    /// reaches.
+    pub fn export_car(&self) -> Result<Vec<u8>, RepoError> {
+        self.car_of(
+            std::iter::once(self.commit_cid.clone())
+                .chain(self.mst_nodes.iter().cloned())
+                .chain(self.entries.values().cloned()),
+        )
+    }
+
+    /// A standalone record proof: a CAR of the commit, the tree path and the
+    /// record block. Anyone holding it can verify, with nothing but the
+    /// owner's public key, that this exact record is in this repo's signed
+    /// current state. It is signed mail: send it over any transport.
+    pub fn prove(&self, collection: &str, rkey: &str) -> Result<Vec<u8>, RepoError> {
+        let key = format!("{collection}/{rkey}");
+        let record = self
+            .entries
+            .get(&key)
+            .ok_or_else(|| RepoError::NoRecord(key.clone()))?;
+        let path = tree(&*self.storage.blocks, |view| {
+            mst::prove_path(view, self.root(), &key)
+        })?;
+        self.car_of(
+            std::iter::once(self.commit_cid.clone())
+                .chain(path)
+                .chain(std::iter::once(record.clone())),
+        )
+    }
+
+    /// Replace this repo's state with a CAR's contents (a checkpoint load).
+    ///
+    /// A checkpoint is not a commit: nothing is signed and there is no
+    /// event to announce. Integrity comes from content addressing; give
+    /// [`Import::verify_key`] to check the commit's signature too, which a
+    /// frozen repo requires, having no other way to know the bytes are the
+    /// owner's. [`Import::newer_than`] refuses a replayed or older copy in
+    /// the same parse.
+    pub async fn import_car(&mut self, data: &[u8], import: Import<'_>) -> Result<(), RepoError> {
+        if self.frozen() && import.verify_key.is_none() {
+            return Err(RepoError::Invalid(
+                "a frozen repo takes only verified pushes: give Import::verify_key (the \
+                 owner's public key). With no pen of its own, this host has no other way to \
+                 know the bytes are the owner's"
+                    .into(),
+            ));
+        }
+        let (commit, entries, blocks) = read_car(data, import.verify_key)?;
+        if commit.did != self.did {
+            return Err(RepoError::Invalid(format!(
+                "CAR is for {}, not {}",
+                commit.did, self.did
+            )));
+        }
+        check_rev(&commit.rev)?;
+        if let Some(newer_than) = import.newer_than {
+            if commit.rev.as_str() <= newer_than {
+                return Err(RepoError::StaleCheckpoint {
+                    rev: commit.rev,
+                    newer_than: newer_than.to_owned(),
+                });
+            }
+        }
+        let old_reachable = self.reachable();
+        for (cid, block) in &blocks {
+            self.storage.blocks.put(cid, block)?; // blocks before head
+        }
+        let commit_cid = commit.cid();
+        let new_head = Head {
+            cid: commit_cid.clone(),
+            seq: self.head.seq + 1,
+        };
+        let swapped = self
+            .storage
+            .heads
+            .swap(&self.did, Some(&self.head), &new_head)
+            .await?;
+        if !swapped {
+            let current = self.storage.heads.load(&self.did).await?;
+            if current.is_some() {
+                self.reload().await?; // the imported blocks stay until a sweep
+            }
+            return Err(RepoError::HeadMoved(current));
+        }
+        let mst_nodes = tree(&*self.storage.blocks, |view| {
+            mst::node_cids(view, &commit.data)
+        })?;
+        // only once the head is in place: the next rev must sort after it
+        observe(&self.clock, &commit.rev);
+        self.head = new_head;
+        self.adopt(Loaded {
+            commit,
+            commit_cid,
+            entries,
+            mst_nodes,
+        });
+        if !import.keep_orphans {
+            // what the old head reached, and what this CAR brought: a
+            // checkpoint may carry blocks its own commit does not reach
+            let mut orphans = old_reachable;
+            orphans.extend(blocks.into_iter().map(|(cid, _)| cid));
+            self.collect_orphans(orphans)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for Repo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Repo")
+            .field("did", &self.did)
+            .field("rev", &self.commit.rev)
+            .field("seq", &self.head.seq)
+            .field("frozen", &self.frozen())
+            .finish_non_exhaustive()
+    }
+}

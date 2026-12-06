@@ -309,7 +309,7 @@ pub fn next_rotation_key_hashes(document: &Value) -> Result<Vec<String>, Continu
 /// smuggle in a mismatch. A method of one of the 2019 key types carries the
 /// bare curve point, so it is read as that, as `fastatp.did.document` reads
 /// it.
-fn doc_signing_multikey(document: &Value) -> Result<String, ContinuityError> {
+pub fn doc_signing_multikey(document: &Value) -> Result<String, ContinuityError> {
     let methods = document
         .get("verificationMethod")
         .and_then(Value::as_array)
