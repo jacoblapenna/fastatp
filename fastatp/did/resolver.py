@@ -8,14 +8,13 @@ lookup, an HTTPS fetch, or a chain of both — FastATP never manages storage.
 from __future__ import annotations
 
 import asyncio
-import re
 import time
-import urllib.parse
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 
 import httpx
 
+from fastatp import _core
 from fastatp.did.document import DIDDocument
 from fastatp.exceptions import (
     DIDDocumentInvalid,
@@ -24,9 +23,6 @@ from fastatp.exceptions import (
 )
 
 DIDResolver = Callable[[str], Awaitable[DIDDocument | None]]
-
-_LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
-_MAX_AGE_RE = re.compile(r"(?<![a-zA-Z-])max-age=(\d+)")  # must not match s-maxage
 
 
 def did_web_url(did: str) -> str:
@@ -44,21 +40,7 @@ def did_web_url(did: str) -> str:
     # announced to a relay. Segmentation rule: anything
     # atproto-visible gets its own hostname; slug twins stay FastATP-internal.
     """
-    if not did.startswith("did:web:"):
-        raise DIDNotFound(f"not a did:web: {did!r}")
-    segments = [urllib.parse.unquote(seg) for seg in did[len("did:web:") :].split(":")]
-    host = segments[0]
-    if not host:
-        raise DIDNotFound(f"did:web has empty host: {did!r}")
-    if host.startswith("["):  # IPv6 literal, e.g. [::1] or [::1]:8080
-        bare_host = host[: host.index("]") + 1] if "]" in host else host
-    else:
-        bare_host = host.split(":")[0]
-    scheme = "http" if bare_host in _LOCAL_HOSTS else "https"
-    if len(segments) == 1:
-        return f"{scheme}://{host}/.well-known/did.json"
-    path = "/".join(segments[1:])
-    return f"{scheme}://{host}/{path}/did.json"
+    return _core.resolve_did_web_url(did)
 
 
 class WebResolver:
@@ -127,7 +109,7 @@ class WebResolver:
     async def _fetch(self, did: str) -> DIDDocument:
         url = did_web_url(did)
         if self._host_policy is not None:
-            host = httpx.URL(url).host
+            host = _core.resolve_did_web_host(did)
             if not self._host_policy(host):
                 raise DIDNotFound(f"{did}: host {host!r} refused by resolver host_policy")
         try:
@@ -136,10 +118,7 @@ class WebResolver:
             raise DIDResolutionTimeout(f"{did}: {e}") from None
         except httpx.HTTPError as e:
             raise DIDNotFound(f"{did}: {e}") from None
-        if response.status_code == 404:
-            raise DIDNotFound(f"{did}: 404 from {url}")
-        if response.status_code != 200:
-            raise DIDNotFound(f"{did}: HTTP {response.status_code} from {url}")
+        _core.resolve_document_status(did, url, response.status_code, False)
         try:
             doc = DIDDocument.from_json_dict(response.json())
         except ValueError as e:
@@ -150,13 +129,11 @@ class WebResolver:
         return doc
 
     def _store(self, did: str, doc: DIDDocument, cache_control: str) -> None:
-        m = _MAX_AGE_RE.search(cache_control)
-        max_age = int(m.group(1)) if m else 0
-        if max_age <= 0 or "no-store" in cache_control or "no-cache" in cache_control:
+        # the author-controlled max-age is capped, so key rotation propagates
+        # in bounded time even if a document server pins an enormous value
+        capped_age = _core.resolve_cache_seconds(cache_control, self._max_cache_age)
+        if capped_age <= 0:
             return
-        # cap the author-controlled max-age so key rotation propagates in
-        # bounded time even if a document server pins an enormous value
-        capped_age = min(float(max_age), self._max_cache_age)
         self._cache[did] = (time.monotonic() + capped_age, doc)
         self._cache.move_to_end(did)
         while len(self._cache) > self._cache_size:
@@ -235,55 +212,33 @@ class ContinuityResolver:
         if doc is None:
             return None
         # a twin alias is an alsoKnownAs entry that is a path segment UNDER this
-        # DID (did:web:host -> did:web:host:<slug>); this also guards the cycle
-        # (the twin's own doc points aKa -> pretty, which is NOT under the twin)
-        twin = next((a for a in doc.also_known_as if a.startswith(did + ":")), None)
+        # DID (did:web:host -> did:web:host:<slug>); absent, the document is a
+        # plain did:web (adoption is never punished) unless strict
+        served = _served(doc)
+        twin = _core.resolve_twin_to_check(did, served, self.strict)
         if twin is None:
-            if self.strict:
-                raise DIDDocumentInvalid(
-                    f"{did}: strict continuity required but the document advertises no twin"
-                )
-            return doc  # absent -> plain did:web (adoption is never punished)
+            return doc
 
         from fastatp.did.continuity import ContinuityChain
 
         chain_json = await self._fetch_chain(twin)
-        if chain_json is None:
-            raise DIDDocumentInvalid(
-                f"{did}: advertises twin {twin!r} but its chain log is unreachable (fail closed)"
-            )
-        chain = ContinuityChain.from_json(chain_json)
-        chain.verify()  # slug commitment + rotation-signed pages; raises on tamper/fork
-        if chain.pretty_did != did:
-            raise DIDDocumentInvalid(
-                f"{did}: the twin's genesis binds to {chain.pretty_did!r}, not back to this DID"
-            )
-        if chain.twin_did != twin:
-            raise DIDDocumentInvalid(
-                f"{did}: served twin {twin!r} != chain twin {chain.twin_did!r}"
-            )
-        served = doc.get_verification_method().public_key_multibase
-        head = chain.head.get_verification_method().public_key_multibase
-        if served != head:
-            raise DIDDocumentInvalid(
-                f"{did}: served signing key does not match the continuity chain head "
-                "(swapped keys without a valid chain extension — fail closed)"
-            )
+        chain = ContinuityChain.from_json(chain_json) if chain_json is not None else None
+        # the chain verifies, binds back to this DID, is this twin's, and its
+        # head carries the served signing key; anything else fails closed
+        _core.resolve_check_twin(did, served, twin, None if chain is None else chain._pages())
         return doc
 
     async def _fetch_chain(self, twin: str) -> dict | None:
         if self._chain_fetch is not None:
             return await self._chain_fetch(twin)
-        url = did_web_url(twin).replace("/did.json", "/chain.json")
+        url = _core.resolve_chain_url(twin)
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             try:
                 response = await client.get(url)
             except httpx.HTTPError as e:
                 raise DIDResolutionTimeout(f"fetching chain {url}: {e}") from None
-        if response.status_code == 404:
+        if not _core.resolve_chain_status(url, response.status_code):
             return None
-        if response.status_code != 200:
-            raise DIDDocumentInvalid(f"chain fetch {url} returned {response.status_code}")
         return response.json()
 
 
@@ -293,21 +248,10 @@ async def did_key_resolver(did: str) -> DIDDocument:
     did:key documents are self-certifying: the single verification method is
     the multikey embedded in the DID, with the multikey as its fragment.
     """
-    from fastatp.crypto import decode_multikey
-    from fastatp.did.document import VerificationMethod
+    return DIDDocument.from_json_dict(_core.resolve_did_key_document(did))
 
-    if not did.startswith("did:key:"):
-        raise DIDNotFound(f"not a did:key: {did!r}")
-    multikey = did[len("did:key:") :]
-    try:
-        decode_multikey(multikey)  # validates curve + point
-    except Exception as e:
-        raise DIDNotFound(f"invalid did:key: {e}") from None
-    return DIDDocument(
-        id=did,
-        verification_method=[
-            VerificationMethod(
-                id=f"{did}#{multikey}", controller=did, public_key_multibase=multikey
-            )
-        ],
-    )
+
+def _served(doc: DIDDocument) -> dict:
+    """The parts of a served document the continuity check reads."""
+    data = doc.to_json_dict()
+    return {key: data[key] for key in ("id", "alsoKnownAs", "verificationMethod") if key in data}

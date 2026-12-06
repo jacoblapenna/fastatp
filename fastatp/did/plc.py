@@ -221,12 +221,7 @@ class PLCResolver:
             raise DIDResolutionTimeout(f"{did}: {e}") from None
         except httpx.HTTPError as e:
             raise DIDNotFound(f"{did}: {e}") from None
-        if response.status_code == 404:
-            raise DIDNotFound(f"{did}: 404 from {url}")
-        if response.status_code == 410:
-            raise DIDNotFound(f"{did}: tombstoned (410 from {url})")
-        if response.status_code != 200:
-            raise DIDNotFound(f"{did}: HTTP {response.status_code} from {url}")
+        _core.resolve_document_status(did, url, response.status_code, True)
         try:
             return response.json()
         except ValueError as e:

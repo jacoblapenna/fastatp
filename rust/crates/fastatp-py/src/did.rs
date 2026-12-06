@@ -23,7 +23,7 @@ fn public_key(algorithm: &str, public: &[u8]) -> Result<AnyPublicKey, Error> {
 
 /// The pages of a chain: each `(document, rotation_key, signature)`, the
 /// document as its JSON dict.
-fn chain(pages: &Bound<'_, PyAny>) -> PyResult<Chain> {
+pub(crate) fn chain(pages: &Bound<'_, PyAny>) -> PyResult<Chain> {
     let mut out = Vec::new();
     for page in pages.try_iter()? {
         type Page<'py> = (
