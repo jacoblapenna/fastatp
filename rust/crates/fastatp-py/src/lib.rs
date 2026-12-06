@@ -75,6 +75,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(resolve::resolve_did_key_document, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_twin_to_check, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_check_twin, module)?)?;
+    module.add_function(wrap_pyfunction!(resolve::shelf_size_refusal, module)?)?;
+    module.add_function(wrap_pyfunction!(resolve::shelf_refusal, module)?)?;
+    module.add_function(wrap_pyfunction!(resolve::shelf_admit, module)?)?;
+    module.add_function(wrap_pyfunction!(resolve::shelf_rollback_refusal, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_did, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_handle, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_at_identifier, module)?)?;

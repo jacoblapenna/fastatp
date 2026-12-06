@@ -26,6 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from fastatp import _core
 from fastatp.did.continuity import ContinuityChain
 from fastatp.did.document import DIDDocument
 from fastatp.exceptions import DIDDocumentInvalid
@@ -47,7 +48,6 @@ substrate; default accepts everything that self-certifies."""
 SHELF_INTAKE_PATH = "/xrpc/dev.fastatp.shelf.putChain"
 
 _CACHE_CONTROL = "max-age=60"
-_MAX_CHAIN_BYTES = 1 << 20  # a chain is a few KB; a megabyte is already absurd
 _MAX_INTAKE_LOCKS = 4096  # LRU cap on per-slug intake locks (spam bound)
 
 
@@ -135,42 +135,38 @@ class DIDServer:
         """
         assert self.shelf_store is not None
         body = await request.body()
-        if len(body) > _MAX_CHAIN_BYTES:
-            return _shelf_error(413, "ChainTooLarge", "chain body exceeds the size cap")
+        if too_large := _core.shelf_size_refusal(len(body)):
+            return _shelf_error(*too_large)
         try:
             # AttributeError: legal JSON that isn't an object (a bare array,
             # string, number, null); DIDDocumentInvalid: an empty chain —
             # both are malformed input, never a server error
             chain = ContinuityChain.from_json(json.loads(body))
         except (ValueError, KeyError, TypeError, AttributeError, DIDDocumentInvalid) as exc:
-            return _shelf_error(400, "MalformedChain", f"unparseable chain document: {exc}")
+            return _shelf_error(*_core.shelf_refusal("malformed", str(exc)))
         try:
-            chain.verify()  # the self-certification, fail closed
+            # the self-certification, fail closed, then: is it this shelf's?
+            wrong_shelf = _core.shelf_admit(self.domain, chain._pages())
         except DIDDocumentInvalid as exc:
-            return _shelf_error(422, "InvalidChain", str(exc))
+            return _shelf_error(*_core.shelf_refusal("invalid", str(exc)))
+        if wrong_shelf:
+            return _shelf_error(*wrong_shelf)
         slug = chain.slug
-        if chain.twin_did != f"did:web:{self.domain}:{slug}":
-            return _shelf_error(
-                422,
-                "WrongDomain",
-                f"chain is minted for {chain.twin_did!r}, not this shelf ({self.domain!r})",
-            )
         # rollback-check + accept + store are one critical section per slug:
         # without the lock, two concurrent posts could both pass the length
         # check and the shorter (older) chain could store last
         async with self._intake_lock(slug):
             if self.chain_resolver is not None:
                 existing = await self.chain_resolver(slug)
-                if existing is not None and len(existing.get("chain", [])) > len(chain.pages):
-                    return _shelf_error(
-                        409, "ChainRollback", "a longer chain is already served for this slug"
-                    )
+                served = None if existing is None else len(existing.get("chain", []))
+                if rollback := _core.shelf_rollback_refusal(served, len(chain.pages)):
+                    return _shelf_error(*rollback)
             if self.shelf_accept is not None:
                 verdict = self.shelf_accept(slug, chain)
                 if inspect.isawaitable(verdict):
                     verdict = await verdict
                 if not verdict:
-                    return _shelf_error(403, "NotAccepted", "the shelf declined this chain")
+                    return _shelf_error(*_core.shelf_refusal("not-accepted"))
             stored = self.shelf_store(slug, chain)
             if inspect.isawaitable(stored):
                 await stored

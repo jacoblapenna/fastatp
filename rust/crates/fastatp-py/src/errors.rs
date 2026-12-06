@@ -146,7 +146,7 @@ pub fn cid_message(error: CidError) -> String {
 
 /// A string the way Python's `repr` shows it, which is how the tree and
 /// commit messages have always quoted a key.
-fn repr(text: &str) -> String {
+pub(crate) fn repr(text: &str) -> String {
     Python::attach(|py| match PyString::new(py, text).repr() {
         Ok(shown) => shown.to_string(),
         Err(_) => format!("{text:?}"),

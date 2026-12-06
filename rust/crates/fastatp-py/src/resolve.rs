@@ -7,6 +7,7 @@
 //! Python resolver and a Rust one answer alike.
 
 use fastatp_core::resolve;
+use fastatp_core::shelf::{self, ShelfRefusal};
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 
@@ -89,4 +90,69 @@ pub fn resolve_check_twin(
     let document = to_value(document, 0)?;
     let chain = pages.map(chain).transpose()?;
     Ok(resolve::check_twin(did, &document, twin, chain.as_ref()).map_err(Error::from)?)
+}
+
+/// A shelf's refusal as the answer it becomes: status, error name, message.
+type Refusal = (u16, &'static str, String);
+
+fn refusal(refused: ShelfRefusal) -> Refusal {
+    let message = match &refused {
+        // quoted as Python quotes, as the shelf has always worded it
+        ShelfRefusal::WrongDomain { twin, domain } => format!(
+            "chain is minted for {}, not this shelf ({})",
+            crate::errors::repr(twin),
+            crate::errors::repr(domain)
+        ),
+        other => other.to_string(),
+    };
+    (refused.status(), refused.name(), message)
+}
+
+/// The refusal for a chain body of this many bytes, if it is too large.
+#[pyfunction]
+pub fn shelf_size_refusal(bytes: usize) -> Option<Refusal> {
+    shelf::check_size(bytes).err().map(refusal)
+}
+
+/// The refusal for something the shelf's own code found: `"malformed"` or
+/// `"invalid"` with what was wrong, or `"not-accepted"`.
+#[pyfunction]
+#[pyo3(signature = (kind, detail=None))]
+pub fn shelf_refusal(kind: &str, detail: Option<&str>) -> PyResult<Refusal> {
+    let detail = detail.unwrap_or_default().to_owned();
+    Ok(refusal(match kind {
+        "malformed" => ShelfRefusal::Malformed(detail),
+        "invalid" => ShelfRefusal::Invalid(detail),
+        "not-accepted" => ShelfRefusal::NotAccepted,
+        other => {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "unknown shelf refusal {other:?}"
+            )))
+        }
+    }))
+}
+
+/// Verify an offered chain for the shelf at `domain`. Raises as
+/// `ContinuityChain.verify` does when the chain does not certify itself;
+/// answers with a refusal when it is sound and minted for another domain,
+/// and with `None` when the shelf may take it.
+#[pyfunction]
+pub fn shelf_admit(domain: &str, pages: &Bound<'_, PyAny>) -> PyResult<Option<Refusal>> {
+    let chain = chain(pages)?;
+    Ok(shelf::admit(domain, &chain)
+        .map_err(Error::from)?
+        .err()
+        .map(refusal))
+}
+
+/// The refusal for a chain shorter than the one already served, if it is.
+#[pyfunction]
+#[pyo3(signature = (served_pages, offered_pages))]
+pub fn shelf_rollback_refusal(
+    served_pages: Option<usize>,
+    offered_pages: usize,
+) -> Option<Refusal> {
+    shelf::check_rollback(served_pages, offered_pages)
+        .err()
+        .map(refusal)
 }
