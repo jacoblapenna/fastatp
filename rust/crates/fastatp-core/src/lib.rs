@@ -20,6 +20,7 @@
 //! browser bindings, so a pen never exists
 //! in linear memory.
 
+pub mod authz;
 pub mod car;
 pub mod challenge;
 pub mod cid;
