@@ -36,20 +36,31 @@ are awaited on whatever runtime the application runs. So the crate still
 brings no runtime, a server is tested with no network, and an application
 on any HTTP stack can carry them.
 
-### 3. reqwest and axum are features, off by default
+### 3. reqwest and axum are features, on by default
 
 - `http` gives `resolver::HttpFetch`, a `Fetch` on reqwest with rustls: no
   redirects followed, a time limit, a cap on what is read.
 - `axum` gives `DidServer::router`, the server as an `axum::Router`.
 
 They are the stacks most Rust applications already run, which is why they
-are the ones offered. Both run on tokio, so an application that turns
-either on is a tokio application; one that does not implements `Fetch` or
-calls `handle` from what it has. The application binds the listener and
-owns the runtime in every case.
+are the ones offered. Both run on tokio, so an application that keeps
+either is a tokio application; one that turns them off implements `Fetch`
+or calls `handle` from what it has. The application binds the listener
+and owns the runtime in every case.
 
-TLS for `http` is rustls with its default provider. That is a transport
-dependency of an optional feature, not a FastATP primitive: nothing
+Both are on by default, as `sqlite` is. `cargo add fastatp` should give
+what `pip install fastatp` gives: a peer that stores, resolves and serves
+with nothing else to choose. A peer in production runs on a Linux server,
+a NAS or a small board, where a build toolchain is ordinary. The cases
+the defaults do not fit (a target with no C compiler, another HTTP stack
+or runtime) are special cases whose builders know they are, and the
+crate's README says what each needs: `default-features = false` and the
+features wanted. This does not change decision 2 or ADR 0007: the types
+that decide still open no socket and start no runtime, with the features
+on or off.
+
+TLS for `http` is rustls with its default provider, which needs a C
+compiler to build. That is a transport dependency of an optional feature, not a FastATP primitive: nothing
 FastATP signs or verifies goes through it.
 
 ### 4. No hostname is shipped

@@ -61,20 +61,34 @@ no migration. Storage you bring yourself is your own format to carry.
 
 Resolvers and servers open no socket of their own. A resolver is given
 a `Fetch` (one HTTP GET) and a server answers a `Request` with a
-`Response`, so they run on whatever HTTP stack you have. Two features
-carry them for you, both off by default and both on tokio:
+`Response`, so they run on whatever HTTP stack you have.
+
+`cargo add fastatp` gives you all three features, so a peer stores,
+resolves and serves with nothing else to choose:
 
 | Feature | Gives |
 | --- | --- |
-| `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest |
+| `sqlite` | `Storage::sqlite`, the built-in durable storage, with SQLite compiled in |
+| `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls |
 | `axum` | `DidServer::router()`, the server as an `axum::Router` |
 
-The `sqlite` feature is on by default and compiles SQLite in. To bring
-your own database and leave it out:
+`http` and `axum` run on tokio. The application still starts the runtime
+and binds the listener.
+
+Building the defaults needs a C compiler, because SQLite and the TLS
+library are compiled in. A Linux server, a NAS or a Raspberry Pi with a
+build toolchain has one. If your target does not (a cross build with no
+C toolchain, say), or you run another HTTP stack, another runtime or
+your own database, turn the defaults off and name what you want:
 
 ```sh
-cargo add fastatp --no-default-features
+cargo add fastatp --no-default-features --features sqlite
 ```
+
+With `http` off, implement `Fetch` over the client you have. With `axum`
+off, pass each request to `DidServer::handle`. With `sqlite` off,
+implement the storage traits. With all three off, the crate has no C
+code and no runtime in it.
 
 Within a minor version this crate's API only grows.
 

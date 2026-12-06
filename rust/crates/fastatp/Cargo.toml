@@ -14,20 +14,23 @@ repository.workspace = true
 homepage.workspace = true
 
 [features]
+# All three are on by default, so `cargo add fastatp` gives a peer that
+# stores, resolves and serves with nothing else to choose. That default
+# needs a C compiler to build (SQLite and the TLS library are compiled
+# in). To pick, set `default-features = false` and name the ones you want.
+default = ["sqlite", "http", "axum"]
 # `sqlite` is the built-in durable storage (`Storage::sqlite`), the same
 # files the Python package's `SqliteStorage` keeps. It compiles SQLite in,
-# so nothing has to be installed. Turn it off to bring your own database:
-# `default-features = false`.
-default = ["sqlite"]
+# so nothing has to be installed. Leave it out to bring your own database.
 sqlite = ["dep:rusqlite"]
 # `http` is an HTTP client for the resolvers (`resolver::HttpFetch`), built
-# on reqwest with rustls. It is off by default: a resolver takes any
-# `Fetch`, so an application with its own client implements that one
-# method and leaves this out. reqwest runs on tokio.
+# on reqwest with rustls. A resolver takes any `Fetch`, so an application
+# with its own client implements that one method and leaves this out.
+# reqwest runs on tokio.
 http = ["dep:reqwest"]
-# `axum` turns a server into an `axum::Router` (`DidServer::router`). It is
-# off by default: a server answers a `Request` with a `Response` whatever
-# carries them, so an application on another HTTP stack leaves this out.
+# `axum` turns a server into an `axum::Router` (`DidServer::router`). A
+# server answers a `Request` with a `Response` whatever carries them, so
+# an application on another HTTP stack leaves this out.
 axum = ["dep:axum"]
 
 [dependencies]

@@ -3,9 +3,9 @@
 //! A server here is not a socket. It is a value with a
 //! [`handle`](DidServer::handle) method: give it a [`Request`], get a
 //! [`Response`]. That is the whole of it for the crate, which opens no
-//! socket and brings no runtime, and it is what makes a server testable
+//! socket and starts no runtime, and it is what makes a server testable
 //! with no network. To put one on a port, hand its requests to it from the
-//! HTTP stack you run. The `axum` feature does that for you:
+//! HTTP stack you run. The `axum` feature (on by default) does that for you:
 //! `DidServer::router()` is an `axum::Router` to serve or to nest in your
 //! own application.
 //!

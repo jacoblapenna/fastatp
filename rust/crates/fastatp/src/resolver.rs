@@ -14,7 +14,7 @@
 //!   `did:web` whose continuity twin does not back the served keys.
 //!
 //! The resolvers decide and do not fetch: a [`Fetch`] makes the one HTTP
-//! GET they need. The `http` feature brings one built on `reqwest`
+//! GET they need. The `http` feature (on by default) brings one built on `reqwest`
 //! (`HttpFetch`); without it, implement the one-method trait over the
 //! client you already have. No resolver is configured with a hostname by
 //! this crate: which directory to ask is the operator's to say.

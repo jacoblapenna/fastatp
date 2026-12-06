@@ -13,10 +13,11 @@
 //! - [`repo`]: the signed repository of records a DID publishes.
 //! - [`resolver`]: from a DID to the document that names its keys, for
 //!   `did:key`, `did:plc`, and `did:web` with its continuity checked. The
-//!   `http` feature brings an HTTP client; without it you bring yours.
+//!   `http` feature (on by default) brings an HTTP client; without it you
+//!   bring yours.
 //! - [`server`]: a DID server for a peer's documents and chain, and a
 //!   shelf for other people's. It answers requests and opens no socket;
-//!   the `axum` feature makes it a router.
+//!   the `axum` feature (on by default) makes it a router.
 //! - [`storage`]: where a repo is kept. SQLite is built in (the `sqlite`
 //!   feature, on by default), memory is for tests, and three small traits
 //!   put it in your own database.
