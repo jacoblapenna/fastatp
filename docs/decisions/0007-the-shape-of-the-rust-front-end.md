@@ -106,7 +106,8 @@ only what a builder needs to use the modules above (keys and encodings,
 grow-only promise, so the list grows a change at a time and never by
 re-exporting a whole core module that was not already public here.
 
-An application depends on `fastatp` and nothing else. One that reaches
+For FastATP an application depends on `fastatp` and no other FastATP
+crate (its async runtime is its own choice, decision 3). One that reaches
 into `fastatp-core` for something not offered here is outside the
 promise, and pins the core to an exact version (`=0.4.5`), since any
 release may reshape it.

@@ -538,12 +538,17 @@ class Repo:
 
         new_entries = dict(self._entries)
         written: dict[CID, bytes] = {}
+        # the record blocks this batch brought into the store: one already
+        # there is someone's (a store may be shared) and is never taken back
+        brought: set[CID] = set()
         for write in writes:
             if write.action == "delete":
                 del new_entries[write.path]
                 continue
             data = _record_bytes(write.record)  # type: ignore[arg-type]
             cid = CID.for_dag_cbor(data)
+            if cid not in written and self.store.get(cid) is None:
+                brought.add(cid)
             self.store.put(cid, data)
             written[cid] = data
             new_entries[write.path] = cid
@@ -552,7 +557,7 @@ class Repo:
         # there is in the commit, and the ones it replaced on the way are dropped
         kept = set(new_entries.values())
         new_record_blocks = {cid: data for cid, data in written.items() if cid in kept}
-        for cid in set(written) - kept - set(old_entries.values()):
+        for cid in brought - kept:
             self.store.delete(cid)
 
         root = self.mst.build(new_entries)

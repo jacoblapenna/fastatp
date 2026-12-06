@@ -600,6 +600,9 @@ class Identity:
                     if encode_multikey(as_signer(named).public_key) == head_key:
                         signing_key, signing, curve = named, as_signer(named), head_curve
                         _write_pen(sdir, signing_key, meta)  # finish the record
+                        # that rotation spent the rotation key, and stopped
+                        # before removing a persisted one
+                        (sdir / _ROTATION_KEY).unlink(missing_ok=True)
 
         if chain is not None and head_key != encode_multikey(signing.public_key):
             # the chain was extended but the pen it names was never persisted:

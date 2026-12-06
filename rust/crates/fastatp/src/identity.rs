@@ -604,8 +604,13 @@ impl IdentityBuilder {
 /// the write's own error is the one to report.
 async fn undo_mint(repo: &Repo) {
     let storage = repo.storage();
-    let forgotten = storage.heads.delete(repo.did()).await;
-    if forgotten.is_ok() {
+    // only the genesis this mint made: a head that has moved on is someone
+    // else's commit and stays
+    let ours = match storage.heads.load(repo.did()).await {
+        Ok(Some(head)) => head.seq == 0 && &head.cid == repo.commit_cid(),
+        _ => false,
+    };
+    if ours && storage.heads.delete(repo.did()).await.is_ok() {
         let _ = storage.blocks.delete(repo.commit_cid());
     }
 }
@@ -694,7 +699,17 @@ async fn load(
             // persisted: a rotation interrupted between its two writes. The
             // page was never served (the pen that would sign under it was
             // lost with the crash), so drop it and carry on with the pen
-            // the box holds, which the page before names.
+            // the box holds, which the page before must name.
+            let before = match pages.pages.len() {
+                n if n > 1 => Some(doc_signing_multikey(&pages.pages[n - 2].document)?),
+                _ => None,
+            };
+            if before.as_deref() != Some(pen_key.as_str()) {
+                return Err(IdentityError::Inconsistent {
+                    did,
+                    named: "the chain's head, or the page before it,".to_owned(),
+                });
+            }
             pages.pages.pop();
             write_chain(sdir, pages)?;
             log::warn!(
@@ -710,6 +725,12 @@ async fn load(
         // interrupted between the two), or the marker predates recording
         // it: finish the record
         write_pen(sdir, &pen, &mut meta)?;
+        if recorded.is_some() && head_key.as_deref() == Some(pen_key.as_str()) {
+            // another pen was recorded and the chain has moved to this one:
+            // the rotation finished here spent the rotation key, and
+            // stopped before removing a persisted one
+            remove_if_there(&sdir.join(ROTATION_KEY))?;
+        }
     }
 
     let storage = storage_for(Some(sdir), storage)?;
@@ -831,6 +852,13 @@ impl Identity {
     /// before rotating, so a crash can never leave an identity no key can
     /// rotate. Every check runs before anything changes. `new_pen` may be a
     /// hardware pen: an identity can rotate onto one, or off one.
+    ///
+    /// The identity turns its page before the repo head is re-signed, and a
+    /// page once written is not taken back (its rotation key is spent). If
+    /// the re-signing then fails, the error is returned with the identity
+    /// on the new pen and the head still under the old key: the repo reads
+    /// as before, and the next commit, or `repo_mut().recommit()`, signs
+    /// under the new one.
     pub async fn rotate(
         &mut self,
         new_pen: Pen,

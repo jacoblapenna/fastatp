@@ -32,7 +32,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // the first run mints the key that can rotate this identity and hands
     // it over once: store it offline, it is not kept in the state directory
     if let Some(rotation_key) = alice.take_rotation_private_key() {
-        store_offline(rotation_key);
+        store_offline(rotation_key); // yours to write: a hardware token, paper, a vault
     }
 
     let note = Value::map(vec![("text", Value::from("hello"))]);

@@ -757,13 +757,23 @@ impl Repo {
 
         let mut new_entries = self.entries.clone();
         let mut record_blocks: Vec<(Cid, Vec<u8>)> = Vec::new();
+        // the record blocks this batch brought into the store: one already
+        // there is someone's (a store may be shared) and is never taken back
+        let mut brought: Vec<Cid> = Vec::new();
         for write in writes {
             let path = write.path();
-            let Some(record) = &write.record else {
-                new_entries.remove(&path);
-                continue;
+            // the action decides, never whether a record came along
+            let record = match (&write.action, &write.record) {
+                (WriteAction::Delete, _) | (_, None) => {
+                    new_entries.remove(&path);
+                    continue;
+                }
+                (_, Some(record)) => record,
             };
             let (cid, data) = record_bytes(record)?;
+            if !self.storage.blocks.has(&cid)? {
+                brought.push(cid.clone());
+            }
             self.storage.blocks.put(&cid, &data)?;
             new_entries.insert(path, cid.clone());
             record_blocks.push((cid, data));
@@ -829,7 +839,7 @@ impl Repo {
         // between the two leaks blocks, and never names a deleted one
         // along with what the batch wrote on the way and did not keep
         let mut orphans = old_reachable;
-        orphans.extend(record_blocks.into_iter().map(|(cid, _)| cid));
+        orphans.extend(brought);
         self.collect_orphans(orphans)?;
         Ok(CommitEvent {
             rev: commit.rev.clone(),

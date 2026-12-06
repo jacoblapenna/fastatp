@@ -16,6 +16,7 @@
 
 use fastatp_core::cid::Cid;
 use fastatp_core::dagcbor::{Value, MAX_DEPTH};
+use std::sync::LazyLock;
 use thiserror::Error;
 
 /// JSON that has no data-model form.
@@ -101,15 +102,31 @@ fn read(json: &serde_json::Value, depth: usize) -> Result<Value, JsonError> {
     })
 }
 
-/// The bytes of a `$bytes` string. atproto writes it without padding;
-/// padding is accepted when it is exactly what the length calls for.
+/// Standard base64 that does not insist on canonical trailing bits, as
+/// the Python side's reader does not.
+static BASE64_LENIENT: LazyLock<data_encoding::Encoding> = LazyLock::new(|| {
+    let mut spec = data_encoding::Specification::new();
+    spec.symbols
+        .push_str("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+    spec.check_trailing_bits = false;
+    spec.encoding().expect("static base64 spec is valid")
+});
+
+/// The bytes of a `$bytes` string: base64 with its padding, part of it, or
+/// none (atproto writes none), and never more than the length calls for.
+/// The same rule as the Python package reads it by.
 fn bytes(b64: &str) -> Result<Vec<u8>, JsonError> {
     let bare = b64.trim_end_matches('=');
-    let padding = b64.len() - bare.len();
-    if padding != 0 && padding != (4 - bare.len() % 4) % 4 {
-        return Err(JsonError::BadBytes("wrong base64 padding".into()));
+    let needed = match bare.len() % 4 {
+        0 => 0,
+        2 => 2,
+        3 => 1,
+        _ => return Err(JsonError::BadBytes("not a base64 length".into())),
+    };
+    if b64.len() - bare.len() > needed {
+        return Err(JsonError::BadBytes("too much base64 padding".into()));
     }
-    data_encoding::BASE64_NOPAD
+    BASE64_LENIENT
         .decode(bare.as_bytes())
         .map_err(|e| JsonError::BadBytes(e.to_string()))
 }
@@ -188,6 +205,9 @@ mod tests {
             Some(&b"hi"[..])
         );
         assert_eq!(value.get("bare"), value.get("padded"));
+        // trailing bits that are not zero are read, as Python reads them
+        let loose = to_value(&serde_json::json!({"$bytes": "aGl="})).unwrap();
+        assert_eq!(loose.as_bytes(), Some(&b"hi"[..]));
         assert_eq!(
             from_value(&value)["padded"],
             serde_json::json!({"$bytes": "aGk"})

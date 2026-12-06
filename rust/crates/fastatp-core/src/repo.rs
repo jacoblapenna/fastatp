@@ -458,9 +458,13 @@ impl<S: Signer> Repo<S> {
         let mut new_record_blocks: Vec<(Cid, Vec<u8>)> = Vec::new();
         for write in &writes {
             let path = write.path();
-            let Some(record) = &write.record else {
-                new_entries.remove(&path);
-                continue;
+            // the action decides, never whether a record came along
+            let record = match (&write.action, &write.record) {
+                (WriteAction::Delete, _) | (_, None) => {
+                    new_entries.remove(&path);
+                    continue;
+                }
+                (_, Some(record)) => record,
             };
             let data = dagcbor::encode(record)?;
             let cid = Cid::from_dag_cbor(&data);
