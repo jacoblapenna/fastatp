@@ -1,6 +1,6 @@
 [package]
 name = "fastatp-py"
-version = "0.4.4-dev.0"
+version = "0.4.4"
 description = "FastATP's Python binding: the fastatp._core extension module inside the wheel (never published)"
 publish = false
 edition.workspace = true
