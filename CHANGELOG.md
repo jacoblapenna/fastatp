@@ -28,6 +28,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   delegation chain are decided by the Rust core. `fastatp.authz` reads the
   repos and parses the records as before, and its functions, models and
   answers are the same.
+- Firehose frames are read and written, and `RepoMirror` checks a `#commit`
+  (by induction and by operation inversion), a `#sync` and a checkpoint, in
+  the Rust core. The mirror's state, the websocket and DID resolution stay
+  in Python, and `fastatp.repo.sync` keeps its functions and the bytes it
+  writes, and raises what it raised for anything a producer can send. For
+  an event built by hand with a field of the wrong type, the message is
+  worded differently, and `verify_commit_inversion` called on its own may
+  raise `RepoError` or `TypeError` where Python's own error surfaced.
 
 ### Fixed
 - A string format no longer accepts a value with a newline after it.
@@ -46,6 +54,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   the operation before it had signed it; the directory never does, since
   its schema gives `create` a null `prev`. It is now `DIDDocumentInvalid`
   (`entry N is a legacy create operation after the genesis`).
+- A firehose frame is an event only when its `op` is the integer 1. A
+  header with `op` set to CBOR `true` was read as one, because Python's
+  `True == 1`; it is now refused like any other unknown op.
 - An `expires_at` that is not an atproto datetime has expired. `is_expired`
   read any ISO 8601 form Python's `datetime.fromisoformat` takes (a date
   alone, no separators), and raised `TypeError` for one without a zone.

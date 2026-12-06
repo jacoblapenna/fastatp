@@ -269,3 +269,59 @@ class DelegationWalk:
         """The chain from the root down to the pen as ``(issuer, rkey,
         subject)`` links, empty when the pen is the root; None when there is
         no live chain, or the walk has not ended."""
+
+def frame_encode(t: str, body: Mapping[str, Any]) -> bytes:
+    """One firehose event frame: the header for type ``t``, then ``body``."""
+
+def frame_encode_error(error: str, message: str | None = None) -> bytes:
+    """A firehose error frame; an empty or absent ``message`` is left out."""
+
+def frame_decode(data: bytes | bytearray | memoryview) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The header and body of an event frame. FirehoseErrorFrame for an
+    error frame, RepoError for anything else that is not an op 1 event."""
+
+def sync_verify_commit_inversion(body: Mapping[str, Any]) -> CID | None:
+    """Verify a ``#commit`` body by operation inversion. Answers with the
+    root before the commit, or None for a genesis commit."""
+
+@final
+class SyncEvent:
+    """An event body opened far enough to name the commit it carries. The
+    commit is not yet trusted: check its signature before asking for more."""
+
+    @property
+    def commit_block(self) -> bytes:
+        """The commit block as it arrived."""
+
+    def blocks(self) -> dict[CID, bytes]:
+        """Every block the event carried."""
+
+    def load(self) -> dict[str, CID]:
+        """The whole key to CID map under the commit, when the event carries
+        the whole tree."""
+
+    def apply_sync(self, local_data: CID | None) -> tuple[str, dict[str, CID] | None]:
+        """What a verified ``#sync`` means for a follower whose tree root is
+        ``local_data``: ``("confirmed", None)``, ``("resync", None)`` or
+        ``("loaded", entries)``."""
+
+    def apply_commit(
+        self, entries: dict[str, CID], local_rev: str | None, local_data: CID | None
+    ) -> tuple[
+        list[tuple[str, CID | None]],
+        list[tuple[str, str, CID, Any]],
+        dict[CID, bytes],
+    ]:
+        """Check a verified ``#commit`` against the state a follower holds.
+        Answers ``(changes, records, blocks)``: ``(path, cid or None)`` for
+        each op in order, ``(path, action, cid, record)`` for each record
+        created or updated, and their blocks."""
+
+def sync_open_commit(body: Mapping[str, Any]) -> SyncEvent:
+    """Open a ``#commit`` body."""
+
+def sync_open_sync(body: Mapping[str, Any]) -> SyncEvent:
+    """Open a ``#sync`` body."""
+
+def sync_open_checkpoint(car: bytes | bytearray | memoryview) -> SyncEvent:
+    """Open a full current-state CAR (a ``getRepo`` body)."""

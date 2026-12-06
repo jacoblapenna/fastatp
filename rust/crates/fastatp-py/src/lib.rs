@@ -17,6 +17,7 @@ mod dagcbor;
 mod did;
 mod errors;
 mod mst;
+mod sync;
 mod syntax;
 
 #[pymodule]
@@ -73,6 +74,17 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(authz::authz_rkey_minted, module)?)?;
     module.add_function(wrap_pyfunction!(authz::authz_newest_live, module)?)?;
     module.add_class::<authz::DelegationWalk>()?;
+    module.add_function(wrap_pyfunction!(sync::frame_encode, module)?)?;
+    module.add_function(wrap_pyfunction!(sync::frame_encode_error, module)?)?;
+    module.add_function(wrap_pyfunction!(sync::frame_decode, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        sync::sync_verify_commit_inversion,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(sync::sync_open_commit, module)?)?;
+    module.add_function(wrap_pyfunction!(sync::sync_open_sync, module)?)?;
+    module.add_function(wrap_pyfunction!(sync::sync_open_checkpoint, module)?)?;
+    module.add_class::<sync::SyncEvent>()?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
