@@ -121,7 +121,11 @@ included, so it does not close a gap left by a refusal.
 An event that could not be checked at all, because the producer's DID
 document could not be fetched, is not a refusal. It is logged and
 dropped, and no handler is asked: the failure is often a passing one,
-and a handler that unfollows would do so for a network blip.
+and a handler that unfollows would do so for a network blip. The same
+goes for the gap that dropped event leaves. The next event does not
+follow the commit held, but nothing was refused and the producer did
+nothing wrong, so that gap is closed by recovering, without a handler,
+until the state held has caught up.
 
 The default for a refused event is to drop it and keep following,
 because a refusal does not show the producer is bad. A producer that has

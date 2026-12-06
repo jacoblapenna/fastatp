@@ -290,23 +290,44 @@ async def test_a_sync_with_a_malformed_tree_reaches_its_handler():
 
 async def test_a_producer_that_cannot_be_resolved_is_not_a_refusal(caplog):
     """Nothing could be checked, and it may pass: no handler is asked, so
-    none can unfollow over a network blip."""
-    key, frames, checkpoint = await _gapped()
-    source = _Scripted(frames[:1], checkpoint)
+    none can unfollow over a network blip. That holds for the gap the
+    dropped event leaves too, which is closed by recovering."""
+    key = crypto.generate_keypair()
+    repo = await Repo.create(DID, key)
+    events = [await repo.put_record(NSID, rkey, _note(i)) for i, rkey in enumerate("abc")]
+    frames = [
+        encode_frame("#commit", commit_frame_body(DID, seq, event))
+        for seq, event in enumerate(events, 1)
+    ]
+    source = _Scripted(frames, repo.export_car())
     app = await _app(key)
+    doc = build_did_document(did=DID, signing_key=key.public_key())
+    lookups = 0
 
-    async def nobody(did):
-        return None  # the resolver finds no document
+    async def flaky(did):
+        nonlocal lookups
+        lookups += 1
+        return None if lookups == 2 else doc  # down for the second event only
 
-    app.resolver = nobody
+    app.resolver = flaky
     asked: list[str] = []
     for kind in hooks.REFUSALS:
         app.on_refusal(kind)(lambda refusal: asked.append(refusal.kind) or "unfollow")
     with caplog.at_level(logging.WARNING, logger="fastatp.peerapp"):
         await _run(app, source)
-    assert asked == []
+    assert asked == []  # not for the unchecked event, nor for the gap after it
     assert DID in app._followed
     assert "could not resolve" in caplog.text
+    assert source.checkpoint_calls == 1  # the third event found the gap; recovered
+    assert source.advanced[-1] is not None
+
+    # a gap that no unchecked event explains still reaches its handler
+    key, frames, checkpoint = await _gapped()
+    source = _Scripted(frames, checkpoint)
+    app = await _app(key)
+    app.on_refusal("commit-gap")(lambda refusal: asked.append(refusal.kind) or "ignore")
+    await _run(app, source)
+    assert asked == ["commit-gap"]
 
 
 @pytest.mark.parametrize("answer", ["accept", None, True, "RECOVER"])

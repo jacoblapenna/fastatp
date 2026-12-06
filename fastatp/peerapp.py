@@ -431,7 +431,8 @@ class PeerApp:
 
         An event that could not be checked because the producer's DID
         document could not be fetched is not a refusal: it is dropped and
-        no handler is asked.
+        no handler is asked, nor for the gap it leaves, which is closed by
+        recovering once the producer can be resolved again.
 
         The handler gets a :class:`fastatp.hooks.Refusal` and answers with
         one of three words. All three leave the refused event refused:
@@ -867,6 +868,9 @@ class PeerApp:
         await source.close()
 
     async def _ingest(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> None:
+        # an event went unchecked for want of the producer's DID document,
+        # and the state held has not caught up since
+        unchecked = False
         try:
             async for frame in source:
                 try:
@@ -887,6 +891,7 @@ class PeerApp:
                         producer_did,
                         e,
                     )
+                    unchecked = True
                     continue
                 except Exception as e:
                     # the event was refused. What happens next is the
@@ -895,6 +900,18 @@ class PeerApp:
                     # commit would fail the same way, and anything else is
                     # dropped: a bad frame must not kill the loop
                     kind = hooks.refusal_kind(e)
+                    if unchecked and kind == "commit-gap":
+                        # this gap is the one the unchecked event left: the
+                        # producer did nothing wrong and nothing was
+                        # refused, so it is closed without asking anyone
+                        log.warning(
+                            "peerapp: %s is ahead of the state held after an "
+                            "event that could not be checked; recovering",
+                            producer_did,
+                        )
+                        if await self._recover(producer_did, source, mirror):
+                            unchecked = False
+                        continue
                     answer = await hooks.ask_refusal(
                         self._refusal_handlers.get(kind),
                         hooks.Refusal(kind, producer_did, e),
@@ -914,6 +931,7 @@ class PeerApp:
                             await source.close()
                         return
                     continue
+                unchecked = False
                 # resume point follows verification, not construction: a
                 # reconnecting source replays from the last applied seq
                 if mirror.seq is not None:
@@ -928,12 +946,14 @@ class PeerApp:
     async def _ask_deprecated_key(self, seen: hooks.DeprecatedKey) -> bool:
         return await hooks.ask_deprecated_key(self._deprecated_key_handler, seen)
 
-    async def _recover(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> None:
+    async def _recover(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> bool:
         """State recovery: adopt a full checkpoint, then rejoin the live tail.
 
         Any events between the checkpoint fetch and the resubscribe are
         caught by the mirror's gap checks, which route back here — the loop
         converges because each pass adopts a strictly newer state.
+
+        Answers whether a checkpoint was adopted.
         """
         # a failed fetch (HTTP error, malformed CAR) must degrade to
         # out-of-sync, never kill the ingest loop: the next gap or #sync
@@ -947,21 +967,22 @@ class PeerApp:
                 producer_did,
                 e,
             )
-            return
+            return False
         if car is None:
             log.warning(
                 "peerapp: %s needs state recovery but this frame source cannot "
                 "fetch a checkpoint; mirror stays out of sync",
                 producer_did,
             )
-            return
+            return False
         try:
             await mirror.load_checkpoint(car)
         except Exception as e:
             log.warning("peerapp: checkpoint for %s did not verify (%s)", producer_did, e)
-            return
+            return False
         if mirror.seq is not None:
             source.advance(mirror.seq)
+        return True
 
     async def _frame_to_envelopes(
         self, frame: bytes, mirror: RepoMirror, source: FrameSource
