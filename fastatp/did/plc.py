@@ -39,7 +39,7 @@ from typing import Any
 import httpx
 
 from fastatp import _core
-from fastatp.did.document import DIDDocument, Service, VerificationMethod
+from fastatp.did.document import DIDDocument
 from fastatp.exceptions import (
     DIDDocumentInvalid,
     DIDNotFound,
@@ -98,34 +98,11 @@ def _document_from_op(did: str, op: dict[str, Any]) -> DIDDocument:
     PLC-internal and never appear in the document; verification methods keep
     their map key as the fragment.
     """
-    methods = []
-    declared = op.get("verificationMethods")
-    if declared is None:
-        declared = {}
-    if not isinstance(declared, dict):
-        raise DIDDocumentInvalid(f"{did}: malformed document data in chain head")
-    for fragment, did_key in declared.items():
-        if not isinstance(did_key, str) or not did_key.startswith("did:key:z"):
-            raise DIDDocumentInvalid(f"{did}: verification method {fragment!r} is not a did:key")
-        methods.append(
-            VerificationMethod(
-                id=f"{did}#{fragment}",
-                controller=did,
-                public_key_multibase=did_key[len("did:key:") :],
-            )
-        )
     try:
-        services = [
-            Service(id=f"#{sid}", type=svc["type"], service_endpoint=svc["endpoint"])
-            for sid, svc in dict(op.get("services") or {}).items()
-        ]
-        return DIDDocument(
-            id=did,
-            also_known_as=list(op.get("alsoKnownAs") or []),
-            verification_method=methods,
-            service=services,
-        )
-    except (KeyError, TypeError, ValueError):
+        return DIDDocument.from_json_dict(_core.plc_document_from_op(did, op))
+    except DIDDocumentInvalid:
+        raise
+    except Exception:
         # fail closed on malformed structure, per the documented contract
         raise DIDDocumentInvalid(f"{did}: malformed document data in chain head") from None
 

@@ -335,6 +335,9 @@ fn plc_error(did: &str, error: PlcError) -> PyErr {
         PlcError::BadCreatedAt(value) => {
             format!("bad createdAt timestamp {}", repr_value(Some(value)))
         }
+        PlcError::MethodNotDidKey(fragment) => {
+            format!("verification method {} is not a did:key", repr(&fragment))
+        }
         other => other.to_string(),
     };
     DIDDocumentInvalid::new_err(if about_the_log {

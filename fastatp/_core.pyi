@@ -202,6 +202,7 @@ def resolve_check_twin(
     twin: str,
     pages: Iterable[Any] | None,
 ) -> None: ...
+def plc_document_from_op(did: str, op: dict[str, Any]) -> dict[str, Any]: ...
 def plc_verify_audit_log(did: str, log: Iterable[Any]) -> dict[str, Any] | None:
     """Verify a PLC audit log as the directory served it. Answers with the
     operation at its head in plc_operation form, or None for a tombstoned

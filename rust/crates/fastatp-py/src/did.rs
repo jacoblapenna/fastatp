@@ -122,6 +122,19 @@ pub fn plc_derive_did(genesis_op: &Bound<'_, PyAny>) -> PyResult<String> {
     Ok(plc::derive_did(&op).map_err(|error| Error::Plc(String::new(), error.into()))?)
 }
 
+/// A verified chain head rendered as a DID document's JSON dict.
+#[pyfunction]
+pub fn plc_document_from_op<'py>(
+    py: Python<'py>,
+    did: &str,
+    op: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let fail = |error: PlcError| Error::Plc(did.to_owned(), error);
+    // data with no place in the data model is not an operation's
+    let op = to_value(op, 0).map_err(|_| fail(PlcError::MalformedHead))?;
+    to_python(py, plc::document_from_op(did, &op).map_err(fail)?)
+}
+
 /// Verify a PLC audit log as the directory served it. Answers with the
 /// operation at its head in `plc_operation` form, or `None` for a
 /// tombstoned DID.
