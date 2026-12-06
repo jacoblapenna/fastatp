@@ -303,6 +303,39 @@ See [`examples/workorder.py`](https://github.com/jacoblapenna/fastatp/blob/main/
 (a documentless requester and a private service meet at a public board and
 exchange a private reply, end to end).
 
+### Handlers: you decide what the library would otherwise decide for you
+
+A follow runs in the background, so when a followed peer sends something
+the library refuses, none of your code is above it to catch an exception.
+A handler is a function you register and the library calls at that
+moment. It acts on your answer.
+
+```python
+strikes: dict[str, int] = {}
+
+
+@app.on_refusal("bad-signature")  # one handler, one kind of refusal
+async def react(refusal):
+    strikes[refusal.did] = strikes.get(refusal.did, 0) + 1
+    return "unfollow" if strikes[refusal.did] >= 3 else "ignore"
+
+
+@app.on_deprecated_key("commit")  # a key type the library has deprecated
+async def decide(seen):
+    return seen.did in STILL_MIGRATING  # True admits, False refuses
+```
+
+A handler decides what happens next, never what counts as valid: no
+answer accepts an event that was refused. FastATP never unfollows on its
+own, and it keeps no record of what it told you; a handler that needs to
+relate one refusal to the next carries that state itself. With no handler
+registered, nothing changes.
+
+The kinds, the answers and what each does are in the API reference under
+[`PeerApp.on_refusal`](https://fastatp.com/api/peerapp/) and
+`PeerApp.on_deprecated_key`; the reasoning is in
+[ADR 0006](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0006-the-builder-decides.md).
+
 ## What's in the box
 
 - **Identity:** `did:web` and `did:key`, DID documents, Multikey, low-S compact

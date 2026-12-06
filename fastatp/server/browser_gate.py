@@ -39,12 +39,13 @@ import inspect
 import secrets
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from fastatp import _core, crypto
+from fastatp import _core, crypto, hooks
 from fastatp.authz.delegation import RepoSource, walk_delegation_chain
 from fastatp.server.peer_server import CallerResolver, PeerServer, ResolvedCaller
 
@@ -102,6 +103,34 @@ class BrowserGate:
         self._ttl = ttl
         self._pending: OrderedDict[str, float] = OrderedDict()  # nonce -> deadline
         self._installed = False
+        self._on_deprecated_key: hooks.DeprecatedKeyHandler | None = None
+
+    # --- the builder's say ----------------------------------------------------------
+
+    def on_deprecated_key(
+        self, where: str
+    ) -> Callable[[hooks.DeprecatedKeyHandler], hooks.DeprecatedKeyHandler]:
+        """Register ``handler`` to decide whether a pen whose key type is
+        deprecated may knock. ``where`` is ``"knock"``, the one place this
+        gate sees a key::
+
+            @gate.on_deprecated_key("knock")
+            async def decide(seen):
+                return seen.did in KNOWN_PENS  # True admits, False refuses
+
+        The handler is asked once a knock has verified, before anything is
+        read, with a :class:`fastatp.hooks.DeprecatedKey`. A deprecated key
+        is still a valid key: with no handler the pen is admitted, and the
+        handler exists so a builder can be stricter. A refused pen gets the
+        same silent no as any failed knock.
+        """
+        hooks.check_name(where, ("knock",), "a place a BrowserGate sees a key")
+
+        def decorator(handler: hooks.DeprecatedKeyHandler) -> hooks.DeprecatedKeyHandler:
+            self._on_deprecated_key = handler
+            return handler
+
+        return decorator
 
     # --- challenge lifecycle ----------------------------------------------------
 
@@ -164,9 +193,15 @@ class BrowserGate:
         if algorithm is None:
             return None
         # a knock is the first this host sees of the pen's key: the moment
-        # to say its algorithm is on the way out. Only a knock that verified
-        # is worth saying it for
-        crypto._warn_if_deprecated(algorithm, stacklevel=2)
+        # to say its type is on the way out, and to let the builder refuse
+        # it. Only a knock that verified is worth either
+        successor = crypto._successor(algorithm)
+        if successor is not None:
+            crypto._warn_if_deprecated(algorithm, stacklevel=2)
+            seen = hooks.DeprecatedKey("knock", pen, algorithm, successor)
+            hooks.report_deprecated_key(seen)
+            if not await hooks.ask_deprecated_key(self._on_deprecated_key, seen):
+                return None
         issuer = _core.knock_speaker(pen, params.get("iss"))
         if issuer is None:
             # a documentless did:key speaks only for itself, and proved it

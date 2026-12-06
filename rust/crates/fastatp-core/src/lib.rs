@@ -31,6 +31,7 @@ pub mod dagcbor;
 pub mod doorman;
 pub mod mst;
 pub mod plc;
+pub mod policy;
 pub mod repo;
 pub mod sync;
 pub mod syntax;

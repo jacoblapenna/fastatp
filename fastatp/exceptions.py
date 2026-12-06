@@ -131,6 +131,35 @@ class CommitGap(RepoError):
     """
 
 
+class MalformedTree(RepoError):
+    """A ``#sync`` event whose tree holds a block that is present and cannot
+    be read as a tree node.
+
+    The block's bytes hash to the CID the signed commit leads to, so the
+    commit's signer vouched for them and fetching the repo would return
+    them again. Nothing is adopted. A block that was simply not sent is not
+    this: that leads to a checkpoint fetch.
+    """
+
+
+class CommitSignatureInvalid(RepoError):
+    """A followed peer's commit does not verify under its current signing
+    keys, or names another DID than the one being followed.
+
+    A producer that has just rotated its key fails this way until the
+    follower's cached DID document refreshes, so it is not by itself a
+    sign of a bad producer.
+    """
+
+
+class DeprecatedKeyRefused(RepoError):
+    """A followed peer's commit verified, under a key whose type is
+    deprecated, and the builder's ``on_deprecated_key("commit")`` handler
+    refused it. The library never raises this on its own: with no handler
+    a deprecated key is admitted.
+    """
+
+
 class DataModelError(FastATPError):
     """Data violates the atproto data model (floats, bad compound types, ...)."""
 

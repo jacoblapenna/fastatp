@@ -9,6 +9,7 @@ use fastatp_core::car::encode_car;
 use fastatp_core::cid::Cid;
 use fastatp_core::crypto::{Curve, PrivateKey, SoftwareSigner};
 use fastatp_core::dagcbor::Value;
+use fastatp_core::policy::Refusal;
 use fastatp_core::repo::{CommitEvent, Repo, WriteOp};
 use fastatp_core::sync::{verify_commit_inversion, Applied, Event, SyncError, Synced};
 
@@ -321,8 +322,10 @@ fn a_sync_with_a_malformed_tree_is_refused() {
     let event = Event::open_sync(&body).unwrap();
     assert!(matches!(
         event.apply_sync(&body, None),
-        Err(SyncError::Mst(_))
+        Err(SyncError::MalformedTree(_))
     ));
+    let refused = event.apply_sync(&body, None).unwrap_err();
+    assert_eq!(Refusal::of(&refused), Refusal::MalformedTree);
 
     // the same commit with the block left out is the ordinary case
     let alone = encode_car(

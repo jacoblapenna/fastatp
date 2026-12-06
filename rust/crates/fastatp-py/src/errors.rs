@@ -33,6 +33,7 @@ import_exception!(fastatp.exceptions, CryptoError);
 import_exception!(fastatp.exceptions, DIDDocumentInvalid);
 import_exception!(fastatp.exceptions, DIDNotFound);
 import_exception!(fastatp.exceptions, CommitGap);
+import_exception!(fastatp.exceptions, MalformedTree);
 import_exception!(fastatp.exceptions, SignatureInvalid);
 import_exception!(fastatp.exceptions, FirehoseErrorFrame);
 
@@ -327,6 +328,9 @@ fn sync_error(error: SyncError) -> PyErr {
         SyncError::Car(inner) => return Error::Car(inner).into(),
         SyncError::Commit(inner) => return commit_error(inner),
         SyncError::Mst(inner) => return mst_error(inner),
+        SyncError::MalformedTree(inner) => {
+            return MalformedTree::new_err(format!("#sync tree is malformed: {inner}"))
+        }
         SyncError::Gap { since, local_rev } => {
             return CommitGap::new_err(format!(
                 "commit gap: event since={} but local rev={}",

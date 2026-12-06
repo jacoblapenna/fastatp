@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from fastatp import hooks
 from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.authz.capability import ACTION_SUBSCRIBE
 from fastatp.authz.reconciler import WireGuardReconciler
@@ -43,7 +44,7 @@ from fastatp.authz.wireguard import (
 )
 from fastatp.cid import CID
 from fastatp.crypto import encode_did_key, generate_keypair
-from fastatp.exceptions import CommitGap, FastATPError, FirehoseErrorFrame
+from fastatp.exceptions import FastATPError, FirehoseErrorFrame
 from fastatp.lexicon import Lexicon, parse_record
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo
 from fastatp.repo.sync import RepoMirror, decode_frame
@@ -54,6 +55,13 @@ if TYPE_CHECKING:
 log = logging.getLogger("fastatp.peerapp")
 
 Handler = Callable[["Lexicon", "Envelope"], Awaitable[None]]
+
+# what the log says the app does next, for each answer to a refusal
+_NEXT = {
+    "recover": "recovering from a checkpoint",
+    "unfollow": "unfollowing",
+    "ignore": "dropping it",
+}
 PushPolicy = Callable[[str, str, int], bool]
 """``policy(issuer_did, nsid, proof_size) -> bool`` — a board's edge decision
 to accept a pushed record (rate-limit / size-cap / filter). Default: accept."""
@@ -356,6 +364,8 @@ class PeerApp:
         self._attestation_waiters: dict[tuple[str, str], asyncio.Future[Attestation]] = {}
         self._registrations: dict[str, _Registration] = {}
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
+        self._refusal_handlers: dict[str, hooks.RefusalHandler] = {}
+        self._deprecated_key_handler: hooks.DeprecatedKeyHandler | None = None
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._queues: dict[str, asyncio.Queue[Envelope | None]] = {}
         self._semaphore = asyncio.Semaphore(max_concurrency)
@@ -392,6 +402,122 @@ class PeerApp:
                 advertise=advertise,
                 lexicon_cls=lexicon_cls,
             )
+            return handler
+
+        return decorator
+
+    # --- the builder's say ------------------------------------------------------
+
+    def on_refusal(self, kind: str) -> Callable[[hooks.RefusalHandler], hooks.RefusalHandler]:
+        """Register ``handler`` to decide what happens when a followed
+        peer's event is refused. ``kind`` names the refusal::
+
+            @app.on_refusal("commit-gap")
+            async def react(refusal):
+                return "unfollow"
+
+        The kinds, and what the app does about each with no handler:
+
+        - ``"commit-gap"``: the event is sound but does not follow the
+          commit this app holds: one in between never arrived, or arrived
+          and was not applied. Recover.
+        - ``"malformed-tree"``: a ``#sync`` whose tree cannot be read.
+          Ignore.
+        - ``"bad-signature"``: the commit does not verify under the
+          producer's current keys. Ignore.
+        - ``"deprecated-key"``: this app's own ``on_deprecated_key``
+          handler refused the key that signed the commit. Ignore.
+        - ``"unresolved"``: no DID document could be had for the producer,
+          so the event could not be checked. The cause may pass (a network
+          fault, a timeout) or may not (a DID that is unknown, or
+          deactivated); ``refusal.error`` says which. Ignore.
+        - ``"bad-event"``: any other refused event. Ignore.
+
+        The handler gets a :class:`fastatp.hooks.Refusal` and answers with
+        one of three words. All three leave the refused event refused:
+
+        - ``"ignore"``: drop the event and keep following. This app's copy
+          of the producer's repo stays as it was before the event, and the
+          next event is checked against it.
+        - ``"recover"``: fetch the producer's whole current repo, verify it
+          in full, adopt it, and keep following from there. If the fetched
+          repo does not verify, nothing is adopted. It means "try a full
+          refetch", not "accept it after all".
+        - ``"unfollow"``: stop following this producer.
+
+        A ``"commit-gap"`` needs ``"recover"``: if the event is only
+        ignored, every later one fails to follow the held commit in the
+        same way. For the other kinds a refetch usually brings the same
+        thing back, so they default to ``"ignore"``.
+
+        After an ``"ignore"`` the producer's next event is a
+        ``"commit-gap"``, however sound it is: an event carries one commit
+        and names the one before it, so the next one follows the commit
+        that was not applied, not the one this app holds. A gap therefore
+        has several causes: an event lost while away, an event this app
+        refused, and an event it could not check (``"unresolved"``, at times
+        a passing network fault). The app keeps no record of which. A
+        handler that treats them differently, say one that unfollows on a
+        gap but not on a gap a network fault left, remembers what it was
+        last asked about for that producer and decides from that.
+
+        For example, to unfollow on a gap, but not on the gap a network
+        fault left behind::
+
+            last: dict[str, str] = {}  # per producer: the refusal before
+
+            @app.on_refusal("unresolved")
+            async def note(refusal):
+                last[refusal.did] = "unresolved"
+                return "ignore"
+
+            @app.on_refusal("commit-gap")
+            async def on_gap(refusal):
+                before = last.pop(refusal.did, None)
+                return "recover" if before == "unresolved" else "unfollow"
+
+        A handler that unfollows on every gap without asking why will
+        unfollow after a network blip.
+
+        The app never unfollows on its own; that is always the handler's
+        to choose. A handler that raises, or answers anything else, is
+        logged and the default is done.
+
+        ``kind`` is required, and an unknown one is a ValueError: a kind
+        added in a later release never reaches a handler written before it.
+        """
+        hooks.check_name(kind, hooks.REFUSALS, "a kind of refusal")
+
+        def decorator(handler: hooks.RefusalHandler) -> hooks.RefusalHandler:
+            self._refusal_handlers[kind] = handler
+            return handler
+
+        return decorator
+
+    def on_deprecated_key(
+        self, where: str
+    ) -> Callable[[hooks.DeprecatedKeyHandler], hooks.DeprecatedKeyHandler]:
+        """Register ``handler`` to decide whether a followed peer whose
+        signing key is of a deprecated type is still listened to. ``where``
+        is ``"commit"``, the one place this app sees such a key::
+
+            @app.on_deprecated_key("commit")
+            async def decide(seen):
+                return seen.did in TRUSTED  # True admits, False refuses
+
+        The handler is asked once a commit has verified, before it is
+        applied, with a :class:`fastatp.hooks.DeprecatedKey`. A deprecated
+        key is still a valid key: with no handler the commit is applied, and
+        the handler exists so a builder can be stricter. A refused commit is
+        not applied and becomes a ``"deprecated-key"`` refusal (see
+        :meth:`on_refusal`), which by default drops the event and keeps
+        following. For a browser pen's knock, register on the
+        :class:`~fastatp.server.browser_gate.BrowserGate`.
+        """
+        hooks.check_name(where, ("commit",), "a place a PeerApp sees a key")
+
+        def decorator(handler: hooks.DeprecatedKeyHandler) -> hooks.DeprecatedKeyHandler:
+            self._deprecated_key_handler = handler
             return handler
 
         return decorator
@@ -744,6 +870,9 @@ class PeerApp:
             source = WebSocketFrameSource(firehose_url, start_cursor)
         await source.open()  # subscription live before we return
         mirror = RepoMirror(producer_did, resolver=self.resolver)
+        # asked through the app at the time, so a handler registered after
+        # the follow began still counts
+        mirror._on_deprecated_key = self._ask_deprecated_key
         task = asyncio.create_task(self._ingest(producer_did, source, mirror))
         self._followed[producer_did] = (task, source)
 
@@ -768,15 +897,31 @@ class PeerApp:
                     log.warning("peerapp: %s sent %s; recovering via checkpoint", producer_did, e)
                     await self._recover(producer_did, source, mirror)
                     continue
-                except CommitGap as e:
-                    # the event verified but doesn't extend our state: events
-                    # were missed, and every later commit would fail the same
-                    # way — refetch state instead of warn-looping forever
-                    log.warning("peerapp: %s gap detected (%s); recovering", producer_did, e)
-                    await self._recover(producer_did, source, mirror)
-                    continue
-                except Exception as e:  # a bad frame must not kill the loop
-                    log.warning("peerapp: dropping bad frame from %s: %s", producer_did, e)
+                except Exception as e:
+                    # the event was refused. What happens next is the
+                    # builder's to say (on_refusal); with no handler a gap
+                    # is closed by refetching state, since every later
+                    # commit would fail the same way, and anything else is
+                    # dropped: a bad frame must not kill the loop
+                    kind = hooks.refusal_kind(e)
+                    answer = await hooks.ask_refusal(
+                        self._refusal_handlers.get(kind),
+                        hooks.Refusal(kind, producer_did, e),
+                    )
+                    log.warning(
+                        "peerapp: refused an event from %s (%s: %s); %s",
+                        producer_did,
+                        kind,
+                        e,
+                        _NEXT[answer],
+                    )
+                    if answer == "recover":
+                        await self._recover(producer_did, source, mirror)
+                    elif answer == "unfollow":
+                        # this task is the follow: let go of it and end
+                        if self._followed.pop(producer_did, None) is not None:
+                            await source.close()
+                        return
                     continue
                 # resume point follows verification, not construction: a
                 # reconnecting source replays from the last applied seq
@@ -788,6 +933,9 @@ class PeerApp:
             raise
         except Exception as e:  # pragma: no cover - transport teardown
             log.warning("peerapp: ingest loop for %s ended: %s", producer_did, e)
+
+    async def _ask_deprecated_key(self, seen: hooks.DeprecatedKey) -> bool:
+        return await hooks.ask_deprecated_key(self._deprecated_key_handler, seen)
 
     async def _recover(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> None:
         """State recovery: adopt a full checkpoint, then rejoin the live tail.
