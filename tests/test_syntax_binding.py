@@ -42,9 +42,30 @@ def test_a_trailing_newline_is_refused(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", sorted(VALID))
-def test_a_lone_surrogate_is_refused_not_a_crash(name: str) -> None:
+@pytest.mark.parametrize("where", ["start", "middle", "end"])
+def test_a_lone_surrogate_is_refused_not_a_crash(name: str, where: str) -> None:
+    # json.loads will hand over a str that is not Unicode text
+    value = VALID[name]
+    cut = {"start": 0, "middle": len(value) // 2, "end": len(value)}[where]
+    broken = value[:cut] + "\ud800" + value[cut:]
+    if name == "validate_uri" and where != "start":
+        # a URI may hold anything but whitespace after its scheme, as before
+        assert types.validate_uri(broken) is broken
+        return
     with pytest.raises(ValueError):
-        getattr(types, name)("\ud800" + VALID[name])
+        getattr(types, name)(broken)
+
+
+def test_a_lone_surrogate_counts_as_one_character_toward_a_limit() -> None:
+    # 253 characters is a handle's limit: the surrogate is one of them, so
+    # this is refused for its shape and not for its length
+    with pytest.raises(ValueError, match="handle syntax not valid"):
+        types.validate_handle("\ud800" + "a" * 252)
+    with pytest.raises(ValueError, match="handle is too long"):
+        types.validate_handle("\ud800" + "a" * 253)
+    assert types.validate_uri("a:" + "\ud800\udc00" * 4095)
+    with pytest.raises(ValueError, match="URI is too long"):
+        types.validate_uri("a:" + "\ud800\udc00" * 4096)
 
 
 @pytest.mark.parametrize(
@@ -99,15 +120,33 @@ def test_a_loose_at_uri_keeps_its_trailing_slash_and_query() -> None:
         ("👨‍👩‍👧‍👧", 1),
         ("🇺🇸🇺", 2),
         # a conjunct: consonant, virama, consonant
-        ("क्क", 1),
+        ("\u0915\u094d\u0915", 1),
         # no consonant before the virama, so UAX #29 splits it; the old
         # counter said 1
-        ("्क", 2),
-        ("a्क", 2),
+        ("\u094d\u0915", 2),
+        ("a\u094d\u0915", 2),
+        # a lone surrogate counts as it did: one cluster, which a
+        # combining mark after it joins, and two side by side are two
+        ("\ud800", 1),
+        ("a\ud800\udfff", 3),
+        ("\ud800\u0301", 1),
+        ("\ud83d\ude00", 2),
     ],
 )
 def test_graphemes_are_counted_by_the_unicode_rules(text: str, count: int) -> None:
     assert _grapheme_len(text) == count
+
+
+def test_a_language_tag_with_many_variants_is_checked_quickly() -> None:
+    # a tag has no length limit; looking for a repeat must not be quadratic
+    import time
+
+    tag = "en-" + "-".join(f"{n:05d}" for n in range(60_000))
+    start = time.perf_counter()
+    types.validate_language(tag)
+    assert time.perf_counter() - start < 2
+    with pytest.raises(ValueError, match="duplicate variant or singleton"):
+        types.validate_language(tag + "-00007")
 
 
 def test_max_graphemes_counts_clusters_not_code_points() -> None:

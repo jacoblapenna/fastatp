@@ -12,6 +12,8 @@
 //! it always did. A whole string must match: a trailing newline is part of
 //! the string, and a digit is an ASCII digit.
 
+use std::collections::BTreeSet;
+
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::tid::validate_tid;
@@ -465,15 +467,15 @@ fn repeats_a_variant_or_singleton(parts: &[&str]) -> bool {
     if parts.get(at).is_some_and(|part| is_region(part)) {
         at += 1;
     }
-    let mut variants: Vec<String> = Vec::new();
+    // a tag has no length limit, so the variants are looked up, not scanned
+    let mut variants: BTreeSet<String> = BTreeSet::new();
     while let Some(part) = parts.get(at).filter(|part| is_variant(part)) {
-        let variant = part.to_ascii_lowercase();
-        if variants.contains(&variant) {
+        if !variants.insert(part.to_ascii_lowercase()) {
             return true;
         }
-        variants.push(variant);
         at += 1;
     }
+    // at most 35 of these: one per letter or digit but `x`
     let mut singletons: Vec<String> = Vec::new();
     while let Some(part) = parts.get(at).filter(|part| is_singleton(part)) {
         let singleton = part.to_ascii_lowercase();

@@ -26,9 +26,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 - A string format no longer accepts a value with a newline after it.
-  `validate_did("did:web:example.com\n")` passed, and the same for every
-  format but `tid` and `at-uri`, because the pattern's `$` also matches
-  before a final newline. No format allows one.
+  `validate_did("did:web:example.com\n")` passed, and so did the same
+  for the other formats (`cid` and `language` among them), all but `tid`
+  and `at-uri`, because the pattern's `$` also matches before a final
+  newline. No format allows one.
 - A `datetime` takes ASCII digits only. Digits from other scripts (`２`,
   `٣`) passed the syntax check, which RFC 3339 does not allow.
 - Graphemes are counted by Unicode 17's rules (UAX #29). The count was one
