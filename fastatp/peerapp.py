@@ -44,7 +44,7 @@ from fastatp.authz.wireguard import (
 )
 from fastatp.cid import CID
 from fastatp.crypto import encode_did_key, generate_keypair
-from fastatp.exceptions import DIDError, FastATPError, FirehoseErrorFrame
+from fastatp.exceptions import FastATPError, FirehoseErrorFrame
 from fastatp.lexicon import Lexicon, parse_record
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo
 from fastatp.repo.sync import RepoMirror, decode_frame
@@ -427,12 +427,10 @@ class PeerApp:
           producer's current keys. Ignore.
         - ``"deprecated-key"``: this app's own ``on_deprecated_key``
           handler refused the key that signed the commit. Ignore.
+        - ``"unresolved"``: the producer's DID document could not be
+          fetched, so the event could not be checked. Nothing is wrong with
+          the producer as far as this app knows. Ignore.
         - ``"bad-event"``: any other refused event. Ignore.
-
-        An event that could not be checked because the producer's DID
-        document could not be fetched is not a refusal: it is dropped and
-        no handler is asked, nor for the gap it leaves, which is closed by
-        recovering once the producer can be resolved again.
 
         The handler gets a :class:`fastatp.hooks.Refusal` and answers with
         one of three words. All three leave the refused event refused:
@@ -454,11 +452,13 @@ class PeerApp:
         After an ``"ignore"`` the producer's next event is a
         ``"commit-gap"``, however sound it is: an event carries one commit
         and names the one before it, so the next one follows the commit
-        that was refused, not the one this app holds. A reconnect does not
-        change that. It resumes from the cursor, the last event applied,
-        which catches up on what was missed while away (by replay, or by a
-        checkpoint if that was too long ago), and a replay sends the
-        refused commit again.
+        that was not applied, not the one this app holds. A gap therefore
+        has several causes: an event lost while away, an event this app
+        refused, and an event it could not check (``"unresolved"``, often
+        a passing network fault). The app keeps no record of which. A
+        handler that treats them differently, say one that unfollows on a
+        gap but not on a gap a network fault left, remembers what it was
+        last asked about for that producer and decides from that.
 
         The app never unfollows on its own; that is always the handler's
         to choose. A handler that raises, or answers anything else, is
@@ -868,9 +868,6 @@ class PeerApp:
         await source.close()
 
     async def _ingest(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> None:
-        # an event went unchecked for want of the producer's DID document,
-        # and the state held has not caught up since
-        unchecked = False
         try:
             async for frame in source:
                 try:
@@ -881,18 +878,6 @@ class PeerApp:
                     log.warning("peerapp: %s sent %s; recovering via checkpoint", producer_did, e)
                     await self._recover(producer_did, source, mirror)
                     continue
-                except DIDError as e:
-                    # the producer's DID document could not be fetched, so
-                    # nothing could be checked. That is not a refusal of the
-                    # event, and it may pass: no handler is asked, since one
-                    # that unfollows would do so for a network blip
-                    log.warning(
-                        "peerapp: could not resolve %s to check its event (%s); dropping it",
-                        producer_did,
-                        e,
-                    )
-                    unchecked = True
-                    continue
                 except Exception as e:
                     # the event was refused. What happens next is the
                     # builder's to say (on_refusal); with no handler a gap
@@ -900,18 +885,6 @@ class PeerApp:
                     # commit would fail the same way, and anything else is
                     # dropped: a bad frame must not kill the loop
                     kind = hooks.refusal_kind(e)
-                    if unchecked and kind == "commit-gap":
-                        # this gap is the one the unchecked event left: the
-                        # producer did nothing wrong and nothing was
-                        # refused, so it is closed without asking anyone
-                        log.warning(
-                            "peerapp: %s is ahead of the state held after an "
-                            "event that could not be checked; recovering",
-                            producer_did,
-                        )
-                        if await self._recover(producer_did, source, mirror):
-                            unchecked = False
-                        continue
                     answer = await hooks.ask_refusal(
                         self._refusal_handlers.get(kind),
                         hooks.Refusal(kind, producer_did, e),
@@ -931,7 +904,6 @@ class PeerApp:
                             await source.close()
                         return
                     continue
-                unchecked = False
                 # resume point follows verification, not construction: a
                 # reconnecting source replays from the last applied seq
                 if mirror.seq is not None:
@@ -946,14 +918,12 @@ class PeerApp:
     async def _ask_deprecated_key(self, seen: hooks.DeprecatedKey) -> bool:
         return await hooks.ask_deprecated_key(self._deprecated_key_handler, seen)
 
-    async def _recover(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> bool:
+    async def _recover(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> None:
         """State recovery: adopt a full checkpoint, then rejoin the live tail.
 
         Any events between the checkpoint fetch and the resubscribe are
         caught by the mirror's gap checks, which route back here — the loop
         converges because each pass adopts a strictly newer state.
-
-        Answers whether a checkpoint was adopted.
         """
         # a failed fetch (HTTP error, malformed CAR) must degrade to
         # out-of-sync, never kill the ingest loop: the next gap or #sync
@@ -967,22 +937,21 @@ class PeerApp:
                 producer_did,
                 e,
             )
-            return False
+            return
         if car is None:
             log.warning(
                 "peerapp: %s needs state recovery but this frame source cannot "
                 "fetch a checkpoint; mirror stays out of sync",
                 producer_did,
             )
-            return False
+            return
         try:
             await mirror.load_checkpoint(car)
         except Exception as e:
             log.warning("peerapp: checkpoint for %s did not verify (%s)", producer_did, e)
-            return False
+            return
         if mirror.seq is not None:
             source.advance(mirror.seq)
-        return True
 
     async def _frame_to_envelopes(
         self, frame: bytes, mirror: RepoMirror, source: FrameSource

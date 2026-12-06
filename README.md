@@ -327,6 +327,7 @@ async def react(refusal):
 | `"malformed-tree"` | A `#sync` whose tree cannot be read | `"ignore"` |
 | `"bad-signature"` | The commit does not verify under the producer's current keys | `"ignore"` |
 | `"deprecated-key"` | Your own `on_deprecated_key` handler refused the key that signed it | `"ignore"` |
+| `"unresolved"` | The producer's DID document could not be fetched, so the event could not be checked | `"ignore"` |
 | `"bad-event"` | Any other refused event | `"ignore"` |
 
 All three answers leave the refused event refused. They differ in what
@@ -354,8 +355,8 @@ Which one fits depends on the kind:
   is `"ignore"`.
 - After an `"ignore"` the producer's next event is a `"commit-gap"`,
   however sound it is. An event carries one commit and names the one
-  before it, so the next one follows the commit you refused, not the one
-  you hold. By default that gap is then recovered from.
+  before it, so the next one follows the commit you did not apply, not
+  the one you hold. By default that gap is then recovered from.
 
   This is not the catch-up after being away. A follower that reconnects
   with a cursor (the last event it applied) is sent what came after it,
@@ -368,6 +369,34 @@ Which one fits depends on the kind:
   being away, not one left by a refusal.
 
 A handler decides what happens next, never what counts as valid.
+
+**A commit gap has more than one cause, and FastATP does not track
+which.** A gap follows an event lost while you were away, an event you
+refused, and an event you could not check because the producer's DID
+document would not load (`"unresolved"`, often a passing network fault).
+The library tells you about each as it happens and keeps no record. If
+your handler should treat them differently, it carries that state. One
+that unfollows on a gap, but not on the gap a network fault left behind:
+
+```python
+last: dict[str, str] = {}  # per producer: the kind of the refusal before this one
+
+
+@app.on_refusal("unresolved")
+async def note(refusal):
+    last[refusal.did] = "unresolved"
+    return "ignore"
+
+
+@app.on_refusal("commit-gap")
+async def on_gap(refusal):
+    before = last.pop(refusal.did, None)
+    # the event we could not check left this gap: the producer did nothing wrong
+    return "recover" if before == "unresolved" else "unfollow"
+```
+
+A handler that unfollows on every gap without asking why will unfollow
+after a network blip.
 
 **FastATP never unfollows on its own.** Following is your app's choice and
 so is unfollowing. A refused event does not prove a producer is bad: a

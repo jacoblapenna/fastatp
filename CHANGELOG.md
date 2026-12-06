@@ -22,8 +22,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   with none registered every decision is what it was.
   - `@app.on_refusal(kind)` on `PeerApp` decides what happens when a
     followed peer's event is refused. The kinds are `"commit-gap"`,
-    `"malformed-tree"`, `"bad-signature"`, `"deprecated-key"` and
-    `"bad-event"`; the answers are `"recover"`, `"unfollow"` and
+    `"malformed-tree"`, `"bad-signature"`, `"deprecated-key"`,
+    `"unresolved"` and `"bad-event"`; the answers are `"recover"`, `"unfollow"` and
     `"ignore"`. No answer accepts the event, and the library never
     unfollows on its own.
   - `@app.on_deprecated_key("commit")` on `PeerApp` and

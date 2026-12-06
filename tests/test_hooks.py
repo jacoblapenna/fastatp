@@ -23,6 +23,9 @@ from fastatp.exceptions import (
     CommitGap,
     CommitSignatureInvalid,
     DeprecatedKeyRefused,
+    DIDError,
+    DIDNotFound,
+    DIDResolutionTimeout,
     MalformedTree,
     RepoError,
 )
@@ -122,6 +125,7 @@ def test_the_kinds_answers_and_places_are_the_cores():
         "malformed-tree": "ignore",
         "bad-signature": "ignore",
         "deprecated-key": "ignore",
+        "unresolved": "ignore",
         "bad-event": "ignore",
     }
     assert hooks.ANSWERS == ("recover", "unfollow", "ignore")
@@ -137,6 +141,8 @@ def test_each_exception_is_its_kind_and_still_a_repo_error():
         MalformedTree("x"): "malformed-tree",
         CommitSignatureInvalid("x"): "bad-signature",
         DeprecatedKeyRefused("x"): "deprecated-key",
+        DIDNotFound("x"): "unresolved",
+        DIDResolutionTimeout("x"): "unresolved",
         RepoError("x"): "bad-event",
         ValueError("x"): "bad-event",
     }
@@ -288,10 +294,8 @@ async def test_a_sync_with_a_malformed_tree_reaches_its_handler():
     assert DID in app._followed  # the library never unfollows on its own
 
 
-async def test_a_producer_that_cannot_be_resolved_is_not_a_refusal(caplog):
-    """Nothing could be checked, and it may pass: no handler is asked, so
-    none can unfollow over a network blip. That holds for the gap the
-    dropped event leaves too, which is closed by recovering."""
+async def _flaky() -> tuple[PeerApp, _Scripted]:
+    """Three commits in order, and a resolver that is down for the second."""
     key = crypto.generate_keypair()
     repo = await Repo.create(DID, key)
     events = [await repo.put_record(NSID, rkey, _note(i)) for i, rkey in enumerate("abc")]
@@ -299,7 +303,6 @@ async def test_a_producer_that_cannot_be_resolved_is_not_a_refusal(caplog):
         encode_frame("#commit", commit_frame_body(DID, seq, event))
         for seq, event in enumerate(events, 1)
     ]
-    source = _Scripted(frames, repo.export_car())
     app = await _app(key)
     doc = build_did_document(did=DID, signing_key=key.public_key())
     lookups = 0
@@ -307,27 +310,59 @@ async def test_a_producer_that_cannot_be_resolved_is_not_a_refusal(caplog):
     async def flaky(did):
         nonlocal lookups
         lookups += 1
-        return None if lookups == 2 else doc  # down for the second event only
+        return None if lookups == 2 else doc
 
     app.resolver = flaky
-    asked: list[str] = []
-    for kind in hooks.REFUSALS:
-        app.on_refusal(kind)(lambda refusal: asked.append(refusal.kind) or "unfollow")
-    with caplog.at_level(logging.WARNING, logger="fastatp.peerapp"):
-        await _run(app, source)
-    assert asked == []  # not for the unchecked event, nor for the gap after it
-    assert DID in app._followed
-    assert "could not resolve" in caplog.text
-    assert source.checkpoint_calls == 1  # the third event found the gap; recovered
-    assert source.advanced[-1] is not None
+    return app, _Scripted(frames, repo.export_car())
 
-    # a gap that no unchecked event explains still reaches its handler
-    key, frames, checkpoint = await _gapped()
-    source = _Scripted(frames, checkpoint)
-    app = await _app(key)
-    app.on_refusal("commit-gap")(lambda refusal: asked.append(refusal.kind) or "ignore")
+
+async def test_an_event_that_could_not_be_checked_is_its_own_kind():
+    """The library says what happened and keeps no record: the unresolved
+    event is one refusal, and the gap it leaves is another."""
+    app, source = await _flaky()
+    asked: list[hooks.Refusal] = []
+    for kind in hooks.REFUSALS:
+        app.on_refusal(kind)(lambda refusal: asked.append(refusal) or hooks.REFUSALS[refusal.kind])
     await _run(app, source)
-    assert asked == ["commit-gap"]
+    assert [refusal.kind for refusal in asked] == ["unresolved", "commit-gap"]
+    assert isinstance(asked[0].error, DIDError)
+    assert source.checkpoint_calls == 1  # the gap's default
+    assert DID in app._followed
+
+
+async def test_a_builder_who_carries_the_state_tells_a_blip_from_a_gap():
+    """The handler from the README: unfollow on a gap, but not on the gap a
+    network fault left behind."""
+
+    def careful(app: PeerApp) -> None:
+        last: dict[str, str] = {}
+
+        @app.on_refusal("unresolved")
+        async def note(refusal):
+            last[refusal.did] = "unresolved"
+            return "ignore"
+
+        @app.on_refusal("commit-gap")
+        async def on_gap(refusal):
+            before = last.pop(refusal.did, None)
+            return "recover" if before == "unresolved" else "unfollow"
+
+    app, source = await _flaky()
+    careful(app)
+    await _run(app, source)
+    assert DID in app._followed  # the blip's gap was recovered from
+    assert source.checkpoint_calls == 1
+
+    key, frames, checkpoint = await _gapped()
+    app = await _app(key)
+    careful(app)
+    source = _Scripted(frames, checkpoint)
+    await app.follow(DID, source=source)
+    for _ in range(100):
+        if DID not in app._followed:
+            break
+        await asyncio.sleep(0.01)
+    assert DID not in app._followed  # a gap nothing explains: unfollowed
 
 
 @pytest.mark.parametrize("answer", ["accept", None, True, "RECOVER"])

@@ -37,6 +37,7 @@ from fastatp.exceptions import (
     CommitGap,
     CommitSignatureInvalid,
     DeprecatedKeyRefused,
+    DIDError,
     MalformedTree,
 )
 
@@ -54,7 +55,7 @@ log = logging.getLogger("fastatp.hooks")
 
 #: Each kind of refusal, with what a peer does about it when no handler is
 #: registered: ``"commit-gap"``, ``"malformed-tree"``, ``"bad-signature"``,
-#: ``"deprecated-key"`` and ``"bad-event"``.
+#: ``"deprecated-key"``, ``"unresolved"`` and ``"bad-event"``.
 REFUSALS: dict[str, str] = dict(_core.policy_refusals())
 
 #: What a refusal handler can answer. All three leave the event refused.
@@ -126,6 +127,8 @@ def refusal_kind(error: BaseException) -> str:
         return "bad-signature"
     if isinstance(error, DeprecatedKeyRefused):
         return "deprecated-key"
+    if isinstance(error, DIDError):
+        return "unresolved"
     return "bad-event"
 
 

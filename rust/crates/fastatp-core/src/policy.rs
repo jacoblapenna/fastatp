@@ -37,6 +37,10 @@ pub enum Refusal {
     /// The commit verified under a key whose type is deprecated, and the
     /// builder's own handler refused it.
     DeprecatedKey,
+    /// The producer's DID document could not be fetched, so the event
+    /// could not be checked at all. Often a passing network fault, and no
+    /// sign of anything wrong with the producer.
+    Unresolved,
     /// Any other event that was refused: the kind for a refusal with no
     /// kind of its own.
     BadEvent,
@@ -49,6 +53,7 @@ impl Refusal {
         Refusal::MalformedTree,
         Refusal::BadSignature,
         Refusal::DeprecatedKey,
+        Refusal::Unresolved,
         Refusal::BadEvent,
     ];
 
@@ -58,6 +63,7 @@ impl Refusal {
             Refusal::MalformedTree => "malformed-tree",
             Refusal::BadSignature => "bad-signature",
             Refusal::DeprecatedKey => "deprecated-key",
+            Refusal::Unresolved => "unresolved",
             Refusal::BadEvent => "bad-event",
         }
     }

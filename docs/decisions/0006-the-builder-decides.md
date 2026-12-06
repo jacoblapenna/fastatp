@@ -85,6 +85,7 @@ exception the library raised).
 | `"malformed-tree"` | A `#sync` whose tree holds a block that is present and is not a readable tree node | `"ignore"` |
 | `"bad-signature"` | The commit's signature does not verify against the producer's current keys, or the commit is for another DID | `"ignore"` |
 | `"deprecated-key"` | The commit verified, under a key whose type is deprecated, and the builder's `on_deprecated_key("commit")` handler refused it | `"ignore"` |
+| `"unresolved"` | The producer's DID document could not be fetched, so the event could not be checked at all | `"ignore"` |
 | `"bad-event"` | Any other event the library refused | `"ignore"` |
 
 | Answer | The follower's copy of the repo | Still following |
@@ -118,14 +119,17 @@ itself; across a restart of the process the builder saves the cursor and
 passes it back. A replay sends the same commits again, the refused one
 included, so it does not close a gap left by a refusal.
 
-An event that could not be checked at all, because the producer's DID
-document could not be fetched, is not a refusal. It is logged and
-dropped, and no handler is asked: the failure is often a passing one,
-and a handler that unfollows would do so for a network blip. The same
-goes for the gap that dropped event leaves. The next event does not
-follow the commit held, but nothing was refused and the producer did
-nothing wrong, so that gap is closed by recovering, without a handler,
-until the state held has caught up.
+**The library tells the builder what happened and keeps no record of
+it.** A gap has several causes: an event lost while away, an event that
+was refused, and an event that could not be checked (`"unresolved"`,
+often a passing network fault). The follow loop does not remember which
+came before, and does not hide a gap from a handler because of what
+preceded it. A builder who wants to treat them differently, say to
+unfollow on a gap but not on the gap a network fault left, is told about
+each as it happens and carries that state in the handler. Tracking it in
+the library would serve only a handler that unfollows on every gap
+without asking why, at the cost of state every other builder pays for.
+The README shows the handler.
 
 The default for a refused event is to drop it and keep following,
 because a refusal does not show the producer is bad. A producer that has
