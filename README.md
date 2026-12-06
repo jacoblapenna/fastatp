@@ -352,12 +352,16 @@ Which one fits depends on the kind:
 - For the other kinds a refetch usually brings the same thing back: the
   same broken tree, the same signature, the same key. So their default
   is `"ignore"`.
-- An event carries one commit and names the one before it. It does not
-  carry everything since the commit you hold, because a producer does not
-  know what each follower holds. So after an `"ignore"` your copy is one
-  commit behind, and the producer's next event, however sound, is a
-  `"commit-gap"`: it follows the commit you refused, not the one you hold.
-  By default that gap is then recovered from.
+- After an `"ignore"` the producer's next event is a `"commit-gap"`,
+  however sound it is. An event carries one commit and names the one
+  before it, so the next one follows the commit you refused, not the one
+  you hold. By default that gap is then recovered from.
+
+  This is not the catch-up after a restart. A follower that reconnects
+  names the last event it applied, and the producer replays everything
+  after it, in order, so nothing is missing and there is no gap. A replay
+  sends the same commits again, though, the refused one included: it
+  closes a gap left by being away, not one left by a refusal.
 
 A handler decides what happens next, never what counts as valid.
 

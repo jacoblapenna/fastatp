@@ -99,13 +99,19 @@ leaves every later one failing to follow the held commit in the same way.
 For the other kinds a refetch usually brings back the same tree, the same
 signature or the same key, so their default is `"ignore"`.
 
-An event carries one commit and names the one before it. It does not
-carry everything since the commit a follower holds: a producer does not
-know what each follower holds. So an ignored event leaves the copy one
-commit behind, and the producer's next event, however sound, is a
-`"commit-gap"`, which by default is recovered from. A gap is therefore
-any break between the commit held and the commit an event follows,
-whether the one in between was lost on the way or refused on arrival.
+An event carries one commit and names the one before it. So an ignored
+event leaves the copy one commit behind, and the producer's next event,
+however sound, is a `"commit-gap"`: it follows the commit that was
+refused, not the one held. By default that gap is recovered from. A gap
+is therefore any break between the commit held and the commit an event
+follows, whether the one in between was lost on the way or refused on
+arrival.
+
+A reconnect is a different thing and already works: the follower names
+the last event it applied (its cursor) and the producer replays what came
+after, in order, so a follower that was away catches up with no gap. A
+replay sends the same commits again, the refused one included, so it does
+not close a gap left by a refusal.
 
 The default for a refused event is to drop it and keep following,
 because a refusal does not show the producer is bad. A producer that has
