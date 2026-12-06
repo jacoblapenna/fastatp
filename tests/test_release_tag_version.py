@@ -36,6 +36,32 @@ def _to_cargo(version: str) -> str:
     return release_tag_version.cargo_version(re.sub(r"\.dev(\d+)$", r"-dev.\1", version))
 
 
+def _set_version(root: Path, current: str, new: str) -> None:
+    """Move a copied tree's own packages from ``current`` to ``new``.
+
+    In the manifests and ``pyproject.toml`` every mention moves. In the two
+    locks only fastatp's own packages do: a dependency can be at the very
+    version this tree is (getrandom was, at 0.4.3), and it must stay there.
+    """
+    spellings = {current, _to_cargo(current)}
+    manifests = list((root / "rust/crates").glob("*/Cargo.toml"))
+    for path in [root / "pyproject.toml", *manifests]:
+        text = path.read_text()
+        for spelling in spellings:
+            text = text.replace(f'"{spelling}"', f'"{new}"')
+            text = text.replace(f'"={spelling}"', f'"={new}"')
+        path.write_text(text)
+    for lock in (root / "uv.lock", root / "rust/Cargo.lock"):
+        text = lock.read_text()
+        for spelling in spellings:
+            text = re.sub(
+                rf'(\[\[package\]\]\nname = "fastatp[^"]*"\nversion = )"{re.escape(spelling)}"',
+                rf'\1"{new}"',
+                text,
+            )
+        lock.write_text(text)
+
+
 @pytest.fixture
 def tree(tmp_path: Path) -> Path:
     """A copy of the tree's version-carrying files, set to release 9.8.7."""
@@ -46,10 +72,7 @@ def tree(tmp_path: Path) -> Path:
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / name, target)
-        text = target.read_text()
-        for spelling in {current.group(1), _to_cargo(current.group(1))}:
-            text = text.replace(f'"{spelling}"', '"9.8.7"').replace(f'"={spelling}"', '"=9.8.7"')
-        target.write_text(text)
+    _set_version(tmp_path, current.group(1), "9.8.7")
     return tmp_path
 
 
@@ -149,6 +172,12 @@ def test_published_crates_carry_the_license() -> None:
 BUNDLE = REPO / "fastatp/browser/static/VERSION"
 
 
+def _other_packages(lock_text: str) -> set[tuple[str, str]]:
+    """The (name, version) of every package in a Cargo.lock that is not ours."""
+    found = re.findall(r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"', lock_text)
+    return {(name, version) for name, version in found if not name.startswith("fastatp")}
+
+
 @pytest.mark.skipif(
     shutil.which("cargo") is None or not BUNDLE.exists(),
     reason="needs cargo and its fetched crates (the job that builds the wasm bundle)",
@@ -163,12 +192,10 @@ def test_an_rc_stamp_keeps_the_cargo_lock_in_step(tmp_path: Path) -> None:
         shutil.copy(REPO / name, work)
     current = re.search(r'^version = "([^"]+)"$', (REPO / "pyproject.toml").read_text(), re.M)
     assert current is not None
-    edited = [work / "pyproject.toml", work / "uv.lock", work / "rust/Cargo.lock"]
-    for path in edited + list((work / "rust/crates").glob("*/Cargo.toml")):
-        text = path.read_text()
-        for spelling in {current.group(1), _to_cargo(current.group(1))}:
-            text = text.replace(f'"{spelling}"', '"9.8.7"').replace(f'"={spelling}"', '"=9.8.7"')
-        path.write_text(text)
+    lock = work / "rust/Cargo.lock"
+    theirs = _other_packages(lock.read_text())
+    _set_version(work, current.group(1), "9.8.7")
+    assert _other_packages(lock.read_text()) == theirs, "the setup moved a dependency"
 
     assert release_tag_version.main(["x", "v9.8.7rc1"], root=work) == 0
     done = subprocess.run(
@@ -180,3 +207,4 @@ def test_an_rc_stamp_keeps_the_cargo_lock_in_step(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     assert '"version":"9.8.7-rc.1"' in done.stdout
     assert '"version":"9.8.7"' not in done.stdout
+    assert _other_packages(lock.read_text()) == theirs, "the stamp moved a dependency"
