@@ -195,8 +195,9 @@ and a test in each language fails if one does, except:
 An algorithm can be marked **deprecated** in the `DEPRECATED` table in the
 Rust core. That table is the single source; Python asks it. In Python,
 generating, loading, decoding or verifying a key that uses it raises a
-`DeprecationWarning` that names its successor and says to rotate. Rust has
-no warning channel, so callers ask `Algorithm::deprecated_successor`.
+`DeprecationWarning` that names its successor and says to rotate; a
+browser pen's knock that verifies counts as a verifying. Rust has no
+warning channel, so callers ask `Algorithm::deprecated_successor`.
 Retiring the rotation algorithm then takes two steps:
 
 1. Ship the new algorithm and deprecate the old one.
