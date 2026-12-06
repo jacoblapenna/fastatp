@@ -37,9 +37,10 @@ pub enum Refusal {
     /// The commit verified under a key whose type is deprecated, and the
     /// builder's own handler refused it.
     DeprecatedKey,
-    /// The producer's DID document could not be fetched, so the event
-    /// could not be checked at all. Often a passing network fault, and no
-    /// sign of anything wrong with the producer.
+    /// No DID document could be had for the producer, so the event could
+    /// not be checked at all. The cause may pass (a network fault, a
+    /// timeout) or may not (a DID that is unknown, or deactivated); the
+    /// error says which.
     Unresolved,
     /// Any other event that was refused: the kind for a refusal with no
     /// kind of its own.

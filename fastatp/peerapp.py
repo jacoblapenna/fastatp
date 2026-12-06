@@ -427,9 +427,10 @@ class PeerApp:
           producer's current keys. Ignore.
         - ``"deprecated-key"``: this app's own ``on_deprecated_key``
           handler refused the key that signed the commit. Ignore.
-        - ``"unresolved"``: the producer's DID document could not be
-          fetched, so the event could not be checked. Nothing is wrong with
-          the producer as far as this app knows. Ignore.
+        - ``"unresolved"``: no DID document could be had for the producer,
+          so the event could not be checked. The cause may pass (a network
+          fault, a timeout) or may not (a DID that is unknown, or
+          deactivated); ``refusal.error`` says which. Ignore.
         - ``"bad-event"``: any other refused event. Ignore.
 
         The handler gets a :class:`fastatp.hooks.Refusal` and answers with
@@ -454,7 +455,7 @@ class PeerApp:
         and names the one before it, so the next one follows the commit
         that was not applied, not the one this app holds. A gap therefore
         has several causes: an event lost while away, an event this app
-        refused, and an event it could not check (``"unresolved"``, often
+        refused, and an event it could not check (``"unresolved"``, at times
         a passing network fault). The app keeps no record of which. A
         handler that treats them differently, say one that unfollows on a
         gap but not on a gap a network fault left, remembers what it was

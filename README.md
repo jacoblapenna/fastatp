@@ -327,7 +327,7 @@ async def react(refusal):
 | `"malformed-tree"` | A `#sync` whose tree cannot be read | `"ignore"` |
 | `"bad-signature"` | The commit does not verify under the producer's current keys | `"ignore"` |
 | `"deprecated-key"` | Your own `on_deprecated_key` handler refused the key that signed it | `"ignore"` |
-| `"unresolved"` | The producer's DID document could not be fetched, so the event could not be checked | `"ignore"` |
+| `"unresolved"` | No DID document could be had for the producer, so the event could not be checked. `refusal.error` says why: a timeout, or a DID that is unknown or deactivated | `"ignore"` |
 | `"bad-event"` | Any other refused event | `"ignore"` |
 
 All three answers leave the refused event refused. They differ in what
@@ -373,7 +373,7 @@ A handler decides what happens next, never what counts as valid.
 **A commit gap has more than one cause, and FastATP does not track
 which.** A gap follows an event lost while you were away, an event you
 refused, and an event you could not check because the producer's DID
-document would not load (`"unresolved"`, often a passing network fault).
+document could not be had (`"unresolved"`, at times a passing network fault).
 The library tells you about each as it happens and keeps no record. If
 your handler should treat them differently, it carries that state. One
 that unfollows on a gap, but not on the gap a network fault left behind:

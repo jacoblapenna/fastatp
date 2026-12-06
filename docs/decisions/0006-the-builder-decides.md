@@ -85,7 +85,7 @@ exception the library raised).
 | `"malformed-tree"` | A `#sync` whose tree holds a block that is present and is not a readable tree node | `"ignore"` |
 | `"bad-signature"` | The commit's signature does not verify against the producer's current keys, or the commit is for another DID | `"ignore"` |
 | `"deprecated-key"` | The commit verified, under a key whose type is deprecated, and the builder's `on_deprecated_key("commit")` handler refused it | `"ignore"` |
-| `"unresolved"` | The producer's DID document could not be fetched, so the event could not be checked at all | `"ignore"` |
+| `"unresolved"` | No DID document could be had for the producer, so the event could not be checked at all. The cause may pass (a timeout) or not (a DID that is unknown or deactivated); the error says which | `"ignore"` |
 | `"bad-event"` | Any other event the library refused | `"ignore"` |
 
 | Answer | The follower's copy of the repo | Still following |
@@ -122,7 +122,7 @@ included, so it does not close a gap left by a refusal.
 **The library tells the builder what happened and keeps no record of
 it.** A gap has several causes: an event lost while away, an event that
 was refused, and an event that could not be checked (`"unresolved"`,
-often a passing network fault). The follow loop does not remember which
+at times a passing network fault). The follow loop does not remember which
 came before, and does not hide a gap from a handler because of what
 preceded it. A builder who wants to treat them differently, say to
 unfollow on a gap but not on the gap a network fault left, is told about
