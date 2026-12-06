@@ -56,6 +56,7 @@ use fastatp_core::syntax;
 use fastatp_core::tid::{self, TidClock};
 use thiserror::Error;
 
+use fastatp_core::repo::ops_between;
 pub use fastatp_core::repo::{RepoOp, WriteAction, WriteOp};
 
 use crate::pen::Pen;
@@ -370,8 +371,7 @@ impl Repo {
         let entries = BTreeMap::new();
         // The empty tree is the same block for everyone, so a repo already
         // in this store may reach it. Build it aside and add only what the
-        // store lacks: a genesis that is refused then takes back exactly
-        // what it added.
+        // store lacks, so a genesis that fails can take back what it added.
         let mut scratch = mst::MemoryBlockStore::new();
         let root = mst::build(&mut scratch, &entries)?;
         let mut added = Vec::new();
@@ -382,18 +382,24 @@ impl Repo {
             }
         }
         let mst_nodes: HashSet<Cid> = scratch.blocks().keys().cloned().collect();
-        let commit = Commit::create(did.clone(), root, clock.now(), &pen).await?;
+        let commit = match Commit::create(did.clone(), root, clock.now(), &pen).await {
+            Ok(commit) => commit,
+            Err(error) => {
+                // nothing is the head, so only a head made meanwhile could
+                // reach these
+                Self::take_back(&storage, &did, &added).await?;
+                return Err(error.into());
+            }
+        };
         let commit_cid = commit.cid();
         storage.blocks.put(&commit_cid, &commit.to_dag_cbor())?; // blocks before head, always
-        added.push(commit_cid.clone());
         let head = Head {
             cid: commit_cid.clone(),
             seq: 0,
         };
         if !storage.heads.swap(&did, None, &head).await? {
-            for cid in &added {
-                storage.blocks.delete(cid)?;
-            }
+            storage.blocks.delete(&commit_cid)?; // this genesis's alone
+            Self::take_back(&storage, &did, &added).await?;
             return Err(RepoError::AlreadyExists(did));
         }
         Ok(Repo {
@@ -407,6 +413,27 @@ impl Repo {
             entries,
             mst_nodes,
         })
+    }
+
+    /// Remove the tree blocks a genesis added and will not use, except any
+    /// the head now in the store reaches: another creator may have added the
+    /// same empty tree at the same moment and won. A head that cannot be
+    /// read keeps everything, since leaving a block is harmless and
+    /// deleting one a head reaches is not.
+    async fn take_back(storage: &Storage, did: &str, added: &[Cid]) -> Result<(), RepoError> {
+        let keep = match storage.heads.load(did).await? {
+            None => HashSet::new(),
+            Some(head) => match load_head(&*storage.blocks, did, &head.cid) {
+                Ok(loaded) => loaded.mst_nodes,
+                Err(_) => return Ok(()),
+            },
+        };
+        for cid in added {
+            if !keep.contains(cid) {
+                storage.blocks.delete(cid)?;
+            }
+        }
+        Ok(())
     }
 
     /// Load `did`'s current head from the storage. `pen: None` opens it
@@ -729,33 +756,21 @@ impl Repo {
         let prev_data = self.commit.data.clone();
 
         let mut new_entries = self.entries.clone();
-        let mut ops = Vec::with_capacity(writes.len());
         let mut record_blocks: Vec<(Cid, Vec<u8>)> = Vec::new();
         for write in writes {
             let path = write.path();
-            let prev = self.entries.get(&path).cloned();
             let Some(record) = &write.record else {
                 new_entries.remove(&path);
-                ops.push(RepoOp {
-                    action: "delete",
-                    path,
-                    cid: None,
-                    prev,
-                });
                 continue;
             };
             let (cid, data) = record_bytes(record)?;
             self.storage.blocks.put(&cid, &data)?;
-            new_entries.insert(path.clone(), cid.clone());
-            let update = write.action == WriteAction::Update;
-            ops.push(RepoOp {
-                action: if update { "update" } else { "create" },
-                path,
-                cid: Some(cid.clone()),
-                prev: if update { prev } else { None },
-            });
+            new_entries.insert(path, cid.clone());
             record_blocks.push((cid, data));
         }
+        // one op per path, its net effect: a follower inverts them against
+        // the tree, where a path changes once
+        let ops = ops_between(writes, &self.entries, &new_entries);
 
         // From here every early return drops what this commit staged. A
         // future dropped while the pen signs leaves its staged blocks
@@ -769,7 +784,15 @@ impl Repo {
             }
         };
         let commit_cid = commit.cid();
-        event_blocks.extend(record_blocks.iter().cloned());
+        // the records the commit leaves in place; one a later write of the
+        // same batch replaced or deleted is not part of it
+        let written: HashSet<&Cid> = ops.iter().filter_map(|op| op.cid.as_ref()).collect();
+        let mut announced = HashSet::new();
+        for (cid, data) in &record_blocks {
+            if written.contains(cid) && announced.insert(cid) {
+                event_blocks.push((cid.clone(), data.clone()));
+            }
+        }
 
         // The event is assembled before the head moves: once it has, another
         // process may commit on top and collect the proof nodes this one
@@ -804,7 +827,10 @@ impl Repo {
 
         // the head is durable before the old commit's blocks go: a crash
         // between the two leaks blocks, and never names a deleted one
-        self.collect_orphans(old_reachable)?;
+        // along with what the batch wrote on the way and did not keep
+        let mut orphans = old_reachable;
+        orphans.extend(record_blocks.into_iter().map(|(cid, _)| cid));
+        self.collect_orphans(orphans)?;
         Ok(CommitEvent {
             rev: commit.rev.clone(),
             commit,

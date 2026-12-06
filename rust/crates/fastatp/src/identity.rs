@@ -73,7 +73,7 @@ use fastatp_core::continuity::{
 };
 use fastatp_core::crypto::{
     decode_any_did_key, AnyPrivateKey, CryptoError, Curve, PrivateKey, ROTATION_ALGORITHM,
-    SIGNING_ALGORITHM, UNRECORDED_CURVE,
+    SIGNING_ALGORITHM,
 };
 use fastatp_core::dagcbor::Value;
 use thiserror::Error;
@@ -135,18 +135,16 @@ pub enum IdentityError {
          the pen into hardware, rotate() onto it."
     )]
     SoftwarePen(String),
-    /// The state directory's chain and pen disagree beyond repair.
+    /// The key in the state directory is not the identity's.
     #[error(
-        "{did}'s state_dir is inconsistent: the chain head names {head}, the pen is {pen}, \
-         and no earlier page names it either"
+        "{did}'s state_dir is inconsistent: the key in signing.key is not the one {named} \
+         names"
     )]
     Inconsistent {
         /// The identity.
         did: String,
-        /// The signing key the chain head names.
-        head: String,
-        /// The signing key the state directory holds.
-        pen: String,
+        /// What names the key it had to be: the DID, or the chain's pages.
+        named: String,
     },
     /// Rotation was asked of a `did:key`, whose name is its key.
     #[error(
@@ -297,6 +295,8 @@ fn write_pen(sdir: &Path, pen: &Pen, meta: &mut Meta) -> Result<(), IdentityErro
     };
     meta.insert("pen".into(), kind.into());
     meta.insert("public_key".into(), pen.multikey().into());
+    // a rotation may move to a key on another curve
+    meta.insert("curve".into(), pen.curve().name().into());
     if let Some(key) = key {
         write_secret(&sdir.join(SIGNING_KEY), key.secret_bytes().as_slice())?;
     }
@@ -508,12 +508,19 @@ impl IdentityBuilder {
             _ => Repo::create(&*did, pen.clone(), storage).await?,
         };
         if let Some(sdir) = &sdir {
-            fs::create_dir_all(sdir)?;
-            write_pen(
-                sdir,
-                &pen,
-                &mut new_meta("did:key", &did, None, pen.curve()),
-            )?;
+            let written = fs::create_dir_all(sdir)
+                .map_err(IdentityError::from)
+                .and_then(|()| {
+                    write_pen(
+                        sdir,
+                        &pen,
+                        &mut new_meta("did:key", &did, None, pen.curve()),
+                    )
+                });
+            if let Err(error) = written {
+                undo_mint(&repo).await;
+                return Err(error);
+            }
         }
         Ok(Identity {
             did,
@@ -541,7 +548,7 @@ impl IdentityBuilder {
             // minted off the box; the secret is never here
             Some(keys) => rotation_hashes(keys)?,
             None => {
-                let key = AnyPrivateKey::generate(ROTATION_ALGORITHM)?;
+                let key = AnyPrivateKey::generate(ROTATION_ALGORITHM);
                 let hash = rotation_key_hash(&key.public_key());
                 rotation_private = Some(key);
                 vec![hash]
@@ -552,24 +559,32 @@ impl IdentityBuilder {
         let storage = storage_for(sdir, self.storage)?;
         let repo = Repo::create(&*did, pen.clone(), storage).await?;
         if let Some(sdir) = sdir {
-            write_chain(sdir, &chain)?;
-            if let (true, Some(key)) = (self.persist_rotation_key, &rotation_private) {
-                log::warn!(
-                    target: "fastatp::identity",
-                    "persist_rotation_key writes the rotation private key (the recovery pen) \
-                     onto the serving box. The durability model recommends holding it colder \
-                     than the box; a box compromise is now also a rotation-authority \
-                     compromise. Prefer the key handed back, or next_rotation_keys."
-                );
-                write_secret(&sdir.join(ROTATION_KEY), key.secret_bytes().as_slice())?;
+            let write = || -> Result<(), IdentityError> {
+                write_chain(sdir, &chain)?;
+                if let (true, Some(key)) = (self.persist_rotation_key, &rotation_private) {
+                    log::warn!(
+                        target: "fastatp::identity",
+                        "persist_rotation_key writes the rotation private key (the recovery \
+                         pen) onto the serving box. The durability model recommends holding \
+                         it colder than the box; a box compromise is now also a \
+                         rotation-authority compromise. Prefer the key handed back, or \
+                         next_rotation_keys."
+                    );
+                    write_secret(&sdir.join(ROTATION_KEY), key.secret_bytes().as_slice())?;
+                }
+                // identity.json last: it is what bootstrap treats as "an
+                // identity lives here", so nothing is loadable until
+                // everything is written
+                write_pen(
+                    sdir,
+                    &pen,
+                    &mut new_meta("did:web", &did, Some(domain), pen.curve()),
+                )
+            };
+            if let Err(error) = write() {
+                undo_mint(&repo).await;
+                return Err(error);
             }
-            // identity.json last: it is what bootstrap treats as "an identity
-            // lives here", so nothing is loadable until everything is written
-            write_pen(
-                sdir,
-                &pen,
-                &mut new_meta("did:web", &did, Some(domain), pen.curve()),
-            )?;
         }
         Ok(Identity {
             did,
@@ -580,6 +595,18 @@ impl IdentityBuilder {
             state_dir: sdir.map(Path::to_owned),
             rotation_private_key: rotation_private,
         })
+    }
+}
+
+/// A mint whose files could not be written leaves no repo behind: the head
+/// it just made would otherwise turn every later bootstrap into "this repo
+/// already exists", for an identity nothing can load. Best effort, since
+/// the write's own error is the one to report.
+async fn undo_mint(repo: &Repo) {
+    let storage = repo.storage();
+    let forgotten = storage.heads.delete(repo.did()).await;
+    if forgotten.is_ok() {
+        let _ = storage.blocks.delete(repo.commit_cid());
     }
 }
 
@@ -603,7 +630,7 @@ async fn load(
         .transpose()?;
 
     let pen = if meta_str(&meta, "pen") == Some("external") {
-        let recorded = recorded.unwrap_or_default();
+        let recorded = recorded.clone().unwrap_or_default();
         let Some(pen) = given else {
             return Err(IdentityError::PenNeeded { did, recorded });
         };
@@ -628,34 +655,46 @@ async fn load(
         write_pen(sdir, &pen, &mut meta)?;
         pen
     } else {
-        let curve = match meta_str(&meta, "curve") {
-            // the curve the identity recorded, read back
-            Some(recorded) => Curve::parse(recorded)?,
-            None => UNRECORDED_CURVE,
+        // The key is read as the key it must be, never as whatever the
+        // bytes happen to be on a curve recorded beside them: the chain
+        // names it (its head, or the page before, when a rotation was
+        // interrupted), and a did:key is its own name.
+        let previous = match chain.as_ref().map(|chain| chain.pages.len()) {
+            Some(n) if n > 1 => {
+                let pages = &chain.as_ref().expect("counted above").pages;
+                Some(doc_signing_multikey(&pages[n - 2].document)?)
+            }
+            _ => None,
+        };
+        let own_name = did
+            .strip_prefix("did:key:")
+            .map(str::to_owned)
+            .or(recorded.clone());
+        let names: Vec<&str> = match &head_key {
+            Some(head_key) => std::iter::once(head_key.as_str())
+                .chain(previous.as_deref())
+                .collect(),
+            None => own_name.as_deref().into_iter().collect(),
         };
         let raw = fs::read(sdir.join(SIGNING_KEY))?;
-        Pen::software(PrivateKey::from_secret_bytes(&raw, curve)?)
+        let Some(key) = PrivateKey::from_secret_bytes_matching(&raw, &names) else {
+            let named = match &head_key {
+                Some(_) => "the chain's head, or the page before it,".to_owned(),
+                None => "the DID".to_owned(),
+            };
+            return Err(IdentityError::Inconsistent { did, named });
+        };
+        Pen::software(key)
     };
 
+    let pen_key = pen.multikey();
     if let (Some(pages), Some(head_key)) = (&mut chain, &head_key) {
-        let pen_key = pen.multikey();
         if head_key != &pen_key {
             // the chain was extended but the pen it names was never
             // persisted: a rotation interrupted between its two writes. The
             // page was never served (the pen that would sign under it was
             // lost with the crash), so drop it and carry on with the pen
-            // the box holds.
-            let previous = match pages.pages.len() {
-                0 | 1 => None,
-                n => Some(doc_signing_multikey(&pages.pages[n - 2].document)?),
-            };
-            if previous.as_deref() != Some(&pen_key) {
-                return Err(IdentityError::Inconsistent {
-                    did,
-                    head: head_key.clone(),
-                    pen: pen_key,
-                });
-            }
+            // the box holds, which the page before names.
             pages.pages.pop();
             write_chain(sdir, pages)?;
             log::warn!(
@@ -665,6 +704,12 @@ async fn load(
                  {pen_key}. Rotate again."
             );
         }
+    }
+    if recorded.as_deref() != Some(pen_key.as_str()) {
+        // the pen's key was written and its marker was not (a rotation
+        // interrupted between the two), or the marker predates recording
+        // it: finish the record
+        write_pen(sdir, &pen, &mut meta)?;
     }
 
     let storage = storage_for(Some(sdir), storage)?;
@@ -792,9 +837,12 @@ impl Identity {
         rotation_private_key: &AnyPrivateKey,
         next_rotation_keys: &[String],
     ) -> Result<(), IdentityError> {
-        let Some(chain) = &mut self.chain else {
+        let Some(current) = &self.chain else {
             return Err(IdentityError::NotDidWeb);
         };
+        // the page is added to a copy: the identity keeps the chain it had
+        // unless everything below succeeds
+        let mut chain = current.clone();
         // prove the new pen before anything changes: a hardware pen that is
         // unavailable, or signs with a key other than the one it reports,
         // fails here, with the chain, the state_dir and the head untouched
@@ -826,7 +874,7 @@ impl Identity {
         // completes (the pen is handed in) or rolls back (the page is
         // dropped). The repo head loads by content address either way.
         if let Some(sdir) = &self.state_dir {
-            write_chain(sdir, chain)?;
+            write_chain(sdir, &chain)?;
             write_pen(sdir, &new_pen, &mut read_meta(sdir)?)?;
             let persisted = sdir.join(ROTATION_KEY);
             if persisted.exists() {
@@ -840,6 +888,7 @@ impl Identity {
                 );
             }
         }
+        self.chain = Some(chain);
         self.rotation_private_key = None;
         self.pen = new_pen.clone();
         self.repo.set_pen(Some(new_pen));

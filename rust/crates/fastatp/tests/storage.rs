@@ -153,7 +153,7 @@ mod sqlite {
         });
     }
 
-    /// The tables as SQLite recorded them. `tests/test_cross_storage.py`
+    /// The tables as SQLite recorded them. `tests/test_cross_peer.py`
     /// holds the Python side to the same text, which is what lets one
     /// peer's database open from either language.
     #[test]

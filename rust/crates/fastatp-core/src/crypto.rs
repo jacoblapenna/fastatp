@@ -49,8 +49,6 @@ pub enum CryptoError {
     EcdsaContext,
     #[error("an ML-DSA-87 public key is {MLDSA87_PUBLIC_KEY_LEN} bytes, not {0}")]
     BadMlDsaPublicKeyLength(usize),
-    #[error("the operating system gave no randomness")]
-    NoRandomness,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,11 +132,6 @@ impl Algorithm {
 /// follows atproto, never FastATP's own choice.
 // Replace here when atproto moves to post-quantum signing.
 pub const SIGNING_ALGORITHM: Curve = Curve::K256;
-
-/// The curve of an identity whose `identity.json` was written before the
-/// curve was recorded. This is history, not a default: it never follows
-/// [`SIGNING_ALGORITHM`].
-pub const UNRECORDED_CURVE: Curve = Curve::K256;
 
 /// The algorithm of a rotation key: the cold key that signs a new page of an
 /// identity's continuity chain. The chain is FastATP's own, so this is
@@ -243,6 +236,19 @@ impl PrivateKey {
             Curve::K256 => Self::K256(k256::ecdsa::SigningKey::generate()),
             Curve::P256 => Self::P256(p256::ecdsa::SigningKey::generate()),
         }
+    }
+
+    /// Load a raw 32-byte private scalar as the key one of `multikeys`
+    /// names, on whichever curve that is; `None` when it is none of them.
+    ///
+    /// A stored key is read this way when what it must be is known (a DID
+    /// document names it): the bytes are then checked against the name, not
+    /// trusted to be on a curve recorded beside them.
+    pub fn from_secret_bytes_matching(data: &[u8], multikeys: &[&str]) -> Option<Self> {
+        [Curve::K256, Curve::P256]
+            .into_iter()
+            .filter_map(|curve| Self::from_secret_bytes(data, curve).ok())
+            .find(|key| multikeys.contains(&encode_multikey(&key.public_key()).as_str()))
     }
 
     /// The raw 32-byte private scalar, as [`PrivateKey::from_secret_bytes`]
@@ -401,15 +407,17 @@ impl AnyPrivateKey {
     }
 
     /// Generate a new private key of any algorithm from OS randomness
-    /// (mirrors `generate_key`).
+    /// (mirrors `generate_key`). Like [`PrivateKey::generate`], it panics if
+    /// the operating system has no randomness to give.
     #[cfg(feature = "rand")]
-    pub fn generate(algorithm: Algorithm) -> Result<Self, CryptoError> {
+    pub fn generate(algorithm: Algorithm) -> Self {
         match algorithm {
-            Algorithm::Ecdsa(curve) => Ok(Self::Ecdsa(PrivateKey::generate(curve))),
+            Algorithm::Ecdsa(curve) => Self::Ecdsa(PrivateKey::generate(curve)),
             Algorithm::MlDsa87 => {
                 let mut seed = Zeroizing::new([0u8; 32]);
-                getrandom::fill(seed.as_mut_slice()).map_err(|_| CryptoError::NoRandomness)?;
+                getrandom::fill(seed.as_mut_slice()).expect("the OS gives randomness");
                 Self::from_secret_bytes(seed.as_slice(), algorithm)
+                    .expect("32 bytes are an ML-DSA seed")
             }
         }
     }
@@ -739,13 +747,27 @@ mod tests {
     #[test]
     fn a_private_key_of_any_algorithm_round_trips_through_its_32_bytes() {
         for algorithm in [K256, P256, Algorithm::MlDsa87] {
-            let key = AnyPrivateKey::generate(algorithm).unwrap();
+            let key = AnyPrivateKey::generate(algorithm);
             let bytes = key.secret_bytes();
             let again = AnyPrivateKey::from_secret_bytes(bytes.as_slice(), algorithm).unwrap();
             assert_eq!(
                 encode_any_multikey(&again.public_key()),
                 encode_any_multikey(&key.public_key())
             );
+        }
+    }
+
+    #[test]
+    fn a_stored_key_is_read_as_the_key_it_is_named_to_be() {
+        for curve in [Curve::K256, Curve::P256] {
+            let key = PrivateKey::generate(curve);
+            let name = encode_multikey(&key.public_key());
+            let other = encode_multikey(&PrivateKey::generate(curve).public_key());
+            let bytes = key.secret_bytes();
+            let read = PrivateKey::from_secret_bytes_matching(bytes.as_slice(), &[&other, &name]);
+            assert_eq!(read.unwrap().curve(), curve);
+            assert!(PrivateKey::from_secret_bytes_matching(bytes.as_slice(), &[&other]).is_none());
+            assert!(PrivateKey::from_secret_bytes_matching(&bytes[..31], &[&name]).is_none());
         }
     }
 

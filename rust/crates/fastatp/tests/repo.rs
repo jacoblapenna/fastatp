@@ -8,7 +8,8 @@ use fastatp::cid::Cid;
 use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::repo::{CommitEvent, Import, Repo, RepoError, WriteOp};
-use fastatp::storage::{BlockStore, Storage, StorageError};
+use fastatp::storage::{BlockStore, Head, HeadStore, Storage, StorageError};
+use fastatp::BoxFuture;
 use fastatp_core::repo::verify_proof;
 use fastatp_core::sync::verify_commit_inversion;
 
@@ -34,11 +35,15 @@ async fn fresh() -> (Repo, Pen, Storage) {
     (repo, pen, storage)
 }
 
-/// Every block the store holds is one the head reaches: nothing leaked.
+/// The store holds exactly the blocks the head reaches: nothing leaked and
+/// nothing missing. Only for a repo that has its store to itself.
 fn assert_no_garbage(repo: &Repo) {
-    let before = repo.storage().blocks.cids().unwrap().len();
-    repo.collect_garbage().unwrap();
-    assert_eq!(repo.storage().blocks.cids().unwrap().len(), before);
+    let (_, reached) = fastatp::car::decode_car(&repo.export_car().unwrap()).unwrap();
+    let names = |cids: Vec<Cid>| -> std::collections::BTreeSet<String> {
+        cids.iter().map(Cid::to_string).collect()
+    };
+    let reached = names(reached.into_iter().map(|(cid, _)| cid).collect());
+    assert_eq!(names(repo.storage().blocks.cids().unwrap()), reached);
 }
 
 /// The `#commit` body a firehose sends for `event`.
@@ -212,6 +217,162 @@ fn a_follower_can_verify_every_commit_by_inverting_it() {
             let previous = verify_commit_inversion(&body(&did, event)).unwrap();
             assert_eq!(previous, event.prev_data);
         }
+    });
+}
+
+#[test]
+fn a_batch_that_writes_a_path_twice_announces_its_net_effect() {
+    run(async {
+        let (mut repo, _, _) = fresh().await;
+        let did = repo.did().to_owned();
+        repo.put_record(NOTE, "a", note("one")).await.unwrap();
+        let old = repo.list_records(NOTE)[0].1.clone();
+
+        let batches = [
+            // a replacement is one update
+            vec![
+                WriteOp::delete(NOTE, "a"),
+                WriteOp::create(NOTE, "a", note("two")),
+            ],
+            // the last of two updates is the update
+            vec![
+                WriteOp::update(NOTE, "a", note("3")),
+                WriteOp::update(NOTE, "a", note("4")),
+            ],
+            // a create the batch deletes again is nothing; the other write stands
+            vec![
+                WriteOp::create(NOTE, "b", note("brief")),
+                WriteOp::delete(NOTE, "b"),
+                WriteOp::create(NOTE, "c", note("stays")),
+            ],
+        ];
+        let mut announced = Vec::new();
+        for batch in batches {
+            let event = repo.apply_writes(batch).await.unwrap().unwrap();
+            // a follower can invert it: each path changes once
+            assert_eq!(
+                verify_commit_inversion(&body(&did, &event)).unwrap(),
+                event.prev_data
+            );
+            announced.push(event);
+            assert_no_garbage(&repo);
+        }
+        let ops = |event: &CommitEvent| -> Vec<(&str, String)> {
+            event
+                .ops
+                .iter()
+                .map(|op| (op.action, op.path.clone()))
+                .collect()
+        };
+        assert_eq!(ops(&announced[0]), [("update", format!("{NOTE}/a"))]);
+        assert_eq!(announced[0].ops[0].prev, Some(old));
+        assert_eq!(ops(&announced[1]), [("update", format!("{NOTE}/a"))]);
+        assert_eq!(ops(&announced[2]), [("create", format!("{NOTE}/c"))]);
+        assert_eq!(repo.get_record(NOTE, "a").unwrap(), Some(note("4")));
+        assert_eq!(repo.get_record(NOTE, "b").unwrap(), None);
+    });
+}
+
+/// A genesis made elsewhere: its head and its blocks.
+type Genesis = (Head, Vec<(Cid, Vec<u8>)>);
+
+/// A head store in which a rival's genesis lands just before ours is
+/// swapped in: two creators at the same moment, and we lose.
+struct Raced {
+    inner: Arc<dyn HeadStore>,
+    blocks: Arc<dyn BlockStore>,
+    rival: std::sync::Mutex<Option<Genesis>>,
+}
+
+impl HeadStore for Raced {
+    fn load<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<Option<Head>, StorageError>> {
+        self.inner.load(did)
+    }
+    fn swap<'a>(
+        &'a self,
+        did: &'a str,
+        expected: Option<&'a Head>,
+        new: &'a Head,
+    ) -> BoxFuture<'a, Result<bool, StorageError>> {
+        Box::pin(async move {
+            let rival = self.rival.lock().unwrap().take();
+            if let Some((head, blocks)) = rival {
+                for (cid, data) in &blocks {
+                    self.blocks.put(cid, data)?;
+                }
+                assert!(self.inner.swap(did, None, &head).await?);
+            }
+            self.inner.swap(did, expected, new).await
+        })
+    }
+    fn delete<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<(), StorageError>> {
+        self.inner.delete(did)
+    }
+}
+
+#[test]
+fn the_creator_that_loses_a_race_leaves_the_winners_repo_whole() {
+    run(async {
+        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let did = pen.did_key();
+        // the rival's genesis, made elsewhere: the same empty tree, its own commit
+        let elsewhere = Storage::memory();
+        let rival = Repo::create(&*did, pen.clone(), elsewhere.clone())
+            .await
+            .unwrap();
+        let rival_head = elsewhere.heads.load(&did).await.unwrap().unwrap();
+        let rival_blocks = fastatp::car::decode_car(&rival.export_car().unwrap())
+            .unwrap()
+            .1;
+
+        let memory = Storage::memory();
+        let raced = Arc::new(Raced {
+            inner: memory.heads.clone(),
+            blocks: memory.blocks.clone(),
+            rival: std::sync::Mutex::new(Some((rival_head, rival_blocks))),
+        });
+        let storage = Storage::new(memory.blocks.clone(), raced, None);
+
+        let lost = Repo::create(&*did, pen.clone(), storage.clone()).await;
+        assert!(matches!(lost.unwrap_err(), RepoError::AlreadyExists(_)));
+        // the tree both built is still there for the winner's head
+        let mut winner = Repo::open(&*did, Some(pen), storage).await.unwrap();
+        assert_eq!(winner.rev(), rival.rev());
+        assert_no_garbage(&winner);
+        winner
+            .put_record(NOTE, "a", note("carries on"))
+            .await
+            .unwrap();
+    });
+}
+
+/// A pen whose device fails.
+struct Broken(fastatp::crypto::PublicKey);
+
+impl fastatp::crypto::HardwareSigner for Broken {
+    fn public_key(&self) -> fastatp::crypto::PublicKey {
+        self.0.clone()
+    }
+    fn sign<'a>(
+        &'a self,
+        _message: &'a [u8],
+    ) -> BoxFuture<'a, Result<Vec<u8>, fastatp::crypto::CryptoError>> {
+        Box::pin(async {
+            Err(fastatp::crypto::CryptoError::SigningFailed(
+                "the device is unplugged".into(),
+            ))
+        })
+    }
+}
+
+#[test]
+fn a_genesis_the_pen_cannot_sign_leaves_nothing_in_the_store() {
+    run(async {
+        let pen = Pen::hardware(Broken(Pen::generate(SIGNING_ALGORITHM).public_key()));
+        let storage = Storage::memory();
+        let failed = Repo::create(pen.did_key(), pen, storage.clone()).await;
+        assert!(matches!(failed.unwrap_err(), RepoError::Commit(_)));
+        assert!(storage.blocks.cids().unwrap().is_empty());
     });
 }
 

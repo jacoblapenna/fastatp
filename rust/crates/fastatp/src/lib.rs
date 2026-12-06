@@ -6,8 +6,10 @@
 //!
 //! What is here today:
 //!
-//! - [`identity`]: mint an identity once and load it forever, as a
-//!   `did:key` or a `did:web` with a continuity chain, and rotate its keys.
+//! - [`identity`]: mint an identity as a `did:key` or a `did:web` with a
+//!   continuity chain, and rotate its keys. Given a state directory it is
+//!   minted once and loaded on every later run; without one it lasts as
+//!   long as the process.
 //! - [`repo`]: the signed repository of records a DID publishes.
 //! - [`storage`]: where a repo is kept. SQLite is built in (the `sqlite`
 //!   feature, on by default), memory is for tests, and three small traits
@@ -62,8 +64,8 @@ pub mod crypto {
     pub use fastatp_core::crypto::{
         decode_any_did_key, decode_any_multikey, decode_did_key, decode_multikey,
         encode_any_did_key, encode_any_multikey, encode_did_key, encode_multikey, sign_message,
-        verify_signature, Algorithm, AnyPrivateKey, AnyPublicKey, CryptoError, Curve, PrivateKey,
-        PublicKey, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
+        verify_any, verify_signature, Algorithm, AnyPrivateKey, AnyPublicKey, CryptoError, Curve,
+        PrivateKey, PublicKey, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
     };
 }
 

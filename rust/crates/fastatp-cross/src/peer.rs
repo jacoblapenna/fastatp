@@ -41,52 +41,65 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .take_rotation_private_key()
             .map(|key| data_encoding::HEXLOWER.encode(key.secret_bytes().as_slice()));
         let mut extra = serde_json::Map::new();
+        // a freshly minted identity's rotation key is handed over once: a
+        // command that then fails must still pass it on
+        let with_key = |error: String| match &minted_rotation_key {
+            Some(key) => format!("{error} (minted_rotation_key: {key})"),
+            None => error,
+        };
 
-        match (action.as_str(), rest) {
-            ("show", []) => {}
-            ("put", [collection, rkey, record]) => {
-                let parsed: serde_json::Value =
-                    serde_json::from_str(record).map_err(|e| format!("bad record JSON: {e}"))?;
-                let record = json::to_value(&parsed).map_err(|e| e.to_string())?;
-                identity
-                    .repo_mut()
-                    .put_record(collection, rkey, record)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
-            ("delete", [collection, rkey]) => {
-                identity
-                    .repo_mut()
-                    .delete_record(collection, rkey)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
-            ("blob", [mime_type, bytes_hex]) => {
-                let blob = identity
-                    .repo()
-                    .add_blob(&unhex(bytes_hex)?, mime_type)
-                    .map_err(|e| e.to_string())?;
-                extra.insert("blob".into(), json::from_value(&blob.to_value()));
-            }
-            ("gc-blobs", []) => {
-                let dropped = identity.repo().gc_blobs().map_err(|e| e.to_string())?;
-                extra.insert("dropped".into(), dropped.into());
-            }
-            ("rotate", [rotation_key_hex, next_rotation_key]) => {
-                let cold =
-                    AnyPrivateKey::from_secret_bytes(&unhex(rotation_key_hex)?, ROTATION_ALGORITHM)
+        let acted: Result<(), String> = async {
+            match (action.as_str(), rest) {
+                ("show", []) => {}
+                ("put", [collection, rkey, record]) => {
+                    let parsed: serde_json::Value = serde_json::from_str(record)
+                        .map_err(|e| format!("bad record JSON: {e}"))?;
+                    let record = json::to_value(&parsed).map_err(|e| e.to_string())?;
+                    identity
+                        .repo_mut()
+                        .put_record(collection, rkey, record)
+                        .await
                         .map_err(|e| e.to_string())?;
-                identity
-                    .rotate(
-                        Pen::generate(SIGNING_ALGORITHM),
-                        &cold,
-                        std::slice::from_ref(next_rotation_key),
+                }
+                ("delete", [collection, rkey]) => {
+                    identity
+                        .repo_mut()
+                        .delete_record(collection, rkey)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                ("blob", [mime_type, bytes_hex]) => {
+                    let blob = identity
+                        .repo()
+                        .add_blob(&unhex(bytes_hex)?, mime_type)
+                        .map_err(|e| e.to_string())?;
+                    extra.insert("blob".into(), json::from_value(&blob.to_value()));
+                }
+                ("gc-blobs", []) => {
+                    let dropped = identity.repo().gc_blobs().map_err(|e| e.to_string())?;
+                    extra.insert("dropped".into(), dropped.into());
+                }
+                ("rotate", [rotation_key_hex, next_rotation_key]) => {
+                    let cold = AnyPrivateKey::from_secret_bytes(
+                        &unhex(rotation_key_hex)?,
+                        ROTATION_ALGORITHM,
                     )
-                    .await
                     .map_err(|e| e.to_string())?;
+                    identity
+                        .rotate(
+                            Pen::generate(SIGNING_ALGORITHM),
+                            &cold,
+                            std::slice::from_ref(next_rotation_key),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                _ => return Err(format!("unknown peer action {action:?} {rest:?}")),
             }
-            _ => return Err(format!("unknown peer action {action:?} {rest:?}")),
+            Ok(())
         }
+        .await;
+        acted.map_err(with_key)?;
 
         let repo = identity.repo();
         let mut records = serde_json::Map::new();

@@ -33,7 +33,7 @@ fn web(state: &Path) -> IdentityBuilder {
 }
 
 fn cold_key() -> (AnyPrivateKey, String) {
-    let key = AnyPrivateKey::generate(ROTATION_ALGORITHM).unwrap();
+    let key = AnyPrivateKey::generate(ROTATION_ALGORITHM);
     let did = encode_any_did_key(&key.public_key());
     (key, did)
 }
@@ -375,39 +375,179 @@ fn rotation_turns_the_page_and_the_old_keys_are_done() {
     });
 }
 
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+}
+
 #[test]
 fn a_rotation_interrupted_before_its_pen_was_written_is_rolled_back() {
     run(async {
-        let state = tempfile::tempdir().unwrap();
-        let mut identity = web(state.path()).bootstrap().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (state, crashed) = (dir.path().join("state"), dir.path().join("crashed"));
+        let mut identity = web(&state).bootstrap().await.unwrap();
+        identity
+            .repo_mut()
+            .put_record(NOTE, "a", note("kept"))
+            .await
+            .unwrap();
         let cold = identity.take_rotation_private_key().unwrap();
-        let pen = identity.pen().multikey();
-        // what the box held before the rotation
-        let key_before = fs::read(state.path().join("signing.key")).unwrap();
-        let meta_before = fs::read(state.path().join("identity.json")).unwrap();
+        let pen = identity.pen().clone();
+        drop(identity);
+        // the box as it was before the rotation: its pen, its marker, and a
+        // repo head signed by that pen
+        copy_dir(&state, &crashed);
 
+        let mut identity = web(&state).bootstrap().await.unwrap();
         let (_, next) = cold_key();
         identity
             .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
             .await
             .unwrap();
         drop(identity);
-        // the crash: the chain was extended, the pen's files were not
-        fs::write(state.path().join("signing.key"), key_before).unwrap();
-        fs::write(state.path().join("identity.json"), meta_before).unwrap();
+        // the crash: of everything the rotation wrote, only the chain landed
+        fs::copy(state.join("chain.json"), crashed.join("chain.json")).unwrap();
 
-        let loaded = web(state.path()).bootstrap().await.unwrap();
-        assert_eq!(loaded.pen().multikey(), pen);
+        let loaded = web(&crashed).bootstrap().await.unwrap();
+        assert_eq!(loaded.pen().multikey(), pen.multikey());
         assert_eq!(
             loaded.chain().unwrap().pages.len(),
             1,
             "the unserved page is dropped"
         );
         loaded.chain().unwrap().verify().unwrap();
+        assert!(loaded.repo().commit().verify(&pen.public_key()));
+        assert_eq!(
+            loaded.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("kept"))
+        );
         // and the drop is durable
-        let text = fs::read_to_string(state.path().join("chain.json")).unwrap();
+        let text = fs::read_to_string(crashed.join("chain.json")).unwrap();
         let chain: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(chain["chain"].as_array().unwrap().len(), 1);
+    });
+}
+
+/// The curve a minted pen is not on.
+fn other_curve() -> fastatp::crypto::Curve {
+    let other = ["k256", "p256"]
+        .into_iter()
+        .find(|name| *name != SIGNING_ALGORITHM.name())
+        .unwrap();
+    fastatp::crypto::Curve::parse(other).unwrap()
+}
+
+#[test]
+fn a_rotation_onto_a_key_of_another_curve_loads_again() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, crashed) = (dir.path().join("state"), dir.path().join("crashed"));
+        let mut identity = web(&state).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let new_pen = Pen::generate(other_curve());
+        assert_ne!(new_pen.curve(), identity.pen().curve());
+        drop(identity);
+        copy_dir(&state, &crashed);
+
+        let mut identity = web(&state).bootstrap().await.unwrap();
+        let (_, next) = cold_key();
+        identity
+            .rotate(new_pen.clone(), &cold, &[next])
+            .await
+            .unwrap();
+        drop(identity);
+        assert_eq!(meta(&state)["curve"], new_pen.curve().name());
+        let loaded = web(&state).bootstrap().await.unwrap();
+        assert_eq!(loaded.pen().multikey(), new_pen.multikey());
+        assert!(loaded.repo().commit().verify(&new_pen.public_key()));
+
+        // a crash after the new key was written and before its marker was:
+        // the chain names the key, so it is read as that key, whatever
+        // curve the stale marker still records
+        fs::copy(state.join("chain.json"), crashed.join("chain.json")).unwrap();
+        fs::copy(state.join("signing.key"), crashed.join("signing.key")).unwrap();
+        assert_ne!(meta(&crashed)["curve"], new_pen.curve().name());
+        let finished = web(&crashed).bootstrap().await.unwrap();
+        assert_eq!(finished.pen().multikey(), new_pen.multikey());
+        assert_eq!(finished.chain().unwrap().pages.len(), 2);
+        assert_eq!(meta(&crashed)["curve"], new_pen.curve().name());
+        assert_eq!(meta(&crashed)["public_key"], new_pen.multikey());
+    });
+}
+
+#[test]
+fn a_did_key_whose_stored_key_is_not_its_own_is_refused() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        Identity::builder()
+            .state_dir(state.path())
+            .bootstrap()
+            .await
+            .unwrap();
+        // a damaged or replaced key would sign commits the DID cannot verify
+        let other = PrivateKey::generate(SIGNING_ALGORITHM);
+        fs::write(
+            state.path().join("signing.key"),
+            other.secret_bytes().as_slice(),
+        )
+        .unwrap();
+        let refused = Identity::builder()
+            .state_dir(state.path())
+            .bootstrap()
+            .await;
+        assert!(matches!(
+            refused.unwrap_err(),
+            IdentityError::Inconsistent { .. }
+        ));
+    });
+}
+
+#[test]
+fn a_mint_whose_files_cannot_be_written_leaves_no_repo_behind() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::memory();
+        // the state directory's path is taken by a file, so nothing can be
+        // written into it
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, b"in the way").unwrap();
+        let state = blocked.join("state");
+        for domain in [None, Some("alice.example")] {
+            let mut builder = Identity::builder()
+                .state_dir(&state)
+                .storage(storage.clone());
+            if let Some(domain) = domain {
+                builder = builder.domain(domain);
+            }
+            assert!(matches!(
+                builder.bootstrap().await.unwrap_err(),
+                IdentityError::Io(_)
+            ));
+        }
+        assert!(storage
+            .heads
+            .load("did:web:alice.example")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(
+            storage.blocks.cids().unwrap().len() <= 1,
+            "at most the shared empty tree"
+        );
+
+        // so the same storage mints cleanly once the directory can be made
+        let good = dir.path().join("state");
+        let minted = Identity::builder()
+            .domain("alice.example")
+            .state_dir(&good)
+            .storage(storage)
+            .bootstrap()
+            .await
+            .unwrap();
+        assert_eq!(minted.repo().seq(), 0);
     });
 }
 
@@ -451,6 +591,26 @@ fn a_tampered_state_directory_is_refused() {
             web(state.path()).bootstrap().await.unwrap_err(),
             IdentityError::Inconsistent { .. }
         ));
+    });
+}
+
+#[test]
+fn a_rotation_that_cannot_be_written_leaves_the_identity_as_it_was() {
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let mut identity = web(state.path()).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let pen = identity.pen().multikey();
+        // the chain file's place is taken by a directory: the write fails
+        fs::remove_file(state.path().join("chain.json")).unwrap();
+        fs::create_dir(state.path().join("chain.json")).unwrap();
+        let (_, next) = cold_key();
+        let failed = identity
+            .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
+            .await;
+        assert!(matches!(failed.unwrap_err(), IdentityError::Io(_)));
+        assert_eq!(identity.chain().unwrap().pages.len(), 1);
+        assert_eq!(identity.pen().multikey(), pen);
     });
 }
 

@@ -24,6 +24,18 @@ fn stored_cid(raw: &[u8]) -> Result<Cid, StorageError> {
     Cid::from_bytes(raw).map_err(StorageError::new)
 }
 
+/// A sequence number as the `heads` table keeps it: SQLite's integer is
+/// signed, so one past its range is refused, never wrapped.
+fn seq_column(seq: u64) -> Result<i64, StorageError> {
+    i64::try_from(seq)
+        .map_err(|_| StorageError::new(format!("sequence {seq} is past what the table holds")))
+}
+
+/// A sequence number read back: a negative one was never written by a peer.
+fn stored_seq(seq: i64) -> Result<u64, StorageError> {
+    u64::try_from(seq).map_err(|_| StorageError::new(format!("stored sequence {seq} is negative")))
+}
+
 fn open(path: &Path) -> Result<Connection, StorageError> {
     let db = Connection::open(path).map_err(failed)?;
     // write-ahead logging, so a crash mid-write cannot corrupt the file
@@ -138,7 +150,7 @@ impl SqliteStore {
         row.map(|(cid, seq)| {
             Ok(Head {
                 cid: stored_cid(&cid)?,
-                seq: seq as u64,
+                seq: stored_seq(seq)?,
             })
         })
         .transpose()
@@ -150,20 +162,21 @@ impl SqliteStore {
         expected: Option<&Head>,
         new: &Head,
     ) -> Result<bool, StorageError> {
+        let new_seq = seq_column(new.seq)?;
         let db = locked(&self.db);
         let changed = match expected {
             None => db.execute(
                 "INSERT OR IGNORE INTO heads (did, cid, seq) VALUES (?, ?, ?)",
-                params![did, new.cid.as_bytes(), new.seq as i64],
+                params![did, new.cid.as_bytes(), new_seq],
             ),
             Some(expected) => db.execute(
                 "UPDATE heads SET cid = ?, seq = ? WHERE did = ? AND cid = ? AND seq = ?",
                 params![
                     new.cid.as_bytes(),
-                    new.seq as i64,
+                    new_seq,
                     did,
                     expected.cid.as_bytes(),
-                    expected.seq as i64
+                    seq_column(expected.seq)?
                 ],
             ),
         }

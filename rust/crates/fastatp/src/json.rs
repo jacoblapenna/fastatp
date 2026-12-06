@@ -15,7 +15,7 @@
 //! ```
 
 use fastatp_core::cid::Cid;
-use fastatp_core::dagcbor::Value;
+use fastatp_core::dagcbor::{Value, MAX_DEPTH};
 use thiserror::Error;
 
 /// JSON that has no data-model form.
@@ -31,10 +31,25 @@ pub enum JsonError {
     /// A `$bytes` that is not base64.
     #[error("bad $bytes: {0}")]
     BadBytes(String),
+    /// A `$type` that is not a non-empty string, or a malformed blob.
+    #[error("bad $type: {0}")]
+    BadType(String),
+    /// Nested deeper than the data model allows.
+    #[error("nested deeper than the data model's {MAX_DEPTH} levels")]
+    TooDeep,
 }
 
-/// Read JSON into the data model.
+/// Read JSON into the data model. Nesting deeper than the data model's
+/// limit is refused, as it is when a record is encoded.
 pub fn to_value(json: &serde_json::Value) -> Result<Value, JsonError> {
+    read(json, 0)
+}
+
+fn read(json: &serde_json::Value, depth: usize) -> Result<Value, JsonError> {
+    if depth > MAX_DEPTH {
+        return Err(JsonError::TooDeep);
+    }
+    let to_value = |json: &serde_json::Value| read(json, depth + 1);
     Ok(match json {
         serde_json::Value::Null => Value::Null,
         serde_json::Value::Bool(b) => Value::Bool(*b),
@@ -47,17 +62,34 @@ pub fn to_value(json: &serde_json::Value) -> Result<Value, JsonError> {
             Value::Array(items.iter().map(to_value).collect::<Result<_, _>>()?)
         }
         serde_json::Value::Object(entries) => {
-            if entries.len() == 1 {
-                if let Some(serde_json::Value::String(link)) = entries.get("$link") {
-                    let cid = Cid::parse(link).map_err(|e| JsonError::BadLink(e.to_string()))?;
-                    return Ok(Value::Link(cid));
-                }
-                if let Some(serde_json::Value::String(b64)) = entries.get("$bytes") {
-                    // atproto strips the padding; accept it either way
-                    let bytes = data_encoding::BASE64_NOPAD
-                        .decode(b64.trim_end_matches('=').as_bytes())
-                        .map_err(|e| JsonError::BadBytes(e.to_string()))?;
-                    return Ok(Value::Bytes(bytes));
+            // a dollar-form is the whole object and a string, or it is refused
+            if let Some(b64) = entries.get("$bytes") {
+                return match (entries.len(), b64) {
+                    (1, serde_json::Value::String(b64)) => bytes(b64).map(Value::Bytes),
+                    _ => Err(JsonError::BadBytes(
+                        "a $bytes object has exactly one key, a base64 string".into(),
+                    )),
+                };
+            }
+            if let Some(link) = entries.get("$link") {
+                return match (entries.len(), link) {
+                    (1, serde_json::Value::String(link)) => Cid::parse(link)
+                        .map(Value::Link)
+                        .map_err(|e| JsonError::BadLink(e.to_string())),
+                    _ => Err(JsonError::BadLink(
+                        "a $link object has exactly one key, a CID string".into(),
+                    )),
+                };
+            }
+            if let Some(kind) = entries.get("$type") {
+                match kind.as_str() {
+                    None | Some("") => {
+                        return Err(JsonError::BadType(
+                            "$type must be a non-empty string".into(),
+                        ))
+                    }
+                    Some("blob") => blob(entries)?,
+                    Some(_) => {}
                 }
             }
             let mut fields = Vec::with_capacity(entries.len());
@@ -67,6 +99,40 @@ pub fn to_value(json: &serde_json::Value) -> Result<Value, JsonError> {
             Value::map(fields)
         }
     })
+}
+
+/// The bytes of a `$bytes` string. atproto writes it without padding;
+/// padding is accepted when it is exactly what the length calls for.
+fn bytes(b64: &str) -> Result<Vec<u8>, JsonError> {
+    let bare = b64.trim_end_matches('=');
+    let padding = b64.len() - bare.len();
+    if padding != 0 && padding != (4 - bare.len() % 4) % 4 {
+        return Err(JsonError::BadBytes("wrong base64 padding".into()));
+    }
+    data_encoding::BASE64_NOPAD
+        .decode(bare.as_bytes())
+        .map_err(|e| JsonError::BadBytes(e.to_string()))
+}
+
+/// A `$type: "blob"` object carries its `ref`, a string `mimeType` and an
+/// integer `size`.
+fn blob(entries: &serde_json::Map<String, serde_json::Value>) -> Result<(), JsonError> {
+    for key in ["ref", "mimeType", "size"] {
+        if !entries.contains_key(key) {
+            return Err(JsonError::BadType(format!("a blob is missing {key:?}")));
+        }
+    }
+    if !entries["mimeType"].is_string() {
+        return Err(JsonError::BadType(
+            "a blob's mimeType must be a string".into(),
+        ));
+    }
+    if !(entries["size"].is_i64() || entries["size"].is_u64()) {
+        return Err(JsonError::BadType(
+            "a blob's size must be an integer".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Write a data-model value as JSON.
@@ -88,5 +154,72 @@ pub fn from_value(value: &Value) -> serde_json::Value {
             }
             serde_json::Value::Object(object)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nesting_past_the_data_models_limit_is_refused() {
+        let nested = |levels: usize| {
+            (0..levels).fold(serde_json::json!(1), |inner, _| serde_json::json!([inner]))
+        };
+        assert!(to_value(&nested(MAX_DEPTH)).is_ok());
+        assert!(matches!(
+            to_value(&nested(MAX_DEPTH + 1)),
+            Err(JsonError::TooDeep)
+        ));
+    }
+
+    #[test]
+    fn links_and_bytes_cross_in_their_dollar_forms() {
+        let cid = Cid::from_raw(b"x");
+        let json = serde_json::json!({
+            "link": {"$link": cid.to_string()},
+            "padded": {"$bytes": "aGk="},
+            "bare": {"$bytes": "aGk"},
+        });
+        let value = to_value(&json).unwrap();
+        assert_eq!(value.get("link").and_then(Value::as_link), Some(&cid));
+        assert_eq!(
+            value.get("padded").and_then(Value::as_bytes),
+            Some(&b"hi"[..])
+        );
+        assert_eq!(value.get("bare"), value.get("padded"));
+        assert_eq!(
+            from_value(&value)["padded"],
+            serde_json::json!({"$bytes": "aGk"})
+        );
+        assert!(matches!(
+            to_value(&serde_json::json!({"$link": "not a cid"})),
+            Err(JsonError::BadLink(_))
+        ));
+    }
+
+    #[test]
+    fn a_malformed_dollar_form_is_refused_not_read_as_a_map() {
+        let cid = Cid::from_raw(b"x").to_string();
+        for bad in [
+            serde_json::json!({"$link": cid, "extra": 1}),
+            serde_json::json!({"$link": 1}),
+            serde_json::json!({"$bytes": "aGk", "extra": 1}),
+            serde_json::json!({"$bytes": ["aGk"]}),
+            serde_json::json!({"$bytes": "aGk=="}),
+            serde_json::json!({"$bytes": "aGk====="}),
+            serde_json::json!({"$type": ""}),
+            serde_json::json!({"$type": 1}),
+            serde_json::json!({"$type": "blob", "mimeType": "text/plain", "size": 2}),
+            serde_json::json!({"$type": "blob", "ref": {"$link": cid}, "mimeType": 1, "size": 2}),
+            serde_json::json!({"$type": "blob", "ref": {"$link": cid}, "mimeType": "a/b", "size": "2"}),
+        ] {
+            assert!(to_value(&bad).is_err(), "{bad} was read");
+        }
+        let blob = serde_json::json!(
+            {"$type": "blob", "ref": {"$link": cid}, "mimeType": "a/b", "size": 2}
+        );
+        assert!(to_value(&blob).is_ok());
+        assert!(to_value(&serde_json::json!({"$type": "com.example.note"})).is_ok());
     }
 }
