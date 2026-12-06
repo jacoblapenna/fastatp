@@ -20,7 +20,7 @@ use pyo3::types::PyString;
 use crate::errors::Error;
 
 /// `value` as Rust text, each lone surrogate replaced by U+FFFD.
-fn text<'a>(value: &'a Bound<'_, PyString>) -> PyResult<Cow<'a, str>> {
+pub(crate) fn text<'a>(value: &'a Bound<'_, PyString>) -> PyResult<Cow<'a, str>> {
     if let Ok(text) = value.to_str() {
         return Ok(Cow::Borrowed(text));
     }

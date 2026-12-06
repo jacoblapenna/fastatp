@@ -226,3 +226,46 @@ def syntax_at_uri(value: str, strict: bool = True) -> None:
 def syntax_grapheme_len(value: str) -> int:
     """How many extended grapheme clusters ``value`` holds, which is what
     ``maxGraphemes`` and ``minGraphemes`` count."""
+
+def authz_is_expired(expires_at: str | None, now_micros: int) -> bool:
+    """Whether a grant with this ``expiresAt`` has expired at ``now_micros``
+    (microseconds since the Unix epoch). None never expires; a value that is
+    not an atproto datetime always has."""
+
+def authz_rkey_minted(rkey: str) -> int:
+    """When a record key was minted, in microseconds, if it is a TID; 0 for
+    any other key."""
+
+def authz_newest_live(
+    grants: Sequence[tuple[str, str, str | None, str | None]],
+    now_micros: int,
+    issuer: str | None = None,
+) -> list[int]:
+    """The grant that speaks for each subject. ``grants`` are ``(rkey,
+    subject, issuer, expires_at)`` in the repo's order; the answer is
+    positions in it, one per subject, in the order the subjects first appear
+    among the live grants. With ``issuer`` given, a grant naming another
+    issuer is dropped first."""
+
+class DelegationWalk:
+    """The presence walk: is ``pen`` vouched for by ``root``, right now?
+
+    While ``wanted()`` names a DID, read that DID's repo and ``supply`` its
+    live delegations, or None when it cannot be read. When ``wanted()`` is
+    None the walk has ended and ``chain()`` is the answer.
+    """
+
+    def __init__(self, pen: str, root: str) -> None: ...
+    def wanted(self) -> str | None:
+        """The DID whose live delegations the walk needs next, or None when
+        it has ended."""
+
+    def supply(self, live: Sequence[tuple[str, str]] | None) -> None:
+        """Answer ``wanted()``: ``(rkey, subject)`` for each live delegation
+        in that repo, in the repo's order, or None for a repo that could not
+        be read."""
+
+    def chain(self) -> list[tuple[str, str, str]] | None:
+        """The chain from the root down to the pen as ``(issuer, rkey,
+        subject)`` links, empty when the pen is the root; None when there is
+        no live chain, or the walk has not ended."""

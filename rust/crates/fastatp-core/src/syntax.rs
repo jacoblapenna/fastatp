@@ -331,6 +331,26 @@ pub fn datetime(v: &str) -> Check {
     Ok(())
 }
 
+/// The moment an atproto datetime names, in microseconds since the Unix
+/// epoch, digits past the sixth of a fraction dropped. A string that is
+/// not an atproto datetime is an error, as [`datetime`] says it.
+pub fn datetime_micros(v: &str) -> Result<i64, SyntaxError> {
+    datetime(v)?;
+    let Some([year, month, day, hour, minute, second, offset]) = datetime_fields(v) else {
+        return Err(SyntaxError("datetime syntax not valid"));
+    };
+    let days = days_from_civil(year, month, day) - days_from_civil(1970, 1, 1);
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
+    let mut fraction = 0;
+    if let Some((_, after)) = v.split_once('.') {
+        let mut digits = after.bytes().take_while(u8::is_ascii_digit);
+        for _ in 0..6 {
+            fraction = fraction * 10 + digits.next().map_or(0, |digit| i64::from(digit - b'0'));
+        }
+    }
+    Ok(seconds * 1_000_000 + fraction)
+}
+
 // --- language (BCP 47) -------------------------------------------------------
 
 const GRANDFATHERED: [&str; 26] = [
@@ -625,6 +645,23 @@ pub fn grapheme_len(v: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_datetime_names_a_moment_in_microseconds() {
+        assert_eq!(datetime_micros("1970-01-01T00:00:00Z"), Ok(0));
+        assert_eq!(datetime_micros("1970-01-01T00:00:00.5Z"), Ok(500_000));
+        assert_eq!(
+            datetime_micros("1970-01-01T00:00:01.1234567899Z"),
+            Ok(1_123_456)
+        );
+        assert_eq!(datetime_micros("1970-01-01T01:00:00+01:00"), Ok(0));
+        assert_eq!(datetime_micros("1969-12-31T23:59:59.25Z"), Ok(-750_000));
+        assert_eq!(
+            datetime_micros("2026-12-05T12:00:00-08:00"),
+            Ok(1_796_500_800_000_000)
+        );
+        assert!(datetime_micros("2026-12-05").is_err());
+    }
 
     #[test]
     fn a_whole_string_must_match() {

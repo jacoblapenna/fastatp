@@ -21,8 +21,10 @@ semantics — the developer's request/reply lexicons stay theirs.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 
+from fastatp import _core
+from fastatp.authz.capability import micros
 from fastatp.authz.wireguard import (
     WireGuardPeerInfo,
     build_wireguard_uri,
@@ -68,12 +70,8 @@ class Attestation(Lexicon):
         return info
 
     def is_expired(self, now: datetime | None = None) -> bool:
-        moment = now or datetime.now(UTC)
-        try:
-            expiry = datetime.fromisoformat(self.expires_at.replace("Z", "+00:00"))
-        except ValueError:
-            return True  # unparseable expiry fails closed
-        return expiry <= moment
+        # an expiry that cannot be read fails closed
+        return _core.authz_is_expired(self.expires_at, micros(now))
 
 
 def build_attestation(
