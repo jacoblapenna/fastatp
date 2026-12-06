@@ -39,7 +39,7 @@ from typing import Any
 import httpx
 
 from fastatp import _core
-from fastatp.did.document import DIDDocument, Service, VerificationMethod
+from fastatp.did.document import DIDDocument
 from fastatp.exceptions import (
     DIDDocumentInvalid,
     DIDNotFound,
@@ -98,34 +98,10 @@ def _document_from_op(did: str, op: dict[str, Any]) -> DIDDocument:
     PLC-internal and never appear in the document; verification methods keep
     their map key as the fragment.
     """
-    methods = []
-    declared = op.get("verificationMethods")
-    if declared is None:
-        declared = {}
-    if not isinstance(declared, dict):
-        raise DIDDocumentInvalid(f"{did}: malformed document data in chain head")
-    for fragment, did_key in declared.items():
-        if not isinstance(did_key, str) or not did_key.startswith("did:key:z"):
-            raise DIDDocumentInvalid(f"{did}: verification method {fragment!r} is not a did:key")
-        methods.append(
-            VerificationMethod(
-                id=f"{did}#{fragment}",
-                controller=did,
-                public_key_multibase=did_key[len("did:key:") :],
-            )
-        )
+    rendered = _core.plc_document_from_op(did, op)  # refuses a malformed head
     try:
-        services = [
-            Service(id=f"#{sid}", type=svc["type"], service_endpoint=svc["endpoint"])
-            for sid, svc in dict(op.get("services") or {}).items()
-        ]
-        return DIDDocument(
-            id=did,
-            also_known_as=list(op.get("alsoKnownAs") or []),
-            verification_method=methods,
-            service=services,
-        )
-    except (KeyError, TypeError, ValueError):
+        return DIDDocument.from_json_dict(rendered)
+    except DIDDocumentInvalid:
         # fail closed on malformed structure, per the documented contract
         raise DIDDocumentInvalid(f"{did}: malformed document data in chain head") from None
 
@@ -221,12 +197,7 @@ class PLCResolver:
             raise DIDResolutionTimeout(f"{did}: {e}") from None
         except httpx.HTTPError as e:
             raise DIDNotFound(f"{did}: {e}") from None
-        if response.status_code == 404:
-            raise DIDNotFound(f"{did}: 404 from {url}")
-        if response.status_code == 410:
-            raise DIDNotFound(f"{did}: tombstoned (410 from {url})")
-        if response.status_code != 200:
-            raise DIDNotFound(f"{did}: HTTP {response.status_code} from {url}")
+        _core.resolve_document_status(did, url, response.status_code, True)
         try:
             return response.json()
         except ValueError as e:

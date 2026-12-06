@@ -6,7 +6,7 @@
 //! media) are referenced by CID and collected on their own, so they may live
 //! beside or elsewhere.
 //!
-//! Two storages ship. [`Storage::sqlite`] is the built-in durable one: a
+//! Two storages ship. `Storage::sqlite` is the built-in durable one: a
 //! directory with `blocks.sqlite` (blocks and heads in one file) and
 //! `blobs.sqlite`. They are the same files, with the same tables, that the
 //! Python package's `SqliteStorage` keeps, so a peer's database opens from

@@ -1,0 +1,586 @@
+//! What a DID resolver decides, with the fetching left to the caller.
+//!
+//! Resolving a `did:web` or a `did:plc` means an HTTP request, and this
+//! crate opens no socket. So the work is split: a resolver in either
+//! language asks here where to fetch, fetches with its own client, and
+//! hands back what came: here it is decided what the status means, how long
+//! the answer may be cached, and whether a document that advertises a
+//! continuity twin is backed by that twin's chain. A Python resolver and a
+//! Rust one therefore refuse the same documents for the same reasons.
+
+use thiserror::Error;
+
+use crate::continuity::{
+    doc_signing_multikey, Chain, ContinuityError, DID_CONTEXT, MULTIKEY_CONTEXT,
+};
+use crate::crypto::decode_multikey;
+use crate::dagcbor::Value;
+
+/// Hosts a `did:web` reaches over plain HTTP, so local development works.
+const LOCAL_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+
+/// Why a DID did not resolve.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum ResolveError {
+    /// The DID is not a `did:web`.
+    #[error("not a did:web: {0:?}")]
+    NotDidWeb(String),
+    /// A `did:web` with nothing where its host goes.
+    #[error("did:web has empty host: {0:?}")]
+    EmptyHost(String),
+    /// A `did:web` whose host or path, once decoded, is not a host name
+    /// with an optional port and plain path segments: it holds a character
+    /// that would change which server the URL reaches.
+    #[error("did:web does not name a host and path: {0:?}")]
+    BadHost(String),
+    /// The DID is not a `did:key`.
+    #[error("not a did:key: {0:?}")]
+    NotDidKey(String),
+    /// A `did:key` whose key does not decode.
+    #[error("invalid did:key: {0}")]
+    BadDidKey(String),
+    /// The operator's host policy refused the host the DID names.
+    #[error("{did}: host {host:?} refused by resolver host_policy")]
+    HostRefused { did: String, host: String },
+    /// The server answered that there is no such document.
+    #[error("{did}: 404 from {url}")]
+    Missing { did: String, url: String },
+    /// The server answered that the DID is deactivated.
+    #[error("{did}: tombstoned (410 from {url})")]
+    Tombstoned { did: String, url: String },
+    /// The server answered with a status that is not a document.
+    #[error("{did}: HTTP {status} from {url}")]
+    Status {
+        did: String,
+        url: String,
+        status: u16,
+    },
+    /// The document served is for another DID.
+    #[error("{did}: document id mismatch ({found:?})")]
+    IdMismatch { did: String, found: String },
+    /// A continuity twin is required and the document advertises none.
+    #[error("{0}: strict continuity required but the document advertises no twin")]
+    NoTwin(String),
+    /// The document advertises a twin whose chain could not be had.
+    #[error("{did}: advertises twin {twin:?} but its chain log is unreachable (fail closed)")]
+    ChainUnreachable { did: String, twin: String },
+    /// The chain's server answered with a status that is not a chain.
+    #[error("chain fetch {url} returned {status}")]
+    ChainStatus { url: String, status: u16 },
+    /// The twin's genesis does not name this DID.
+    #[error("{did}: the twin's genesis binds to {bound:?}, not back to this DID")]
+    NotBoundBack { did: String, bound: String },
+    /// The chain is another twin's.
+    #[error("{did}: served twin {twin:?} != chain twin {chain_twin:?}")]
+    OtherTwin {
+        did: String,
+        twin: String,
+        chain_twin: String,
+    },
+    /// The document's signing key is not the one at the chain's head.
+    #[error(
+        "{0}: served signing key does not match the continuity chain head \
+         (swapped keys without a valid chain extension — fail closed)"
+    )]
+    KeyNotAtHead(String),
+    /// The chain itself does not verify.
+    #[error(transparent)]
+    Chain(#[from] ContinuityError),
+}
+
+impl ResolveError {
+    /// True when the DID has no document (a miss), as opposed to having one
+    /// that cannot be trusted. A chain of resolvers moves on after a miss.
+    pub fn is_not_found(&self) -> bool {
+        matches!(
+            self,
+            ResolveError::NotDidWeb(_)
+                | ResolveError::EmptyHost(_)
+                | ResolveError::BadHost(_)
+                | ResolveError::NotDidKey(_)
+                | ResolveError::BadDidKey(_)
+                | ResolveError::HostRefused { .. }
+                | ResolveError::Missing { .. }
+                | ResolveError::Tombstoned { .. }
+                | ResolveError::Status { .. }
+        )
+    }
+}
+
+/// Percent-decode one segment of a `did:web`, reading the bytes as UTF-8.
+fn unquote(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+        match (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
+            (b'%', Some(&hi), Some(&lo)) if hex(hi).is_some() && hex(lo).is_some() => {
+                out.push(hex(hi).unwrap_or(0) * 16 + hex(lo).unwrap_or(0));
+                i += 3;
+            }
+            (byte, _, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The host and path segments a `did:web` names, percent-decoded.
+fn web_segments(did: &str) -> Result<Vec<String>, ResolveError> {
+    let id = did
+        .strip_prefix("did:web:")
+        .ok_or_else(|| ResolveError::NotDidWeb(did.to_owned()))?;
+    let segments: Vec<String> = id.split(':').map(unquote).collect();
+    if segments[0].is_empty() {
+        return Err(ResolveError::EmptyHost(did.to_owned()));
+    }
+    // What is decoded goes into a URL, and the host policy is asked about
+    // the host read here. A character that ends the authority or starts
+    // userinfo (`a.example:@evil.example`) would send the request somewhere
+    // the policy never saw, so the host is a name and an optional numeric
+    // port and nothing else, and a path segment stays one segment.
+    let plain = |text: &str, extra: &[char]| {
+        !text.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || "/?#\\@".contains(c) || extra.contains(&c)
+        })
+    };
+    let host = &segments[0];
+    let name = bare_host(host);
+    let port = &host[name.len()..];
+    let name_ok = match name.strip_prefix('[') {
+        // in brackets, an IPv6 address and nothing else
+        Some(inner) => inner
+            .strip_suffix(']')
+            .is_some_and(|address| address.parse::<std::net::Ipv6Addr>().is_ok()),
+        None => plain(name, &['[', ']']),
+    };
+    let port_ok = port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    let path_ok = segments[1..].iter().all(|segment| {
+        !segment.is_empty() && segment != "." && segment != ".." && plain(segment, &[])
+    });
+    if !(name_ok && !name.is_empty() && port_ok && path_ok) {
+        return Err(ResolveError::BadHost(did.to_owned()));
+    }
+    Ok(segments)
+}
+
+/// A host without its port: `[::1]:8080` is `[::1]`, `a.example:8080` is
+/// `a.example`.
+fn bare_host(host: &str) -> &str {
+    if host.starts_with('[') {
+        match host.find(']') {
+            Some(end) => &host[..=end],
+            None => host,
+        }
+    } else {
+        host.split(':').next().unwrap_or(host)
+    }
+}
+
+/// Where a `did:web`'s document is served, per the W3C-CCG did:web spec.
+///
+/// `did:web:host` is `https://host/.well-known/did.json` and
+/// `did:web:host:a:b` is `https://host/a/b/did.json`. Percent-encoding in
+/// the identifier is decoded (`%3A` for a port). A local host is reached
+/// over plain HTTP.
+// FASTATP-CONFLICT: atproto supports hostname-level did:web only (its did
+// spec says path-based did:web is unsupported). FastATP resolves a
+// deliberate superset: path-form DIDs (`did:web:host:<slug>`) are the
+// continuity twins, self-certifying and internal, never announced to a
+// relay. Anything atproto sees gets its own hostname.
+pub fn did_web_url(did: &str) -> Result<String, ResolveError> {
+    let segments = web_segments(did)?;
+    let host = &segments[0];
+    let scheme = if LOCAL_HOSTS.contains(&bare_host(host)) {
+        "http"
+    } else {
+        "https"
+    };
+    if segments.len() == 1 {
+        return Ok(format!("{scheme}://{host}/.well-known/did.json"));
+    }
+    Ok(format!(
+        "{scheme}://{host}/{}/did.json",
+        segments[1..].join("/")
+    ))
+}
+
+/// The host a `did:web` would be fetched from, as an operator's host policy
+/// is asked about it: lower case, with no port and no brackets.
+pub fn did_web_host(did: &str) -> Result<String, ResolveError> {
+    let segments = web_segments(did)?;
+    let host = bare_host(&segments[0]);
+    let host = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    Ok(host.to_lowercase())
+}
+
+/// Where a continuity twin's chain log is served: beside its document.
+pub fn chain_url(twin: &str) -> Result<String, ResolveError> {
+    let url = did_web_url(twin)?;
+    let base = url.strip_suffix("/did.json").unwrap_or(&url);
+    Ok(format!("{base}/chain.json"))
+}
+
+/// What the status of a document fetch means. `Ok` is a 200, whose body is
+/// the document. A 410 is a deactivated DID where the server is one that
+/// says so (`gone_is_tombstone`, a PLC directory).
+pub fn document_status(
+    did: &str,
+    url: &str,
+    status: u16,
+    gone_is_tombstone: bool,
+) -> Result<(), ResolveError> {
+    let (did, url) = (did.to_owned(), url.to_owned());
+    match status {
+        200 => Ok(()),
+        404 => Err(ResolveError::Missing { did, url }),
+        410 if gone_is_tombstone => Err(ResolveError::Tombstoned { did, url }),
+        status => Err(ResolveError::Status { did, url, status }),
+    }
+}
+
+/// What the status of a chain fetch means: `Ok(true)` is a chain to read,
+/// `Ok(false)` is no chain there (a 404).
+pub fn chain_status(url: &str, status: u16) -> Result<bool, ResolveError> {
+    match status {
+        200 => Ok(true),
+        404 => Ok(false),
+        status => Err(ResolveError::ChainStatus {
+            url: url.to_owned(),
+            status,
+        }),
+    }
+}
+
+/// A fetched document must be the one asked for.
+pub fn check_document_id(did: &str, document: &Value) -> Result<(), ResolveError> {
+    let found = document.get("id").and_then(Value::as_str).unwrap_or("");
+    if found != did {
+        return Err(ResolveError::IdMismatch {
+            did: did.to_owned(),
+            found: found.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// How many seconds a response may be cached, from its `Cache-Control`
+/// header and the resolver's own cap. Zero means do not cache.
+///
+/// The author of a document controls its `max-age`, so the cap is what
+/// bounds how long a rotated-away key can go on being trusted.
+pub fn cache_seconds(cache_control: &str, cap: f64) -> f64 {
+    // directive names are case-insensitive
+    let cache_control = &cache_control.to_ascii_lowercase();
+    if cache_control.contains("no-store") || cache_control.contains("no-cache") {
+        return 0.0;
+    }
+    let Some(max_age) = max_age(cache_control) else {
+        return 0.0;
+    };
+    (max_age as f64).min(cap).max(0.0)
+}
+
+/// The first `max-age=<digits>` that is a directive of its own: not the
+/// tail of `s-maxage` or of any longer name.
+fn max_age(cache_control: &str) -> Option<u64> {
+    const NAME: &str = "max-age=";
+    let bytes = cache_control.as_bytes();
+    let mut from = 0;
+    while let Some(at) = cache_control[from..].find(NAME) {
+        let start = from + at;
+        let digits_from = start + NAME.len();
+        let own_directive = start == 0 || {
+            let before = bytes[start - 1];
+            !(before.is_ascii_alphabetic() || before == b'-')
+        };
+        let digits: &str = {
+            let rest = &cache_control[digits_from..];
+            let end = rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len());
+            &rest[..end]
+        };
+        if own_directive && !digits.is_empty() {
+            // more digits than fit is longer than any cap
+            return Some(digits.parse().unwrap_or(u64::MAX));
+        }
+        from = digits_from;
+    }
+    None
+}
+
+/// The document a `did:key` is: derived from the key itself, with the one
+/// verification method the name carries.
+pub fn did_key_document(did: &str) -> Result<Value, ResolveError> {
+    let multikey = did
+        .strip_prefix("did:key:")
+        .ok_or_else(|| ResolveError::NotDidKey(did.to_owned()))?;
+    decode_multikey(multikey).map_err(|error| ResolveError::BadDidKey(error.to_string()))?;
+    let method = Value::map(vec![
+        ("id", Value::from(format!("{did}#{multikey}").as_str())),
+        ("type", Value::from("Multikey")),
+        ("controller", Value::from(did)),
+        ("publicKeyMultibase", Value::from(multikey)),
+    ]);
+    Ok(Value::map(vec![
+        ("@context", document_context()),
+        ("id", Value::from(did)),
+        ("verificationMethod", Value::Array(vec![method])),
+    ]))
+}
+
+/// The `@context` of a document whose keys are Multikeys.
+pub(crate) fn document_context() -> Value {
+    Value::Array(vec![
+        Value::from(DID_CONTEXT),
+        Value::from(MULTIKEY_CONTEXT),
+    ])
+}
+
+/// The continuity twin a document advertises: an `alsoKnownAs` entry that
+/// is a path segment under this DID (`did:web:host` to
+/// `did:web:host:<slug>`). The twin's own document points back at the
+/// pretty DID, which is not under the twin, so this never loops.
+pub fn advertised_twin(did: &str, document: &Value) -> Option<String> {
+    let under = format!("{did}:");
+    document
+        .get("alsoKnownAs")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|alias| alias.starts_with(&under))
+        .map(str::to_owned)
+}
+
+/// What a continuity resolver does with a document it resolved: `Ok(None)`
+/// accepts it as a plain `did:web`, `Ok(Some(twin))` says fetch that twin's
+/// chain and call [`check_twin`]. With `strict`, a document with no twin is
+/// refused.
+pub fn twin_to_check(
+    did: &str,
+    document: &Value,
+    strict: bool,
+) -> Result<Option<String>, ResolveError> {
+    match advertised_twin(did, document) {
+        Some(twin) => Ok(Some(twin)),
+        None if strict => Err(ResolveError::NoTwin(did.to_owned())),
+        None => Ok(None),
+    }
+}
+
+/// Decide whether `document`, served for `did` and advertising `twin`, is
+/// backed by the twin's chain. `chain` is the chain log that was fetched,
+/// or `None` when there was none to fetch. Fails closed on each of:
+///
+/// - no chain;
+/// - a chain that does not verify (its slug does not commit to its genesis,
+///   or a page is not signed by a rotation key the page before listed);
+/// - a genesis that does not bind back to this DID;
+/// - a chain that is another twin's;
+/// - a served signing key that is not the one at the chain's head (a domain
+///   thief can swap the key, and cannot extend the chain).
+pub fn check_twin(
+    did: &str,
+    document: &Value,
+    twin: &str,
+    chain: Option<&Chain>,
+) -> Result<(), ResolveError> {
+    let Some(chain) = chain else {
+        return Err(ResolveError::ChainUnreachable {
+            did: did.to_owned(),
+            twin: twin.to_owned(),
+        });
+    };
+    chain.verify()?;
+    let bound = chain
+        .genesis()
+        .get("alsoKnownAs")
+        .and_then(Value::as_array)
+        .and_then(|aliases| aliases.first())
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if bound != did {
+        return Err(ResolveError::NotBoundBack {
+            did: did.to_owned(),
+            bound: bound.to_owned(),
+        });
+    }
+    let chain_twin = chain.twin_did()?;
+    if chain_twin != twin {
+        return Err(ResolveError::OtherTwin {
+            did: did.to_owned(),
+            twin: twin.to_owned(),
+            chain_twin,
+        });
+    }
+    // the keys are compared decoded, so one key written two ways is one key
+    if doc_signing_multikey(document)? != doc_signing_multikey(chain.head())? {
+        return Err(ResolveError::KeyNotAtHead(did.to_owned()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_did_web_maps_to_its_document_url() {
+        let url = |did| did_web_url(did).unwrap();
+        assert_eq!(
+            url("did:web:a.example"),
+            "https://a.example/.well-known/did.json"
+        );
+        assert_eq!(
+            url("did:web:a.example:u:alice"),
+            "https://a.example/u/alice/did.json"
+        );
+        assert_eq!(
+            url("did:web:localhost%3A8000"),
+            "http://localhost:8000/.well-known/did.json"
+        );
+        assert_eq!(
+            url("did:web:127.0.0.1%3A8000:x"),
+            "http://127.0.0.1:8000/x/did.json"
+        );
+        assert_eq!(
+            url("did:web:[%3A%3A1]%3A8080"),
+            "http://[::1]:8080/.well-known/did.json"
+        );
+        assert_eq!(
+            url("did:web:localhost.evil.example"),
+            "https://localhost.evil.example/.well-known/did.json"
+        );
+        assert!(matches!(
+            did_web_url("did:key:z"),
+            Err(ResolveError::NotDidWeb(_))
+        ));
+        assert!(matches!(
+            did_web_url("did:web:"),
+            Err(ResolveError::EmptyHost(_))
+        ));
+        assert!(matches!(
+            did_web_url("did:web::a"),
+            Err(ResolveError::EmptyHost(_))
+        ));
+        // nothing decoded may change which server the URL reaches
+        for smuggled in [
+            "did:web:a.example%3A%40evil.example",
+            "did:web:a.example%40evil.example",
+            "did:web:a.example%2Fpath",
+            "did:web:a.example%3Fq",
+            "did:web:a.example%23f",
+            "did:web:a.example%5Cevil.example",
+            "did:web:a.example%3Aport",
+            "did:web:a.example%3A",
+            "did:web:a.example%3A80%3A81",
+            "did:web:a%20b.example",
+            "did:web:[%3A%3A1",
+            "did:web:[]",
+            "did:web:[a.example]",
+            "did:web:[127.0.0.1]",
+            "did:web:[%3A%3A1]evil.example",
+            "did:web:a.example:x%2Fy",
+            "did:web:a.example:..",
+            "did:web:a.example:x%3Fq",
+            "did:web:a.example::x",
+        ] {
+            let refused = did_web_url(smuggled).unwrap_err();
+            assert!(matches!(refused, ResolveError::BadHost(_)), "{smuggled}");
+            assert!(did_web_host(smuggled).is_err() && chain_url(smuggled).is_err());
+        }
+    }
+
+    #[test]
+    fn the_host_a_policy_is_asked_about_has_no_port_or_brackets() {
+        assert_eq!(
+            did_web_host("did:web:A.Example%3A8443:x").unwrap(),
+            "a.example"
+        );
+        assert_eq!(did_web_host("did:web:[%3A%3A1]%3A8080").unwrap(), "::1");
+    }
+
+    #[test]
+    fn a_chain_is_served_beside_its_twins_document() {
+        assert_eq!(
+            chain_url("did:web:a.example:slug").unwrap(),
+            "https://a.example/slug/chain.json"
+        );
+    }
+
+    #[test]
+    fn a_status_is_a_document_a_miss_or_a_tombstone() {
+        let status = |code, plc| document_status("did:web:a.example", "u", code, plc);
+        assert!(status(200, false).is_ok());
+        assert!(matches!(
+            status(404, false),
+            Err(ResolveError::Missing { .. })
+        ));
+        assert!(matches!(
+            status(410, true),
+            Err(ResolveError::Tombstoned { .. })
+        ));
+        assert!(matches!(
+            status(410, false),
+            Err(ResolveError::Status { status: 410, .. })
+        ));
+        assert!(status(500, false).unwrap_err().is_not_found());
+        assert!(chain_status("u", 200).unwrap());
+        assert!(!chain_status("u", 404).unwrap());
+        assert!(!chain_status("u", 500).unwrap_err().is_not_found());
+    }
+
+    #[test]
+    fn the_cache_age_is_the_authors_capped_by_the_resolvers() {
+        assert_eq!(cache_seconds("max-age=60", 3600.0), 60.0);
+        assert_eq!(cache_seconds("public, max-age=99999", 3600.0), 3600.0);
+        assert_eq!(cache_seconds("", 3600.0), 0.0);
+        assert_eq!(cache_seconds("max-age=0", 3600.0), 0.0);
+        assert_eq!(cache_seconds("max-age=60, no-store", 3600.0), 0.0);
+        assert_eq!(cache_seconds("no-cache, max-age=60", 3600.0), 0.0);
+        // a shared cache's age is not ours
+        assert_eq!(cache_seconds("s-maxage=600", 3600.0), 0.0);
+        assert_eq!(cache_seconds("s-maxage=600, max-age=30", 3600.0), 30.0);
+        assert_eq!(cache_seconds("x-max-age=600", 3600.0), 0.0);
+        assert_eq!(cache_seconds("max-age=99999999999999999999999", 10.0), 10.0);
+        assert_eq!(cache_seconds("max-age=60", 0.0), 0.0);
+        // names are case-insensitive
+        assert_eq!(cache_seconds("Max-Age=60, No-Store", 3600.0), 0.0);
+        assert_eq!(cache_seconds("Max-Age=60", 3600.0), 60.0);
+    }
+
+    #[test]
+    fn a_did_key_is_its_own_document() {
+        let key = crate::crypto::PrivateKey::generate(crate::crypto::SIGNING_ALGORITHM);
+        let did = crate::crypto::encode_did_key(&key.public_key());
+        let document = did_key_document(&did).unwrap();
+        check_document_id(&did, &document).unwrap();
+        assert_eq!(
+            doc_signing_multikey(&document).unwrap(),
+            did["did:key:".len()..]
+        );
+        assert!(matches!(
+            did_key_document("did:web:a.example"),
+            Err(ResolveError::NotDidKey(_))
+        ));
+        assert!(matches!(
+            did_key_document("did:key:znope"),
+            Err(ResolveError::BadDidKey(_))
+        ));
+        assert!(matches!(
+            check_document_id("did:web:b.example", &document),
+            Err(ResolveError::IdMismatch { .. })
+        ));
+    }
+}

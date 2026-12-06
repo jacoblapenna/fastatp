@@ -16,6 +16,7 @@ use fastatp_core::dagcbor::Value;
 use fastatp_core::mst::MstError;
 use fastatp_core::plc::PlcError;
 use fastatp_core::repo::ProofError;
+use fastatp_core::resolve::ResolveError;
 use fastatp_core::sync::{FrameError, SyncError};
 use fastatp_core::syntax::SyntaxError;
 use fastatp_core::varint::VarintError;
@@ -53,6 +54,13 @@ pub enum Error {
     Frame(FrameError),
     Sync(SyncError),
     Proof(ProofError),
+    Resolve(ResolveError),
+}
+
+impl From<ResolveError> for Error {
+    fn from(error: ResolveError) -> Self {
+        Error::Resolve(error)
+    }
 }
 
 impl From<ProofError> for Error {
@@ -138,11 +146,59 @@ pub fn cid_message(error: CidError) -> String {
 
 /// A string the way Python's `repr` shows it, which is how the tree and
 /// commit messages have always quoted a key.
-fn repr(text: &str) -> String {
+pub(crate) fn repr(text: &str) -> String {
     Python::attach(|py| match PyString::new(py, text).repr() {
         Ok(shown) => shown.to_string(),
         Err(_) => format!("{text:?}"),
     })
+}
+
+/// A resolver's refusal as `fastatp.did.resolver` has always worded it: a
+/// miss is `DIDNotFound`, a document that cannot be trusted is
+/// `DIDDocumentInvalid`, and a quoted value is quoted as Python quotes it.
+fn resolve_error(error: ResolveError) -> PyErr {
+    let missing = error.is_not_found();
+    let message = match error {
+        ResolveError::Chain(inner) => return continuity_error(inner),
+        ResolveError::NotDidWeb(did) => format!("not a did:web: {}", repr(&did)),
+        ResolveError::EmptyHost(did) => format!("did:web has empty host: {}", repr(&did)),
+        ResolveError::NotDidKey(did) => format!("not a did:key: {}", repr(&did)),
+        ResolveError::BadHost(did) => {
+            format!("did:web does not name a host and path: {}", repr(&did))
+        }
+        ResolveError::HostRefused { did, host } => {
+            format!(
+                "{did}: host {} refused by resolver host_policy",
+                repr(&host)
+            )
+        }
+        ResolveError::IdMismatch { did, found } => {
+            format!("{did}: document id mismatch ({})", repr(&found))
+        }
+        ResolveError::ChainUnreachable { did, twin } => format!(
+            "{did}: advertises twin {} but its chain log is unreachable (fail closed)",
+            repr(&twin)
+        ),
+        ResolveError::NotBoundBack { did, bound } => format!(
+            "{did}: the twin's genesis binds to {}, not back to this DID",
+            repr(&bound)
+        ),
+        ResolveError::OtherTwin {
+            did,
+            twin,
+            chain_twin,
+        } => format!(
+            "{did}: served twin {} != chain twin {}",
+            repr(&twin),
+            repr(&chain_twin)
+        ),
+        other => other.to_string(),
+    };
+    if missing {
+        DIDNotFound::new_err(message)
+    } else {
+        DIDDocumentInvalid::new_err(message)
+    }
 }
 
 fn mst_error(error: MstError) -> PyErr {
@@ -282,6 +338,9 @@ fn plc_error(did: &str, error: PlcError) -> PyErr {
         PlcError::BadCreatedAt(value) => {
             format!("bad createdAt timestamp {}", repr_value(Some(value)))
         }
+        PlcError::MethodNotDidKey(fragment) => {
+            format!("verification method {} is not a did:key", repr(&fragment))
+        }
         other => other.to_string(),
     };
     DIDDocumentInvalid::new_err(if about_the_log {
@@ -419,6 +478,7 @@ impl From<Error> for PyErr {
             Error::Frame(error) => frame_error(error),
             Error::Sync(error) => sync_error(error),
             Error::Proof(error) => proof_error(error),
+            Error::Resolve(error) => resolve_error(error),
         }
     }
 }

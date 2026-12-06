@@ -33,6 +33,8 @@ pub mod mst;
 pub mod plc;
 pub mod policy;
 pub mod repo;
+pub mod resolve;
+pub mod shelf;
 pub mod sync;
 pub mod syntax;
 pub mod tid;

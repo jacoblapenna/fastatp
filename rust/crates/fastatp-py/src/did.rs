@@ -23,7 +23,7 @@ fn public_key(algorithm: &str, public: &[u8]) -> Result<AnyPublicKey, Error> {
 
 /// The pages of a chain: each `(document, rotation_key, signature)`, the
 /// document as its JSON dict.
-fn chain(pages: &Bound<'_, PyAny>) -> PyResult<Chain> {
+pub(crate) fn chain(pages: &Bound<'_, PyAny>) -> PyResult<Chain> {
     let mut out = Vec::new();
     for page in pages.try_iter()? {
         type Page<'py> = (
@@ -120,6 +120,19 @@ pub fn plc_require_did(did: &Bound<'_, PyString>) -> PyResult<String> {
 pub fn plc_derive_did(genesis_op: &Bound<'_, PyAny>) -> PyResult<String> {
     let op = to_value(genesis_op, 0)?;
     Ok(plc::derive_did(&op).map_err(|error| Error::Plc(String::new(), error.into()))?)
+}
+
+/// A verified chain head rendered as a DID document's JSON dict.
+#[pyfunction]
+pub fn plc_document_from_op<'py>(
+    py: Python<'py>,
+    did: &str,
+    op: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let fail = |error: PlcError| Error::Plc(did.to_owned(), error);
+    // data with no place in the data model is not an operation's
+    let op = to_value(op, 0).map_err(|_| fail(PlcError::MalformedHead))?;
+    to_python(py, plc::document_from_op(did, &op).map_err(fail)?)
 }
 
 /// Verify a PLC audit log as the directory served it. Answers with the

@@ -35,6 +35,21 @@ To upgrade safely within one minor line, pin with `~=`, for example
   - `fastatp::crypto`: `Pen`, a signing key in memory or behind a
     `HardwareSigner`, and the key types and encodings.
   - `fastatp::json`: records between JSON and the data model.
+  - `fastatp::resolver`: `KeyResolver`, `WebResolver`, `PlcResolver`,
+    `ContinuityResolver` and `chain`, over the `Resolver` trait. A
+    resolver is given a `Fetch` (one HTTP GET) and opens no socket; the
+    `http` feature brings `HttpFetch`, built on reqwest. `PlcResolver`
+    takes the directory to ask: the crate ships no hostname.
+  - `fastatp::server`: `DidServer` serves DID documents and continuity
+    chains and can run a shelf intake. It answers a `Request` with a
+    `Response`; the `axum` feature turns it into an `axum::Router`
+    (ADR 0008).
+  - `http` and `axum` are on by default, like `sqlite`, so
+    `cargo add fastatp` gives a peer that stores, resolves and serves.
+    Building the defaults needs a C compiler (SQLite and the TLS
+    library are compiled in), and `http` and `axum` run on tokio. Set
+    `default-features = false` to drop all three and name the ones you
+    want.
 - A Rust peer and a Python peer keep the same state directory and the
   same built-in SQLite tables, so a device switches language with no
   migration. The test suite hands one directory back and forth between
@@ -42,6 +57,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Changed
 
+- What a DID resolver and a shelf decide moved into the Rust core, and
+  the Python resolvers and `DIDServer` ask it (ADR 0008): where a
+  `did:web` is fetched, what a status means, how long an answer is
+  cached, whether a continuity twin backs a document, and what a shelf
+  takes in. Results, exceptions and messages are unchanged, apart from
+  the three entries under Fixed.
 - The Rust crates' minimum supported Rust version is 1.89, up from 1.88:
   the SQLite binding behind `Storage::sqlite` needs it. The Python API
   and the published wheels are unchanged; building the Python package
@@ -49,6 +70,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A `did:web` whose host or path, once percent-decoded, holds a
+  character that changes where its URL leads (`@`, `/`, `?`, `#`, a
+  backslash, a space, a port that is not a number) is refused with
+  `DIDNotFound` before anything is fetched. `did:web:a.example%3A%40b.example`
+  used to become a URL for `b.example`.
+- `Cache-Control` directives are read in any case: `No-Store` is honoured
+  and `Max-Age=60` is a max-age.
+- A continuity twin is checked against the served signing key as a key,
+  not as text, so one key written as a Multikey and as a 2019-style key
+  is one key.
 - A batch that writes one path more than once (`apply_writes` with a
   delete and a create of the same record, or two updates) announced one
   op per write, which a follower could not verify: a commit is checked

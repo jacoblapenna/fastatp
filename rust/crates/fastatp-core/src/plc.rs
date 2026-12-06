@@ -90,6 +90,10 @@ pub enum PlcError {
     NoRotationKeys,
     #[error("bad createdAt timestamp {0:?}")]
     BadCreatedAt(Value),
+    #[error("malformed document data in chain head")]
+    MalformedHead,
+    #[error("verification method {0:?} is not a did:key")]
+    MethodNotDidKey(String),
     #[error("{0}")]
     Encode(#[from] DagCborError),
 }
@@ -113,6 +117,69 @@ impl PlcError {
                 | PlcError::Encode(_)
         )
     }
+}
+
+/// Render a verified chain head as an atproto-shaped DID document.
+///
+/// This is the PLC spec's "Presentation as DID Document": `rotationKeys`
+/// are internal to PLC and never appear, and a verification method keeps
+/// its map key as its fragment. A head whose data is not shaped as an
+/// operation's is refused.
+pub fn document_from_op(did: &str, op: &Value) -> Result<Value, PlcError> {
+    let entries = |field: &str| -> Result<Vec<(String, Value)>, PlcError> {
+        match op.get(field) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Map(entries)) => Ok(entries
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()),
+            Some(_) => Err(PlcError::MalformedHead),
+        }
+    };
+    let text = |value: Option<&Value>| -> Result<Value, PlcError> {
+        value
+            .and_then(Value::as_str)
+            .map(Value::from)
+            .ok_or(PlcError::MalformedHead)
+    };
+
+    let mut methods = Vec::new();
+    for (fragment, did_key) in entries("verificationMethods")? {
+        let multikey = did_key
+            .as_str()
+            .filter(|did_key| did_key.starts_with("did:key:z"))
+            .map(|did_key| &did_key["did:key:".len()..])
+            .ok_or_else(|| PlcError::MethodNotDidKey(fragment.clone()))?;
+        methods.push(Value::map(vec![
+            ("id", Value::from(format!("{did}#{fragment}").as_str())),
+            ("type", Value::from("Multikey")),
+            ("controller", Value::from(did)),
+            ("publicKeyMultibase", Value::from(multikey)),
+        ]));
+    }
+    let mut services = Vec::new();
+    for (id, service) in entries("services")? {
+        services.push(Value::map(vec![
+            ("id", Value::from(format!("#{id}").as_str())),
+            ("type", text(service.get("type"))?),
+            ("serviceEndpoint", text(service.get("endpoint"))?),
+        ]));
+    }
+    let also_known_as = match op.get("alsoKnownAs") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(aliases)) => aliases
+            .iter()
+            .map(|alias| text(Some(alias)))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(PlcError::MalformedHead),
+    };
+    Ok(Value::map(vec![
+        ("@context", crate::resolve::document_context()),
+        ("id", Value::from(did)),
+        ("alsoKnownAs", Value::Array(also_known_as)),
+        ("verificationMethod", Value::Array(methods)),
+        ("service", Value::Array(services)),
+    ]))
 }
 
 /// `did:plc:` and 24 base32 characters, lower-cased.
@@ -859,6 +926,88 @@ mod tests {
             "did:plc:nhxcyu4ewwhl5pqil4dotqj1",
         ] {
             assert!(require_did_plc(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_head_renders_as_a_document_or_is_refused() {
+        let did = "did:plc:ewvi7nxzyoun6zhxrhs64oiz";
+        let key = "did:key:zQ3shXjHeiBuRCKmM36cuYnm7YEMzhGnCmCyW92sRJ9pribSF";
+        let service = |fields: Vec<(&str, Value)>| Value::map(vec![("pds", Value::map(fields))]);
+        let op = |fields: Vec<(&str, Value)>| Value::map(fields);
+
+        let document = document_from_op(
+            did,
+            &op(vec![
+                (
+                    "verificationMethods",
+                    Value::map(vec![("atproto", Value::from(key))]),
+                ),
+                (
+                    "alsoKnownAs",
+                    Value::Array(vec![Value::from("at://alice.example")]),
+                ),
+                (
+                    "services",
+                    service(vec![
+                        ("type", Value::from("AtprotoPersonalDataServer")),
+                        ("endpoint", Value::from("https://pds.example")),
+                    ]),
+                ),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(document.get("id").and_then(Value::as_str), Some(did));
+        assert!(document.get("@context").is_some());
+        let method = &document
+            .get("verificationMethod")
+            .and_then(Value::as_array)
+            .unwrap()[0];
+        assert_eq!(
+            method.get("id").and_then(Value::as_str),
+            Some(format!("{did}#atproto").as_str())
+        );
+        assert_eq!(
+            method.get("publicKeyMultibase").and_then(Value::as_str),
+            Some(&key["did:key:".len()..])
+        );
+        let served = &document.get("service").and_then(Value::as_array).unwrap()[0];
+        assert_eq!(served.get("id").and_then(Value::as_str), Some("#pds"));
+        assert_eq!(
+            served.get("serviceEndpoint").and_then(Value::as_str),
+            Some("https://pds.example")
+        );
+        // nothing declared is an empty document, not an error
+        assert!(document_from_op(did, &op(vec![])).is_ok());
+
+        let refused = |fields: Vec<(&str, Value)>| document_from_op(did, &op(fields)).unwrap_err();
+        assert!(matches!(
+            refused(vec![("verificationMethods", Value::map(vec![("atproto", Value::from("zQ3sh"))]))]),
+            PlcError::MethodNotDidKey(fragment) if fragment == "atproto"
+        ));
+        assert!(matches!(
+            refused(vec![(
+                "verificationMethods",
+                Value::map(vec![("atproto", Value::Integer(1))])
+            )]),
+            PlcError::MethodNotDidKey(_)
+        ));
+        for malformed in [
+            vec![("verificationMethods", Value::Array(vec![]))],
+            vec![("services", Value::Array(vec![]))],
+            vec![("services", Value::map(vec![("pds", Value::from("x"))]))],
+            vec![("services", service(vec![("type", Value::from("T"))]))],
+            vec![(
+                "services",
+                service(vec![
+                    ("type", Value::Integer(1)),
+                    ("endpoint", Value::from("e")),
+                ]),
+            )],
+            vec![("alsoKnownAs", Value::from("at://alice.example"))],
+            vec![("alsoKnownAs", Value::Array(vec![Value::Integer(1)]))],
+        ] {
+            assert!(matches!(refused(malformed), PlcError::MalformedHead));
         }
     }
 }

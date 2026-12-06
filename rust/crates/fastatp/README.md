@@ -12,10 +12,12 @@ cargo add fastatp
 Today the crate offers identities (a `did:key`, or a `did:web` with a
 continuity chain and post-quantum rotation keys), the signed repository a
 DID publishes, and storage for it: SQLite built in, memory for tests, or
-your own database behind three small traits. Under those sit the atproto
-wire format: CIDs, TIDs, canonical DAG-CBOR and CAR files, checked against
-the atproto interop vectors. Servers, resolvers and following arrive
-release by release.
+your own database behind three small traits. Resolvers turn a DID into
+the document that names its keys (`did:key`, `did:plc` and `did:web`;
+wrap a resolver in `ContinuityResolver` to have a `did:web`'s continuity
+chain checked), and a DID server serves a peer's documents and chain. Under those sit the atproto wire format: CIDs, TIDs, canonical
+DAG-CBOR and CAR files, checked against the atproto interop vectors. The
+peer server and following arrive release by release.
 
 ```rust
 use fastatp::dagcbor::Value;
@@ -44,8 +46,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The crate brings no async runtime: await `run()` on yours (tokio,
-async-std, smol), or `pollster::block_on(run())` in a small program.
+The crate starts no async runtime: await `run()` on yours. The default
+features (`http` and `axum`, below) are built on tokio, so a peer that
+keeps them runs on tokio. Identities and repos call no runtime, so a
+small program that only signs can use `pollster::block_on(run())`, and
+with the defaults off any runtime will do.
 
 A `did:web` can lose its signing key and carry on, because a cold rotation
 key signs the next page of its continuity chain. Mint that key yourself
@@ -57,12 +62,42 @@ A Rust peer and a Python peer keep the same state directory and the same
 built-in SQLite tables, so a device can switch from one to the other with
 no migration. Storage you bring yourself is your own format to carry.
 
-The `sqlite` feature is on by default and compiles SQLite in. To bring
-your own database and leave it out:
+Resolvers and servers open no socket of their own. A resolver is given
+a `Fetch` (one HTTP GET) and a server answers a `Request` with a
+`Response`, so they run on whatever HTTP stack you have.
+
+`cargo add fastatp` gives you all three features, so a peer stores,
+resolves and serves with nothing else to choose:
+
+| Feature | Gives |
+| --- | --- |
+| `sqlite` | `Storage::sqlite`, the built-in durable storage, with SQLite compiled in |
+| `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls |
+| `axum` | `DidServer::router()`, the server as an `axum::Router` |
+
+`http` and `axum` run on tokio. The application still starts the runtime
+and binds the listener.
+
+Building the defaults needs a C compiler, because SQLite and the TLS
+library are compiled in. A Linux server, a NAS or a Raspberry Pi with a
+build toolchain has one. If you run another HTTP stack or another
+runtime, turn the defaults off and name what you keep:
+
+```sh
+cargo add fastatp --no-default-features --features sqlite
+```
+
+If your target has no C compiler (a cross build with no C toolchain,
+say), keep none of them:
 
 ```sh
 cargo add fastatp --no-default-features
 ```
+
+With `http` off, implement `Fetch` over the client you have. With `axum`
+off, pass each request to `DidServer::handle`. With `sqlite` off,
+implement the storage traits. With all three off, the crate has no C
+code and no runtime in it.
 
 Within a minor version this crate's API only grows.
 

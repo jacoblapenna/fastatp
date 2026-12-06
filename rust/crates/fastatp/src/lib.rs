@@ -11,6 +11,15 @@
 //!   minted once and loaded on every later run; without one it lasts as
 //!   long as the process.
 //! - [`repo`]: the signed repository of records a DID publishes.
+//! - [`resolver`]: from a DID to the document that names its keys, for
+//!   `did:key`, `did:plc` and `did:web`, and a wrapper
+//!   ([`ContinuityResolver`](resolver::ContinuityResolver)) that checks a
+//!   `did:web`'s continuity chain. The
+//!   `http` feature (on by default) brings an HTTP client; without it you
+//!   bring yours.
+//! - [`server`]: a DID server for a peer's documents and chain, and a
+//!   shelf for other people's. It answers requests and opens no socket;
+//!   the `axum` feature (on by default) makes it a router.
 //! - [`storage`]: where a repo is kept. SQLite is built in (the `sqlite`
 //!   feature, on by default), memory is for tests, and three small traits
 //!   put it in your own database.
@@ -19,7 +28,7 @@
 //! - the atproto wire format: [`cid`], [`tid`], [`dagcbor`], [`car`], and
 //!   [`json`] for records as JSON.
 //!
-//! Servers, resolvers and following arrive release by release. Within a
+//! The peer server and following arrive release by release. Within a
 //! minor version this crate's API only grows.
 //!
 //! A peer written in Rust and one written in Python keep the same files:
@@ -53,6 +62,8 @@ pub mod identity;
 pub mod json;
 mod pen;
 pub mod repo;
+pub mod resolver;
+pub mod server;
 pub mod storage;
 
 pub use pen::BoxFuture;
