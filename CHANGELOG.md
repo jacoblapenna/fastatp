@@ -15,6 +15,33 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Added
+
+- The `fastatp` crate can stand up a peer's identity and repo in Rust
+  alone (ADR 0007). Nothing changes for a Python user.
+  - `fastatp::identity`: `Identity::builder()` mints an identity on the
+    first run and loads it on every later one, as a `did:key` or a
+    `did:web` with its continuity chain, with the same durability rules
+    as Python; `rotate`, `adopt_web` and `import_repo_car` as well.
+  - `fastatp::repo`: `Repo`, the signed repository over a storage, with
+    the head moved by compare-and-swap, frozen repos, checkpoints, record
+    proofs and blobs.
+  - `fastatp::storage`: `Storage::sqlite` (the `sqlite` feature, on by
+    default), `Storage::memory`, and the `BlockStore`, `HeadStore` and
+    `BlobStore` traits for a builder's own database.
+  - `fastatp::crypto`: `Pen`, a signing key in memory or behind a
+    `HardwareSigner`, and the key types and encodings.
+  - `fastatp::json`: records between JSON and the data model.
+- A Rust peer and a Python peer keep the same state directory and the
+  same SQLite tables, so a device switches language with no migration.
+  The test suite hands one directory back and forth between the two.
+
+### Changed
+
+- The Rust crates' minimum supported Rust version is 1.89, up from 1.88:
+  the SQLite binding behind `Storage::sqlite` needs it. The Python
+  package is unaffected.
+
 ## [0.4.4] - 2026-12-06
 
 ### Added
