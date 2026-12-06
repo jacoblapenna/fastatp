@@ -128,12 +128,15 @@ pub fn doorman_admit(
     }
 }
 
-/// A Python int as an i64, held at the ends: a cursor past either is as
-/// far ahead or behind as one can be.
-fn clamped(value: &Bound<'_, PyInt>) -> PyResult<i64> {
-    match value.extract::<i64>() {
-        Ok(value) => Ok(value),
-        Err(_) if value.lt(0)? => Ok(i64::MIN),
+/// How far `value` is from `origin`, as an i64 held at the ends. A Python
+/// int has no size, and a stream position that does not fit in 64 bits
+/// must still sort where it belongs: the sign of a distance survives the
+/// hold, and only distances count.
+fn distance(value: &Bound<'_, PyInt>, origin: &Bound<'_, PyInt>) -> PyResult<i64> {
+    let apart = value.sub(origin)?;
+    match apart.extract::<i64>() {
+        Ok(apart) => Ok(apart),
+        Err(_) if apart.lt(0)? => Ok(i64::MIN),
         Err(_) => Ok(i64::MAX),
     }
 }
@@ -147,16 +150,12 @@ pub fn doorman_catch_up(
     seq: &Bound<'_, PyInt>,
     oldest_kept: Option<&Bound<'_, PyInt>>,
 ) -> PyResult<&'static str> {
-    let seq_value = clamped(seq)?;
-    let cursor = match cursor {
-        None => None,
-        // compared as Python ints first: a cursor too large for an i64 is
-        // still ahead of the stream, and one too small is still behind it
-        Some(cursor) if cursor.gt(seq)? => return Ok("future"),
-        Some(cursor) => Some(clamped(cursor)?),
-    };
-    let oldest = oldest_kept.map(clamped).transpose()?;
-    Ok(match doorman::catch_up(cursor, seq_value, oldest) {
+    // the rule only compares positions, so measure each from the head
+    let cursor = cursor.map(|cursor| distance(cursor, seq)).transpose()?;
+    let oldest = oldest_kept
+        .map(|oldest| distance(oldest, seq))
+        .transpose()?;
+    Ok(match doorman::catch_up(cursor, 0, oldest) {
         CatchUp::Live => "live",
         CatchUp::Future => "future",
         CatchUp::Checkpoint => "checkpoint",

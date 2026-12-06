@@ -142,9 +142,14 @@ pub fn catch_up(cursor: Option<i64>, seq: i64, oldest_kept: Option<i64>) -> Catc
     if cursor > seq {
         return CatchUp::Future;
     }
-    // with nothing kept, only a subscriber already at the head has no gap
-    let oldest = oldest_kept.unwrap_or_else(|| seq.saturating_add(1));
-    if cursor.saturating_add(1) < oldest {
+    // is there an event after the cursor that the host no longer holds?
+    let gap = match oldest_kept {
+        // nothing kept: only a subscriber already at the head missed none
+        None => cursor < seq,
+        // the event after the cursor is older than the oldest kept
+        Some(oldest) => oldest.checked_sub(1).is_some_and(|before| cursor < before),
+    };
+    if gap {
         CatchUp::Checkpoint
     } else {
         CatchUp::Replay
@@ -255,6 +260,19 @@ mod tests {
         assert_eq!(catch_up(Some(9), 10, None), CatchUp::Checkpoint);
         assert_eq!(catch_up(Some(0), 0, None), CatchUp::Replay);
         assert_eq!(catch_up(Some(i64::MAX), i64::MAX, None), CatchUp::Replay);
+        // one behind the head at the very end of the range is still a gap
+        assert_eq!(
+            catch_up(Some(i64::MAX - 1), i64::MAX, None),
+            CatchUp::Checkpoint
+        );
+        assert_eq!(
+            catch_up(Some(i64::MAX - 1), i64::MAX, Some(i64::MAX)),
+            CatchUp::Replay
+        );
+        assert_eq!(
+            catch_up(Some(i64::MAX - 2), i64::MAX, Some(i64::MAX)),
+            CatchUp::Checkpoint
+        );
         assert_eq!(catch_up(Some(i64::MIN), 0, Some(i64::MIN)), CatchUp::Replay);
     }
 }

@@ -75,6 +75,14 @@ def test_a_cursor_says_where_the_stream_starts() -> None:
     # a cursor no stream could reach is still an answer, not an overflow
     assert plan(2**70, 10, 5) == "future"
     assert plan(-(2**70), 10, 5) == "checkpoint"
+    # nor is a stream that has outgrown 64 bits
+    far = 2**70
+    assert plan(far, far, far - 2) == "replay"
+    assert plan(far - 3, far, far - 2) == "replay"
+    assert plan(far - 4, far, far - 2) == "checkpoint"
+    assert plan(far - 1, far, None) == "checkpoint"
+    assert plan(far + 1, far, far - 2) == "future"
+    assert plan(2**63 - 2, 2**63 - 1, None) == "checkpoint"
 
 
 def _b64(data: bytes) -> str:
