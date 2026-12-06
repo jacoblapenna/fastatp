@@ -13,7 +13,9 @@
 #   leaves out);
 # - aarch64 musl (musllinux): installed in an Alpine container and used
 #   (scripts/smoke-wheel.py), on the oldest and the newest Python;
-# - armv7 glibc (manylinux): the same in a 32-bit ARM Debian container.
+# - armv7 glibc (manylinux): the same in a 32-bit ARM Debian container. A
+#   host that cannot execute 32-bit ARM itself needs an emulator registered
+#   for it (qemu-user-static); the workflows install one.
 #
 # The containers get the runtime dependencies from uv.lock, every file
 # hash-checked. On musl nothing may compile. On armv7 two dependencies, cffi
@@ -73,6 +75,14 @@ smoke() {
             /venv/bin/python smoke-wheel.py "$BITS"
         ' sh "$@"
 }
+
+# Not every 64-bit ARM machine executes 32-bit ARM code. Find out before
+# the suite runs, not after it.
+if ! docker run --rm --platform linux/arm/v7 "python:$NEWEST-bookworm" true; then
+    echo "test-arm-wheels: this machine cannot start a 32-bit ARM container;" \
+        "install an emulator for it (Ubuntu: qemu-user-static) and run again" >&2
+    exit 1
+fi
 
 "$ROOT/scripts/test-wheel.sh" "$GLIBC" "$OLDEST" "$NEWEST"
 
