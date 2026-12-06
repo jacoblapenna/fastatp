@@ -15,9 +15,12 @@ DID publishes, and storage for it: SQLite built in, memory for tests, or
 your own database behind three small traits. Resolvers turn a DID into
 the document that names its keys (`did:key`, `did:plc` and `did:web`;
 wrap a resolver in `ContinuityResolver` to have a `did:web`'s continuity
-chain checked), and a DID server serves a peer's documents and chain. Under those sit the atproto wire format: CIDs, TIDs, canonical
-DAG-CBOR and CAR files, checked against the atproto interop vectors. The
-peer server and following arrive release by release.
+chain checked), and a DID server serves a peer's documents and chain. A
+peer server hosts repos and serves them over the `com.atproto.sync`
+routes and a firehose, with the doorman deciding who reads a gated one.
+Under those sit the atproto wire format: CIDs, TIDs, canonical DAG-CBOR
+and CAR files, checked against the atproto interop vectors. Following
+other peers arrives release by release.
 
 ```rust
 use fastatp::dagcbor::Value;
@@ -63,8 +66,9 @@ built-in SQLite tables, so a device can switch from one to the other with
 no migration. Storage you bring yourself is your own format to carry.
 
 Resolvers and servers open no socket of their own. A resolver is given
-a `Fetch` (one HTTP GET) and a server answers a `Request` with a
-`Response`, so they run on whatever HTTP stack you have.
+a `Fetch` (one HTTP GET), a server answers a `Request` with a `Response`,
+and a firehose is a `Subscription` that hands out frames to send, so
+they run on whatever HTTP stack you have.
 
 `cargo add fastatp` gives you all three features, so a peer stores,
 resolves and serves with nothing else to choose:
@@ -73,7 +77,7 @@ resolves and serves with nothing else to choose:
 | --- | --- |
 | `sqlite` | `Storage::sqlite`, the built-in durable storage, with SQLite compiled in |
 | `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls |
-| `axum` | `DidServer::router()`, the server as an `axum::Router` |
+| `axum` | `DidServer::router()` and `PeerServer::router()`: a server as an `axum::Router`, the firehose a WebSocket |
 
 `http` and `axum` run on tokio. The application still starts the runtime
 and binds the listener.
@@ -95,7 +99,8 @@ cargo add fastatp --no-default-features
 ```
 
 With `http` off, implement `Fetch` over the client you have. With `axum`
-off, pass each request to `DidServer::handle`. With `sqlite` off,
+off, pass each request to a server's `handle`, and send a subscriber the
+frames `PeerServer::subscribe` gives. With `sqlite` off,
 implement the storage traits. With all three off, the crate has no C
 code and no runtime in it.
 

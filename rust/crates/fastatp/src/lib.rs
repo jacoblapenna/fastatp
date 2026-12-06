@@ -17,9 +17,11 @@
 //!   `did:web`'s continuity chain. The
 //!   `http` feature (on by default) brings an HTTP client; without it you
 //!   bring yours.
-//! - [`server`]: a DID server for a peer's documents and chain, and a
-//!   shelf for other people's. It answers requests and opens no socket;
-//!   the `axum` feature (on by default) makes it a router.
+//! - [`server`]: a DID server for a peer's documents and chain (and a
+//!   shelf for other people's), and a peer server that hosts repos and
+//!   serves them over the sync routes and a firehose. A server answers
+//!   requests and opens no socket; the `axum` feature (on by default)
+//!   makes it a router, the firehose a WebSocket.
 //! - [`storage`]: where a repo is kept. SQLite is built in (the `sqlite`
 //!   feature, on by default), memory is for tests, and three small traits
 //!   put it in your own database.
@@ -28,15 +30,18 @@
 //! - the atproto wire format: [`cid`], [`tid`], [`dagcbor`], [`car`], and
 //!   [`json`] for records as JSON.
 //!
-//! The peer server and following arrive release by release. Within a
-//! minor version this crate's API only grows.
+//! Following other peers arrives release by release. Within a minor
+//! version this crate's API only grows.
 //!
 //! A peer written in Rust and one written in Python keep the same files:
 //! the same state directory and the same SQLite tables. A device can switch
 //! from one to the other with no migration.
 //!
-//! The crate needs no async runtime of its own. Its futures are `Send`, so
-//! they run on whichever runtime the application uses.
+//! The crate starts no async runtime: its futures are `Send`, and you
+//! await them on yours. The default features `http` and `axum` are built
+//! on tokio, so a peer that keeps them runs on tokio. Identities, repos,
+//! and what a resolver or a server decides call no runtime, so with the
+//! defaults off any runtime will do.
 //!
 //! ```
 //! use fastatp::dagcbor::Value;
