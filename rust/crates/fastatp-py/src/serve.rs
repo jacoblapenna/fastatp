@@ -20,16 +20,7 @@ use crate::errors::Error;
 type Refusal = (u16, &'static str, String);
 
 fn refusal(refused: ServeRefusal) -> Refusal {
-    let message = match &refused {
-        // quoted as Python quotes, as the server has always worded it
-        ServeRefusal::RepoNotFound(did) => format!(
-            "no repo {} is served to this caller",
-            did.as_deref()
-                .map_or_else(|| "None".to_owned(), crate::errors::repr)
-        ),
-        other => other.to_string(),
-    };
-    (refused.status(), refused.name(), message)
+    (refused.status(), refused.name(), refused.to_string())
 }
 
 fn link(value: &Bound<'_, PyAny>, what: &str) -> PyResult<Cid> {

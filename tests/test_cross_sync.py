@@ -241,10 +241,12 @@ async def test_the_rust_sync_routes_answer_what_a_python_peer_reads(rust_peer):
 async def test_a_restarted_rust_peer_resumes_its_seq(cross_bin, tmp_path):  # noqa: F811
     state = tmp_path / "rust-state"
     first = await _start(cross_bin, state, 16)
-    await first.tell("put one before the restart")
-    did, cursor = first.did, first.seq
-    assert cursor == 3
-    await _stop(first)
+    try:
+        await first.tell("put one before the restart")
+        did, cursor = first.did, first.seq
+        assert cursor == 3
+    finally:
+        await _stop(first)
 
     # the same state directory: the same identity, and the stream goes on
     again = await _start(cross_bin, state, 16)

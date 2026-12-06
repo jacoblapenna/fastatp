@@ -13,7 +13,8 @@
 //!       Mint or load the did:key identity in `state_dir`, serve its repo's
 //!       sync routes and firehose on 127.0.0.1:<port>, print one JSON line
 //!       (`did`, `seq`, `rev`) when listening, then do what each line of
-//!       stdin says and answer it with one JSON line (`seq`, `rev`):
+//!       stdin says and answer it with one JSON line (`seq`, `rev`). A
+//!       line it cannot do ends the process with the reason on stderr:
 //!         put <rkey> <text>    write a note
 //!         delete <rkey>        delete one
 //!         blob <text>          store a blob (also answers `cid`)

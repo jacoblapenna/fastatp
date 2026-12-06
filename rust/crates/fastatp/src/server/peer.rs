@@ -406,6 +406,23 @@ impl Inner {
             .remove(did)
     }
 
+    /// Stop routing to this very host. Answers whether it was still the
+    /// one hosted: a repo registered again under the same DID since it was
+    /// looked up is another host, and stays.
+    fn remove_host(&self, host: &Arc<Host>) -> bool {
+        let mut hosts = self
+            .hosts
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let same = hosts
+            .get(&host.did)
+            .is_some_and(|hosted| Arc::ptr_eq(hosted, host));
+        if same {
+            hosts.remove(&host.did);
+        }
+        same
+    }
+
     fn dids(&self) -> Vec<String> {
         let mut dids: Vec<String> = self
             .hosts
@@ -572,7 +589,12 @@ impl PeerServer {
             }
             hosts.insert(host.did.clone(), host.clone());
         }
-        host.announce().await?;
+        // a repo that could not be announced is not hosted: nothing is
+        // left behind to block registering it again
+        if let Err(error) = host.announce().await {
+            self.inner.remove_host(&host);
+            return Err(error);
+        }
         Ok(RepoHandle {
             inner: self.inner.clone(),
             host,
@@ -593,8 +615,8 @@ impl PeerServer {
         let mut reaped = Vec::new();
         for did in self.inner.dids() {
             let expired = self.inner.host(&did).filter(|host| host.is_expired(now));
-            if expired.is_some() {
-                if let Some(host) = self.inner.remove(&did) {
+            if let Some(host) = expired {
+                if self.inner.remove_host(&host) {
                     host.retire().await;
                     reaped.push(did);
                 }
@@ -616,7 +638,7 @@ impl PeerServer {
             Some(did) => self.inner.host(did)?,
         };
         if host.is_expired(SystemTime::now()) {
-            if let Some(host) = self.inner.remove(&host.did) {
+            if self.inner.remove_host(&host) {
                 host.retire().await;
             }
             return None;
@@ -977,7 +999,14 @@ fn granted_actions(repo: &Repo, did: &str) -> Option<Vec<String>> {
         .into_iter()
         .filter_map(|(rkey, _)| {
             let record = repo.get_record(CAPABILITY_COLLECTION, &rkey).ok()??;
-            let well_formed = record.get("subject").and_then(Value::as_str).is_some()
+            // a record that says it is something else is not a capability,
+            // whatever collection it sits in
+            let typed = match record.get("$type") {
+                None => true,
+                Some(named) => named.as_str() == Some(CAPABILITY_COLLECTION),
+            };
+            let well_formed = typed
+                && record.get("subject").and_then(Value::as_str).is_some()
                 && record.get("actions").and_then(Value::as_array).is_some();
             well_formed.then_some((rkey, record))
         })

@@ -205,7 +205,9 @@ pub(crate) mod carry {
         request.query = uri.query().map(parse_query).unwrap_or_default();
         request.remote = extensions
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-            .map(|connected| connected.0.ip());
+            // an IPv4 caller on a dual-stack listener arrives as an
+            // IPv4-mapped IPv6 address: it is named as the IPv4 it is
+            .map(|connected| connected.0.ip().to_canonical());
         request
     }
 
@@ -253,5 +255,37 @@ pub(crate) mod carry {
                 (decode(name), decode(value))
             })
             .collect()
+    }
+}
+
+#[cfg(all(test, feature = "axum"))]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::{carry, Method};
+
+    #[test]
+    fn a_request_carries_the_address_it_came_from_when_the_carrier_knows_it() {
+        let uri: axum::http::Uri = "/xrpc/x?did=did%3Aweb%3Aa.example&n=1+2".parse().unwrap();
+        let unknown = carry::head(Method::Get, &uri, &axum::http::Extensions::new());
+        assert_eq!(unknown.remote, None);
+        assert_eq!(unknown.path, "/xrpc/x");
+        assert_eq!(unknown.param("did"), Some("did:web:a.example"));
+        assert_eq!(unknown.param("n"), Some("1 2"));
+
+        let came_from = |address: &str| {
+            let mut extensions = axum::http::Extensions::new();
+            let address: SocketAddr = address.parse().unwrap();
+            extensions.insert(axum::extract::ConnectInfo(address));
+            carry::head(Method::Get, &uri, &extensions).remote
+        };
+        let v4 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
+        assert_eq!(came_from("10.0.0.7:4000"), Some(v4));
+        // the same caller through a dual-stack listener
+        assert_eq!(came_from("[::ffff:10.0.0.7]:4000"), Some(v4));
+        assert_eq!(
+            came_from("[fd5a:7a7f:9c3e::1]:4000"),
+            Some("fd5a:7a7f:9c3e::1".parse().unwrap())
+        );
     }
 }

@@ -237,7 +237,7 @@ fn a_route_refuses_in_the_words_every_peer_server_uses() {
             (
                 404,
                 "RepoNotFound".to_owned(),
-                "no repo \"did:web:nobody.example\" is served to this caller".to_owned()
+                "no repo 'did:web:nobody.example' is served to this caller".to_owned()
             )
         );
         let absent = Request::get(GET_RECORD_PATH)
@@ -580,7 +580,7 @@ fn a_gated_repo_is_read_only_by_a_caller_its_own_records_admit() {
             (
                 404,
                 "RepoNotFound".to_owned(),
-                format!("no repo {did:?} is served to this caller"),
+                format!("no repo '{did}' is served to this caller"),
             )
         };
         let listed = || async {
@@ -622,6 +622,16 @@ fn a_gated_repo_is_read_only_by_a_caller_its_own_records_admit() {
                 "3kaaaaaaaaa22",
                 capability(bob, &["send"], None),
             )
+            .await
+            .unwrap();
+        assert_eq!(server.handle(read.clone()).await.status, 404);
+        // a record that says it is something else is not a capability
+        let mut mistyped = capability(bob, &["subscribe"], None);
+        if let Value::Map(fields) = &mut mistyped {
+            fields[0].1 = Value::from("com.example.note");
+        }
+        handle
+            .put_record(CAPABILITY_COLLECTION, "3kaaaaaaaab22", mistyped)
             .await
             .unwrap();
         assert_eq!(server.handle(read.clone()).await.status, 404);

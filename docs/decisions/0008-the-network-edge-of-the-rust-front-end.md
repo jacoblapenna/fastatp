@@ -80,6 +80,15 @@ frames to send, one at a time, from `next()`. Neither calls a runtime, so
 a firehose can be carried over anything that moves bytes, and is tested
 with no socket.
 
+A cursor is a repo's seq: one counter per repo, kept in its head store, so
+it survives a restart and only ever grows. It can skip numbers a follower
+never sees (a writer in another process took them), so a follower resumes
+after the last seq it saw and does not expect the next to be one more. The
+backfill a cursor replays from is kept in memory by the serving process
+and is gone when it stops. A cursor older than what is kept is not
+replayed: the subscriber is told (`OutdatedCursor`), sent the head as a
+`#sync`, and fetches the whole repo from the checkpoint route.
+
 A subscriber's queue is bounded. One that reads too slowly is dropped,
 not waited for: it gets what it was already given, then a
 `ConsumerTooSlow` error frame, and reconnects with its cursor.
