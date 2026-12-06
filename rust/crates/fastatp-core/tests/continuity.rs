@@ -173,6 +173,117 @@ fn a_served_page_that_lists_no_next_keys_does_not_verify() {
     }
 }
 
+/// The genesis of a fresh chain with one thing in it changed.
+fn altered(change: impl FnOnce(&mut Vec<(String, Value)>)) -> Chain {
+    let (mut chain, _rotation) = mint();
+    let Value::Map(fields) = &mut chain.pages[0].document else {
+        panic!("document is not a map")
+    };
+    change(fields);
+    chain
+}
+
+fn field<'a>(fields: &'a mut [(String, Value)], name: &str) -> &'a mut Value {
+    &mut fields.iter_mut().find(|(key, _)| key == name).unwrap().1
+}
+
+#[test]
+fn a_genesis_holds_nothing_its_slug_does_not_certify() {
+    // the slug hashes the domain, the signing key, the alias and the next
+    // key hashes; a shelf that adds or changes anything else is caught too
+    let service = Value::map(vec![
+        ("id", Value::from("#atproto_pds")),
+        ("type", Value::from("AtprotoPersonalDataServer")),
+        ("serviceEndpoint", Value::from("https://evil.example")),
+    ]);
+    let cases: Vec<(&str, Chain)> = vec![
+        (
+            "a service",
+            altered(|fields| *field(fields, "service") = Value::Array(vec![service])),
+        ),
+        (
+            "another context",
+            altered(|fields| {
+                *field(fields, "@context") = Value::Array(vec![Value::from("https://evil.example")])
+            }),
+        ),
+        (
+            "a field of its own",
+            altered(|fields| {
+                fields.push(("controller".into(), Value::from("did:web:evil.example")))
+            }),
+        ),
+        (
+            "the key under another id",
+            altered(|fields| {
+                let Value::Array(methods) = field(fields, "verificationMethod") else {
+                    panic!()
+                };
+                set_field(
+                    &mut methods[0],
+                    "id",
+                    Value::from("did:web:evil.example#atproto"),
+                );
+            }),
+        ),
+        (
+            "the key under another controller",
+            altered(|fields| {
+                let Value::Array(methods) = field(fields, "verificationMethod") else {
+                    panic!()
+                };
+                set_field(
+                    &mut methods[0],
+                    "controller",
+                    Value::from("did:web:evil.example"),
+                );
+            }),
+        ),
+        (
+            "a second key",
+            altered(|fields| {
+                let Value::Array(methods) = field(fields, "verificationMethod") else {
+                    panic!()
+                };
+                let mut second = methods[0].clone();
+                let other = PrivateKey::generate(Curve::P256).public_key();
+                set_field(
+                    &mut second,
+                    "publicKeyMultibase",
+                    Value::from(encode_multikey(&other)),
+                );
+                methods.push(second);
+            }),
+        ),
+    ];
+    for (what, chain) in cases {
+        match chain.verify() {
+            Err(ContinuityError::GenesisAltered) => {}
+            other => panic!("{what}: expected GenesisAltered, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_genesis_altered_and_then_signed_over_still_does_not_verify() {
+    // a second page commits to the genesis as served, so a shelf that
+    // altered the genesis before the first rotation is still caught
+    let rotation = rotation_key(1);
+    let mut forged = altered(|fields| fields.push(("extra".into(), Value::from("x"))));
+    let next = next_page(&forged, &[hash_of(&rotation_key(2))]);
+    let payload = page_payload(&next, forged.head()).unwrap();
+    let signature = sign_any(&rotation, &payload, ROTATION_CONTEXT).unwrap();
+    forged.pages.push(ChainPage {
+        document: next,
+        rotation_key: Some(encode_any_did_key(&rotation.public_key())),
+        signature: Some(signature),
+    });
+    match forged.verify() {
+        Err(ContinuityError::GenesisAltered) => {}
+        other => panic!("expected GenesisAltered, got {other:?}"),
+    }
+}
+
 #[test]
 fn an_alias_with_no_domain_is_refused() {
     let signing = PrivateKey::generate(Curve::P256);

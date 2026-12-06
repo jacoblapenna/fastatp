@@ -365,3 +365,21 @@ def test_an_operation_of_no_known_type_is_refused_wherever_it_sits():
     log = [first, _entry(did, odd, "2024-01-01T01:00:00.000Z")]
     with pytest.raises(DIDDocumentInvalid, match="unknown operation type 'something_else'"):
         verify_audit_log(did, log)
+
+
+@pytest.mark.parametrize("pages", [0, 1])
+def test_a_served_genesis_with_a_service_added_is_refused(pages):
+    """Nothing certifies a genesis's service list, so a genuine one has none:
+    whoever serves the chain cannot point readers at a server of their own."""
+    chain, _rotation, _hashes = _chain(pages=pages)
+    served = chain.to_json()
+    ContinuityChain.from_json(copy.deepcopy(served)).verify()
+    served["chain"][0]["document"]["service"] = [
+        {
+            "id": "#atproto_pds",
+            "type": "AtprotoPersonalDataServer",
+            "serviceEndpoint": "https://evil.example",
+        }
+    ]
+    with pytest.raises(DIDDocumentInvalid, match="not the one its slug certifies"):
+        ContinuityChain.from_json(served).verify()
