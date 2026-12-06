@@ -129,7 +129,7 @@ unfollow on a gap but not on the gap a network fault left, is told about
 each as it happens and carries that state in the handler. Tracking it in
 the library would serve only a handler that unfollows on every gap
 without asking why, at the cost of state every other builder pays for.
-The README shows the handler.
+The `on_refusal` docstring shows such a handler.
 
 The default for a refused event is to drop it and keep following,
 because a refusal does not show the producer is bad. A producer that has
@@ -234,7 +234,8 @@ are each language's own: Rust never calls Python.
   grow-only promise from the release that ships them.
 - No existing signature changes and the tutorials are untouched.
 - A hook is harder to find than an exception, because nothing fails when
-  none is registered. The README documents each one, and a guide follows.
+  none is registered. The README shows that handlers exist and points at
+  the API reference, which is built from the docstrings.
 - The other places the library decides out of the builder's sight are
   the subject of a separate audit; each hook it accepts follows the rules
   in decisions 1 and 2.

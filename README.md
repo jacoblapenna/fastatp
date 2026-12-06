@@ -307,124 +307,34 @@ exchange a private reply, end to end).
 
 A follow runs in the background, so when a followed peer sends something
 the library refuses, none of your code is above it to catch an exception.
-A handler is a function you register and the library calls at that moment.
-It acts on your answer.
+A handler is a function you register and the library calls at that
+moment. It acts on your answer.
 
 ```python
 strikes: dict[str, int] = {}
 
 
-@app.on_refusal("bad-signature")  # the kind is required: one handler, one kind
+@app.on_refusal("bad-signature")  # one handler, one kind of refusal
 async def react(refusal):
-    # refusal.kind, refusal.did (the producer), refusal.error (the exception)
     strikes[refusal.did] = strikes.get(refusal.did, 0) + 1
     return "unfollow" if strikes[refusal.did] >= 3 else "ignore"
-```
-
-| Kind | What was refused | With no handler |
-| --- | --- | --- |
-| `"commit-gap"` | The event is sound, but it does not follow the commit you hold: one in between never arrived, or arrived and was not applied | `"recover"` |
-| `"malformed-tree"` | A `#sync` whose tree cannot be read | `"ignore"` |
-| `"bad-signature"` | The commit does not verify under the producer's current keys | `"ignore"` |
-| `"deprecated-key"` | Your own `on_deprecated_key` handler refused the key that signed it | `"ignore"` |
-| `"unresolved"` | No DID document could be had for the producer, so the event could not be checked. `refusal.error` says why: a timeout, or a DID that is unknown or deactivated | `"ignore"` |
-| `"bad-event"` | Any other refused event | `"ignore"` |
-
-All three answers leave the refused event refused. They differ in what
-happens to your copy of the producer's repo, and in whether you go on
-following:
-
-| Answer | Your copy of the repo | Still following |
-| --- | --- | --- |
-| `"ignore"` | Unchanged: it stays as it was before the event, and the next event is checked against it | Yes |
-| `"recover"` | Replaced, if the fetch verifies: the producer's whole current repo is fetched, verified in full, and adopted | Yes |
-| `"unfollow"` | Kept as it is | No |
-
-`"recover"` means "try a full refetch", not "accept it after all". The
-fetched repo goes through the same checks as anything else, and if it
-fails them nothing is adopted and your copy stays as it was.
-
-Which one fits depends on the kind:
-
-- A `"commit-gap"` needs `"recover"`. You hold commit 5 and commit 7
-  arrives; if you only ignore it, commit 8 does not follow commit 5
-  either, and every later event fails the same way. Fetching the whole
-  repo is the only way back in step, so it is the default.
-- For the other kinds a refetch usually brings the same thing back: the
-  same broken tree, the same signature, the same key. So their default
-  is `"ignore"`.
-- After an `"ignore"` the producer's next event is a `"commit-gap"`,
-  however sound it is. An event carries one commit and names the one
-  before it, so the next one follows the commit you did not apply, not
-  the one you hold. By default that gap is then recovered from.
-
-  This is not the catch-up after being away. A follower that reconnects
-  with a cursor (the last event it applied) is sent what came after it,
-  in order, so nothing is missing and there is no gap; if it was away
-  longer than the producer keeps events for, it is sent a checkpoint of
-  the whole repo instead. A dropped connection resumes this way by
-  itself. After a restart of your process it is yours to do: save the
-  cursor and pass it as `start_cursor`. Either way a replay sends the
-  same commits again, the refused one included: it closes a gap left by
-  being away, not one left by a refusal.
-
-A handler decides what happens next, never what counts as valid.
-
-**A commit gap has more than one cause, and FastATP does not track
-which.** A gap follows an event lost while you were away, an event you
-refused, and an event you could not check because the producer's DID
-document could not be had (`"unresolved"`, at times a passing network fault).
-The library tells you about each as it happens and keeps no record. If
-your handler should treat them differently, it carries that state. One
-that unfollows on a gap, but not on the gap a network fault left behind:
-
-```python
-last: dict[str, str] = {}  # per producer: the kind of the refusal before this one
 
 
-@app.on_refusal("unresolved")
-async def note(refusal):
-    last[refusal.did] = "unresolved"
-    return "ignore"
-
-
-@app.on_refusal("commit-gap")
-async def on_gap(refusal):
-    before = last.pop(refusal.did, None)
-    # the event we could not check left this gap: the producer did nothing wrong
-    return "recover" if before == "unresolved" else "unfollow"
-```
-
-A handler that unfollows on every gap without asking why will unfollow
-after a network blip.
-
-**FastATP never unfollows on its own.** Following is your app's choice and
-so is unfollowing. A refused event does not prove a producer is bad: a
-peer that has just rotated its key fails `"bad-signature"` until your
-cached copy of its DID document refreshes. Unfollow on the first refusal
-of any kind, only for some kinds, after a count as above, or never.
-
-The second handler is for a key whose type the library has deprecated.
-Such a key is still valid, so it is admitted by default and logged once.
-The handler is how you choose to be stricter than the library:
-
-```python
-@app.on_deprecated_key("commit")  # a followed peer's commit verified with one
+@app.on_deprecated_key("commit")  # a key type the library has deprecated
 async def decide(seen):
-    # seen.did, seen.algorithm, seen.successor (what to rotate onto)
     return seen.did in STILL_MIGRATING  # True admits, False refuses
-
-
-@gate.on_deprecated_key("knock")  # a browser pen knocked with one (BrowserGate)
-async def decide_knock(seen):
-    return False
 ```
 
-Nothing is deprecated today, so neither is called today. A name the
-library does not know is a `ValueError` when you register, and a handler
-that raises is logged and the default is done. The reasoning is in
-[ADR 0006](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0006-the-builder-decides.md);
-the types are in `fastatp.hooks`.
+A handler decides what happens next, never what counts as valid: no
+answer accepts an event that was refused. FastATP never unfollows on its
+own, and it keeps no record of what it told you; a handler that needs to
+relate one refusal to the next carries that state itself. With no handler
+registered, nothing changes.
+
+The kinds, the answers and what each does are in the API reference under
+[`PeerApp.on_refusal`](https://fastatp.com/api/peerapp/) and
+`PeerApp.on_deprecated_key`; the reasoning is in
+[ADR 0006](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0006-the-builder-decides.md).
 
 ## What's in the box
 

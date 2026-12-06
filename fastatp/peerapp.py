@@ -461,6 +461,24 @@ class PeerApp:
         gap but not on a gap a network fault left, remembers what it was
         last asked about for that producer and decides from that.
 
+        For example, to unfollow on a gap, but not on the gap a network
+        fault left behind::
+
+            last: dict[str, str] = {}  # per producer: the refusal before
+
+            @app.on_refusal("unresolved")
+            async def note(refusal):
+                last[refusal.did] = "unresolved"
+                return "ignore"
+
+            @app.on_refusal("commit-gap")
+            async def on_gap(refusal):
+                before = last.pop(refusal.did, None)
+                return "recover" if before == "unresolved" else "unfollow"
+
+        A handler that unfollows on every gap without asking why will
+        unfollow after a network blip.
+
         The app never unfollows on its own; that is always the handler's
         to choose. A handler that raises, or answers anything else, is
         logged and the default is done.

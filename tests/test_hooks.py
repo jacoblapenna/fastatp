@@ -331,8 +331,8 @@ async def test_an_event_that_could_not_be_checked_is_its_own_kind():
 
 
 async def test_a_builder_who_carries_the_state_tells_a_blip_from_a_gap():
-    """The handler from the README: unfollow on a gap, but not on the gap a
-    network fault left behind."""
+    """The handler from the ``on_refusal`` docstring: unfollow on a gap, but
+    not on the gap a network fault left behind."""
 
     def careful(app: PeerApp) -> None:
         last: dict[str, str] = {}
