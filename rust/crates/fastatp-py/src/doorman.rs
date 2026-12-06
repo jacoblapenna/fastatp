@@ -7,6 +7,7 @@
 //! asks; the core answers.
 
 use fastatp_core::challenge::{self, ChallengeError, Speaker};
+use fastatp_core::crypto::Algorithm;
 use fastatp_core::doorman::{self, Caller, CatchUp, OwnerClaim, Standing, Verdict};
 use fastatp_core::repo::Proof;
 use pyo3::exceptions::PyValueError;
@@ -42,21 +43,23 @@ pub fn challenge_message<'py>(
     }
 }
 
-/// Whether `signature` is the pen `pen` (a did:key) answering the
-/// challenge `nonce` for `repo_did`. Anything malformed is False.
+/// Check that `signature` is the pen `pen` (a did:key) answering the
+/// challenge `nonce` for `repo_did`. A knock that verifies answers with the
+/// algorithm of the pen's key; anything else, malformed or not, is None.
 #[pyfunction]
 pub fn knock_verify(
     repo_did: &Bound<'_, PyString>,
     nonce: &Bound<'_, PyString>,
     pen: &Bound<'_, PyString>,
     signature: &Bound<'_, PyAny>,
-) -> PyResult<bool> {
+) -> PyResult<Option<&'static str>> {
     Ok(challenge::verify_knock(
         &text(repo_did)?,
         &text(nonce)?,
         &text(pen)?,
         &bytes_like(signature)?,
-    ))
+    )
+    .map(Algorithm::name))
 }
 
 /// Who a pen that answered a challenge speaks for: None for itself, or

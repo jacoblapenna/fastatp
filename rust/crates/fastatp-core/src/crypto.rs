@@ -141,7 +141,9 @@ pub const ROTATION_ALGORITHM: Algorithm = Algorithm::MlDsa87;
 /// Algorithms on their way out, each paired with the one that replaces it.
 /// Nothing is refused. Rust has no warning channel, so a caller that loads or
 /// verifies a key asks [`Algorithm::deprecated_successor`] and tells its user
-/// to rotate; Python raises a `DeprecationWarning` from the same rule.
+/// to rotate; Python raises a `DeprecationWarning` from this same table. A
+/// knock ([`crate::challenge::verify_knock`]) answers with the pen's algorithm
+/// so a host can ask at the first sight of a key.
 pub const DEPRECATED: &[(Algorithm, Algorithm)] = &[];
 
 fn successor_in(table: &[(Algorithm, Algorithm)], algorithm: Algorithm) -> Option<Algorithm> {

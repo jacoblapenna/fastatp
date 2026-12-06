@@ -44,7 +44,7 @@ from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from fastatp import _core
+from fastatp import _core, crypto
 from fastatp.authz.delegation import RepoSource, walk_delegation_chain
 from fastatp.server.peer_server import CallerResolver, PeerServer, ResolvedCaller
 
@@ -160,8 +160,13 @@ class BrowserGate:
             return None
         # the signature must be the pen's, over the challenge for THIS
         # request's repo; a malformed DID, nonce or pen is the same no
-        if not _core.knock_verify(repo_did, nonce, pen, signature):
+        algorithm = _core.knock_verify(repo_did, nonce, pen, signature)
+        if algorithm is None:
             return None
+        # a knock is the first this host sees of the pen's key: the moment
+        # to say its algorithm is on the way out. Only a knock that verified
+        # is worth saying it for
+        crypto._warn_if_deprecated(algorithm, stacklevel=2)
         issuer = _core.knock_speaker(pen, params.get("iss"))
         if issuer is None:
             # a documentless did:key speaks only for itself, and proved it

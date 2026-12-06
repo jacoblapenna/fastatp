@@ -102,20 +102,29 @@ SIGNING_ALGORITHM = "k256"
 # Replace here to change the rotation-key algorithm.
 ROTATION_ALGORITHM = "mldsa-87"
 
-#: Algorithms on their way out, each mapped to the one that replaces it.
-#: Loading, generating or verifying a key of a deprecated algorithm warns and
-#: says to rotate; nothing is refused. Retiring an algorithm is a release that
-#: adds it here, then each operator's next rotation (ADR 0004, decision 4).
-_DEPRECATED: dict[str, str] = {}
+
+def _successor(algorithm: str) -> str | None:
+    """The algorithm that replaces ``algorithm``, if it is on its way out.
+
+    The list is the core's, the one place an algorithm is retired (the
+    ``DEPRECATED`` table in ``fastatp-core``'s ``crypto.rs``), so a Rust
+    peer and a Python one give the same answer. Retiring an algorithm is a
+    release that adds it there, then each operator's next rotation (ADR
+    0004, decision 4)."""
+    return _core.crypto_deprecated_successor(algorithm)
 
 
-def _warn_if_deprecated(algorithm: str) -> None:
-    successor = _DEPRECATED.get(algorithm)
+def _warn_if_deprecated(algorithm: str, *, stacklevel: int = 3) -> None:
+    """Warn that keys of ``algorithm`` are deprecated, if they are.
+
+    Loading, generating or verifying a key of a deprecated algorithm warns
+    and says to rotate; nothing is refused."""
+    successor = _successor(algorithm)
     if successor is not None:
         warnings.warn(
             f"{algorithm} keys are deprecated: rotate onto a {successor} key",
             DeprecationWarning,
-            stacklevel=3,
+            stacklevel=stacklevel,
         )
 
 

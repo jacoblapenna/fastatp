@@ -84,6 +84,10 @@ def crypto_verify(
 def crypto_normalize_signature(curve: str, signature: bytes | bytearray | memoryview) -> bytes:
     """A DER or raw r||s signature as compact low-S 64-byte R||S."""
 
+def crypto_deprecated_successor(algorithm: str) -> str | None:
+    """The algorithm that replaces ``algorithm``, if it is on its way out;
+    None for one that is not, and for a name that is no algorithm."""
+
 def crypto_encode_multikey(algorithm: str, public: bytes) -> str:
     """The Multikey of a public key given as its algorithm and bytes."""
 
@@ -332,9 +336,11 @@ def challenge_message(repo_did: str, nonce: str) -> bytes:
 
 def knock_verify(
     repo_did: str, nonce: str, pen: str, signature: bytes | bytearray | memoryview
-) -> bool:
-    """Whether ``signature`` is the pen ``pen`` (a did:key) answering the
-    challenge ``nonce`` for ``repo_did``. Anything malformed is False."""
+) -> str | None:
+    """Check that ``signature`` is the pen ``pen`` (a did:key) answering the
+    challenge ``nonce`` for ``repo_did``. A knock that verifies answers with
+    the algorithm of the pen's key; anything else, malformed or not, is
+    None."""
 
 def knock_speaker(pen: str, issuer: str | None) -> str | None:
     """Who a pen that answered a challenge speaks for: None for itself, or

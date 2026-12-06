@@ -70,6 +70,17 @@ pub fn crypto_encode_multikey(algorithm: &str, public: &[u8]) -> PyResult<String
     Ok(crypto::encode_any_multikey(&key))
 }
 
+/// The algorithm that replaces `algorithm`, if it is on its way out: the
+/// core's one list of deprecated algorithms. None for one that is not, and
+/// for a name that is no algorithm.
+#[pyfunction]
+pub fn crypto_deprecated_successor(algorithm: &str) -> Option<&'static str> {
+    Algorithm::parse(algorithm)
+        .ok()?
+        .deprecated_successor()
+        .map(Algorithm::name)
+}
+
 /// A Multikey as its algorithm name and public key bytes. With `ecdsa_only`
 /// a post-quantum key is refused: it must never stand in for a signing key.
 #[pyfunction]
