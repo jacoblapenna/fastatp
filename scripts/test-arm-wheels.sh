@@ -15,7 +15,7 @@
 #   (scripts/smoke-wheel.py), on the oldest and the newest Python;
 # - armv7 glibc (manylinux): the same in a 32-bit ARM Debian container. A
 #   host that cannot execute 32-bit ARM itself needs an emulator registered
-#   for it (qemu-user-static); the workflows install one.
+#   for it; the workflows run scripts/ci-arm32-emulator.sh first.
 #
 # The containers get the runtime dependencies from uv.lock, every file
 # hash-checked. On musl nothing may compile. On armv7 two dependencies, cffi
@@ -81,7 +81,7 @@ smoke() {
 if ! docker run --rm --platform linux/arm/v7 "python:$NEWEST-bookworm" true; then
     echo "test-arm-wheels: a 32-bit ARM container did not start; Docker's error is above." \
         "If it is 'exec format error', this machine cannot execute 32-bit ARM:" \
-        "install an emulator for it (Ubuntu: qemu-user-static) and run again" >&2
+        "it needs an emulator registered (scripts/ci-arm32-emulator.sh does it on a CI runner)" >&2
     exit 1
 fi
 
