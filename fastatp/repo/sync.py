@@ -19,21 +19,13 @@ from __future__ import annotations
 import functools
 from typing import Any
 
-from fastatp import dagcbor, datamodel
+from fastatp import _core, dagcbor, datamodel
 from fastatp.cid import CID
 from fastatp.crypto import PublicKey
 from fastatp.did.document import DIDDocument
 from fastatp.did.resolver import DIDResolver, did_key_resolver
-from fastatp.exceptions import (
-    CommitGap,
-    DataModelError,
-    DIDNotFound,
-    FirehoseErrorFrame,
-    RepoError,
-)
-from fastatp.repo.car import decode_car
+from fastatp.exceptions import DataModelError, DIDNotFound, RepoError
 from fastatp.repo.commit import Commit
-from fastatp.repo.mst import MST
 from fastatp.repo.repo import CommitEvent
 from fastatp.repo.store import MemoryBlockStore
 
@@ -41,34 +33,19 @@ from fastatp.repo.store import MemoryBlockStore
 
 
 def encode_frame(t: str, body: dict[str, Any]) -> bytes:
-    return dagcbor.encode({"op": 1, "t": t}) + dagcbor.encode(body)
+    return _core.frame_encode(t, body)
 
 
 def encode_error_frame(error: str, message: str | None = None) -> bytes:
-    body: dict[str, Any] = {"error": error}
-    if message:
-        body["message"] = message
-    return dagcbor.encode({"op": -1}) + dagcbor.encode(body)
+    return _core.frame_encode_error(error, message)
 
 
 def decode_frame(data: bytes) -> tuple[dict[str, Any], dict[str, Any]]:
-    try:
-        header, rest = dagcbor.decode_first(data)
-        body, remainder = dagcbor.decode_first(rest)
-    except DataModelError as e:
-        raise RepoError(f"malformed frame: {e}") from None
-    if remainder:
-        raise RepoError("trailing bytes after frame body")
-    if not isinstance(header, dict) or not isinstance(body, dict):
-        raise RepoError("malformed frame")
-    op = header.get("op")
-    if op == -1:
-        raise FirehoseErrorFrame(str(body.get("error")), str(body.get("message", "")))
-    if op != 1:
-        # the event-stream spec reserves other ops; a future op with a
-        # #commit-shaped t must be ignored, not applied as if op were 1
-        raise RepoError(f"ignoring frame with unknown op {op!r}")
-    return header, body
+    """The header and body of an event frame. An error frame (``op`` -1)
+    raises :class:`FirehoseErrorFrame`; any other op but 1 is refused, since
+    the event-stream spec reserves them and a future op with a
+    ``#commit``-shaped ``t`` must not be applied as if it were op 1."""
+    return _core.frame_decode(data)
 
 
 def commit_frame_body(did: str, seq: int, event: CommitEvent) -> dict[str, Any]:
@@ -138,40 +115,19 @@ def verify_commit_inversion(body: dict[str, Any]) -> CID | None:
     :class:`RepoError` when the diff cannot support inversion or the ops are
     inaccurate — a relay's exact reasons to reject the event.
     """
-    _roots, blocks = decode_car(body["blocks"])
-    commit_block = blocks.get(body["commit"])
-    if commit_block is None:
-        raise RepoError("#commit blocks CAR is missing the commit block")
-    commit = Commit.from_dag_cbor(commit_block)
-    prev_data = body.get("prevData")
-    if prev_data is None:
-        if body.get("since") is not None:
-            raise RepoError("#commit has since but no prevData (required for inversion)")
-        return None
-    changes = [
-        (op.get("action"), op.get("path"), op.get("cid"), op.get("prev"))
-        for op in body.get("ops", [])
-    ]
-    if not changes:
-        # an empty commit (rev/signature refresh) must not change the tree;
-        # nothing to invert and no tree blocks to demand (the reference PDS
-        # sends the commit block only for these)
-        if commit.data != prev_data:
-            raise RepoError("empty ops but the data root changed")
-        return prev_data
-    store = MemoryBlockStore()
-    for cid, block in blocks.items():
-        store.put(cid, block)
-    inverted = MST(store).invert_changes(commit.data, changes)
-    if inverted != prev_data:
-        raise RepoError(
-            f"operation inversion does not re-derive prevData "
-            f"(inverted to {inverted}, event says {prev_data})"
-        )
-    return inverted
+    # a body without these was never a #commit: KeyError, as it always was
+    body["blocks"], body["commit"]
+    return _core.sync_verify_commit_inversion(body)
 
 
 # --- consumer -----------------------------------------------------------------
+
+
+def _store_of(event: _core.SyncEvent) -> MemoryBlockStore:
+    store = MemoryBlockStore()
+    for cid, block in event.blocks().items():
+        store.put(cid, block)
+    return store
 
 
 def _repo_errors(fn: Any) -> Any:
@@ -259,13 +215,6 @@ class RepoMirror:
             return await self.apply_commit(body)
         return []  # #info and future event types are non-fatal
 
-    @staticmethod
-    def _field(mapping: dict[str, Any], key: str, where: str) -> Any:
-        try:
-            return mapping[key]
-        except (KeyError, TypeError):
-            raise RepoError(f"{where} is missing required field {key!r}") from None
-
     @_repo_errors
     async def apply_sync(self, body: dict[str, Any]) -> None:
         """Handle a #sync: verify the asserted commit; adopt or flag resync.
@@ -277,114 +226,61 @@ class RepoMirror:
         :meth:`load_checkpoint`. A CAR that happens to carry the full state
         (FastATP's pre-Gate-14 checkpoint shape) is loaded directly.
         """
-        roots, blocks = decode_car(self._field(body, "blocks", "#sync body"))
-        commit_block = blocks.get(roots[0]) if roots else None
-        if commit_block is None:
-            raise RepoError("#sync CAR is missing its commit block")
-        commit = Commit.from_dag_cbor(commit_block)
+        event = _core.sync_open_sync(body)
+        commit = Commit.from_dag_cbor(event.commit_block)
         await self._verify_commit(commit)
-        if body.get("rev") != commit.rev:
-            raise RepoError("#sync rev does not match the signed commit")
+        outcome, entries = event.apply_sync(self.commit.data if self.commit else None)
         if isinstance(body.get("seq"), int):
             self.seq = body["seq"]
-        if self.commit is not None and commit.data == self.commit.data:
+        if outcome == "confirmed":
             self.commit = commit  # state confirmed (possibly re-signed)
             self.resync_target = None
             return
-        store = MemoryBlockStore()
-        for cid, block in blocks.items():
-            store.put(cid, block)
-        try:
-            entries = MST(store).load(commit.data)
-        except RepoError:
+        if outcome == "resync":
             # commit-only (or otherwise partial) #sync: state must be re-fetched
             self.resync_target = commit
             return
+        assert entries is not None  # "loaded" comes with the entries
         self.entries = entries
-        self.store = store
+        self.store = _store_of(event)
         self.commit = commit
         self.resync_target = None
 
     async def load_checkpoint(self, car: bytes) -> None:
         """Adopt a full current-state CAR (a ``getRepo`` body) as local state."""
-        roots, blocks = decode_car(car)
-        commit_block = blocks.get(roots[0]) if roots else None
-        if commit_block is None:
-            raise RepoError("checkpoint CAR is missing its commit block")
-        commit = Commit.from_dag_cbor(commit_block)
+        event = _core.sync_open_checkpoint(car)
+        commit = Commit.from_dag_cbor(event.commit_block)
         await self._verify_commit(commit)
-        store = MemoryBlockStore()
-        for cid, block in blocks.items():
-            store.put(cid, block)
-        self.entries = MST(store).load(commit.data)
-        self.store = store
+        self.entries = event.load()
+        self.store = _store_of(event)
         self.commit = commit
         self.resync_target = None
 
     @_repo_errors
     async def apply_commit(self, body: dict[str, Any]) -> list[dict[str, Any]]:
         """Verify and apply one commit event; returns created/updated records."""
-        _roots, blocks = decode_car(self._field(body, "blocks", "#commit body"))
-        commit_block = blocks.get(self._field(body, "commit", "#commit body"))
-        if commit_block is None:
-            raise RepoError("#commit blocks CAR is missing the commit block")
-        commit = Commit.from_dag_cbor(commit_block)
+        event = _core.sync_open_commit(body)
+        commit = Commit.from_dag_cbor(event.commit_block)
         await self._verify_commit(commit)
-        if body.get("rev") != commit.rev:
-            raise RepoError("frame rev does not match the signed commit")
-        if self.commit is not None and body.get("since") != self.commit.rev:
-            raise CommitGap(
-                f"commit gap: event since={body.get('since')!r} but local rev={self.commit.rev!r}"
-            )
-        if self.commit is not None and body.get("prevData") != self.commit.data:
-            raise CommitGap(
-                f"prevData mismatch: event says {body.get('prevData')} "
-                f"but local data root is {self.commit.data}"
-            )
-
+        # the core checks the event against what this mirror holds, by
+        # induction (the announced ops rebuild the signed root) and by
+        # inversion (the event's own blocks lead back to prevData), and
+        # answers with what to change
+        changes, found, new_blocks = event.apply_commit(
+            self.entries,
+            self.commit.rev if self.commit else None,
+            self.commit.data if self.commit else None,
+        )
+        new_records = [
+            {"path": path, "action": action, "cid": cid, "record": datamodel.to_json(record)}
+            for path, action, cid, record in found
+        ]
         new_entries = dict(self.entries)
-        new_records: list[dict[str, Any]] = []
-        new_blocks: dict[CID, bytes] = {}
-        from fastatp.repo.mst import validate_mst_key
-
-        for op in body.get("ops", []):
-            path = self._field(op, "path", "commit op")
-            action = self._field(op, "action", "commit op")
-            try:
-                validate_mst_key(path)
-            except ValueError as e:
-                raise RepoError(f"commit op has invalid path: {e}") from None
-            if action == "delete":
-                if path not in new_entries:
-                    raise RepoError(f"delete for unknown record {path}")
+        for path, cid in changes:
+            if cid is None:
                 del new_entries[path]
-                continue
-            if action not in ("create", "update"):
-                raise RepoError(f"unknown op action {action!r}")
-            cid = self._field(op, "cid", "commit op")
-            block = blocks.get(cid)
-            if block is None:
-                raise RepoError(f"record block {cid} missing from event blocks")
-            new_entries[path] = cid
-            new_blocks[cid] = block
-            try:
-                record = datamodel.to_json(dagcbor.decode(block))
-            except DataModelError as e:
-                raise RepoError(f"record block {cid} is not valid DAG-CBOR: {e}") from None
-            new_records.append({"path": path, "action": action, "cid": cid, "record": record})
-
-        # inductive verification: the deterministic MST over the announced
-        # key set must re-derive the signed data root exactly
-        derived_root = MST(MemoryBlockStore()).build(new_entries)
-        if derived_root != commit.data:
-            raise RepoError(
-                f"ops do not reproduce the signed MST root "
-                f"(derived {derived_root}, commit says {commit.data})"
-            )
-        # the sync-v1.1 relay check: the diff's own blocks must support
-        # operation inversion back to prevData (catches insufficient diffs
-        # that the inductive check — which uses local state — cannot)
-        verify_commit_inversion(body)
+            else:
+                new_entries[path] = cid
 
         # state (including the block store) mutates only after the event
         # fully verified — a failed commit must not leave blocks behind

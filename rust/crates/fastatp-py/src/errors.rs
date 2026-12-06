@@ -15,9 +15,10 @@ use fastatp_core::dagcbor::DagCborError;
 use fastatp_core::dagcbor::Value;
 use fastatp_core::mst::MstError;
 use fastatp_core::plc::PlcError;
+use fastatp_core::sync::{FrameError, SyncError};
 use fastatp_core::syntax::SyntaxError;
 use fastatp_core::varint::VarintError;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 use pyo3::{import_exception, PyErr};
@@ -30,6 +31,8 @@ import_exception!(fastatp.exceptions, RepoError);
 import_exception!(fastatp.exceptions, CryptoError);
 import_exception!(fastatp.exceptions, DIDDocumentInvalid);
 import_exception!(fastatp.exceptions, DIDNotFound);
+import_exception!(fastatp.exceptions, CommitGap);
+import_exception!(fastatp.exceptions, FirehoseErrorFrame);
 
 /// A core error on its way to Python.
 pub enum Error {
@@ -44,6 +47,20 @@ pub enum Error {
     /// A did:plc error, and the DID whose log it is about.
     Plc(String, PlcError),
     Syntax(SyntaxError),
+    Frame(FrameError),
+    Sync(SyncError),
+}
+
+impl From<FrameError> for Error {
+    fn from(error: FrameError) -> Self {
+        Error::Frame(error)
+    }
+}
+
+impl From<SyncError> for Error {
+    fn from(error: SyncError) -> Self {
+        Error::Sync(error)
+    }
 }
 
 impl From<ContinuityError> for Error {
@@ -264,6 +281,81 @@ fn plc_error(did: &str, error: PlcError) -> PyErr {
     })
 }
 
+/// A value the way Python's `str` shows it; one that was not there shows
+/// as `None`.
+fn str_value(value: Option<Value>) -> String {
+    let Some(value) = value else {
+        return "None".to_owned();
+    };
+    let fallback = format!("{value:?}");
+    Python::attach(|py| {
+        to_python(py, value)
+            .and_then(|value| value.str())
+            .map(|shown| shown.to_string())
+    })
+    .unwrap_or(fallback)
+}
+
+fn frame_error(error: FrameError) -> PyErr {
+    match error {
+        FrameError::ErrorFrame { error, message } => FirehoseErrorFrame::new_err((
+            str_value(error),
+            // a message that was not sent is empty; one sent as null says so
+            message.map_or_else(String::new, |message| str_value(Some(message))),
+        )),
+        FrameError::UnknownOp(op) => {
+            RepoError::new_err(format!("ignoring frame with unknown op {}", repr_value(op)))
+        }
+        other => RepoError::new_err(other.to_string()),
+    }
+}
+
+fn sync_error(error: SyncError) -> PyErr {
+    let message = match error {
+        // a field of the wrong kind is malformed event data, which the
+        // mirror reports under the name of the handler it reached
+        SyncError::Malformed(reason) => return PyTypeError::new_err(reason),
+        SyncError::Car(inner) => return Error::Car(inner).into(),
+        SyncError::Commit(inner) => return commit_error(inner),
+        SyncError::Mst(inner) => return mst_error(inner),
+        SyncError::Gap { since, local_rev } => {
+            return CommitGap::new_err(format!(
+                "commit gap: event since={} but local rev={}",
+                repr_value(since),
+                repr(&local_rev)
+            ))
+        }
+        SyncError::PrevDataMismatch { event, local } => {
+            return CommitGap::new_err(format!(
+                "prevData mismatch: event says {} but local data root is {local}",
+                str_value(event)
+            ))
+        }
+        SyncError::InvalidPath(MstError::InvalidKey(key)) => {
+            format!(
+                "commit op has invalid path: invalid MST key: {}",
+                repr(&key)
+            )
+        }
+        SyncError::UnknownAction(action) => {
+            format!("unknown op action {}", repr_value(Some(action)))
+        }
+        SyncError::RecordBlockMissing(cid) => {
+            format!(
+                "record block {} missing from event blocks",
+                str_value(Some(cid))
+            )
+        }
+        SyncError::InversionMismatch { inverted, event } => format!(
+            "operation inversion does not re-derive prevData \
+             (inverted to {inverted}, event says {})",
+            str_value(Some(event))
+        ),
+        other => other.to_string(),
+    };
+    RepoError::new_err(message)
+}
+
 impl From<Error> for PyErr {
     fn from(error: Error) -> PyErr {
         match error {
@@ -279,6 +371,8 @@ impl From<Error> for PyErr {
             Error::Plc(did, error) => plc_error(&did, error),
             // a Pydantic validator says no with a ValueError
             Error::Syntax(error) => PyValueError::new_err(error.0),
+            Error::Frame(error) => frame_error(error),
+            Error::Sync(error) => sync_error(error),
         }
     }
 }
