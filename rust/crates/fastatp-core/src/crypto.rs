@@ -269,6 +269,28 @@ pub fn decode_multikey(multikey: &str) -> Result<PublicKey, CryptoError> {
     ))
 }
 
+/// The key of a verification method of one of the 2019 key types
+/// (`EcdsaSecp256k1VerificationKey2019`, `EcdsaSecp256r1VerificationKey2019`),
+/// which carry the bare curve point in base58btc where a Multikey carries a
+/// tagged one. `None` when `kind` is not one of those types.
+pub fn decode_legacy_2019_key(
+    kind: &str,
+    multibase: &str,
+) -> Option<Result<PublicKey, CryptoError>> {
+    let curve = match kind {
+        "EcdsaSecp256k1VerificationKey2019" => Curve::K256,
+        "EcdsaSecp256r1VerificationKey2019" => Curve::P256,
+        _ => return None,
+    };
+    let point = multibase
+        .strip_prefix('z')
+        .and_then(|rest| bs58::decode(rest).into_vec().ok())
+        .ok_or_else(|| {
+            CryptoError::BadMultikey("a 2019 verification key is a base58btc curve point".into())
+        });
+    Some(point.and_then(|point| PublicKey::from_sec1(curve, &point)))
+}
+
 pub fn encode_did_key(public_key: &PublicKey) -> String {
     format!("did:key:{}", encode_multikey(public_key))
 }
@@ -653,6 +675,24 @@ mod tests {
 
     const K256: Algorithm = Algorithm::Ecdsa(Curve::K256);
     const P256: Algorithm = Algorithm::Ecdsa(Curve::P256);
+
+    #[test]
+    fn a_2019_verification_key_is_its_bare_curve_point() {
+        for (curve, kind) in [
+            (Curve::K256, "EcdsaSecp256k1VerificationKey2019"),
+            (Curve::P256, "EcdsaSecp256r1VerificationKey2019"),
+        ] {
+            let key = PrivateKey::generate(curve).public_key();
+            let bare = format!("z{}", bs58::encode(key.compressed_point()).into_string());
+            let read = decode_legacy_2019_key(kind, &bare).unwrap().unwrap();
+            assert_eq!(encode_multikey(&read), encode_multikey(&key));
+            // a Multikey carries a prefix the bare point does not
+            assert!(decode_legacy_2019_key(kind, &encode_multikey(&key))
+                .unwrap()
+                .is_err());
+        }
+        assert!(decode_legacy_2019_key("Multikey", "z").is_none());
+    }
 
     #[test]
     fn nothing_is_deprecated_today() {

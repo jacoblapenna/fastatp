@@ -145,3 +145,46 @@ def commit_from_dag_cbor(
     data: bytes | bytearray | memoryview,
 ) -> tuple[str, CID, str, bytes, CID | None]:
     """The fields of a commit block: (did, data, rev, sig, prev)."""
+
+def continuity_rotation_key_hash(algorithm: str, public: bytes) -> str:
+    """The hash a page lists for a rotation key, given as its algorithm and
+    public bytes."""
+
+def continuity_check_rotation_key_hash(value: str) -> None:
+    """Raise DIDDocumentInvalid unless ``value`` has the shape of a rotation
+    key hash."""
+
+def continuity_derive_slug(placeholder_document: Mapping[str, Any]) -> str:
+    """The slug a genesis document certifies, from the document with the
+    placeholder where the slug will go."""
+
+def continuity_page_payload(document: Mapping[str, Any], previous: Mapping[str, Any]) -> bytes:
+    """The bytes a page's rotation key signs: the page's document, tied to
+    the page before it by that document's CID."""
+
+def continuity_verify(
+    pages: Iterable[tuple[Mapping[str, Any], str | None, bytes | bytearray | memoryview | None]],
+) -> None:
+    """Raise unless the chain holds together from its genesis to its head.
+    Each page is (document, rotation_key, signature)."""
+
+def continuity_prepare_append(
+    pages: Iterable[tuple[Mapping[str, Any], str | None, bytes | bytearray | memoryview | None]],
+    new_document: Mapping[str, Any],
+    algorithm: str,
+    public: bytes,
+) -> bytes:
+    """Check that ``new_document`` may be the chain's next page, signed by
+    the rotation key given as its algorithm and public bytes. Answers with
+    the bytes that key must sign."""
+
+def plc_require_did(did: str) -> str:
+    """A did:plc in lower case; DIDNotFound when it is not one."""
+
+def plc_derive_did(genesis_op: Mapping[str, Any]) -> str:
+    """The DID a genesis operation certifies for itself."""
+
+def plc_verify_audit_log(did: str, log: Iterable[Any]) -> dict[str, Any] | None:
+    """Verify a PLC audit log as the directory served it. Answers with the
+    operation at its head in plc_operation form, or None for a tombstoned
+    DID."""
