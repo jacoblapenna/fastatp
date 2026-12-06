@@ -58,13 +58,11 @@ def test_rotation_keys_that_are_not_a_list_are_refused(log, keys):
         verify_audit_log(log[0]["did"], log)
 
 
-def test_a_rotation_key_that_is_not_a_string_is_passed_over():
-    """It cannot have made the signature; the key beside it still verifies."""
-    key = crypto.generate_keypair("k256")
-    genesis = _signed(
+def _genesis_with_keys(rotation_keys, key):
+    return _signed(
         {
             "type": "plc_operation",
-            "rotationKeys": [7, crypto.encode_did_key(key.public_key())],
+            "rotationKeys": rotation_keys,
             "verificationMethods": {},
             "alsoKnownAs": [],
             "services": {},
@@ -72,8 +70,24 @@ def test_a_rotation_key_that_is_not_a_string_is_passed_over():
         },
         key,
     )
+
+
+def test_a_rotation_key_that_does_not_decode_is_passed_over():
+    """It cannot have made the signature; the key beside it still verifies."""
+    key = crypto.generate_keypair("k256")
+    genesis = _genesis_with_keys(["did:key:nope", crypto.encode_did_key(key.public_key())], key)
     did = derive_did(genesis)
     assert verify_audit_log(did, [_entry(did, genesis, "2024-01-01T00:00:00.000Z")]) is not None
+
+
+def test_a_rotation_key_that_is_not_a_string_is_refused():
+    """The directory's schema makes `rotationKeys` a list of strings, so it
+    never admitted this operation, whoever signed it."""
+    key = crypto.generate_keypair("k256")
+    genesis = _genesis_with_keys([7, crypto.encode_did_key(key.public_key())], key)
+    did = derive_did(genesis)
+    with pytest.raises(DIDDocumentInvalid, match="malformed 'rotationKeys' field"):
+        verify_audit_log(did, [_entry(did, genesis, "2024-01-01T00:00:00.000Z")])
 
 
 def test_a_sig_one_character_past_a_multiple_of_four_is_refused(log):

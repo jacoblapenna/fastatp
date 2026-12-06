@@ -60,6 +60,18 @@ To upgrade safely within one minor line, pin with `~=`, for example
   the operation before it had signed it; the directory never does, since
   its schema gives `create` a null `prev`. It is now `DIDDocumentInvalid`
   (`entry N is a legacy create operation after the genesis`).
+- A did:plc operation must fit the directory's schema for its type: every
+  listed field there, in its shape, and no other field. The directory's
+  schemas are strict, so it never admits an operation that does not, but
+  `verify_audit_log` read the fields it knew and ignored the rest. A log
+  from some other source could carry a validly signed operation with an
+  extra field, a service with more than a `type` and an `endpoint`, a
+  tombstone with more than a `prev`, or a rotation key that is not a
+  string, and verify here while a reference
+  verifier refused it. It is now `DIDDocumentInvalid`
+  (`entry N operation has an unknown field 'x'`). A head operation with a
+  malformed service was already refused; its message is now
+  `has a malformed 'services' field`.
 - A firehose frame is an event only when its `op` is the integer 1. A
   header with `op` set to CBOR `true` was read as one, because Python's
   `True == 1`; it is now refused like any other unknown op.

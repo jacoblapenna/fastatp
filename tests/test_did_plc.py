@@ -284,7 +284,66 @@ def test_malformed_services_in_head_fail_closed(keys):
     genesis = _sign_op(op, rotation)
     did = derive_did(genesis)
     entry = _entry(did, genesis, datetime(2026, 1, 1, tzinfo=UTC))
-    with pytest.raises(DIDDocumentInvalid, match="malformed document data"):
+    with pytest.raises(DIDDocumentInvalid, match="malformed 'services' field"):
+        verify_audit_log(did, [entry])
+
+
+def test_field_the_directory_would_refuse_is_refused(keys):
+    """The directory's schemas are strict, so an operation with a field
+    outside its type's list never got in. A validly signed one in a log is
+    refused, at the genesis, in an update and in a tombstone alike."""
+    recovery, rotation, signing = keys
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+
+    op = _plc_op([recovery, rotation], signing, None)
+    op["extra"] = 1
+    genesis = _sign_op(op, rotation)
+    did = derive_did(genesis)
+    with pytest.raises(DIDDocumentInvalid, match="entry 0 operation has an unknown field 'extra'"):
+        verify_audit_log(did, [_entry(did, genesis, at)])
+
+    did, log, at = _genesis_chain(recovery, rotation, signing)
+    first = log[0]
+    update = _plc_op([recovery, rotation], signing, first["cid"])
+    update["services"]["atproto_pds"]["priority"] = 1
+    update = _sign_op(update, rotation)
+    later = at + timedelta(hours=1)
+    with pytest.raises(DIDDocumentInvalid, match="entry 1 operation has a malformed 'services'"):
+        verify_audit_log(did, [first, _entry(did, update, later)])
+
+    tombstone = _sign_op(
+        {"type": "plc_tombstone", "prev": first["cid"], "handle": "alice.test"}, rotation
+    )
+    with pytest.raises(DIDDocumentInvalid, match="entry 1 operation has an unknown field 'handle'"):
+        verify_audit_log(did, [first, _entry(did, tombstone, later)])
+
+
+def test_nullified_operation_is_held_to_the_schema_too(keys):
+    """The directory admitted a nullified operation before a recovery
+    undid it, so it passed the schema then. One that could not have is
+    refused, though it is not part of the identity's state."""
+    recovery, rotation, signing = keys
+    did, log, t0 = _genesis_chain(recovery, rotation, signing)
+
+    attacker = crypto.generate_keypair("k256")
+    takeover = _plc_op([attacker], attacker, log[0]["cid"])
+    takeover["extra"] = 1
+    bad = _entry(did, _sign_op(takeover, rotation), t0 + timedelta(hours=1))
+    bad["nullified"] = True
+    recovery_op = _sign_op(_plc_op([recovery], signing, log[0]["cid"]), recovery)
+    log += [bad, _entry(did, recovery_op, t0 + timedelta(hours=2))]
+    with pytest.raises(DIDDocumentInvalid, match="entry 1 operation has an unknown field 'extra'"):
+        verify_audit_log(did, log)
+
+
+def test_field_of_the_wrong_shape_is_refused(keys):
+    recovery, rotation, signing = keys
+    op = _plc_op([recovery, rotation], signing, None)
+    op["alsoKnownAs"] = "at://alice.test"
+    genesis = _sign_op(op, rotation)
+    did = derive_did(genesis)
+    entry = _entry(did, genesis, datetime(2026, 1, 1, tzinfo=UTC))
+    with pytest.raises(DIDDocumentInvalid, match="malformed 'alsoKnownAs' field"):
         verify_audit_log(did, [entry])
 
 
