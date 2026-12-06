@@ -57,6 +57,7 @@ pub mod json;
 mod pen;
 pub mod repo;
 pub mod resolver;
+pub mod server;
 pub mod storage;
 
 pub use pen::BoxFuture;

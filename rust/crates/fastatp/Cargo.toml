@@ -25,6 +25,10 @@ sqlite = ["dep:rusqlite"]
 # `Fetch`, so an application with its own client implements that one
 # method and leaves this out. reqwest runs on tokio.
 http = ["dep:reqwest"]
+# `axum` turns a server into an `axum::Router` (`DidServer::router`). It is
+# off by default: a server answers a `Request` with a `Response` whatever
+# carries them, so an application on another HTTP stack leaves this out.
+axum = ["dep:axum"]
 
 [dependencies]
 # Exact pin: the two crates are released together under one version, and
@@ -35,6 +39,8 @@ serde_json = "1"
 data-encoding = "2"
 log = "0.4"
 rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+async-lock = "3"
+axum = { version = "0.8", default-features = false, optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
 
 [dev-dependencies]
