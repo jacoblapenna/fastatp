@@ -294,6 +294,47 @@ fn a_diff_that_cannot_be_inverted_is_refused() {
 }
 
 #[test]
+fn a_sync_with_a_malformed_tree_is_refused() {
+    // the commit names, as its tree, a block that is there and is no tree
+    // node. A fetch would bring the same bytes back, so this is not a
+    // resync: it is an error
+    let story = story();
+    let full = story.repo.export_car().unwrap();
+    let honest = Event::open_checkpoint(&full).unwrap();
+    let junk = fastatp_core::dagcbor::encode(&record("not a node")).unwrap();
+    let junk_cid = Cid::from_dag_cbor(&junk);
+    let commit = with(
+        &fastatp_core::dagcbor::decode(&honest.commit_block).unwrap(),
+        "data",
+        Value::Link(junk_cid.clone()),
+    );
+    let commit_block = fastatp_core::dagcbor::encode(&commit).unwrap();
+    let commit_cid = Cid::from_dag_cbor(&commit_block);
+    let car = encode_car(
+        std::slice::from_ref(&commit_cid),
+        &[(commit_cid.clone(), commit_block.clone()), (junk_cid, junk)],
+    );
+    let body = Value::map(vec![
+        ("blocks", Value::Bytes(car)),
+        ("rev", Value::String(honest.commit.rev.clone())),
+    ]);
+    let event = Event::open_sync(&body).unwrap();
+    assert!(matches!(
+        event.apply_sync(&body, None),
+        Err(SyncError::Mst(_))
+    ));
+
+    // the same commit with the block left out is the ordinary case
+    let alone = encode_car(
+        std::slice::from_ref(&commit_cid),
+        &[(commit_cid.clone(), commit_block)],
+    );
+    let body = with(&body, "blocks", Value::Bytes(alone));
+    let event = Event::open_sync(&body).unwrap();
+    assert_eq!(event.apply_sync(&body, None).unwrap(), Synced::Resync);
+}
+
+#[test]
 fn a_sync_confirms_loads_or_asks_for_the_repo() {
     let story = story();
     let full = story.repo.export_car().unwrap();

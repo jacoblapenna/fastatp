@@ -269,14 +269,16 @@ impl Event {
         }
         match self.load() {
             Ok(entries) => Ok(Synced::Loaded(entries)),
-            // a key that is no key, or a node that is not DAG-CBOR, is
-            // malformed event data. Any other tree that cannot be read
-            // through (a block not sent, as in the commit-only #sync the
-            // spec describes, or a node that is wrong) leaves the follower
-            // knowing only that a signed commit names a state it does not
-            // hold: nothing is adopted, and the state must be fetched and
-            // verified on its own
-            Err(_) => Ok(Synced::Resync),
+            // a block not sent, as in the commit-only #sync the spec
+            // describes: the follower knows only that a signed commit names
+            // a state it does not hold. Nothing is adopted, and the state
+            // must be fetched and verified on its own
+            Err(MstError::MissingBlock(_)) => Ok(Synced::Resync),
+            // a node that is there and wrong is another matter. Its bytes
+            // hash to the CID the signed commit leads to, so the key holder
+            // signed for it, and fetching the repo would bring the same
+            // bytes back. The event is refused
+            Err(malformed) => Err(SyncError::Mst(malformed)),
         }
     }
 
@@ -435,8 +437,9 @@ pub enum Synced {
     Confirmed,
     /// It carried the whole tree: adopt these entries and its blocks.
     Loaded(BTreeMap<String, Cid>),
-    /// It carried the commit alone, as the spec says it should: fetch the
-    /// repo and open it with [`Event::open_checkpoint`].
+    /// A block of the tree was not sent, as in the commit alone the spec
+    /// says a `#sync` carries: fetch the repo and open it with
+    /// [`Event::open_checkpoint`].
     Resync,
 }
 

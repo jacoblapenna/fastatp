@@ -72,6 +72,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   (`entry N operation has an unknown field 'x'`). A head operation with a
   malformed service was already refused; its message is now
   `has a malformed 'services' field`.
+- A `#sync` event whose tree holds a malformed node is refused.
+  `RepoMirror.apply_sync` set `resync_target` for any tree it could not
+  read, so a follower fetched the whole repo only to refuse the same bytes
+  there. A node that is present and wrong hashes to the CID the signed
+  commit leads to: its signer vouched for it, and a fetch cannot change
+  it. It now raises `RepoError` and sets nothing. A tree with a block left
+  out, as in the commit-only `#sync` the spec describes, still sets
+  `resync_target` when it names a state the mirror does not hold.
 - A firehose frame is an event only when its `op` is the integer 1. A
   header with `op` set to CBOR `true` was read as one, because Python's
   `True == 1`; it is now refused like any other unknown op.

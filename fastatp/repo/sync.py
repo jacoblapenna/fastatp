@@ -225,6 +225,10 @@ class RepoMirror:
         must fetch the full repo (``getRepo``) and pass it to
         :meth:`load_checkpoint`. A CAR that happens to carry the full state
         (FastATP's pre-Gate-14 checkpoint shape) is loaded directly.
+
+        A CAR whose tree has a block that is there and malformed raises
+        :class:`RepoError` and changes nothing: the commit's signer vouched
+        for those bytes, so fetching the repo would return them again.
         """
         event = _core.sync_open_sync(body)
         commit = Commit.from_dag_cbor(event.commit_block)
@@ -237,7 +241,8 @@ class RepoMirror:
             self.resync_target = None
             return
         if outcome == "resync":
-            # commit-only (or otherwise partial) #sync: state must be re-fetched
+            # commit-only (or otherwise partial) #sync: a block of the tree
+            # was not sent, so the state must be re-fetched
             self.resync_target = commit
             return
         assert entries is not None  # "loaded" comes with the entries

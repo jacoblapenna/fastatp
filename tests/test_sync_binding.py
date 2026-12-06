@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from fastatp import Peer, PeerServer, RepoMirror, _core, build_did_document, crypto, dagcbor
+from fastatp.cid import CID
 from fastatp.exceptions import CommitGap, FirehoseErrorFrame, RepoError
 from fastatp.lexicon import Lexicon
 from fastatp.repo.car import decode_car, encode_car
@@ -24,6 +25,7 @@ from fastatp.repo.sync import (
     sync_frame_body,
     verify_commit_inversion,
 )
+from fastatp.tid import generate_tid
 
 DID = "did:web:syncbinding.example"
 KEY = crypto.generate_keypair("k256")
@@ -163,6 +165,34 @@ async def test_a_diff_too_thin_to_invert_is_refused() -> None:
         await mirror.apply_commit(thin)
     with pytest.raises(KeyError):
         verify_commit_inversion({"ops": []})
+
+
+async def test_a_sync_with_a_malformed_tree_is_refused() -> None:
+    """A node that is there and wrong was signed for by the key holder, and
+    a fetch brings the same bytes back: refused, where a block left out is
+    only a reason to fetch."""
+    _, mirror = await _followed()
+    held = mirror.rev
+
+    def state() -> tuple[object, ...]:
+        return mirror.rev, mirror.seq, dict(mirror.entries), mirror.commit, mirror.resync_target
+
+    before = state()
+    junk = dagcbor.encode({"not": "a node"})
+    junk_cid = CID.for_dag_cbor(junk)
+    commit = await Commit.create(DID, junk_cid, generate_tid(), KEY)
+    commit_cid = commit.cid()
+    car = encode_car([commit_cid], {commit_cid: commit.to_dag_cbor(), junk_cid: junk})
+    body = sync_frame_body(DID, 7, commit.rev, car, "2026-12-06T20:00:00Z")
+    with pytest.raises(RepoError, match="malformed MST node"):
+        await mirror.apply_sync(body)
+    assert state() == before  # nothing was touched, the cursor included
+    assert mirror.resync_target is None
+
+    alone = encode_car([commit_cid], {commit_cid: commit.to_dag_cbor()})
+    await mirror.apply_sync(sync_frame_body(DID, 7, commit.rev, alone, "2026-12-06T20:00:00Z"))
+    assert mirror.resync_target is not None
+    assert mirror.rev == held
 
 
 async def test_a_sync_confirms_loads_or_asks_for_the_repo() -> None:
