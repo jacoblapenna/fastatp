@@ -46,8 +46,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The crate brings no async runtime: await `run()` on yours (tokio,
-async-std, smol), or `pollster::block_on(run())` in a small program.
+The crate starts no async runtime: await `run()` on yours. The default
+features (`http` and `axum`, below) are built on tokio, so a peer that
+keeps them runs on tokio. Identities and repos call no runtime, so a
+small program that only signs can use `pollster::block_on(run())`, and
+with the defaults off any runtime will do.
 
 A `did:web` can lose its signing key and carry on, because a cold rotation
 key signs the next page of its continuity chain. Mint that key yourself
