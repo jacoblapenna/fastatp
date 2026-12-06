@@ -68,6 +68,11 @@ pub enum ContinuityError {
         "slug '{found}' does not match the genesis hash '{expected}' (forged or tampered genesis)"
     )]
     SlugMismatch { found: String, expected: String },
+    #[error(
+        "the genesis document is not the one its slug certifies (something was added or changed \
+         after it was minted)"
+    )]
+    GenesisAltered,
     #[error("chain page {page} changed the twin id to '{id}'")]
     TwinIdChanged { page: usize, id: String },
     #[error("chain page {0} is missing its rotation key or signature")]
@@ -503,6 +508,15 @@ impl Chain {
         }
         if genesis_next.is_empty() {
             return Err(ContinuityError::GenesisListsNoKeys);
+        }
+        // The slug is a hash of four things read out of the genesis. Whatever
+        // else the served document says (a service, a context, the key's id
+        // or type) is in no hash and under no signature until a second page
+        // commits to this one, so nothing else may be there: the genesis is
+        // exactly the document those four things make, or it is not genuine.
+        let minted = build_document(&twin, &signing_multikey, &also_known_as, &genesis_next);
+        if canonical_document_bytes(genesis)? != canonical_document_bytes(&minted)? {
+            return Err(ContinuityError::GenesisAltered);
         }
 
         // 2. every later page is signed by a key its predecessor listed, never

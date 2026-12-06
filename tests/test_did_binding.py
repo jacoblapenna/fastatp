@@ -365,3 +365,34 @@ def test_an_operation_of_no_known_type_is_refused_wherever_it_sits():
     log = [first, _entry(did, odd, "2024-01-01T01:00:00.000Z")]
     with pytest.raises(DIDDocumentInvalid, match="unknown operation type 'something_else'"):
         verify_audit_log(did, log)
+
+
+@pytest.mark.parametrize("pages", [0, 1])
+def test_a_served_genesis_with_a_service_added_is_refused(pages):
+    """Nothing certifies a genesis's service list, so a genuine one has none:
+    whoever serves the chain cannot point readers at a server of their own."""
+    chain, _rotation, _hashes = _chain(pages=pages)
+    served = chain.to_json()
+    ContinuityChain.from_json(copy.deepcopy(served)).verify()
+    served["chain"][0]["document"]["service"] = [
+        {
+            "id": "#atproto_pds",
+            "type": "AtprotoPersonalDataServer",
+            "serviceEndpoint": "https://evil.example",
+        }
+    ]
+    with pytest.raises(DIDDocumentInvalid, match="not the one its slug certifies"):
+        ContinuityChain.from_json(served).verify()
+
+
+def test_a_field_the_document_model_does_not_know_never_gets_in():
+    """Python reads a served page into ``DIDDocument``, which keeps only the
+    fields it knows. What is verified, handed to the caller and served again
+    is that document, so an unknown field is gone before it could matter."""
+    chain, _rotation, _hashes = _chain(pages=0)
+    served = chain.to_json()
+    served["chain"][0]["document"]["controller"] = "did:web:evil.example"
+    read = ContinuityChain.from_json(served)
+    read.verify()
+    assert read.to_json() == chain.to_json()
+    assert "controller" not in read.genesis.to_json_dict()
