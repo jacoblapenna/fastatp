@@ -691,29 +691,18 @@ class PeerApp:
         Raises a ``FastATPError`` subclass (e.g. ``SignatureInvalid``) for an
         invalid/malformed proof — the route maps that to 400.
         """
-        from fastatp.repo.car import decode_car
-        from fastatp.repo.commit import Commit
-        from fastatp.repo.mst import MST
-        from fastatp.repo.store import MemoryBlockStore
-
-        record = await self._push_verifier.verify(proof)  # security gate (raises on bad)
-
-        # metadata for the envelope, read from the now-verified proof bytes
-        roots, blocks = decode_car(proof)
-        commit = Commit.from_dag_cbor(blocks[roots[0]])
-        issuer = commit.did
+        # the security gate (raises on a bad proof); it also says who signed
+        # the proof and where in their repo the record sits
+        verified = await self._push_verifier.verify_detailed(proof)
+        record = verified.record
+        issuer = verified.issuer_did
         record_cid = record.cid()
         if self._push_policy is not None and not self._push_policy(
             issuer, type(record).nsid, len(proof)
         ):
             return False
 
-        store = MemoryBlockStore()
-        for cid, block in blocks.items():
-            store.put(cid, block)
-        entries = MST(store).load_partial(commit.data)
-        path = next((p for p, c in entries.items() if c == record_cid), f"{type(record).nsid}/")
-        collection, _, rkey = path.partition("/")
+        collection, _, rkey = verified.path.partition("/")
         now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         await self._enqueue(
             issuer,

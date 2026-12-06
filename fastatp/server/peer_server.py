@@ -40,6 +40,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from fastatp import _core
 from fastatp.authz.capability import ACTION_SUBSCRIBE, live_capabilities
 from fastatp.authz.wireguard import overlay_address
 from fastatp.cid import CID
@@ -272,9 +273,14 @@ class _HostedRepo:
     async def catch_up(self, websocket: WebSocket, cursor: int | None) -> int | None:
         """Replay history for a cursor; returns the last seq sent (or None to stop)."""
         await self.announce()  # a subscriber is the first thing some hosts hear
-        if cursor is None:
+        # where the stream starts for this cursor is the core's rule
+        plan = _core.doorman_catch_up(
+            cursor, self.seq, self._backfill[0][0] if self._backfill else None
+        )
+        if plan == "live":
             return self.seq  # live tail only
-        if cursor > self.seq:
+        assert cursor is not None
+        if plan == "future":
             await websocket.send_bytes(
                 encode_error_frame(
                     "FutureCursor", f"cursor {cursor} is ahead of the stream ({self.seq})"
@@ -282,8 +288,7 @@ class _HostedRepo:
             )
             await websocket.close()
             return None
-        oldest_available = self._backfill[0][0] if self._backfill else self.seq + 1
-        if cursor + 1 < oldest_available:
+        if plan == "checkpoint":
             # gap beyond the retained window: checkpoint fallback
             await websocket.send_bytes(
                 encode_frame(
@@ -823,13 +828,24 @@ class PeerServer:
         """:meth:`_admit_read` with the caller already resolved."""
         if host.public:
             return True, ""
-        if caller is None:
+        # what the host knows about the caller, found only as far as needed;
+        # what that standing is worth is the core's rule
+        owner = caller is not None and host.owner_pull is not False and self._is_owner(caller, host)
+        entry = None
+        if caller is not None and not owner:
+            entry = live_capabilities(host.repo).get(caller.did)
+        verdict = _core.doorman_admit(
+            False,
+            caller is not None,
+            owner,
+            list(entry[1].actions) if entry is not None else None,
+            ACTION_SUBSCRIBE,
+        )
+        if verdict == "no-identity":
             self._warn_if_proxy(conn, host)
             return False, "caller could not be tied to a tunnel identity"
-        if host.owner_pull is not False and self._is_owner(caller, host):
-            return True, ""
-        entry = live_capabilities(host.repo).get(caller.did)
-        if entry is None or ACTION_SUBSCRIBE not in entry[1].actions:
+        if verdict == "not-admitted":
+            assert caller is not None
             return False, f"{caller.did} is not admitted to {host.did}"
         return True, ""
 
@@ -872,8 +888,8 @@ class PeerServer:
         one of its devices. Any other document DID is a different identity,
         never a pen.
         """
-        here = f"repo:{host.did}"
-        if caller.did.startswith("did:key:") and caller.proof in ("signature", here):
+        claim = _core.doorman_owner_claim(caller.did, caller.proof, host.did)
+        if claim == "pen":
             # a pen: is it the one that writes this repo? (a device repo's DID
             # is its own pen, so this covers a pen pulling its own repo too)
             if callable(host.owner_pull):
@@ -882,7 +898,7 @@ class PeerServer:
                 return host.repo.commit.verify(decode_did_key(caller.did))
             except (CryptoError, ValueError):  # not a key at all: not an owner, not an error
                 return False
-        return caller.did == host.did and caller.proof == here
+        return claim == "identity"
 
     def _warn_if_proxy(self, conn: HTTPConnection, host: _HostedRepo) -> None:
         """Loudly diagnose the likely cause of an unidentifiable gated read.

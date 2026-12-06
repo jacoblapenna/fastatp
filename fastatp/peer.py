@@ -23,7 +23,6 @@ from fastatp.exceptions import (
     DIDNotFound,
     LexiconValidationError,
     NotAuthorized,
-    RepoError,
     SignatureInvalid,
     SignerMismatch,
 )
@@ -140,22 +139,14 @@ class Peer:
         decode ``verify`` already does. Callers that need this metadata (e.g.
         push intake building an Envelope) use this to avoid a redundant decode.
         """
-        from fastatp.exceptions import DataModelError
-        from fastatp.repo.car import decode_car
+        from fastatp import _core, datamodel
         from fastatp.repo.commit import Commit
-        from fastatp.repo.mst import MST
-        from fastatp.repo.store import MemoryBlockStore
 
-        try:
-            roots, blocks = decode_car(proof)
-        except (RepoError, DataModelError, ValueError) as e:
-            raise SignatureInvalid(f"malformed proof: {e}") from None
-        if len(roots) != 1 or roots[0] not in blocks:
-            raise SignatureInvalid("proof must be rooted at its commit block")
-        try:
-            commit = Commit.from_dag_cbor(blocks[roots[0]])
-        except (RepoError, DataModelError) as e:
-            raise SignatureInvalid(f"malformed commit: {e}") from None
+        # the core opens the proof and names its commit; nothing is trusted
+        # until that commit's signature verifies against a resolved key
+        opened = _core.proof_open(proof)
+        did, data, rev, sig, prev = opened.commit()
+        commit = Commit(did=did, data=data, rev=rev, sig=sig, prev=prev)
 
         issuer = commit.did
         if expected_signer is not None and issuer != expected_signer:
@@ -166,45 +157,10 @@ class Peer:
         if not any(commit.verify(key) for key in candidate_keys):
             raise SignatureInvalid(f"{issuer}: commit signature does not verify")
 
-        store = MemoryBlockStore()
-        for cid, block in blocks.items():
-            store.put(cid, block)
-        mst = MST(store)
-
-        resolved_path: str
-        if path is not None:
-            try:
-                record_cid = mst.get(commit.data, path)
-            except (RepoError, DataModelError):
-                record_cid = None  # lookup left the proof's covered/valid path
-            if record_cid is None:
-                raise SignatureInvalid(f"proof does not witness a record at {path!r}")
-            resolved_path = path
-        else:
-            # leaf values are record CIDs by construction (an MST node's CID
-            # can never appear as a leaf value), so the witnessed values whose
-            # blocks travelled with the proof are exactly its records
-            try:
-                witnessed = mst.load_partial(commit.data)
-            except (RepoError, DataModelError) as e:
-                raise SignatureInvalid(f"malformed MST blocks in proof: {e}") from None
-            candidates = [(p, cid) for p, cid in witnessed.items() if cid in blocks]
-            if len(candidates) != 1:
-                raise SignatureInvalid(
-                    f"proof witnesses {len(candidates)} records; pass path= to select one"
-                )
-            resolved_path, record_cid = candidates[0]
-
-        record_block = store.get(record_cid)
-        if record_block is None:
-            raise SignatureInvalid("proof is missing the record block")
-
-        from fastatp import dagcbor, datamodel
-
-        try:
-            record_json = datamodel.to_json(dagcbor.decode(record_block))
-        except DataModelError as e:
-            raise SignatureInvalid(f"record block is not valid DAG-CBOR: {e}") from None
+        # which record the proof witnesses under the signed root is the
+        # core's answer: the one at `path`, or the only one that came along
+        resolved_path, record_cid, value = opened.record(path)
+        record_json = datamodel.to_json(value)
         try:
             record = parse_record(record_json)
         except LexiconValidationError as e:

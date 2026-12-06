@@ -15,6 +15,7 @@ mod convert;
 mod crypto;
 mod dagcbor;
 mod did;
+mod doorman;
 mod errors;
 mod mst;
 mod sync;
@@ -85,6 +86,14 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(sync::sync_open_sync, module)?)?;
     module.add_function(wrap_pyfunction!(sync::sync_open_checkpoint, module)?)?;
     module.add_class::<sync::SyncEvent>()?;
+    module.add_function(wrap_pyfunction!(doorman::challenge_message, module)?)?;
+    module.add_function(wrap_pyfunction!(doorman::knock_verify, module)?)?;
+    module.add_function(wrap_pyfunction!(doorman::knock_speaker, module)?)?;
+    module.add_function(wrap_pyfunction!(doorman::doorman_owner_claim, module)?)?;
+    module.add_function(wrap_pyfunction!(doorman::doorman_admit, module)?)?;
+    module.add_function(wrap_pyfunction!(doorman::doorman_catch_up, module)?)?;
+    module.add_function(wrap_pyfunction!(doorman::proof_open, module)?)?;
+    module.add_class::<doorman::RecordProof>()?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

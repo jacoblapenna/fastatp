@@ -325,3 +325,46 @@ def sync_open_sync(body: Mapping[str, Any]) -> SyncEvent:
 
 def sync_open_checkpoint(car: bytes | bytearray | memoryview) -> SyncEvent:
     """Open a full current-state CAR (a ``getRepo`` body)."""
+
+def challenge_message(repo_did: str, nonce: str) -> bytes:
+    """The bytes a pen signs to knock for ``repo_did``. ValueError for a DID
+    or a nonce that is not one."""
+
+def knock_verify(
+    repo_did: str, nonce: str, pen: str, signature: bytes | bytearray | memoryview
+) -> bool:
+    """Whether ``signature`` is the pen ``pen`` (a did:key) answering the
+    challenge ``nonce`` for ``repo_did``. Anything malformed is False."""
+
+def knock_speaker(pen: str, issuer: str | None) -> str | None:
+    """Who a pen that answered a challenge speaks for: None for itself, or
+    the issuer it named, whose delegation chain must then be walked."""
+
+def doorman_owner_claim(did: str, proof: str | None, repo_did: str) -> str | None:
+    """What a caller could be to a repo, going by its proof alone: ``"pen"``,
+    ``"identity"`` or None."""
+
+def doorman_admit(
+    public: bool, known: bool, owner: bool, granted: Sequence[str] | None, action: str
+) -> str:
+    """The doorman's answer for one read: ``"public"``, ``"owner"`` or
+    ``"granted"`` (admitted), ``"no-identity"`` or ``"not-admitted"``."""
+
+def doorman_catch_up(cursor: int | None, seq: int, oldest_kept: int | None) -> str:
+    """Where a subscriber's stream starts: ``"live"``, ``"future"``,
+    ``"checkpoint"`` or ``"replay"``."""
+
+@final
+class RecordProof:
+    """A record proof opened far enough to name the commit it is rooted at.
+    The commit is not yet trusted: check its signature first."""
+
+    def commit(self) -> tuple[str, CID, str, bytes, CID | None]:
+        """The fields of the commit: (did, data, rev, sig, prev)."""
+
+    def record(self, path: str | None = None) -> tuple[str, CID, Any]:
+        """The record the proof witnesses, as ``(path, cid, record)``.
+        SignatureInvalid when there is no such record."""
+
+def proof_open(data: bytes | bytearray | memoryview) -> RecordProof:
+    """Open a record proof CAR. SignatureInvalid when it is not one."""

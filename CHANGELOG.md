@@ -36,6 +36,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
   an event built by hand with a field of the wrong type, the message is
   worded differently, and `verify_commit_inversion` called on its own may
   raise `RepoError` or `TypeError` where Python's own error surfaced.
+- The decisions inside `PeerApp` and `PeerServer` are made by the Rust
+  core: which record a proof witnesses (`Peer.verify`), the challenge a
+  browser pen signs and whether its answer is good (`BrowserGate`), who
+  owns a hosted repo, who the doorman admits, and where a subscriber's
+  stream starts for its cursor. Sockets, the clock, storage, handlers and
+  the decorator API stay in Python and behave as before.
 
 ### Fixed
 - A string format no longer accepts a value with a newline after it.
@@ -57,6 +63,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - A firehose frame is an event only when its `op` is the integer 1. A
   header with `op` set to CBOR `true` was read as one, because Python's
   `True == 1`; it is now refused like any other unknown op.
+- `BrowserGate` refuses a knock whose `pen` is not a decodable `did:key`.
+  It raised `CryptoError` out of the caller resolver, where every failed
+  knock is meant to be the same silent refusal.
 - An `expires_at` that is not an atproto datetime has expired. `is_expired`
   read any ISO 8601 form Python's `datetime.fromisoformat` takes (a date
   alone, no separators), and raised `TypeError` for one without a zone.
