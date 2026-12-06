@@ -645,6 +645,10 @@ pub fn read_car(
 pub enum ProofError {
     #[error("malformed proof: {0}")]
     Malformed(String),
+    #[error("malformed commit: {0}")]
+    MalformedCommit(CommitError),
+    #[error("malformed MST blocks in proof: {0}")]
+    MalformedTree(MstError),
     #[error("proof must be rooted at its commit block")]
     BadRoot,
     #[error("commit signature does not verify")]
@@ -673,6 +677,80 @@ pub struct VerifiedRecord {
     pub record: Value,
 }
 
+/// A record proof opened far enough to name the commit it is rooted at.
+/// The commit is parsed, not yet trusted: check its signature
+/// ([`Commit::verify`]) against a key resolved for its `did` before asking
+/// which record the proof witnesses.
+#[derive(Debug, Clone)]
+pub struct Proof {
+    pub commit: Commit,
+    store: MemoryBlockStore,
+}
+
+impl Proof {
+    /// Parse a proof CAR: one root, the commit block.
+    pub fn open(proof: &[u8]) -> Result<Proof, ProofError> {
+        let (roots, blocks) =
+            car::decode_car(proof).map_err(|e| ProofError::Malformed(e.to_string()))?;
+        let store: MemoryBlockStore = blocks.into_iter().collect();
+        let commit_block = match roots.as_slice() {
+            [root] => store.blocks().get(root).ok_or(ProofError::BadRoot)?,
+            _ => return Err(ProofError::BadRoot),
+        };
+        let commit = Commit::from_dag_cbor(commit_block).map_err(ProofError::MalformedCommit)?;
+        Ok(Proof { commit, store })
+    }
+
+    /// The record the proof witnesses under its commit's tree root: the one
+    /// at `path` (`collection/rkey`), or with no path the only record whose
+    /// block travelled with the proof.
+    pub fn record(&self, path: Option<&str>) -> Result<VerifiedRecord, ProofError> {
+        let commit = &self.commit;
+        let blocks = self.store.blocks();
+        let (resolved_path, record_cid) = match path {
+            Some(wanted) => {
+                let found = mst::get(&self.store, &commit.data, wanted)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| ProofError::NotWitnessed(wanted.to_owned()))?;
+                (wanted.to_owned(), found)
+            }
+            None => {
+                // leaf values are record CIDs by construction, so the witnessed
+                // values whose blocks travelled with the proof are its records
+                let witnessed = mst::load_partial(&self.store, &commit.data)
+                    .map_err(ProofError::MalformedTree)?;
+                let candidates: Vec<(String, Cid)> = witnessed
+                    .into_iter()
+                    .filter(|(_, cid)| blocks.contains_key(cid))
+                    .collect();
+                match candidates.as_slice() {
+                    [(path, cid)] => (path.clone(), cid.clone()),
+                    [] => return Err(ProofError::EmptyProof),
+                    other => return Err(ProofError::Ambiguous(other.len())),
+                }
+            }
+        };
+
+        let record_block = blocks
+            .get(&record_cid)
+            .ok_or(ProofError::MissingRecordBlock)?;
+        let record =
+            dagcbor::decode(record_block).map_err(|e| ProofError::BadRecord(e.to_string()))?;
+        let (collection, rkey) = resolved_path
+            .split_once('/')
+            .ok_or_else(|| ProofError::NotWitnessed(resolved_path.clone()))?;
+        Ok(VerifiedRecord {
+            did: commit.did.clone(),
+            rev: commit.rev.clone(),
+            collection: collection.to_owned(),
+            rkey: rkey.to_owned(),
+            record_cid,
+            record,
+        })
+    }
+}
+
 /// Verify a record proof against a known public key: parse the CAR, check
 /// the commit signature, re-derive the record's membership in the signed MST
 /// root, and return the witnessed record. DID-document resolution stays out
@@ -682,67 +760,9 @@ pub fn verify_proof(
     public_key: &PublicKey,
     path: Option<&str>,
 ) -> Result<VerifiedRecord, ProofError> {
-    let (roots, blocks) =
-        car::decode_car(proof).map_err(|e| ProofError::Malformed(e.to_string()))?;
-    let commit_block = match roots.as_slice() {
-        [root] => blocks
-            .iter()
-            .find(|(cid, _)| cid == root)
-            .map(|(_, block)| block.clone())
-            .ok_or(ProofError::BadRoot)?,
-        _ => return Err(ProofError::BadRoot),
-    };
-    let commit =
-        Commit::from_dag_cbor(&commit_block).map_err(|e| ProofError::Malformed(e.to_string()))?;
-    if !commit.verify(public_key) {
+    let proof = Proof::open(proof)?;
+    if !proof.commit.verify(public_key) {
         return Err(ProofError::SignatureInvalid);
     }
-
-    let mut store = MemoryBlockStore::new();
-    for (cid, block) in &blocks {
-        store.put(cid.clone(), block.clone());
-    }
-    let block_cids: HashSet<&Cid> = blocks.iter().map(|(cid, _)| cid).collect();
-
-    let (resolved_path, record_cid) = match path {
-        Some(wanted) => {
-            let found = mst::get(&store, &commit.data, wanted)
-                .ok()
-                .flatten()
-                .ok_or_else(|| ProofError::NotWitnessed(wanted.to_owned()))?;
-            (wanted.to_owned(), found)
-        }
-        None => {
-            // leaf values are record CIDs by construction, so the witnessed
-            // values whose blocks travelled with the proof are its records
-            let witnessed = mst::load_partial(&store, &commit.data)
-                .map_err(|e| ProofError::Malformed(e.to_string()))?;
-            let candidates: Vec<(String, Cid)> = witnessed
-                .into_iter()
-                .filter(|(_, cid)| block_cids.contains(cid))
-                .collect();
-            match candidates.as_slice() {
-                [(path, cid)] => (path.clone(), cid.clone()),
-                [] => return Err(ProofError::EmptyProof),
-                other => return Err(ProofError::Ambiguous(other.len())),
-            }
-        }
-    };
-
-    let record_block = store
-        .get(&record_cid)
-        .ok_or(ProofError::MissingRecordBlock)?;
-    let record =
-        dagcbor::decode(&record_block).map_err(|e| ProofError::BadRecord(e.to_string()))?;
-    let (collection, rkey) = resolved_path
-        .split_once('/')
-        .ok_or_else(|| ProofError::Malformed("record path has no collection".into()))?;
-    Ok(VerifiedRecord {
-        did: commit.did,
-        rev: commit.rev,
-        collection: collection.to_owned(),
-        rkey: rkey.to_owned(),
-        record_cid,
-        record,
-    })
+    proof.record(path)
 }

@@ -28,6 +28,7 @@ pub mod commit;
 pub mod continuity;
 pub mod crypto;
 pub mod dagcbor;
+pub mod doorman;
 pub mod mst;
 pub mod plc;
 pub mod repo;

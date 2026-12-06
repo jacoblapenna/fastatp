@@ -74,6 +74,40 @@ pub fn challenge_message(repo_did: &str, nonce: &str) -> Result<Vec<u8>, Challen
     Ok(format!("{CHALLENGE_LABEL}\n{repo_did}\n{nonce}").into_bytes())
 }
 
+/// Whether `signature` is the pen `pen` (a `did:key`) answering the
+/// challenge `nonce` for `repo_did`: a compact 64-byte ECDSA signature over
+/// [`challenge_message`]. A field that is not what it should be is a plain
+/// no, like a signature that does not verify: a knock fails closed, and
+/// says nothing about why.
+pub fn verify_knock(repo_did: &str, nonce: &str, pen: &str, signature: &[u8]) -> bool {
+    let Ok(message) = challenge_message(repo_did, nonce) else {
+        return false;
+    };
+    let Ok(key) = crate::crypto::decode_did_key(pen) else {
+        return false;
+    };
+    crate::crypto::verify_signature(&key, &message, signature)
+}
+
+/// Who a pen that answered a challenge speaks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Speaker {
+    /// Itself: a `did:key` with no document, proved by its signature.
+    Pen,
+    /// The issuer it named, if a live delegation chain runs from that
+    /// issuer down to the pen. The chain is the caller's to walk
+    /// ([`crate::authz::DelegationWalk`]).
+    Issuer(String),
+}
+
+/// A pen that names no issuer, or names itself, speaks for itself.
+pub fn speaker(pen: &str, issuer: Option<&str>) -> Speaker {
+    match issuer {
+        Some(issuer) if issuer != pen => Speaker::Issuer(issuer.to_owned()),
+        _ => Speaker::Pen,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +188,15 @@ mod tests {
         let nonce = "Zm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXh";
         assert_eq!(nonce.len(), 43);
         assert!(challenge_message(DID, nonce).is_ok());
+    }
+
+    #[test]
+    fn a_pen_speaks_for_itself_unless_it_names_another() {
+        assert_eq!(speaker("did:key:zPen", None), Speaker::Pen);
+        assert_eq!(speaker("did:key:zPen", Some("did:key:zPen")), Speaker::Pen);
+        assert_eq!(
+            speaker("did:key:zPen", Some("did:web:alice.example")),
+            Speaker::Issuer("did:web:alice.example".to_owned())
+        );
     }
 }
