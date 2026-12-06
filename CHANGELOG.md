@@ -15,6 +15,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Fixed
+- A did:plc legacy `create` operation is a genesis and nothing else.
+  `verify_audit_log` accepted one later in a log when a rotation key of
+  the operation before it had signed it; the directory never does, since
+  its schema gives `create` a null `prev`. It is now `DIDDocumentInvalid`
+  (`entry N is a legacy create operation after the genesis`).
+
 ## [0.4.3] - 2026-12-05
 
 ### Changed

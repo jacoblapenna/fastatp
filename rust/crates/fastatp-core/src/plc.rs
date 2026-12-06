@@ -60,6 +60,8 @@ pub enum PlcError {
     PrevNotActive { entry: usize, prev: String },
     #[error("entry {0} extends a tombstone")]
     ExtendsTombstone(usize),
+    #[error("entry {0} is a legacy create operation after the genesis")]
+    CreateAfterGenesis(usize),
     #[error("recovery entry {0} timestamp is not monotonic")]
     RecoveryNotMonotonic(usize),
     #[error("recovery entry {0} is outside the 72h window")]
@@ -487,13 +489,14 @@ pub fn verify_audit_log(did: &str, log: &[Value]) -> Result<Option<Value>, PlcEr
             } else {
                 verify_op_sig(&last_keys, op)?;
             }
-            // an operation of no known type is no operation, even one a
-            // later recovery would go on to nullify
-            if !matches!(
-                op_type(op),
-                Some("plc_operation" | "plc_tombstone" | "create")
-            ) {
-                return Err(PlcError::UnknownOperationType(op.get("type").cloned()));
+            // An operation of no known type is no operation, even one a
+            // later recovery would go on to nullify. A legacy `create` is a
+            // genesis and nothing else: the directory's schema gives it a
+            // null `prev`, so it never accepts one that extends a log.
+            match op_type(op) {
+                Some("plc_operation" | "plc_tombstone") => {}
+                Some("create") => return Err(PlcError::CreateAfterGenesis(i)),
+                _ => return Err(PlcError::UnknownOperationType(op.get("type").cloned())),
             }
         }
         entries.push(Entry {

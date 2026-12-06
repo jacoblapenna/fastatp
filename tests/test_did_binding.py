@@ -396,3 +396,38 @@ def test_a_field_the_document_model_does_not_know_never_gets_in():
     read.verify()
     assert read.to_json() == chain.to_json()
     assert "controller" not in read.genesis.to_json_dict()
+
+
+def test_a_legacy_create_operation_is_a_genesis_and_nothing_else():
+    """The directory's schema gives ``create`` a null ``prev``, so it never
+    accepts one that extends a log, whoever signed it."""
+    key = crypto.generate_keypair("k256")
+    did_key = crypto.encode_did_key(key.public_key())
+    genesis = _signed(
+        {
+            "type": "plc_operation",
+            "rotationKeys": [did_key],
+            "verificationMethods": {},
+            "alsoKnownAs": [],
+            "services": {},
+            "prev": None,
+        },
+        key,
+    )
+    did = derive_did(genesis)
+    first = _entry(did, genesis, "2024-01-01T00:00:00.000Z")
+    create = _signed(
+        {
+            "type": "create",
+            "signingKey": did_key,
+            "recoveryKey": did_key,
+            "handle": "alice.example",
+            "service": "https://pds.example",
+            "prev": first["cid"],
+        },
+        key,
+    )
+    log = [first, _entry(did, create, "2024-01-01T01:00:00.000Z")]
+    with pytest.raises(DIDDocumentInvalid) as caught:
+        verify_audit_log(did, log)
+    assert str(caught.value) == f"{did}: entry 1 is a legacy create operation after the genesis"
