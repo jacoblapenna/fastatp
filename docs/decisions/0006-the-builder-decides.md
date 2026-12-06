@@ -84,11 +84,21 @@ exception the library raised).
 | `"deprecated-key"` | The commit verified, under a key whose type is deprecated, and the builder's `on_deprecated_key("commit")` handler refused it | `"ignore"` |
 | `"bad-event"` | Any other event the library refused | `"ignore"` |
 
-| Answer | What the library does |
-| --- | --- |
-| `"recover"` | Fetch the producer's full current state, verify it, adopt it, and carry on from there |
-| `"unfollow"` | Stop following this producer |
-| `"ignore"` | Drop the event and carry on following |
+| Answer | The follower's copy of the repo | Still following |
+| --- | --- | --- |
+| `"ignore"` | Unchanged: it stays as it was before the event, and the next event is checked against it | Yes |
+| `"recover"` | Replaced, if the fetch verifies: the producer's whole current repo is fetched, verified in full, and adopted | Yes |
+| `"unfollow"` | Kept as it is | No |
+
+All three leave the refused event refused. `"recover"` means "try a full
+refetch": the fetched repo goes through the same checks, and if it fails
+them nothing is adopted.
+
+A `"commit-gap"` needs `"recover"`, because an event that is only ignored
+leaves every later one failing to follow the held commit in the same way.
+For the other kinds a refetch usually brings back the same tree, the same
+signature or the same key, so their default is `"ignore"`. The copy is
+then one event behind, and the producer's next event arrives as a gap.
 
 The default for a refused event is to drop it and keep following,
 because a refusal does not show the producer is bad. A producer that has

@@ -57,9 +57,14 @@ log = logging.getLogger("fastatp.hooks")
 #: ``"deprecated-key"`` and ``"bad-event"``.
 REFUSALS: dict[str, str] = dict(_core.policy_refusals())
 
-#: What a refusal handler can answer: ``"recover"`` (fetch the producer's
-#: full state and carry on), ``"unfollow"`` or ``"ignore"`` (drop the event
-#: and carry on following). None of them accepts the event.
+#: What a refusal handler can answer. All three leave the event refused.
+#:
+#: - ``"ignore"``: drop the event and keep following; the copy of the
+#:   producer's repo stays as it was before the event.
+#: - ``"recover"``: fetch the producer's whole current repo, verify it in
+#:   full, adopt it, and keep following. Nothing is adopted if it does not
+#:   verify.
+#: - ``"unfollow"``: stop following the producer.
 ANSWERS: tuple[str, ...] = tuple(_core.policy_answers())
 
 #: Where a key of a deprecated type can be seen: ``"knock"`` and ``"commit"``.

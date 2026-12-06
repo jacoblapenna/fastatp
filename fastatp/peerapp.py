@@ -428,13 +428,27 @@ class PeerApp:
           handler refused the key that signed the commit. Ignore.
         - ``"bad-event"``: any other refused event. Ignore.
 
-        The handler gets a :class:`fastatp.hooks.Refusal` and answers
-        ``"recover"`` (fetch the producer's full state and carry on),
-        ``"unfollow"`` or ``"ignore"`` (drop the event, keep following).
-        No answer accepts the event: it was refused before the handler was
-        asked. The app never unfollows on its own; that is always the
-        handler's to choose. A handler that raises, or answers anything
-        else, is logged and the default is done.
+        The handler gets a :class:`fastatp.hooks.Refusal` and answers with
+        one of three words. All three leave the refused event refused:
+
+        - ``"ignore"``: drop the event and keep following. This app's copy
+          of the producer's repo stays as it was before the event, and the
+          next event is checked against it.
+        - ``"recover"``: fetch the producer's whole current repo, verify it
+          in full, adopt it, and keep following from there. If the fetched
+          repo does not verify, nothing is adopted. It means "try a full
+          refetch", not "accept it after all".
+        - ``"unfollow"``: stop following this producer.
+
+        A ``"commit-gap"`` needs ``"recover"``: if the event is only
+        ignored, every later one fails to follow the held commit in the
+        same way. For the other kinds a refetch usually brings the same
+        thing back, so they default to ``"ignore"``; the copy is then one
+        event behind, and the producer's next event arrives as a gap.
+
+        The app never unfollows on its own; that is always the handler's
+        to choose. A handler that raises, or answers anything else, is
+        logged and the default is done.
 
         ``kind`` is required, and an unknown one is a ValueError: a kind
         added in a later release never reaches a handler written before it.

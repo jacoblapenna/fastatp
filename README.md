@@ -329,10 +329,34 @@ async def react(refusal):
 | `"deprecated-key"` | Your own `on_deprecated_key` handler refused the key that signed it | `"ignore"` |
 | `"bad-event"` | Any other refused event | `"ignore"` |
 
-The answers are `"recover"` (fetch the producer's full state, verify it,
-and carry on), `"unfollow"`, and `"ignore"` (drop the event, keep
-following). None of them accepts the event: it was refused before you were
-asked. A handler decides what happens next, never what counts as valid.
+All three answers leave the refused event refused. They differ in what
+happens to your copy of the producer's repo, and in whether you go on
+following:
+
+| Answer | Your copy of the repo | Still following |
+| --- | --- | --- |
+| `"ignore"` | Unchanged: it stays as it was before the event, and the next event is checked against it | Yes |
+| `"recover"` | Replaced, if the fetch verifies: the producer's whole current repo is fetched, verified in full, and adopted | Yes |
+| `"unfollow"` | Kept as it is | No |
+
+`"recover"` means "try a full refetch", not "accept it after all". The
+fetched repo goes through the same checks as anything else, and if it
+fails them nothing is adopted and your copy stays as it was.
+
+Which one fits depends on the kind:
+
+- A `"commit-gap"` needs `"recover"`. You hold commit 5 and commit 7
+  arrives; if you only ignore it, commit 8 does not follow commit 5
+  either, and every later event fails the same way. Fetching the whole
+  repo is the only way back in step, so it is the default.
+- For the other kinds a refetch usually brings the same thing back: the
+  same broken tree, the same signature, the same key. So their default
+  is `"ignore"`.
+- After an `"ignore"` your copy is one event behind, so the producer's
+  next event usually arrives as a `"commit-gap"` and is recovered from
+  then.
+
+A handler decides what happens next, never what counts as valid.
 
 **FastATP never unfollows on its own.** Following is your app's choice and
 so is unfollowing. A refused event does not prove a producer is bad: a
