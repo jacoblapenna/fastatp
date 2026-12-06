@@ -157,6 +157,10 @@ pub enum SyncError {
     RootMismatch { derived: Cid, signed: Cid },
     #[error("{0}")]
     Mst(#[from] MstError),
+    /// A `#sync` whose tree holds a block that is present and cannot be
+    /// read as a tree node.
+    #[error("#sync tree is malformed: {0}")]
+    MalformedTree(MstError),
     #[error("#commit has since but no prevData (required for inversion)")]
     SinceWithoutPrevData,
     #[error("empty ops but the data root changed")]
@@ -278,7 +282,7 @@ impl Event {
             // hash to the CID the signed commit leads to, so the key holder
             // signed for it, and fetching the repo would bring the same
             // bytes back. The event is refused
-            Err(malformed) => Err(SyncError::Mst(malformed)),
+            Err(malformed) => Err(SyncError::MalformedTree(malformed)),
         }
     }
 

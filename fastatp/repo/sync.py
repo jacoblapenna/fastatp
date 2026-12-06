@@ -19,12 +19,18 @@ from __future__ import annotations
 import functools
 from typing import Any
 
-from fastatp import _core, dagcbor, datamodel
+from fastatp import _core, crypto, dagcbor, datamodel, hooks
 from fastatp.cid import CID
 from fastatp.crypto import PublicKey
 from fastatp.did.document import DIDDocument
 from fastatp.did.resolver import DIDResolver, did_key_resolver
-from fastatp.exceptions import DataModelError, DIDNotFound, RepoError
+from fastatp.exceptions import (
+    CommitSignatureInvalid,
+    DataModelError,
+    DeprecatedKeyRefused,
+    DIDNotFound,
+    RepoError,
+)
 from fastatp.repo.commit import Commit
 from fastatp.repo.repo import CommitEvent
 from fastatp.repo.store import MemoryBlockStore
@@ -163,6 +169,8 @@ class RepoMirror:
         #: owner of the transport should fetch getRepo and call
         #: :meth:`load_checkpoint` (spec: #sync carries the commit only)
         self.resync_target: Commit | None = None
+        # asked about a deprecated key that signed a commit; PeerApp sets it
+        self._on_deprecated_key: hooks.DeprecatedKeyHandler | None = None
 
     @property
     def rev(self) -> str | None:
@@ -200,9 +208,27 @@ class RepoMirror:
 
     async def _verify_commit(self, commit: Commit) -> None:
         if commit.did != self.did:
-            raise RepoError(f"commit is for {commit.did}, expected {self.did}")
-        if not any(commit.verify(key) for key in await self.signing_keys()):
-            raise RepoError(f"{self.did}: commit signature does not verify")
+            raise CommitSignatureInvalid(f"commit is for {commit.did}, expected {self.did}")
+        for key in await self.signing_keys():
+            if commit.verify(key):
+                await self._key_proved(key)
+                return
+        raise CommitSignatureInvalid(f"{self.did}: commit signature does not verify")
+
+    async def _key_proved(self, key: PublicKey) -> None:
+        """A commit verified under ``key``. If its type is deprecated, say so
+        and let the owner of this mirror refuse it (ADR 0006)."""
+        algorithm = crypto.algorithm_of(key)
+        successor = crypto._successor(algorithm)
+        if successor is None:
+            return
+        seen = hooks.DeprecatedKey("commit", self.did, algorithm, successor)
+        hooks.report_deprecated_key(seen)
+        if not await hooks.ask_deprecated_key(self._on_deprecated_key, seen):
+            raise DeprecatedKeyRefused(
+                f"{self.did}: commit is signed with a {algorithm} key, which this "
+                "peer's on_deprecated_key handler refuses"
+            )
 
     async def handle_frame(self, data: bytes) -> list[dict[str, Any]]:
         """Dispatch one wire frame; returns new record JSONs for #commit."""

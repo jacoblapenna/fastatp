@@ -374,3 +374,13 @@ class RecordProof:
 
 def proof_open(data: bytes | bytearray | memoryview) -> RecordProof:
     """Open a record proof CAR. SignatureInvalid when it is not one."""
+
+def policy_refusals() -> list[tuple[str, str]]:
+    """Each kind of refusal a builder can register a handler for, with the
+    answer a peer gives by default, in documented order (ADR 0006)."""
+
+def policy_answers() -> list[str]:
+    """The answers a refusal handler can give."""
+
+def policy_key_places() -> list[str]:
+    """The places a key of a deprecated type can be seen."""

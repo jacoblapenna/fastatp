@@ -18,6 +18,7 @@ mod did;
 mod doorman;
 mod errors;
 mod mst;
+mod policy;
 mod sync;
 mod syntax;
 
@@ -98,6 +99,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(doorman::doorman_catch_up, module)?)?;
     module.add_function(wrap_pyfunction!(doorman::proof_open, module)?)?;
     module.add_class::<doorman::RecordProof>()?;
+    module.add_function(wrap_pyfunction!(policy::policy_refusals, module)?)?;
+    module.add_function(wrap_pyfunction!(policy::policy_answers, module)?)?;
+    module.add_function(wrap_pyfunction!(policy::policy_key_places, module)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

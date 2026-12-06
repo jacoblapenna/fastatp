@@ -303,6 +303,65 @@ See [`examples/workorder.py`](https://github.com/jacoblapenna/fastatp/blob/main/
 (a documentless requester and a private service meet at a public board and
 exchange a private reply, end to end).
 
+### Handlers: you decide what the library would otherwise decide for you
+
+A follow runs in the background, so when a followed peer sends something
+the library refuses, none of your code is above it to catch an exception.
+A handler is a function you register and the library calls at that moment.
+It acts on your answer.
+
+```python
+strikes: dict[str, int] = {}
+
+
+@app.on_refusal("bad-signature")  # the kind is required: one handler, one kind
+async def react(refusal):
+    # refusal.kind, refusal.did (the producer), refusal.error (the exception)
+    strikes[refusal.did] = strikes.get(refusal.did, 0) + 1
+    return "unfollow" if strikes[refusal.did] >= 3 else "ignore"
+```
+
+| Kind | What was refused | With no handler |
+| --- | --- | --- |
+| `"commit-gap"` | The event is sound, but a commit between it and the one you hold never arrived | `"recover"` |
+| `"malformed-tree"` | A `#sync` whose tree cannot be read | `"ignore"` |
+| `"bad-signature"` | The commit does not verify under the producer's current keys | `"ignore"` |
+| `"deprecated-key"` | Your own `on_deprecated_key` handler refused the key that signed it | `"ignore"` |
+| `"bad-event"` | Any other refused event | `"ignore"` |
+
+The answers are `"recover"` (fetch the producer's full state, verify it,
+and carry on), `"unfollow"`, and `"ignore"` (drop the event, keep
+following). None of them accepts the event: it was refused before you were
+asked. A handler decides what happens next, never what counts as valid.
+
+**FastATP never unfollows on its own.** Following is your app's choice and
+so is unfollowing. A refused event does not prove a producer is bad: a
+peer that has just rotated its key fails `"bad-signature"` until your
+cached copy of its DID document refreshes. Unfollow on the first refusal
+of any kind, only for some kinds, after a count as above, or never.
+
+The second handler is for a key whose type the library has deprecated.
+Such a key is still valid, so it is admitted by default and logged once.
+The handler is how you choose to be stricter than the library:
+
+```python
+@app.on_deprecated_key("commit")  # a followed peer's commit verified with one
+async def decide(seen):
+    # seen.did, seen.algorithm, seen.successor (what to rotate onto)
+    return seen.did in STILL_MIGRATING  # True admits, False refuses
+
+
+@gate.on_deprecated_key("knock")  # a browser pen knocked with one (BrowserGate)
+async def decide_knock(seen):
+    return False
+```
+
+Nothing is deprecated today, so neither is called today. A name the
+library does not know is a `ValueError` when you register, and a handler
+that raises is logged and the default is done. The reasoning is in
+[ADR 0006](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0006-the-builder-decides.md);
+the types are in `fastatp.hooks`.
+
 ## What's in the box
 
 - **Identity:** `did:web` and `did:key`, DID documents, Multikey, low-S compact

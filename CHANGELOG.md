@@ -15,6 +15,34 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Added
+
+- Handlers: a builder can take over two decisions the library used to
+  make alone (ADR 0006). Each is registered for one thing by name, and
+  with none registered every decision is what it was.
+  - `@app.on_refusal(kind)` on `PeerApp` decides what happens when a
+    followed peer's event is refused. The kinds are `"commit-gap"`,
+    `"malformed-tree"`, `"bad-signature"`, `"deprecated-key"` and
+    `"bad-event"`; the answers are `"recover"`, `"unfollow"` and
+    `"ignore"`. No answer accepts the event, and the library never
+    unfollows on its own.
+  - `@app.on_deprecated_key("commit")` on `PeerApp` and
+    `@gate.on_deprecated_key("knock")` on `BrowserGate` decide whether a
+    key of a deprecated type is admitted: `True` or `False`. It is
+    admitted by default, since it is still a valid key. Nothing is
+    deprecated today.
+  - A key of a deprecated type is logged once per process through the
+    `fastatp.hooks` logger, handler or not. Python hides a library's
+    `DeprecationWarning` by default, so a running server showed nothing.
+  - `fastatp.hooks` holds the `Refusal` and `DeprecatedKey` values a
+    handler receives.
+- Three exceptions under `RepoError`, so a refusal can be told apart:
+  `MalformedTree` (a `#sync` whose tree cannot be read),
+  `CommitSignatureInvalid` (a followed peer's commit does not verify, or
+  is for another DID) and `DeprecatedKeyRefused` (raised only when a
+  handler refuses). The first two were a plain `RepoError` before; code
+  that catches `RepoError` is unaffected.
+
 ### Changed
 - The Lexicon string formats (`did`, `handle`, `at-identifier`, `nsid`,
   `tid`, `record-key`, `uri`, `at-uri`, `cid`, `datetime`, `language`) and
