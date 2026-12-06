@@ -79,7 +79,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
   commit leads to: its signer vouched for it, and a fetch cannot change
   it. It now raises `RepoError` and sets nothing. A tree with a block left
   out, as in the commit-only `#sync` the spec describes, still sets
-  `resync_target`.
+  `resync_target` when it names a state the mirror does not hold.
 - A firehose frame is an event only when its `op` is the integer 1. A
   header with `op` set to CBOR `true` was read as one, because Python's
   `True == 1`; it is now refused like any other unknown op.

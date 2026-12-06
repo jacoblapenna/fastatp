@@ -173,6 +173,11 @@ async def test_a_sync_with_a_malformed_tree_is_refused() -> None:
     only a reason to fetch."""
     _, mirror = await _followed()
     held = mirror.rev
+
+    def state() -> tuple[object, ...]:
+        return mirror.rev, mirror.seq, dict(mirror.entries), mirror.commit, mirror.resync_target
+
+    before = state()
     junk = dagcbor.encode({"not": "a node"})
     junk_cid = CID.for_dag_cbor(junk)
     commit = await Commit.create(DID, junk_cid, generate_tid(), KEY)
@@ -181,8 +186,8 @@ async def test_a_sync_with_a_malformed_tree_is_refused() -> None:
     body = sync_frame_body(DID, 7, commit.rev, car, "2026-12-06T20:00:00Z")
     with pytest.raises(RepoError, match="malformed MST node"):
         await mirror.apply_sync(body)
+    assert state() == before  # nothing was touched, the cursor included
     assert mirror.resync_target is None
-    assert mirror.rev == held
 
     alone = encode_car([commit_cid], {commit_cid: commit.to_dag_cbor()})
     await mirror.apply_sync(sync_frame_body(DID, 7, commit.rev, alone, "2026-12-06T20:00:00Z"))
