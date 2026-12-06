@@ -15,6 +15,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-05
+
 ### Changed
 - Signing, verification, signature normalization, and Multikey and
   `did:key` encoding and decoding in `fastatp.crypto` run in the Rust core
@@ -688,7 +690,8 @@ First release.
 - A WebAssembly build of the wire-format core (Rust) ships pre-built inside
   the package. Installing never needs a Rust toolchain.
 
-[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/jacoblapenna/fastatp/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/jacoblapenna/fastatp/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/jacoblapenna/fastatp/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/jacoblapenna/fastatp/compare/v0.3.2...v0.4.0
