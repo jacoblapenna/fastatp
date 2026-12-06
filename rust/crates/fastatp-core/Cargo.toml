@@ -1,6 +1,6 @@
 [package]
 name = "fastatp-core"
-version = "0.4.3"
+version = "0.4.4-dev.0"
 description = "The protocol logic of FastATP: atproto wire format (dag-cbor, CID, TID, MST, CAR, signed commits), keys and continuity, socket-free"
 documentation = "https://docs.rs/fastatp-core"
 readme = "README.md"
