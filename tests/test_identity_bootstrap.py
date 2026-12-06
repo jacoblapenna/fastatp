@@ -250,6 +250,16 @@ async def test_rotating_spends_a_persisted_rotation_key(tmp_path):
     assert reloaded.rotation_private_key is None
 
 
+async def test_a_did_key_whose_stored_key_is_not_its_own_is_refused(tmp_path):
+    sdir = tmp_path / "id"
+    ident = await Identity.bootstrap(state_dir=sdir)
+    other = await Identity.bootstrap(state_dir=tmp_path / "other")
+    (sdir / "signing.key").write_bytes((tmp_path / "other" / "signing.key").read_bytes())
+    assert other.did != ident.did
+    with pytest.raises(IdentityError, match="not the key the DID names"):
+        await Identity.bootstrap(state_dir=sdir)
+
+
 async def test_did_key_cannot_rotate():
     ident = await Identity.bootstrap()
     with pytest.raises(IdentityError, match="did:key"):

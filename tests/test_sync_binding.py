@@ -17,6 +17,7 @@ from fastatp.exceptions import CommitGap, FirehoseErrorFrame, RepoError
 from fastatp.lexicon import Lexicon
 from fastatp.repo.car import decode_car, encode_car
 from fastatp.repo.commit import Commit
+from fastatp.repo.repo import WriteOp
 from fastatp.repo.sync import (
     commit_frame_body,
     decode_frame,
@@ -142,6 +143,45 @@ async def test_a_refused_commit_leaves_the_mirror_as_it_was() -> None:
     assert records[0]["record"]["text"] == "two"
     assert mirror.seq == server.seq
     assert mirror.rev == event.rev
+
+
+async def test_a_batch_that_writes_a_path_twice_announces_its_net_effect() -> None:
+    """A follower inverts a commit's ops against the tree, where a path
+    changes once: a replacement is one update, and a create the same batch
+    deletes again is nothing."""
+    server, mirror = await _followed()
+    repo = server.repo
+    old = dict(repo.list_records(Note.nsid))["one"]
+    batches = [
+        [WriteOp("delete", Note.nsid, "one"), WriteOp("create", Note.nsid, "one", Note(text="2"))],
+        [
+            WriteOp("update", Note.nsid, "one", Note(text="3")),
+            WriteOp("update", Note.nsid, "one", Note(text="4")),
+        ],
+        [
+            WriteOp("create", Note.nsid, "brief", Note(text="brief")),
+            WriteOp("delete", Note.nsid, "brief"),
+            WriteOp("create", Note.nsid, "stays", Note(text="stays")),
+        ],
+    ]
+    announced = []
+    for seq, batch in enumerate(batches, start=server.seq + 1):
+        event = await repo.apply_writes(batch)
+        assert event is not None
+        body = commit_frame_body(DID, seq, event)
+        assert verify_commit_inversion(body) == body["prevData"]
+        await mirror.apply_commit(body)  # and a follower takes it
+        if not announced:
+            assert event.ops[0]["prev"] == old
+        announced.append([(op["action"], op["path"]) for op in event.ops])
+        # nothing the batch replaced on the way is left in the store
+        assert set(repo.store.cids()) == repo._reachable()
+    assert announced == [
+        [("update", f"{Note.nsid}/one")],
+        [("update", f"{Note.nsid}/one")],
+        [("create", f"{Note.nsid}/stays")],
+    ]
+    assert dict(mirror.entries) == repo._entries
 
 
 async def test_a_diff_too_thin_to_invert_is_refused() -> None:
