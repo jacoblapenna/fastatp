@@ -274,9 +274,7 @@ jobs:
         # Some of GitHub's ARM hosts execute 32-bit ARM and some do not
         # ("exec format error"). Ubuntu's own emulator covers the ones that
         # do not, so the armv7 wheel is run whichever host this job draws.
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user-static
+        run: scripts/ci-apt-install.sh qemu-user-static
       - run: scripts/test-arm-wheels.sh dist
 
   testpypi:

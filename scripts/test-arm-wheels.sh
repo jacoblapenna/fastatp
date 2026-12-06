@@ -79,7 +79,8 @@ smoke() {
 # Not every 64-bit ARM machine executes 32-bit ARM code. Find out before
 # the suite runs, not after it.
 if ! docker run --rm --platform linux/arm/v7 "python:$NEWEST-bookworm" true; then
-    echo "test-arm-wheels: this machine cannot start a 32-bit ARM container;" \
+    echo "test-arm-wheels: a 32-bit ARM container did not start; Docker's error is above." \
+        "If it is 'exec format error', this machine cannot execute 32-bit ARM:" \
         "install an emulator for it (Ubuntu: qemu-user-static) and run again" >&2
     exit 1
 fi
