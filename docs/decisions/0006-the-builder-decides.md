@@ -205,10 +205,14 @@ noise.
 
 Deprecation is the library's judgement, so the library reports it whether
 or not a handler is registered: one `WARNING` line through the
-`fastatp.hooks` logger the first time a given DID is seen with a key of
-that type, naming the DID, the algorithm and its successor. Later
-sightings are silent for as long as it is among the few thousand most
-recently reported: the memory of what was said is bounded.
+`fastatp.hooks` logger for every sighting of a key of that type, naming
+the DID, the algorithm and its successor.
+
+Every sighting, not the first. Remembering which keys had been reported
+would be state the library keeps on the builder's behalf, which the rule
+in decision 3 rules out, and how often a deprecated key turns up is
+itself a measure worth having. An operator who wants one line per key
+filters or counts in their own logging.
 
 This is a second channel beside the `DeprecationWarning`, on purpose.
 Python hides that category when it is raised from library code, so a

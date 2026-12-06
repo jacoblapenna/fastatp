@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 
@@ -195,26 +194,17 @@ async def ask_deprecated_key(handler: DeprecatedKeyHandler | None, seen: Depreca
     return answer
 
 
-# the keys already reported in this process, oldest first; capped so a flood
-# of pens cannot grow it without bound
-_REPORTED_CAP = 4096
-_reported: OrderedDict[tuple[str, str], None] = OrderedDict()
-
-
 def report_deprecated_key(seen: DeprecatedKey) -> None:
-    """Say that a key of a deprecated type was seen, once for each DID and
-    key type while it is among the last few thousand reported (the memory
-    of what was said is bounded, so a flood of pens cannot grow it).
+    """Say that a key of a deprecated type was seen: one line for every
+    sighting.
 
     The deprecation is the library's judgement, so the library says it
     whether or not a handler is registered, and through the logger because
-    Python hides a library's ``DeprecationWarning`` by default."""
-    key = (seen.did, seen.algorithm)
-    if key in _reported:
-        return
-    _reported[key] = None
-    while len(_reported) > _REPORTED_CAP:
-        _reported.popitem(last=False)
+    Python hides a library's ``DeprecationWarning`` by default.
+
+    Nothing is remembered between sightings. How often a deprecated key
+    turns up is itself worth knowing, and an operator who wants one line
+    per key filters or counts these in their own logging."""
     log.warning(
         "%s uses a %s key, seen at a %s: %s keys are deprecated, and its holder "
         "should rotate onto a %s key. It is still admitted unless an "

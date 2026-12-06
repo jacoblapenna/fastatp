@@ -41,13 +41,6 @@ DID = "did:web:producer.example"
 NSID = "com.example.hooks.note"
 
 
-@pytest.fixture(autouse=True)
-def _nothing_reported_yet():
-    hooks._reported.clear()
-    yield
-    hooks._reported.clear()
-
-
 def _note(i: int) -> dict[str, Any]:
     return {"$type": NSID, "text": f"note {i}"}
 
@@ -416,7 +409,9 @@ async def _two_commits() -> tuple[Any, list[bytes]]:
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
-async def test_a_deprecated_key_is_admitted_and_reported_once(signing_type_deprecated, caplog):
+async def test_a_deprecated_key_is_admitted_and_every_sighting_logged(
+    signing_type_deprecated, caplog
+):
     key, frames = await _two_commits()
     source = _Scripted(frames)
     app = await _app(key)
@@ -424,7 +419,7 @@ async def test_a_deprecated_key_is_admitted_and_reported_once(signing_type_depre
         await _run(app, source)
     assert source.advanced == [1, 2]  # both commits applied: nothing is refused
     reports = [r for r in caplog.records if "keys are deprecated" in r.getMessage()]
-    assert len(reports) == 1  # once per key, not once per commit
+    assert len(reports) == 2  # one line a commit: how often is the operator's to count
     message = reports[0].getMessage()
     assert DID in message and signing_type_deprecated in message and "the-next-one" in message
 
@@ -517,12 +512,12 @@ async def test_a_builder_can_refuse_a_deprecated_key_at_the_knock(monkeypatch, c
     pen = crypto.encode_did_key(old_key.public_key())
     monkeypatch.setattr(crypto, "_successor", {old: current}.get)
 
-    # no handler: admitted, and the library says so once
+    # no handler: admitted, and the library says so each time
     gate = BrowserGate()
     with caplog.at_level(logging.WARNING, logger="fastatp.hooks"):
         assert (await gate.resolve(_knock(gate, old_key))) is not None
         assert (await gate.resolve(_knock(gate, old_key))) is not None
-    assert len([r for r in caplog.records if "keys are deprecated" in r.getMessage()]) == 1
+    assert len([r for r in caplog.records if "keys are deprecated" in r.getMessage()]) == 2
 
     # a handler that refuses: the same silent no as any failed knock
     asked: list[hooks.DeprecatedKey] = []
