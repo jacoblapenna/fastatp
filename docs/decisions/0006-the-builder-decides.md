@@ -78,7 +78,7 @@ exception the library raised).
 
 | Kind | What was refused | Default |
 | --- | --- | --- |
-| `"commit-gap"` | The event is sound but does not extend the state held: one or more events before it never arrived (`CommitGap`) | `"recover"` |
+| `"commit-gap"` | The event is sound but does not follow the commit held: one before it never arrived, or arrived and was not applied (`CommitGap`) | `"recover"` |
 | `"malformed-tree"` | A `#sync` whose tree holds a block that is present and is not a readable tree node | `"ignore"` |
 | `"bad-signature"` | The commit's signature does not verify against the producer's current keys, or the commit is for another DID | `"ignore"` |
 | `"deprecated-key"` | The commit verified, under a key whose type is deprecated, and the builder's `on_deprecated_key("commit")` handler refused it | `"ignore"` |
@@ -97,8 +97,15 @@ them nothing is adopted.
 A `"commit-gap"` needs `"recover"`, because an event that is only ignored
 leaves every later one failing to follow the held commit in the same way.
 For the other kinds a refetch usually brings back the same tree, the same
-signature or the same key, so their default is `"ignore"`. The copy is
-then one event behind, and the producer's next event arrives as a gap.
+signature or the same key, so their default is `"ignore"`.
+
+An event carries one commit and names the one before it. It does not
+carry everything since the commit a follower holds: a producer does not
+know what each follower holds. So an ignored event leaves the copy one
+commit behind, and the producer's next event, however sound, is a
+`"commit-gap"`, which by default is recovered from. A gap is therefore
+any break between the commit held and the commit an event follows,
+whether the one in between was lost on the way or refused on arrival.
 
 The default for a refused event is to drop it and keep following,
 because a refusal does not show the producer is bad. A producer that has

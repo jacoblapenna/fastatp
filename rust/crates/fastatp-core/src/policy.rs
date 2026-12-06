@@ -25,7 +25,8 @@ use crate::sync::SyncError;
 pub enum Refusal {
     /// The event is sound but does not follow the commit the follower
     /// holds: there is a gap between the two, and it cannot be verified
-    /// against the state held. Usually the follower was offline.
+    /// against the state held. A commit in between never arrived, or
+    /// arrived and was refused.
     CommitGap,
     /// A `#sync` whose tree holds a block that is present and is not a
     /// readable tree node. Its signer vouched for those bytes.

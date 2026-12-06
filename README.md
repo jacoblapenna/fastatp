@@ -323,7 +323,7 @@ async def react(refusal):
 
 | Kind | What was refused | With no handler |
 | --- | --- | --- |
-| `"commit-gap"` | The event is sound, but a commit between it and the one you hold never arrived | `"recover"` |
+| `"commit-gap"` | The event is sound, but it does not follow the commit you hold: one in between never arrived, or arrived and was not applied | `"recover"` |
 | `"malformed-tree"` | A `#sync` whose tree cannot be read | `"ignore"` |
 | `"bad-signature"` | The commit does not verify under the producer's current keys | `"ignore"` |
 | `"deprecated-key"` | Your own `on_deprecated_key` handler refused the key that signed it | `"ignore"` |
@@ -352,9 +352,12 @@ Which one fits depends on the kind:
 - For the other kinds a refetch usually brings the same thing back: the
   same broken tree, the same signature, the same key. So their default
   is `"ignore"`.
-- After an `"ignore"` your copy is one event behind, so the producer's
-  next event usually arrives as a `"commit-gap"` and is recovered from
-  then.
+- An event carries one commit and names the one before it. It does not
+  carry everything since the commit you hold, because a producer does not
+  know what each follower holds. So after an `"ignore"` your copy is one
+  commit behind, and the producer's next event, however sound, is a
+  `"commit-gap"`: it follows the commit you refused, not the one you hold.
+  By default that gap is then recovered from.
 
 A handler decides what happens next, never what counts as valid.
 

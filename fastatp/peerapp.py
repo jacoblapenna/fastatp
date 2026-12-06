@@ -419,7 +419,8 @@ class PeerApp:
         The kinds, and what the app does about each with no handler:
 
         - ``"commit-gap"``: the event is sound but does not follow the
-          commit this app holds, so one in between never arrived. Recover.
+          commit this app holds: one in between never arrived, or arrived
+          and was not applied. Recover.
         - ``"malformed-tree"``: a ``#sync`` whose tree cannot be read.
           Ignore.
         - ``"bad-signature"``: the commit does not verify under the
@@ -443,8 +444,12 @@ class PeerApp:
         A ``"commit-gap"`` needs ``"recover"``: if the event is only
         ignored, every later one fails to follow the held commit in the
         same way. For the other kinds a refetch usually brings the same
-        thing back, so they default to ``"ignore"``; the copy is then one
-        event behind, and the producer's next event arrives as a gap.
+        thing back, so they default to ``"ignore"``.
+
+        Each event carries one commit and names the one before it; it does
+        not carry everything since the commit this app holds. So an event
+        that is ignored leaves the copy one commit behind, and the
+        producer's next event, however sound, is a ``"commit-gap"``.
 
         The app never unfollows on its own; that is always the handler's
         to choose. A handler that raises, or answers anything else, is
