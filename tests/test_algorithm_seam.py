@@ -31,7 +31,7 @@ def p256_by_default(monkeypatch):
 @pytest.fixture
 def p256_deprecated(monkeypatch):
     """A dummy retirement: p256 on its way out, k256 its successor."""
-    monkeypatch.setattr(crypto, "_DEPRECATED", {"p256": "k256"})
+    monkeypatch.setattr(crypto, "_successor", {"p256": "k256"}.get)
 
 
 # --- one place names the signing algorithm -----------------------------------
@@ -130,3 +130,14 @@ def test_an_algorithm_that_is_not_deprecated_is_silent(p256_deprecated):
         crypto.decode_did_key(did)
         signature = crypto.sign_message(key, b"hello")
         assert crypto.verify_signature(key.public_key(), b"hello", signature)
+
+
+def test_the_deprecated_list_is_the_cores_and_is_empty():
+    """One list, in the Rust core, so a Rust peer and a Python one agree.
+    Nothing is deprecated today, and a name that is no algorithm is not."""
+    from fastatp import _core
+
+    for algorithm in ("k256", "p256", crypto.MLDSA87, "rsa", ""):
+        assert _core.crypto_deprecated_successor(algorithm) is None
+        assert crypto._successor(algorithm) is None
+    assert not hasattr(crypto, "_DEPRECATED")

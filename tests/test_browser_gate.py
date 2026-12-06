@@ -369,3 +369,39 @@ async def test_resolver_composition_first_identity_wins():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def _knock_conn(gate: BrowserGate, pen_key, *, sig: str | None = None) -> HTTPConnection:
+    """A request carrying a documentless pen's knock for ROOT."""
+    nonce = gate.issue()
+    pen = crypto.encode_did_key(pen_key.public_key())
+    query = urlencode({"did": ROOT, **_params(pen, nonce, sig or _sign(pen_key, nonce), iss=None)})
+    return HTTPConnection({"type": "http", "query_string": query.encode(), "headers": []})
+
+
+async def test_a_knock_by_a_deprecated_key_warns_and_is_still_resolved(monkeypatch):
+    """A knock is the first a host sees of the pen's key, and may be the
+    last: a browser that only reads never signs anything else. So this is
+    where the operator is told, and the knock is not refused for it."""
+    gate = BrowserGate()
+    pen_key = crypto.generate_keypair("p256")
+    conn = _knock_conn(gate, pen_key)
+    monkeypatch.setattr(crypto, "_successor", {"p256": "k256"}.get)
+    with pytest.warns(DeprecationWarning, match="p256 keys are deprecated: rotate onto a k256"):
+        caller = await gate.resolve(conn)
+    assert caller is not None
+    assert caller.did == crypto.encode_did_key(pen_key.public_key())
+
+
+async def test_a_knock_that_fails_or_uses_a_current_key_is_silent(monkeypatch, recwarn):
+    gate = BrowserGate()
+    monkeypatch.setattr(crypto, "_successor", {"p256": "k256"}.get)
+    # a current key
+    assert await gate.resolve(_knock_conn(gate, crypto.generate_keypair("k256"))) is not None
+    # a deprecated key whose knock does not verify: nothing is said for a
+    # key nobody proved they hold
+    pen_key = crypto.generate_keypair("p256")
+    recwarn.clear()  # generating the key warned; the knock must not
+    forged = _sign(crypto.generate_keypair("k256"), "n0nce")
+    assert await gate.resolve(_knock_conn(gate, pen_key, sig=forged)) is None
+    assert not [w for w in recwarn if issubclass(w.category, DeprecationWarning)]

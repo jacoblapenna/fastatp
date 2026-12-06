@@ -37,6 +37,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         crypto::crypto_normalize_signature,
         module
     )?)?;
+    module.add_function(wrap_pyfunction!(
+        crypto::crypto_deprecated_successor,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(crypto::crypto_encode_multikey, module)?)?;
     module.add_function(wrap_pyfunction!(crypto::crypto_decode_multikey, module)?)?;
     module.add_class::<mst::MstBlocks>()?;

@@ -97,7 +97,7 @@ def test_a_generated_key_is_mldsa():
 def test_deprecating_mldsa_warns(monkeypatch, key):
     did = crypto.encode_any_did_key(key.public_key())
     signature = crypto.sign_any(key, b"page", context=CONTEXT)
-    monkeypatch.setattr(crypto, "_DEPRECATED", {crypto.MLDSA87: "slhdsa"})
+    monkeypatch.setattr(crypto, "_successor", {crypto.MLDSA87: "slhdsa"}.get)
     with pytest.warns(
         DeprecationWarning, match="mldsa-87 keys are deprecated: rotate onto a slhdsa"
     ):

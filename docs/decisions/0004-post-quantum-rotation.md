@@ -192,8 +192,8 @@ and a test in each language fails if one does, except:
 - `identity.json` files written before the curve was recorded, which were
   all k256. Loading one stays k256 whatever the signing algorithm becomes.
 
-An algorithm can be marked **deprecated** (`_DEPRECATED` in Python,
-`DEPRECATED` in Rust). In Python, generating, loading, decoding or
+An algorithm can be marked **deprecated** (the `DEPRECATED` table in the
+Rust core, the one list; Python asks it). In Python, generating, loading, decoding or
 verifying a key that uses it raises a `DeprecationWarning` that names its
 successor and says to rotate. Rust has no warning channel, so callers ask
 `Algorithm::deprecated_successor`. Retiring the rotation algorithm then takes two steps:

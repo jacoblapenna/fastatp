@@ -18,6 +18,8 @@
 
 use thiserror::Error;
 
+use crate::crypto::Algorithm;
+
 /// First line of every challenge message. Bump the suffix, never reuse it.
 pub const CHALLENGE_LABEL: &str = "fastatp-challenge-v1";
 
@@ -74,19 +76,20 @@ pub fn challenge_message(repo_did: &str, nonce: &str) -> Result<Vec<u8>, Challen
     Ok(format!("{CHALLENGE_LABEL}\n{repo_did}\n{nonce}").into_bytes())
 }
 
-/// Whether `signature` is the pen `pen` (a `did:key`) answering the
+/// Check that `signature` is the pen `pen` (a `did:key`) answering the
 /// challenge `nonce` for `repo_did`: a compact 64-byte ECDSA signature over
 /// [`challenge_message`]. A field that is not what it should be is a plain
 /// no, like a signature that does not verify: a knock fails closed, and
 /// says nothing about why.
-pub fn verify_knock(repo_did: &str, nonce: &str, pen: &str, signature: &[u8]) -> bool {
-    let Ok(message) = challenge_message(repo_did, nonce) else {
-        return false;
-    };
-    let Ok(key) = crate::crypto::decode_did_key(pen) else {
-        return false;
-    };
+///
+/// A knock that verifies answers with the algorithm of the pen's key. A
+/// knock is the first a host sees of that key, so it is the moment to ask
+/// [`Algorithm::deprecated_successor`] and tell the operator.
+pub fn verify_knock(repo_did: &str, nonce: &str, pen: &str, signature: &[u8]) -> Option<Algorithm> {
+    let message = challenge_message(repo_did, nonce).ok()?;
+    let key = crate::crypto::decode_did_key(pen).ok()?;
     crate::crypto::verify_signature(&key, &message, signature)
+        .then(|| Algorithm::Ecdsa(key.curve()))
 }
 
 /// Who a pen that answered a challenge speaks for.

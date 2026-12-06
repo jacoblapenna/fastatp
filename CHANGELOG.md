@@ -43,6 +43,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
   stream starts for its cursor. Sockets, the clock, storage, handlers and
   the decorator API stay in Python and behave as before.
 
+- The list of deprecated key types lives in the Rust core alone.
+  `fastatp.crypto` kept its own copy beside the core's; it now asks the
+  core, so a Rust peer and a Python one give the same answer. The list is
+  empty, as before.
+
 ### Fixed
 - A string format no longer accepts a value with a newline after it.
   `validate_did("did:web:example.com\n")` passed, and so did the same
@@ -55,6 +60,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
   short for a virama followed by a consonant with no consonant before it,
   which the rules split in two, so `MaxGraphemes` let such a string run one
   over.
+- A knock by a pen whose key type is deprecated warns, like every other
+  use of such a key. `BrowserGate` stopped passing the knock's signature
+  through `fastatp.crypto` when its check moved into the Rust core, so the
+  `DeprecationWarning` would not have fired there once an algorithm is
+  retired. A knock is the first a host sees of a pen's key, and for a
+  browser that only reads it is the only time. The knock is still
+  resolved; nothing is deprecated today, so nothing warns today.
 - A did:plc legacy `create` operation is a genesis and nothing else.
   `verify_audit_log` accepted one later in a log when a rotation key of
   the operation before it had signed it; the directory never does, since
