@@ -360,11 +360,17 @@ mod websocket {
         let kept: Vec<&str> = query
             .split('&')
             .filter(|pair| match pair.strip_prefix("cursor=") {
-                Some(value) => {
-                    cursor = value.parse().ok().or(cursor);
-                    false
-                }
-                None => !pair.is_empty() && *pair != "cursor",
+                // one that is no number stays in the address, for the
+                // producer to refuse: dropping it would start at the
+                // live tail and miss what the caller asked to resume
+                Some(value) => match value.parse() {
+                    Ok(number) => {
+                        cursor = Some(number);
+                        false
+                    }
+                    Err(_) => true,
+                },
+                None => !pair.is_empty(),
             })
             .collect();
         if kept.is_empty() {
@@ -571,6 +577,12 @@ mod websocket {
             assert_eq!(
                 source.full_url(),
                 "ws://a.example/subscribeRepos?x=1&cursor=9"
+            );
+            let source = WebSocketSource::new("ws://a.example/subscribeRepos?cursor=soon");
+            assert_eq!(source.cursor(), None);
+            assert_eq!(
+                source.full_url(),
+                "ws://a.example/subscribeRepos?cursor=soon"
             );
             let source = WebSocketSource::new("ws://a.example/subscribeRepos?cursor=5");
             assert_eq!(source.full_url(), "ws://a.example/subscribeRepos?cursor=5");

@@ -160,7 +160,10 @@ pub fn follow(args: &[String]) -> Result<(), String> {
     let (cursor, max_frame) = match rest {
         [] => (None, None),
         [cursor] => (Some(cursor), None),
-        [cursor, max_frame] => (Some(cursor), Some(number(max_frame)?)),
+        [cursor, max_frame] => (
+            Some(cursor),
+            Some(max_frame.parse::<usize>().map_err(|_| usage.to_owned())?),
+        ),
         _ => return Err(usage.into()),
     };
     let cursor = match cursor {
@@ -188,7 +191,7 @@ pub fn follow(args: &[String]) -> Result<(), String> {
             source = source.start_cursor(cursor);
         }
         if let Some(bytes) = max_frame {
-            source = source.max_frame(bytes as usize);
+            source = source.max_frame(bytes);
         }
         source.open().await.map_err(|e| e.to_string())?;
         println!("{}", serde_json::json!({"listening": true}));

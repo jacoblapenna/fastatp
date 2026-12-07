@@ -40,6 +40,8 @@ application on any HTTP stack can carry them.
 
 - `http` gives `resolver::HttpFetch`, a `Fetch` on reqwest with rustls: no
   redirects followed, a time limit, a cap on what is read.
+  It also gives `source::WebSocketSource`, a follower's WebSocket on
+  tokio-tungstenite (decision 4).
 - `axum` gives `DidServer::router`, the server as an `axum::Router`.
 
 They are the stacks most Rust applications already run, which is why they
