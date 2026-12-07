@@ -58,7 +58,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
     as Python's `RepoMirror` is. It is fed firehose frames and a
     checkpoint and holds what they prove: the records, the last signed
     commit, the seq to resume from, and the commit a `#sync` named when
-    it holds another state (fetch the repo and load it as a checkpoint). It opens no socket. A
+    the mirror does not hold that state (fetch the repo and load it as a
+    checkpoint). It opens no socket. A
     refused event leaves it unchanged, and `MirrorError::refusal()`
     names the kind (`fastatp::policy::Refusal`).
   - `fastatp::proof::verify` checks a record proof against a `Resolver`:
