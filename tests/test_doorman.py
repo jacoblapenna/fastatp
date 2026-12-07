@@ -419,7 +419,10 @@ async def test_refused_read_notifications_are_bounded(serve_app, caplog):
             with caplog.at_level(logging.WARNING, logger="fastatp.peerserver"):
                 for _ in range(cap + 2):
                     assert (await _get(port, gated.did)).status_code == 404
-                await asyncio.sleep(0.05)
+                for _ in range(500):
+                    if started == cap:
+                        break
+                    await asyncio.sleep(0.01)
             assert started == cap
             assert len(srv._telling) == cap
             assert caplog.text.count("are not reported until some finish") == 1
