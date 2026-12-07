@@ -336,10 +336,44 @@ The kinds, the answers and what each does are in the API reference under
 `PeerApp.on_deprecated_key`; the reasoning is in
 [ADR 0006](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0006-the-builder-decides.md).
 
+### The signing algorithm: yours to choose, atproto's by default
+
+A peer signs its records with secp256k1, one of the two algorithms atproto
+verifies, and accepts records signed with either. That is the default
+because it is what lets any atproto reader check a FastATP record.
+
+If your peers only talk to each other, you can sign everything with
+ML-DSA-87, a post-quantum algorithm, today:
+
+```python
+from fastatp import Identity
+from fastatp.crypto import ATPROTO_SIGNING_ALGORITHMS, POST_QUANTUM_SIGNING_ALGORITHM
+
+alice = await Identity.bootstrap(
+    domain="alice.example",
+    state_dir="state",
+    algorithm=POST_QUANTUM_SIGNING_ALGORITHM,  # the pen
+)
+server = alice.create_server(
+    # what this peer reads: atproto's curves, and post-quantum peers too
+    accept_algorithms=(*ATPROTO_SIGNING_ALGORITHMS, POST_QUANTUM_SIGNING_ALGORITHM),
+)
+```
+
+Two things follow, and both are deliberate. A repo signed this way is not
+on atproto: an atproto reader refuses its key type. And a FastATP peer
+reads only the algorithms it was told to accept, so a default peer refuses
+such a repo with an error that says which algorithm it would have to
+accept. What a peer signs with and what it accepts are separate settings.
+The choice is from the algorithms the library carries, never one you
+supply. A post-quantum peer needs a `did:web` identity, because its
+`did:key` would be longer than a DID may be. The reasoning is in
+[ADR 0009](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0009-the-builder-chooses-the-record-signing-algorithm.md).
+
 ## What's in the box
 
 - **Identity:** `did:web` and `did:key`, DID documents, Multikey, low-S compact
-  ECDSA (secp256k1 / P-256). The pen is a handle: `Signer` lets a key that
+  ECDSA (secp256k1 / P-256), and ML-DSA-87 for a builder who chooses it. The pen is a handle: `Signer` lets a key that
   never leaves a TPM, HSM, or secure element sign commits, and the package
   normalizes and verifies every signature before it is committed (no adapter
   shipped; `docs/HOSTED-PEERS.md` sketches one). Optional self-certifying

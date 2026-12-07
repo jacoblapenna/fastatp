@@ -102,6 +102,50 @@ To upgrade safely within one minor line, pin with `~=`, for example
     library are compiled in), and `http` and `axum` run on tokio. Set
     `default-features = false` to drop all three and name the ones you
     want.
+- A builder can choose the algorithm that signs a peer's records
+  (ADR 0009). The default is unchanged: secp256k1, which atproto
+  verifies, and a peer that chooses nothing writes the bytes it always
+  wrote. The other choice today is ML-DSA-87
+  (`POST_QUANTUM_SIGNING_ALGORITHM`), from Python and from Rust:
+  - **A repo signed this way is not on atproto.** Its commits carry a
+    4627-byte ML-DSA-87 signature in `sig`, made under the context
+    `fastatp/commit`, and its DID document names an ML-DSA-87 key as
+    `#atproto`. An atproto reader refuses the document's key type.
+  - Minting: `Identity.bootstrap(domain=..., algorithm=...)` in Python,
+    `Identity::builder().algorithm(...)` in Rust. A post-quantum pen
+    needs a `did:web` identity, because its `did:key` is longer than a
+    DID may be; without a domain the mint is refused. A given key
+    decides its own algorithm (`Peer(signing_key=...)`,
+    `Repo.create`, `Pen::software`), and moving an identity to another
+    algorithm is an ordinary `rotate`.
+  - Accepting: a peer verifies only the algorithms it accepts, and that
+    is what atproto verifies unless its builder says otherwise, whatever
+    the peer's own pen is. Python: `accept_algorithms=` on `Peer`,
+    `RepoMirror`, `PeerApp`, `Identity.peer` and
+    `Identity.create_server`, with `crypto.accepted_algorithms` and
+    `crypto.ATPROTO_SIGNING_ALGORITHMS`. Rust:
+    `crypto::AcceptedAlgorithms`, given to `RepoMirror::accepting`,
+    `Expect::accepting` and `PeerApp::builder().accepting`. A record
+    signed with any other algorithm is refused without its signature
+    being looked at, with an error that names the algorithm:
+    `AlgorithmNotAccepted` in Python (a `VerificationError` and a
+    `RepoError`), and `AlgorithmNotAccepted` on `VerifyError` and
+    `MirrorError` in Rust. To `on_refusal` it is a `"bad-event"`.
+  - The set can also be narrowed: a peer that accepts ML-DSA-87 only
+    refuses every ECDSA signature, `did:key` peers included.
+  - Python: `crypto.verify_commit_signature`, and `SoftwareSigner`,
+    `as_signer`, `Commit.verify`, `Repo.create` and
+    `build_did_document` take a key of either kind.
+  - Rust: `Pen::generate` and `Pen::software` take any algorithm, and
+    `Pen::algorithm`, `any_public_key`, `software_any_key` and
+    `sign_commit` answer for every pen. The ECDSA-typed `public_key`
+    and `curve` panic on a post-quantum pen and `sign` is an error
+    there; their signatures cannot change within 0.4. Also
+    `Commit::verify_any`, `Repo::import_car_signed_by`,
+    `resolver::any_signing_key`, `IdentityError::DomainRequired` and
+    `crypto::COMMIT_CONTEXT`.
+  - What stays ECDSA: `did:key` identities (ephemeral peers, delegated
+    keys, browser pens) and Rust's `HardwareSigner`.
 - A Rust peer and a Python peer keep the same state directory and the
   same built-in SQLite tables, so a device switches language with no
   migration. The test suite hands one directory back and forth between

@@ -70,6 +70,15 @@ and pass its name with `next_rotation_keys(..)`, and no private key is
 generated or returned here at all; leave it out, as above, and the one
 `bootstrap()` mints is yours to keep from `take_rotation_private_key()`.
 
+A peer signs with secp256k1, which atproto verifies, and accepts what
+atproto verifies. Both are yours to change, from the algorithms the crate
+carries: `Identity::builder().algorithm(POST_QUANTUM_SIGNING_ALGORITHM)`
+mints an ML-DSA-87 pen, and `AcceptedAlgorithms` (given to a `RepoMirror`,
+a `PeerApp` or `proof::verify`) says which algorithms a peer reads. A repo
+signed with ML-DSA-87 is not on atproto, a peer that was not told to
+accept it refuses it and says why, and such a peer needs a `did:web`
+identity (ADR 0009).
+
 A Rust peer and a Python peer keep the same state directory and the same
 built-in SQLite tables, so a device can switch from one to the other with
 no migration. Storage you bring yourself is your own format to carry.
