@@ -1,14 +1,17 @@
 //! Signed repository commits: what `fastatp.repo.commit` serves to Python.
 //!
 //! A commit is the signed root of the repo: `{did, version: 3, data: <MST
-//! root CID>, rev: <TID>, prev: null}` plus `sig` (compact low-S ECDSA over
-//! the canonical DAG-CBOR of the unsigned object). Present-state repos never
-//! point `prev` at an older commit — there is no walkable history chain.
+//! root CID>, rev: <TID>, prev: null}` plus `sig`, the signature over the
+//! canonical DAG-CBOR of the unsigned object: compact low-S ECDSA, as
+//! atproto requires, or an ML-DSA-87 signature made under the commit context
+//! when the builder chose a post-quantum pen (ADR 0009). Present-state repos
+//! never point `prev` at an older commit — there is no walkable history
+//! chain.
 
 use thiserror::Error;
 
 use crate::cid::Cid;
-use crate::crypto::{verify_signature, CryptoError, PublicKey, Signer};
+use crate::crypto::{verify_signature, AnyPublicKey, CryptoError, PublicKey, Signer};
 use crate::dagcbor::{self, Value};
 use crate::tid;
 
@@ -106,6 +109,15 @@ impl Commit {
         verify_signature(public_key, &self.unsigned_dag_cbor(), &self.sig)
     }
 
+    /// Verify the commit signature under a key of any algorithm the core
+    /// implements (ADR 0009): an ECDSA key as [`Commit::verify`] does, an
+    /// ML-DSA key under the commit context. Whether the algorithm is one
+    /// the caller accepts is decided before this, where the key is chosen
+    /// ([`crate::resolve::record_signing_keys`]).
+    pub fn verify_any(&self, public_key: &AnyPublicKey) -> bool {
+        public_key.verify_commit(&self.unsigned_dag_cbor(), &self.sig)
+    }
+
     /// Sign a new commit through the [`Signer`] seam (async so the browser's
     /// WebCrypto pen can implement it; a [`crate::crypto::SoftwareSigner`]
     /// resolves immediately).
@@ -125,12 +137,15 @@ impl Commit {
             ("version", Value::Integer(COMMIT_VERSION)),
         ]);
         let payload = dagcbor::encode(&unsigned)?;
+        // FASTATP-CONFLICT: atproto signs a commit with k256 or p256 only.
+        // The signer's algorithm is the builder's choice (ADR 0009); an
+        // ML-DSA signature here is a repo atproto does not read.
         let sig = signer.sign(&payload).await?;
         Ok(Commit {
             did,
             data,
             rev,
-            sig: sig.to_vec(),
+            sig,
             version: COMMIT_VERSION,
             prev: None,
         })

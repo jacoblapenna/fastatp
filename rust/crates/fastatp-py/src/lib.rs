@@ -45,6 +45,15 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_function(wrap_pyfunction!(crypto::crypto_encode_multikey, module)?)?;
+    module.add_function(wrap_pyfunction!(crypto::crypto_commit_context, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        crypto::crypto_accepted_algorithms,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        crypto::crypto_post_quantum_signing_algorithm,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(crypto::crypto_decode_multikey, module)?)?;
     module.add_class::<mst::MstBlocks>()?;
     module.add_function(wrap_pyfunction!(mst::mst_build, module)?)?;

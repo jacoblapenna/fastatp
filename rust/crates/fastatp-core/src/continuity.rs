@@ -21,9 +21,8 @@ use thiserror::Error;
 
 use crate::cid::Cid;
 use crate::crypto::{
-    decode_any_did_key, decode_legacy_2019_key, decode_multikey, encode_any_did_key,
-    encode_any_multikey, encode_multikey, sha256, sign_any, verify_any, AnyPrivateKey,
-    AnyPublicKey, CryptoError,
+    decode_any_did_key, decode_any_multikey, decode_legacy_2019_key, encode_any_did_key,
+    encode_any_multikey, sha256, sign_any, verify_any, AnyPrivateKey, AnyPublicKey, CryptoError,
 };
 use crate::dagcbor::{self, DagCborError, Value};
 
@@ -322,11 +321,14 @@ pub fn doc_signing_multikey(document: &Value) -> Result<String, ContinuityError>
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or("Multikey");
+    // FASTATP-CONFLICT: atproto's signing key is k256 or p256. A builder
+    // may have chosen another algorithm the core implements (ADR 0009), so
+    // the key is read as whatever its multicodec says it is.
     let key = match decode_legacy_2019_key(kind, &multibase) {
-        Some(key) => key?,
-        None => decode_multikey(&multibase)?,
+        Some(key) => AnyPublicKey::Ecdsa(key?),
+        None => decode_any_multikey(&multibase)?,
     };
-    Ok(encode_multikey(&key))
+    Ok(encode_any_multikey(&key))
 }
 
 fn has_public_rotation_keys(document: &Value) -> Result<bool, ContinuityError> {

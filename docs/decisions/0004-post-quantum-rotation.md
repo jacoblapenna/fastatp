@@ -263,6 +263,10 @@ This ADR ships as one pull request and the 0.4.0 release.
 
 ### Commits
 
+*Amended by [ADR 0009](0009-the-builder-chooses-the-record-signing-algorithm.md):
+this is the default, and a builder may choose an ML-DSA-87 signing key
+in its place. Nothing below changes for a peer that chooses nothing.*
+
 Commits stay signed by the ECDSA signing key. That is the signature
 atproto readers verify, and FastATP adopts atproto's wire format to be
 read by atproto.

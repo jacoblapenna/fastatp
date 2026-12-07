@@ -13,7 +13,10 @@ use thiserror::Error;
 use crate::continuity::{
     doc_signing_multikey, Chain, ContinuityError, DID_CONTEXT, MULTIKEY_CONTEXT,
 };
-use crate::crypto::{decode_legacy_2019_key, decode_multikey, encode_did_key, PublicKey};
+use crate::crypto::{
+    decode_any_multikey, decode_legacy_2019_key, decode_multikey, encode_any_did_key,
+    AcceptedAlgorithms, Algorithm, AnyPublicKey, PublicKey,
+};
 use crate::dagcbor::Value;
 
 /// Hosts a `did:web` reaches over plain HTTP, so local development works.
@@ -90,6 +93,18 @@ pub enum ResolveError {
          are rotation keys)"
     )]
     NoSigningKey(String),
+    /// The document's signing keys are all of an algorithm this peer has
+    /// not chosen to accept, so no signature of theirs is looked at.
+    #[error(
+        "{did}: signs its records with {}, which this peer has not chosen to accept",
+        .algorithm.name()
+    )]
+    AlgorithmNotAccepted {
+        /// The DID whose document it is.
+        did: String,
+        /// The algorithm of the first signing key that was passed over.
+        algorithm: Algorithm,
+    },
     /// A document whose `rotationKeys` is not a list of strings, so which
     /// of its keys must never sign a record cannot be told.
     #[error("{0}: document's rotationKeys is not a list of strings")]
@@ -442,7 +457,7 @@ pub fn check_twin(
 }
 
 /// The keys of a document that may have signed a record, in the order to
-/// try them.
+/// try them, among the algorithms the caller accepts.
 ///
 /// A commit carries no hint of which key signed it. The method whose id
 /// ends `#atproto` (the atproto signing-key convention) comes first, and
@@ -451,7 +466,14 @@ pub fn check_twin(
 /// is passed over: it must not hide the usable ones. A key the document
 /// lists under `rotationKeys` is never a candidate, however it is written:
 /// rotation keys manage the identity itself and never sign records.
-pub fn signing_key_candidates(document: &Value) -> Result<Vec<PublicKey>, ResolveError> {
+///
+/// A key of an algorithm outside `accepted` is never a candidate either
+/// (ADR 0009, decision 4). When that leaves nothing, the error names the
+/// algorithm the document signs with, so the refusal says why.
+pub fn record_signing_keys(
+    document: &Value,
+    accepted: &AcceptedAlgorithms,
+) -> Result<Vec<AnyPublicKey>, ResolveError> {
     let text =
         |value: &Value, name: &str| value.get(name).and_then(Value::as_str).map(str::to_owned);
     // a list this cannot read is not an empty list: passing over it
@@ -481,29 +503,50 @@ pub fn signing_key_candidates(document: &Value) -> Result<Vec<PublicKey>, Resolv
         .filter(is_atproto)
         .chain(methods.iter().filter(|method| !is_atproto(method)));
     let mut keys = Vec::new();
+    let mut not_accepted: Option<Algorithm> = None;
     for method in ordered {
         let Some(multibase) = text(method, "publicKeyMultibase") else {
             continue;
         };
         let kind = text(method, "type").unwrap_or_else(|| "Multikey".to_owned());
         let decoded = match decode_legacy_2019_key(&kind, &multibase) {
-            Some(key) => key,
-            None => decode_multikey(&multibase),
+            Some(key) => key.map(AnyPublicKey::Ecdsa),
+            None => decode_any_multikey(&multibase),
         };
         let Ok(key) = decoded else {
             continue;
         };
         // compared as the key's canonical did:key, never as written
-        if rotation.contains(&encode_did_key(&key).as_str()) {
+        if rotation.contains(&encode_any_did_key(&key).as_str()) {
+            continue;
+        }
+        if !accepted.accepts(key.algorithm()) {
+            not_accepted.get_or_insert(key.algorithm());
             continue;
         }
         keys.push(key);
     }
     if keys.is_empty() {
         let did = text(document, "id").unwrap_or_default();
-        return Err(ResolveError::NoSigningKey(did));
+        return Err(match not_accepted {
+            Some(algorithm) => ResolveError::AlgorithmNotAccepted { did, algorithm },
+            None => ResolveError::NoSigningKey(did),
+        });
     }
     Ok(keys)
+}
+
+/// [`record_signing_keys`] for a peer that accepts what atproto verifies:
+/// the ECDSA keys of a document that may have signed a record.
+pub fn signing_key_candidates(document: &Value) -> Result<Vec<PublicKey>, ResolveError> {
+    let keys = record_signing_keys(document, &AcceptedAlgorithms::atproto())?;
+    Ok(keys
+        .into_iter()
+        .filter_map(|key| match key {
+            AnyPublicKey::Ecdsa(key) => Some(key),
+            _ => None,
+        })
+        .collect())
 }
 
 #[cfg(test)]

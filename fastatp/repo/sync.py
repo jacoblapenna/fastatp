@@ -17,11 +17,12 @@ must re-derive exactly the commit's ``data`` root.
 from __future__ import annotations
 
 import functools
+from collections.abc import Iterable
 from typing import Any
 
 from fastatp import _core, crypto, dagcbor, datamodel, hooks
 from fastatp.cid import CID
-from fastatp.crypto import PublicKey
+from fastatp.crypto import AnyPublicKey, accepted_algorithms
 from fastatp.did.document import DIDDocument
 from fastatp.did.resolver import DIDResolver, did_key_resolver
 from fastatp.exceptions import (
@@ -149,9 +150,20 @@ class RepoMirror:
     the last seen firehose ``seq`` (its resume cursor).
     """
 
-    def __init__(self, did: str, resolver: DIDResolver | None = None) -> None:
+    def __init__(
+        self,
+        did: str,
+        resolver: DIDResolver | None = None,
+        *,
+        accept_algorithms: Iterable[str] | None = None,
+    ) -> None:
         self.did = did
         self.resolver = resolver
+        #: The record-signing algorithms this mirror accepts: what atproto
+        #: verifies unless set (:func:`fastatp.crypto.accepted_algorithms`).
+        #: A commit signed with any other is refused with
+        #: :class:`AlgorithmNotAccepted` (ADR 0009).
+        self.accept_algorithms: tuple[str, ...] = accepted_algorithms(accept_algorithms)
         self.store = MemoryBlockStore()
         self.entries: dict[str, CID] = {}
         self.commit: Commit | None = None
@@ -167,7 +179,7 @@ class RepoMirror:
     def rev(self) -> str | None:
         return self.commit.rev if self.commit else None
 
-    async def signing_keys(self) -> list[PublicKey]:
+    async def signing_keys(self) -> list[AnyPublicKey]:
         """Candidate signing keys, re-resolved per verification.
 
         No local caching: the resolver already caches (WebResolver honors
@@ -191,7 +203,7 @@ class RepoMirror:
                 raise DIDNotFound(f"no resolver configured to resolve {self.did}")
             if doc is None:
                 raise DIDNotFound(f"no document for {self.did}")
-            return signing_key_candidates(doc)
+            return signing_key_candidates(doc, self.accept_algorithms)
         except (DIDDocumentInvalid, CryptoError) as e:
             # mirror contract: RepoError for verification problems,
             # DIDNotFound only for a resolution miss
@@ -206,7 +218,7 @@ class RepoMirror:
                 return
         raise CommitSignatureInvalid(f"{self.did}: commit signature does not verify")
 
-    async def _key_proved(self, key: PublicKey) -> None:
+    async def _key_proved(self, key: AnyPublicKey) -> None:
         """A commit verified under ``key``. If its type is deprecated, say so
         and let the owner of this mirror refuse it (ADR 0006)."""
         algorithm = crypto.algorithm_of(key)

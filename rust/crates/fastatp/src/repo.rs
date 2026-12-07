@@ -48,7 +48,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use fastatp_core::car;
 use fastatp_core::cid::Cid;
 use fastatp_core::commit::{Commit, CommitError};
-use fastatp_core::crypto::PublicKey;
+use fastatp_core::crypto::{AnyPublicKey, PublicKey};
 use fastatp_core::dagcbor::{self, DagCborError, Value};
 use fastatp_core::mst::{self, MstError};
 use fastatp_core::repo::{read_car, RepoError as CoreRepoError};
@@ -1120,7 +1120,30 @@ impl Repo {
     /// owner's. [`Import::newer_than`] refuses a replayed or older copy in
     /// the same parse.
     pub async fn import_car(&mut self, data: &[u8], import: Import<'_>) -> Result<(), RepoError> {
-        if self.frozen() && import.verify_key.is_none() {
+        let key = import.verify_key.cloned().map(AnyPublicKey::from);
+        self.import_checked(data, key.as_ref(), &import).await
+    }
+
+    /// [`Repo::import_car`], with the commit's signature checked against a
+    /// key of any algorithm the core implements (ADR 0009): what a repo
+    /// signed by a post-quantum pen is imported with. `key` is the key that
+    /// is checked; [`Import::verify_key`] is not read.
+    pub async fn import_car_signed_by(
+        &mut self,
+        data: &[u8],
+        key: &AnyPublicKey,
+        import: Import<'_>,
+    ) -> Result<(), RepoError> {
+        self.import_checked(data, Some(key), &import).await
+    }
+
+    async fn import_checked(
+        &mut self,
+        data: &[u8],
+        verify_key: Option<&AnyPublicKey>,
+        import: &Import<'_>,
+    ) -> Result<(), RepoError> {
+        if self.frozen() && verify_key.is_none() {
             return Err(RepoError::Invalid(
                 "a frozen repo takes only verified pushes: give Import::verify_key (the \
                  owner's public key). With no pen of its own, this host has no other way to \
@@ -1128,7 +1151,7 @@ impl Repo {
                     .into(),
             ));
         }
-        let (commit, entries, blocks) = read_car(data, import.verify_key)?;
+        let (commit, entries, blocks) = read_car(data, verify_key)?;
         if commit.did != self.did {
             return Err(RepoError::Invalid(format!(
                 "CAR is for {}, not {}",

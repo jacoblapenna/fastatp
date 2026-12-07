@@ -88,6 +88,17 @@ def crypto_deprecated_successor(algorithm: str) -> str | None:
     """The algorithm that replaces ``algorithm``, if it is on its way out;
     None for one that is not, and for a name that is no algorithm."""
 
+def crypto_commit_context(algorithm: str) -> bytes:
+    """The context a commit signature of ``algorithm`` is made and verified
+    under: none for ECDSA."""
+
+def crypto_accepted_algorithms(names: list[str] | None = None) -> list[str]:
+    """The record-signing algorithms a peer accepts, by canonical name: the
+    ones given, or what atproto verifies when none are."""
+
+def crypto_post_quantum_signing_algorithm() -> str:
+    """The post-quantum algorithm a builder may choose for a signing key."""
+
 def crypto_encode_multikey(algorithm: str, public: bytes) -> str:
     """The Multikey of a public key given as its algorithm and bytes."""
 
@@ -201,7 +212,7 @@ def resolve_check_twin(
     twin: str,
     pages: Iterable[Any] | None,
 ) -> None: ...
-def resolve_signing_key_candidates(document: dict[str, Any]) -> list[str]: ...
+def resolve_signing_key_candidates(document: dict[str, Any], accepted: list[str]) -> list[str]: ...
 def shelf_size_refusal(bytes: int) -> tuple[int, str, str] | None: ...
 def shelf_refusal(kind: str, detail: str | None = None) -> tuple[int, str, str]: ...
 def shelf_admit(domain: str, pages: Iterable[Any]) -> tuple[int, str, str] | None: ...

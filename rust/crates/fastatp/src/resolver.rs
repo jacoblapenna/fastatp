@@ -38,7 +38,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fastatp_core::continuity::{doc_signing_multikey, Chain};
-use fastatp_core::crypto::{decode_multikey, PublicKey};
+use fastatp_core::crypto::{
+    decode_any_multikey, decode_multikey, AcceptedAlgorithms, Algorithm, AnyPublicKey, PublicKey,
+};
 use fastatp_core::dagcbor::Value;
 use fastatp_core::plc::{self, PlcError};
 use fastatp_core::resolve;
@@ -125,20 +127,31 @@ pub fn signing_key(document: &Value) -> Result<PublicKey, ResolveError> {
     decode_multikey(&multikey).map_err(|error| bad(&error))
 }
 
+/// [`signing_key`], whatever the key's algorithm: what reads the document
+/// of a peer whose builder chose a post-quantum pen (ADR 0009).
+pub fn any_signing_key(document: &Value) -> Result<AnyPublicKey, ResolveError> {
+    let bad = |error: &dyn std::fmt::Display| ResolveError::BadDocument(error.to_string());
+    let multikey = doc_signing_multikey(document).map_err(|error| bad(&error))?;
+    decode_any_multikey(&multikey).map_err(|error| bad(&error))
+}
+
 /// Why a DID's signing keys could not be had.
 pub(crate) enum KeysError {
     Unresolved(ResolveError),
     BadDocument(String),
+    /// The DID signs with an algorithm the caller has not chosen to accept.
+    NotAccepted(Algorithm),
 }
 
 /// The keys that may have signed a record or a commit for `did`, in the
-/// order to try them. A `did:key` is read from its own name; anything else
-/// is asked of `resolver`, and the document that comes back must be for
-/// the DID that was asked.
+/// order to try them, among the algorithms `accepted`. A `did:key` is read
+/// from its own name; anything else is asked of `resolver`, and the
+/// document that comes back must be for the DID that was asked.
 pub(crate) async fn signing_keys<R: Resolver + ?Sized>(
     resolver: &R,
     did: &str,
-) -> Result<Vec<PublicKey>, KeysError> {
+    accepted: &AcceptedAlgorithms,
+) -> Result<Vec<AnyPublicKey>, KeysError> {
     let document = if did.starts_with("did:key:") {
         KeyResolver.resolve(did).await
     } else {
@@ -152,8 +165,12 @@ pub(crate) async fn signing_keys<R: Resolver + ?Sized>(
             id.unwrap_or_default()
         )));
     }
-    resolve::signing_key_candidates(&document)
-        .map_err(|error| KeysError::BadDocument(error.to_string()))
+    resolve::record_signing_keys(&document, accepted).map_err(|error| match error {
+        resolve::ResolveError::AlgorithmNotAccepted { algorithm, .. } => {
+            KeysError::NotAccepted(algorithm)
+        }
+        error => KeysError::BadDocument(error.to_string()),
+    })
 }
 
 /// From a DID to its document.

@@ -28,7 +28,7 @@ import contextlib
 import logging
 import random
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -43,7 +43,7 @@ from fastatp.authz.wireguard import (
     overlay_address,
 )
 from fastatp.cid import CID
-from fastatp.crypto import encode_did_key, generate_keypair
+from fastatp.crypto import accepted_algorithms, encode_did_key, generate_keypair
 from fastatp.exceptions import FastATPError, FirehoseErrorFrame
 from fastatp.lexicon import Lexicon, parse_record
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo
@@ -332,7 +332,15 @@ class WebSocketFrameSource(FrameSource):
 
 
 class PeerApp:
-    """One DID's peer + PeerServer + reconciler, wrapped as a dispatch app."""
+    """One DID's peer + PeerServer + reconciler, wrapped as a dispatch app.
+
+    ``accept_algorithms`` names the record-signing algorithms this app
+    accepts from the peers it follows and the records pushed to it
+    (:func:`fastatp.crypto.accepted_algorithms`). Unset, it is the server's
+    peer's setting, which is what atproto verifies unless that was set. A
+    peer whose own key is post-quantum still accepts only what it is told
+    to (ADR 0009).
+    """
 
     def __init__(
         self,
@@ -346,9 +354,15 @@ class PeerApp:
         dedupe_limit: int = 100_000,
         wg_interface: Any = None,
         channel_endpoint: str | None = None,
+        accept_algorithms: Iterable[str] | None = None,
     ) -> None:
         self.server = server
         self.peer = server.peer
+        self.accept_algorithms: tuple[str, ...] = (
+            accepted_algorithms(accept_algorithms)
+            if accept_algorithms is not None
+            else accepted_algorithms(getattr(self.peer, "accept_algorithms", None))
+        )
         self.did = server.repo.did
         self.reconciler = reconciler
         self.resolver = resolver or (reconciler.resolver if reconciler else None)
@@ -796,7 +810,7 @@ class PeerApp:
         from fastatp.peer import Peer
 
         self._push_policy = policy
-        self._push_verifier = Peer(resolver=self.resolver)
+        self._push_verifier = Peer(resolver=self.resolver, accept_algorithms=self.accept_algorithms)
 
         async def route(request: Any) -> Any:
             body = await request.body()
@@ -869,7 +883,9 @@ class PeerApp:
                 )
             source = WebSocketFrameSource(firehose_url, start_cursor)
         await source.open()  # subscription live before we return
-        mirror = RepoMirror(producer_did, resolver=self.resolver)
+        mirror = RepoMirror(
+            producer_did, resolver=self.resolver, accept_algorithms=self.accept_algorithms
+        )
         # asked through the app at the time, so a handler registered after
         # the follow began still counts
         mirror._on_deprecated_key = self._ask_deprecated_key

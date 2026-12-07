@@ -1,8 +1,10 @@
 """Signed repository commits.
 
 A commit is the signed root of the repo: ``{did, version: 3, data: <MST root
-CID>, rev: <TID>, prev: null}`` plus ``sig`` (compact low-S ECDSA over the
-canonical DAG-CBOR of the unsigned object). Present-state repos never point
+CID>, rev: <TID>, prev: null}`` plus ``sig``, the signature over the
+canonical DAG-CBOR of the unsigned object: compact low-S ECDSA, as atproto
+requires, or an ML-DSA-87 signature made under the commit context when the
+builder chose a post-quantum pen (ADR 0009). Present-state repos never point
 ``prev`` at an older commit — there is no walkable history chain.
 
 The checks that make a block or a decoded map a commit are FastATP's Rust
@@ -17,7 +19,14 @@ from typing import Any
 
 from fastatp import _core, dagcbor
 from fastatp.cid import CID
-from fastatp.crypto import PrivateKey, PublicKey, Signer, as_signer, sign_with, verify_signature
+from fastatp.crypto import (
+    AnyPrivateKey,
+    AnyPublicKey,
+    Signer,
+    as_signer,
+    sign_with,
+    verify_commit_signature,
+)
 from fastatp.lex.types import validate_did, validate_tid
 
 COMMIT_VERSION = 3
@@ -50,18 +59,19 @@ class Commit:
     def cid(self) -> CID:
         return CID.for_dag_cbor(self.to_dag_cbor())
 
-    def verify(self, public_key: PublicKey) -> bool:
-        return verify_signature(public_key, dagcbor.encode(self.unsigned_map()), self.sig)
+    def verify(self, public_key: AnyPublicKey) -> bool:
+        return verify_commit_signature(public_key, dagcbor.encode(self.unsigned_map()), self.sig)
 
     @classmethod
     async def create(
-        cls, did: str, data: CID, rev: str, signing_key: PrivateKey | Signer
+        cls, did: str, data: CID, rev: str, signing_key: AnyPrivateKey | Signer
     ) -> Commit:
         """Sign a commit through the signer seam.
 
         ``signing_key`` is a private key or any :class:`Signer` (a TPM, an
-        HSM, a secure element); the signature is normalized to compact low-S
-        and verified against the signer's public key before the commit exists.
+        HSM, a secure element). An ECDSA signature is normalized to compact
+        low-S; an ML-DSA one is taken as it is. Either is verified against
+        the signer's public key before the commit exists.
         """
         validate_did(did)
         validate_tid(rev)

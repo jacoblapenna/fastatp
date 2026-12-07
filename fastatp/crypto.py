@@ -28,6 +28,7 @@ the Python half of the Rust ``Signer`` trait in ``fastatp-core``.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Iterable
 from typing import Protocol, runtime_checkable
 
 from cryptography.hazmat.primitives import serialization
@@ -37,13 +38,16 @@ from fastatp import _core
 from fastatp.exceptions import CryptoError
 
 __all__ = [
+    "ATPROTO_SIGNING_ALGORITHMS",
     "MLDSA87",
+    "POST_QUANTUM_SIGNING_ALGORITHM",
     "ROTATION_ALGORITHM",
     "SIGNING_ALGORITHM",
     "AnyPrivateKey",
     "AnyPublicKey",
     "Signer",
     "SoftwareSigner",
+    "accepted_algorithms",
     "algorithm_of",
     "as_signer",
     "curve_name",
@@ -66,10 +70,12 @@ __all__ = [
     "sign_message",
     "sign_with",
     "verify_any",
+    "verify_commit_signature",
     "verify_signature",
 ]
 
-#: An ECDSA key: what signs commits, pens and delegations (atproto's curves).
+#: An ECDSA key: what signs commits, pens and delegations by default
+#: (atproto's curves).
 PrivateKey = ec.EllipticCurvePrivateKey
 PublicKey = ec.EllipticCurvePublicKey
 
@@ -78,8 +84,8 @@ MLDSA87 = "mldsa-87"
 
 #: A key of any algorithm FastATP knows: an ECDSA key or an ML-DSA-87 key.
 #: Rotation keys are typed this way, because the chain is FastATP's own and
-#: its algorithm can change; signing keys stay :data:`PrivateKey`, because
-#: atproto verifies them.
+#: its algorithm can change. So is a signing key: it is ECDSA unless the
+#: builder chose otherwise (ADR 0009).
 AnyPrivateKey = ec.EllipticCurvePrivateKey | mldsa.MLDSA87PrivateKey
 AnyPublicKey = ec.EllipticCurvePublicKey | mldsa.MLDSA87PublicKey
 
@@ -90,9 +96,10 @@ AnyPublicKey = ec.EllipticCurvePublicKey | mldsa.MLDSA87PublicKey
 # WebCrypto key (P-256, the one atproto curve WebCrypto offers) and the reader
 # for 2019-style verification methods in did/document.py, which is history.
 
-#: The algorithm of a peer's signing key: the key that signs every commit and
-#: sits in did.json as ``#atproto``. atproto accepts only "k256" and "p256",
-#: so this follows atproto, never FastATP's own choice.
+#: The default algorithm of a peer's signing key: the key that signs every
+#: commit and sits in did.json as ``#atproto``. atproto accepts only "k256"
+#: and "p256", so the default follows atproto, never FastATP's own choice. A
+#: builder may choose :data:`POST_QUANTUM_SIGNING_ALGORITHM` in its place.
 # Replace here when atproto moves to post-quantum signing.
 SIGNING_ALGORITHM = "k256"
 
@@ -101,6 +108,36 @@ SIGNING_ALGORITHM = "k256"
 #: FastATP's choice (ADR 0004).
 # Replace here to change the rotation-key algorithm.
 ROTATION_ALGORITHM = "mldsa-87"
+
+#: The post-quantum algorithm a builder may choose for a peer's signing key
+#: in place of :data:`SIGNING_ALGORITHM` (ADR 0009). A repo signed with it is
+#: not on atproto, and only peers that chose to accept it verify its records.
+# Replace here to change the post-quantum record-signing algorithm.
+POST_QUANTUM_SIGNING_ALGORITHM = "mldsa-87"
+
+#: The record-signing algorithms atproto verifies: what a peer accepts unless
+#: its builder says otherwise. The list is the core's.
+ATPROTO_SIGNING_ALGORITHMS: tuple[str, ...] = tuple(_core.crypto_accepted_algorithms())
+
+
+def accepted_algorithms(accept: Iterable[str] | None = None) -> tuple[str, ...]:
+    """The record-signing algorithms a peer accepts, by their canonical
+    names: ``accept``, or what atproto verifies when it is None.
+
+    A key of an algorithm outside the set is never tried, so a signature
+    made with one is refused however sound it is (ADR 0009). Widen the set
+    to read post-quantum peers, ``(*ATPROTO_SIGNING_ALGORITHMS,
+    POST_QUANTUM_SIGNING_ALGORITHM)``, or replace it to refuse atproto's
+    curves, ``(POST_QUANTUM_SIGNING_ALGORITHM,)``. Raises
+    :class:`CryptoError` for a name that is no algorithm, and for a bare
+    string, which is one name and not a list of them."""
+    if accept is None:
+        return ATPROTO_SIGNING_ALGORITHMS
+    if isinstance(accept, str):
+        raise CryptoError(
+            f"accept_algorithms takes a list of algorithm names, not the string {accept!r}"
+        )
+    return tuple(_core.crypto_accepted_algorithms(list(accept)))
 
 
 def _successor(algorithm: str) -> str | None:
@@ -232,9 +269,11 @@ def decode_did_key(did_key: str) -> PublicKey:
 
 # --- keys of any algorithm ---------------------------------------------------
 #
-# Rotation keys may be ECDSA or ML-DSA-87. These functions take and return
-# either; the ECDSA-only functions above stay what signing keys go through, so
-# a post-quantum key can never stand in for one atproto has to verify.
+# Rotation keys may be ECDSA or ML-DSA-87, and so may a signing key whose
+# builder chose a post-quantum pen (ADR 0009). These functions take and
+# return either. The ECDSA-only functions above stay what atproto's keys go
+# through: a post-quantum key never passes for one of them, and whether a
+# peer accepts one at all is its own setting (accepted_algorithms).
 
 
 def algorithm_of(key: AnyPrivateKey | AnyPublicKey) -> str:
@@ -242,6 +281,12 @@ def algorithm_of(key: AnyPrivateKey | AnyPublicKey) -> str:
     if isinstance(key, mldsa.MLDSA87PrivateKey | mldsa.MLDSA87PublicKey):
         return MLDSA87
     return curve_name(key.curve)
+
+
+def _algorithm_name(name: str) -> str:
+    """The canonical name of an algorithm given by any name it goes by
+    (a curve's aliases included), so two names for one are seen as one."""
+    return MLDSA87 if name == MLDSA87 else curve_name(name)
 
 
 def generate_key(algorithm: str) -> AnyPrivateKey:
@@ -312,6 +357,17 @@ def verify_any(
     return _core.crypto_verify(algorithm, raw, message, signature, context)
 
 
+def verify_commit_signature(public_key: AnyPublicKey, message: bytes, signature: bytes) -> bool:
+    """Verify a commit's signature over ``message`` under a key of any
+    algorithm: compact low-S for an ECDSA key, and under the commit context
+    for an ML-DSA one, so a rotation signature is never a commit's.
+
+    Whether the key's algorithm is one the caller accepts is decided before
+    this, where the key is chosen (:func:`accepted_algorithms`)."""
+    context = _core.crypto_commit_context(algorithm_of(public_key))
+    return verify_any(public_key, message, signature, context=context)
+
+
 # --- compact low-S ECDSA ------------------------------------------------------
 
 
@@ -341,7 +397,8 @@ def normalize_signature(signature: bytes, curve: ec.EllipticCurve | str) -> byte
 def verify_signature(public_key: PublicKey, message: bytes, signature: bytes) -> bool:
     """Verify a compact 64-byte signature; rejects high-S and non-compact forms."""
     if not isinstance(public_key, ec.EllipticCurvePublicKey):
-        # ECDSA only: a post-quantum key never stands in for a signing key
+        # ECDSA only: a post-quantum key never passes for an ECDSA one
+        # (verify_commit_signature checks a commit under either)
         return False
     name, point = _public_bytes(public_key)
     _warn_if_deprecated(name)
@@ -362,16 +419,20 @@ class Signer(Protocol):
     normalizes and verifies it (:func:`sign_with`) before anything is
     committed, so a misbehaving device fails at the write, not at a mirror.
 
-    Curves are k256 and p256 only. TPM 2.0 parts generally offer only p256.
+    A device's curves are k256 and p256. TPM 2.0 parts generally offer only
+    p256. A signer whose public key is ML-DSA-87 (ADR 0009) signs under the
+    commit context, as :class:`SoftwareSigner` does, and returns the raw
+    signature; it is verified the same way before anything is committed.
     """
 
     @property
-    def public_key(self) -> PublicKey:
+    def public_key(self) -> AnyPublicKey:
         """The verifying half: what a DID document or ``did:key`` carries."""
         ...
 
     async def sign(self, message: bytes) -> bytes:
-        """ECDSA-SHA256 over ``message``, in whatever encoding the device returns."""
+        """The signature over ``message``: ECDSA-SHA256 in whatever encoding
+        the device returns, or ML-DSA under the commit context."""
         ...
 
 
@@ -379,27 +440,35 @@ class SoftwareSigner:
     """A :class:`Signer` holding a ``cryptography`` private key in memory.
 
     The in-memory pen for native peers and tests; every API that takes a
-    ``PrivateKey`` wraps it in one of these (:func:`as_signer`).
+    private key wraps it in one of these (:func:`as_signer`). The key is
+    ECDSA, or ML-DSA-87 when the builder chose a post-quantum pen (ADR 0009).
     """
 
-    def __init__(self, private_key: PrivateKey) -> None:
-        curve_name(private_key.curve)  # refuse unsupported curves at construction
+    def __init__(self, private_key: AnyPrivateKey) -> None:
+        algorithm_of(private_key)  # refuse unsupported curves at construction
         self._private_key = private_key
 
     @property
-    def public_key(self) -> PublicKey:
+    def public_key(self) -> AnyPublicKey:
         return self._private_key.public_key()
 
     async def sign(self, message: bytes) -> bytes:
-        return sign_message(self._private_key, message)
+        # FASTATP-CONFLICT: atproto signs a commit with k256 or p256 only.
+        # The pen's algorithm is the builder's choice (ADR 0009); an ML-DSA
+        # signature here is a repo atproto does not read.
+        algorithm = algorithm_of(self._private_key)
+        context = _core.crypto_commit_context(algorithm)
+        return sign_any(self._private_key, message, context=context)
 
     def __repr__(self) -> str:
-        return f"SoftwareSigner({encode_did_key(self.public_key)})"
+        name = encode_any_did_key(self.public_key)
+        # a large key is not printed whole
+        return f"SoftwareSigner({name if len(name) <= 80 else name[:64] + '...'})"
 
 
-def as_signer(key: PrivateKey | Signer) -> Signer:
+def as_signer(key: AnyPrivateKey | Signer) -> Signer:
     """Accept a private key or a signer; return a signer."""
-    if isinstance(key, ec.EllipticCurvePrivateKey):
+    if isinstance(key, ec.EllipticCurvePrivateKey | mldsa.MLDSA87PrivateKey):
         return SoftwareSigner(key)
     return key
 
@@ -407,16 +476,23 @@ def as_signer(key: PrivateKey | Signer) -> Signer:
 async def sign_with(signer: Signer, message: bytes) -> bytes:
     """Sign through the seam: normalize to compact low-S and verify before use.
 
-    The one checked path for every commit signature. Raises
+    The one checked path for every commit signature, whatever the pen's
+    algorithm. Raises
     :class:`CryptoError` when the device returns something that is not a
     signature over ``message`` by ``signer.public_key``.
     """
     public_key = signer.public_key
     raw = await signer.sign(message)
-    signature = normalize_signature(raw, public_key.curve)
-    if not verify_signature(public_key, message, signature):
+    if isinstance(public_key, ec.EllipticCurvePublicKey):
+        signature = normalize_signature(raw, public_key.curve)
+    else:
+        # only ECDSA has encodings to settle; any other signature is
+        # taken as it is and checked
+        signature = bytes(raw)
+    if not verify_commit_signature(public_key, message, signature):
+        name = encode_any_did_key(public_key)
         raise CryptoError(
-            f"signer {encode_did_key(public_key)} returned a signature that does not"
-            " verify against its own public key; nothing was committed"
+            f"signer {name if len(name) <= 80 else name[:64] + '...'} returned a signature"
+            " that does not verify against its own public key; nothing was committed"
         )
     return signature

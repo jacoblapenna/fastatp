@@ -60,7 +60,7 @@ from typing import Any, Union
 
 from fastatp import dagcbor, datamodel
 from fastatp.cid import CID
-from fastatp.crypto import PrivateKey, PublicKey, Signer, as_signer
+from fastatp.crypto import AnyPrivateKey, AnyPublicKey, Signer, as_signer
 from fastatp.exceptions import (
     DataModelError,
     FastATPError,
@@ -165,7 +165,7 @@ class Repo:
     def __init__(
         self,
         did: str,
-        signing_key: PrivateKey | Signer | None,
+        signing_key: AnyPrivateKey | Signer | None,
         store: BlockStore | None = None,
         clock: TidClock | None = None,
         *,
@@ -220,7 +220,7 @@ class Repo:
     async def create(
         cls,
         did: str,
-        signing_key: PrivateKey | Signer,
+        signing_key: AnyPrivateKey | Signer,
         store: BlockStore | None = None,
         clock: TidClock | None = None,
         *,
@@ -261,7 +261,7 @@ class Repo:
     async def open(
         cls,
         did: str,
-        signing_key: PrivateKey | Signer | None,
+        signing_key: AnyPrivateKey | Signer | None,
         store: BlockStore | None = None,
         head_store: HeadStore | None = None,
         clock: TidClock | None = None,
@@ -748,7 +748,7 @@ class Repo:
 
     @staticmethod
     def read_car(
-        data: bytes, verify_key: PublicKey | None = None
+        data: bytes, verify_key: AnyPublicKey | None = None
     ) -> tuple[Commit, dict[str, CID], dict[CID, bytes]]:
         """Parse a repo CAR into (commit, key->record CID map, blocks).
 
@@ -782,7 +782,7 @@ class Repo:
     async def import_car(
         self,
         data: bytes,
-        verify_key: PublicKey | None = None,
+        verify_key: AnyPublicKey | None = None,
         *,
         gc: bool = True,
         newer_than: str | None = None,

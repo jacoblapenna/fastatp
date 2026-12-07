@@ -152,6 +152,22 @@ class CommitSignatureInvalid(RepoError):
     """
 
 
+class AlgorithmNotAccepted(VerificationError, RepoError):
+    """A record or commit is signed with an algorithm this peer has not
+    chosen to accept, so its signature was not looked at (ADR 0009).
+
+    A peer accepts what atproto verifies unless its builder says otherwise
+    (``accept_algorithms=``). ``algorithm`` names the one the signer uses.
+    It is a :class:`VerificationError` where a proof is verified and a
+    :class:`RepoError` where a followed peer's commit is.
+    """
+
+    def __init__(self, message: str = "", algorithm: str | None = None) -> None:
+        super().__init__(message)
+        #: The signer's algorithm, as :func:`fastatp.crypto.algorithm_of` names it.
+        self.algorithm = algorithm
+
+
 class DeprecatedKeyRefused(RepoError):
     """A followed peer's commit verified, under a key whose type is
     deprecated, and the builder's ``on_deprecated_key("commit")`` handler

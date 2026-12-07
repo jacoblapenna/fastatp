@@ -62,6 +62,40 @@ pub fn crypto_normalize_signature<'py>(
     Ok(PyBytes::new(signature.py(), &compact))
 }
 
+/// The context a commit signature of `algorithm` is made and verified
+/// under: none for ECDSA.
+#[pyfunction]
+pub fn crypto_commit_context<'py>(
+    py: Python<'py>,
+    algorithm: &str,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let algorithm = Algorithm::parse(algorithm).map_err(Error::from)?;
+    Ok(PyBytes::new(py, crypto::commit_context(algorithm)))
+}
+
+/// The record-signing algorithms a peer accepts, by their canonical names:
+/// the ones given, or what atproto verifies when none are. Raises for a
+/// name that is no algorithm.
+#[pyfunction]
+#[pyo3(signature = (names=None))]
+pub fn crypto_accepted_algorithms(names: Option<Vec<String>>) -> PyResult<Vec<&'static str>> {
+    let accepted = match names {
+        Some(names) => crypto::AcceptedAlgorithms::parse(&names).map_err(Error::from)?,
+        None => crypto::AcceptedAlgorithms::atproto(),
+    };
+    Ok(accepted
+        .algorithms()
+        .iter()
+        .map(|algorithm| algorithm.name())
+        .collect())
+}
+
+/// The post-quantum algorithm a builder may choose for a signing key.
+#[pyfunction]
+pub fn crypto_post_quantum_signing_algorithm() -> &'static str {
+    crypto::POST_QUANTUM_SIGNING_ALGORITHM.name()
+}
+
 /// The Multikey of a public key given as its algorithm and bytes.
 #[pyfunction]
 pub fn crypto_encode_multikey(algorithm: &str, public: &[u8]) -> PyResult<String> {

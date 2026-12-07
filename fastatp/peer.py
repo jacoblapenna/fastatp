@@ -11,12 +11,12 @@ resolver. The core is transport-agnostic: proof bytes ride any transport;
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
 from fastatp.cid import CID
-from fastatp.crypto import PrivateKey, Signer, as_signer, decode_did_key
+from fastatp.crypto import AnyPrivateKey, Signer, accepted_algorithms, as_signer
 from fastatp.did.document import DIDDocument
 from fastatp.did.resolver import DIDResolver, chain, web_resolver
 from fastatp.exceptions import (
@@ -65,17 +65,26 @@ class Peer:
     ``did`` + ``signing_key`` let the peer own repos (``PeerServer`` hosts
     them); ``resolver`` (default: ``web_resolver``) lets it verify other
     peers' records. Either side can be omitted.
+
+    ``accept_algorithms`` names the record-signing algorithms this peer
+    accepts when it verifies (:func:`fastatp.crypto.accepted_algorithms`):
+    what atproto verifies unless set, whatever this peer's own key is. A
+    record signed with any other is refused with
+    :class:`AlgorithmNotAccepted`, its signature never looked at (ADR 0009).
     """
 
     def __init__(
         self,
         did: str | None = None,
-        signing_key: PrivateKey | Signer | None = None,
+        signing_key: AnyPrivateKey | Signer | None = None,
         *,
         resolver: DIDResolver | None = None,
         authorize: AuthorizeHook | None = None,
+        accept_algorithms: Iterable[str] | None = None,
     ) -> None:
         self.did = did
+        #: The record-signing algorithms this peer accepts, fixed here.
+        self.accept_algorithms: tuple[str, ...] = accepted_algorithms(accept_algorithms)
         # a private key or any Signer (a TPM, an HSM, a secure element): the
         # pen is a handle, and where it lives is a deployment property
         self.signer: Signer | None = as_signer(signing_key) if signing_key is not None else None
@@ -187,12 +196,16 @@ class Peer:
         rotation keys manage the identity itself and must never sign records.
         """
         from fastatp.did.document import signing_key_candidates
+        from fastatp.did.resolver import did_key_resolver
         from fastatp.exceptions import CryptoError, DIDDocumentInvalid
 
         try:
             if issuer.startswith("did:key:"):
-                return [decode_did_key(issuer)]
-            doc = await self.resolver(issuer)
+                # a did:key is read from its own name, and its algorithm
+                # is one this peer accepts or it is refused like any other
+                doc: Any = await did_key_resolver(issuer)
+            else:
+                doc = await self.resolver(issuer)
             if doc is None:
                 raise DIDNotFound(f"resolver returned no document for {issuer}")
             if not isinstance(doc, DIDDocument):
@@ -201,7 +214,7 @@ class Peer:
                 raise SignatureInvalid(
                     f"resolved document id {doc.id!r} does not match issuer {issuer!r}"
                 )
-            return signing_key_candidates(doc)
+            return signing_key_candidates(doc, self.accept_algorithms)
         except (DIDDocumentInvalid, CryptoError) as e:
             # exception contract: verify() raises VerificationError subclasses
             # for anything wrong with the proof or the document, and DIDNotFound
