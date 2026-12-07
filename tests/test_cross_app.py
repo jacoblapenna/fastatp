@@ -72,33 +72,40 @@ async def peers(cross_bin, tmp_path):  # noqa: F811
             serving.result()
         await asyncio.sleep(0.01)
 
-    process = await asyncio.create_subprocess_exec(
-        str(cross_bin),
-        "app",
-        str(tmp_path / "rust-state"),
-        str(rust_port),
-        did,
-        _firehose(py_port),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    rust = RustApp(process)
-    rust.did = (await rust.until("did"))["did"]
-    assert (await rust.until("following"))["following"] == did
+    process = None
+    app = None
+    try:
+        process = await asyncio.create_subprocess_exec(
+            str(cross_bin),
+            "app",
+            str(tmp_path / "rust-state"),
+            str(rust_port),
+            did,
+            _firehose(py_port),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        rust = RustApp(process)
+        rust.did = (await rust.until("did"))["did"]
+        assert (await rust.until("following"))["following"] == did
 
-    # a did:key resolves from its own name: the mirror never asks this
-    async def resolver(_did: str):
-        return None
+        # a did:key resolves from its own name: the mirror never asks this
+        async def resolver(_did: str):
+            return None
 
-    app = PeerApp(server, resolver=resolver)
-    await app.follow(rust.did, firehose_url=_firehose(rust_port))
-    yield app, rust
-    await app.aclose()
-    process.kill()
-    await process.wait()
-    uv.should_exit = True
-    await serving
+        app = PeerApp(server, resolver=resolver)
+        await app.follow(rust.did, firehose_url=_firehose(rust_port))
+        yield app, rust
+    finally:
+        # whatever started is stopped, wherever the setup got to
+        if app is not None:
+            await app.aclose()
+        if process is not None:
+            process.kill()
+            await process.wait()
+        uv.should_exit = True
+        await serving
 
 
 async def test_a_python_note_is_thanked_by_a_rust_peer(peers):

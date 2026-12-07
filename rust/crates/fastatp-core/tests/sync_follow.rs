@@ -123,10 +123,10 @@ fn story() -> Story {
             ])
             .await
             .unwrap();
-        // the follower starts from nothing, so the genesis-like first
-        // event it sees is checked by induction from an empty map only if
-        // it carries no prevData; a repo's first write does carry one (the
-        // empty tree), so start it from the repo's own genesis state
+        // start it from the repo's own genesis state, as a follower that
+        // loaded a checkpoint of the empty repo would be, so the first
+        // event is checked against a commit held (its `since` and
+        // `prevData`) as every later one is
         follower.local = Some((
             first.since.clone().unwrap(),
             first.prev_data.clone().unwrap(),

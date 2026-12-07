@@ -24,7 +24,7 @@
 //!   makes it a router, the firehose a WebSocket.
 //! - `app` (with the `http` feature): `PeerApp`, a peer as an
 //!   application. It writes records, follows other peers, and hands
-//!   every record that verified to the handler registered for its type.
+//!   the records that verified to the handler registered for their type.
 //! - [`mirror`]: a verified copy of another peer's repo, kept from the
 //!   firehose frames and checkpoints it is fed.
 //! - [`source`]: where a mirror's frames come from. With the `http`

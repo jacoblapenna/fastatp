@@ -51,6 +51,7 @@ struct Local {
     cursor: Option<i64>,
     lose: Arc<AtomicUsize>,
     checkpoints: Arc<AtomicUsize>,
+    closed: Arc<AtomicUsize>,
 }
 
 impl Local {
@@ -61,6 +62,7 @@ impl Local {
             cursor: None,
             lose: Arc::default(),
             checkpoints: Arc::default(),
+            closed: Arc::default(),
         }
     }
 }
@@ -122,6 +124,7 @@ impl FrameSource for Local {
     fn close(&mut self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.feed = None;
+            self.closed.fetch_add(1, Ordering::SeqCst);
         })
     }
 }
@@ -434,6 +437,42 @@ async fn unfollowing_and_closing_stop_what_they_say() {
     assert!(matches!(refused, Err(AppError::Closed)));
     // its server still writes: closing the app stops following, no more
     assert!(bob.emit(NOTE, "mine", note("mine")).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_app_that_is_dropped_stops_its_follows() {
+    let (alice, bob) = (app().await, app().await);
+    let source = Local::of(&alice);
+    let closed = source.closed.clone();
+    bob.follow(&alice.did(), source).await.unwrap();
+    // no close: the last handle simply goes away
+    drop(bob);
+    until("the source to be closed", || {
+        closed.load(Ordering::SeqCst) == 1
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_record_nobody_handled_is_not_counted_as_seen() {
+    const OTHER: &str = "com.example.other";
+    let (alice, bob) = (app().await, app().await);
+    let mut notes = collect(&bob, NOTE);
+    bob.follow(&alice.did(), Local::of(&alice)).await.unwrap();
+    let other = Value::map(vec![("$type", Value::from(OTHER))]);
+    alice.emit(OTHER, "early", other).await.unwrap();
+    alice.emit(NOTE, "a", note("a")).await.unwrap();
+    // the note came after it, so the other record has gone by
+    assert_eq!(next(&mut notes).await.rkey, "a");
+    // registered once it had, with nobody there to take it
+    let mut others = collect(&bob, OTHER);
+
+    // when it comes again, by a fresh follow's checkpoint, it is handed on
+    bob.unfollow(&alice.did()).await;
+    bob.follow(&alice.did(), Local::of(&alice)).await.unwrap();
+    alice.emit(NOTE, "c", note("c")).await.unwrap();
+    assert_eq!(next(&mut others).await.rkey, "early");
+    bob.close().await;
 }
 
 #[tokio::test]

@@ -5,8 +5,11 @@
 //! type is on the way out. The names here are the ones a Python peer uses
 //! for the same things.
 //!
-//! A handler decides policy, never validity: it is asked after a signature
-//! verified, and the only thing it can do is refuse.
+//! A handler decides policy, never validity. A deprecated-key handler is
+//! asked after a signature verified, and can only refuse. A refusal
+//! handler is asked after an event was refused, and chooses what follows:
+//! every answer leaves the event refused. Nothing here accepts what
+//! failed a check.
 
 pub use fastatp_core::policy::{Next, Refusal, Seen};
 

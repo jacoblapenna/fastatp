@@ -3,7 +3,7 @@
 //!
 //! A [`PeerApp`] wraps a [`PeerServer`] and adds the following half. For
 //! each peer it follows it keeps a [`RepoMirror`], feeds it from a
-//! [`FrameSource`], and passes every record that verified to the handler
+//! [`FrameSource`], and passes the records that verified to the handler
 //! registered for the record's `$type`. A handler never sees a record
 //! that failed a check, and nothing is called on the other peer: what
 //! arrives is signed mail, and an answer is a record of your own.
@@ -211,6 +211,24 @@ struct Inner {
     next_follow: AtomicU64,
 }
 
+impl Drop for Inner {
+    /// The last handle on the app is gone without a `close`: stop what
+    /// it started, since nothing can reach it to stop it later.
+    fn drop(&mut self) {
+        let followed = self
+            .followed
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for follow in followed.live.values() {
+            follow.stop.notify_one();
+            follow.worker.abort();
+        }
+        for worker in &followed.draining {
+            worker.abort();
+        }
+    }
+}
+
 /// The follows that are running, and the handler queues still draining
 /// after theirs ended.
 #[derive(Default)]
@@ -316,9 +334,14 @@ impl PeerApp {
 
     // --- registration ---------------------------------------------------
 
-    /// Hand every verified record whose `$type` is `record_type` to
+    /// Hand verified records whose `$type` is `record_type` to
     /// `handler`. Calls run side by side, up to the app's limit. A later
     /// registration for the same type replaces the earlier one.
+    ///
+    /// Only what verified is handed on, and two things keep a verified
+    /// record from a handler: it was handed on before (see
+    /// [`PeerAppBuilder::dedupe`]), or the handler queue was full (see
+    /// [`PeerAppBuilder::queue_size`]). The mirror holds it either way.
     pub fn on<F, Fut>(&self, record_type: impl Into<String>, handler: F)
     where
         F: Fn(Envelope) -> Fut + Send + Sync + 'static,
@@ -328,7 +351,10 @@ impl PeerApp {
     }
 
     /// As [`on`](Self::on), with each producer's records handled one at
-    /// a time in the order that producer committed them.
+    /// a time in the order that producer committed them. Records that
+    /// arrive by a checkpoint (after a gap, or a `#sync`) come in the
+    /// order of their paths: a repo fetched whole says what it holds,
+    /// not in what order it was written.
     pub fn on_ordered<F, Fut>(&self, record_type: impl Into<String>, handler: F)
     where
         F: Fn(Envelope) -> Fut + Send + Sync + 'static,
@@ -727,15 +753,18 @@ impl Following {
                 collection: collection.to_owned(),
                 rkey: rkey.to_owned(),
             };
-            if let Err(full) = self.queue.try_send(envelope) {
+            match self.queue.try_send(envelope) {
+                Ok(()) => {}
                 // shed, never grow without bound, and say so
-                let dropped = full.into_inner();
-                log::warn!(
+                Err(mpsc::error::TrySendError::Full(dropped)) => log::warn!(
                     "the handler queue for {} is full; dropping {} {}",
                     self.did,
                     dropped.collection,
                     dropped.rkey
-                );
+                ),
+                // the app closed or was dropped, and this follow is
+                // being stopped: there is nobody to hand it to
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
             }
         }
     }
@@ -843,9 +872,6 @@ async fn work(app: Weak<Inner>, mut waiting: mpsc::Receiver<Envelope>) {
         let Some(app) = app.upgrade() else {
             break;
         };
-        if app.dedupe && !lock(&app.seen).first_sight(&envelope.record_cid) {
-            continue;
-        }
         let registration = envelope.record_type().and_then(|record_type| {
             app.handlers
                 .read()
@@ -857,6 +883,11 @@ async fn work(app: Weak<Inner>, mut waiting: mpsc::Receiver<Envelope>) {
         let Some(registration) = registration else {
             continue;
         };
+        // counted as seen only once there is a handler to give it to, so
+        // a type registered later still gets a record that comes again
+        if app.dedupe && !lock(&app.seen).first_sight(&envelope.record_cid) {
+            continue;
+        }
         let Ok(permit) = app.permits.clone().acquire_owned().await else {
             break;
         };
