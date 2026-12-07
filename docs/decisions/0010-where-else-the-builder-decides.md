@@ -1,7 +1,7 @@
 # 0010: Where else the builder decides: the audit of decisions made out of sight
 
 - Date: 2026-12-06
-- Status: proposed (the list of hooks to add is the maintainer's to cut)
+- Status: accepted
 - Tenets served: symmetric peers (3); ship primitives, not applications
   (4)
 
@@ -29,10 +29,10 @@ Almost every site is in the follow loop of `PeerApp` and in the doorman
 of `PeerServer`. Those are the two places the library is the caller, in a
 task or a route the builder's code is not above.
 
-## Candidates the audit recommends
+## The hooks to add
 
-Each is one thing that happens, reported when it happens. The names are
-proposals. Every one follows ADR 0006: the kind is named at registration,
+Five, accepted by the maintainer on 2026-12-06 with these names. Each is
+one thing that happens, reported when it happens. Every one follows ADR 0006: the kind is named at registration,
 the answers are a closed set, an unknown name raises at registration, a
 handler that raises is logged and treated as the default, and with no
 handler registered nothing changes. The vocabulary goes in
@@ -52,7 +52,7 @@ producer that keeps answering `ConsumerTooSlow` costs a full repo each
 time, and a builder may prefer to let go of it. Today the builder cannot
 tell this ever happened.
 
-**Proposed.** A new kind for `on_refusal`, `"producer-error"`, default
+**The hook.** A new kind for `on_refusal`, `"producer-error"`, default
 `"recover"`, answers `"recover"` and `"unfollow"`. The `Refusal`'s
 `error` carries the producer's error name and message. It is the one kind
 where the producer did the refusing, and the docstring says so. No
@@ -71,7 +71,7 @@ told it failed.
 builder serving answers from the copy would want to stop trusting it,
 alert someone, or unfollow.
 
-**Proposed.** A new kind for `on_refusal`, `"recovery-failed"`, default
+**The hook.** A new kind for `on_refusal`, `"recovery-failed"`, default
 `"ignore"` (today's behaviour), answers `"ignore"`, `"recover"` (try once
 more, and be asked again if that fails) and `"unfollow"`. A fetched repo
 that fails verification stays refused whatever the answer.
@@ -88,7 +88,7 @@ leaves the producer listed as followed.
 Nothing it holds returns or raises when this happens, because the follow
 is a background task.
 
-**Proposed.** `PeerApp.on_follow_ended`, a notification with no answer:
+**The hook.** `PeerApp.on_follow_ended`, a notification with no answer:
 it is given the producer's DID and the cause (`"closed"` by the producer,
 or `"failed"` with the error). A builder who wants the follow back calls
 `follow` again from the handler. An unfollow the builder asked for, by
@@ -107,10 +107,10 @@ is knowable only from the log. A builder whose handler must see every
 record (a ledger, a job queue) needs to be told, so it can read the
 record from the copy later.
 
-**Proposed.** `PeerApp.on_dropped`, a notification given the envelope
+**The hook.** `PeerApp.on_dropped`, a notification given the envelope
 that was shed. The handler runs outside the queue that was full. Whether
 to shed or to slow the follow down instead is a different question, a
-setting and not a hook, and is not proposed here.
+setting and not a hook, and is not part of this record.
 
 ### E. The doorman refused a read
 
@@ -124,46 +124,33 @@ revoked yesterday whose software still tries, a peer whose capability
 expired, a stranger probing. Middleware in front of the server sees only
 the same "not found" the caller sees.
 
-**Proposed.** `PeerServer.on_refused_read`, a notification given the repo
+**The hook.** `PeerServer.on_refused_read`, a notification given the repo
 asked for, the caller's DID when one was established, and the reason. It
 has no answer: the read stays refused, and the answer on the wire is the
 same whether or not a handler is registered. The handler is called for
 callers that proved nothing, so a builder who counts in it decides how
 much to keep.
 
-## Candidates left to the maintainer
-
-The audit found a real decision in each of these and a weaker case for a
-hook.
-
-### F. A reconnect
-
-The WebSocket source retries a dropped or silent connection for ever,
-with a capped backoff. Both the silence timeout and the cap are settings.
-A builder cannot say "give up after ten tries" without writing a frame
-source of its own. A hook, `on_reconnect`, would be told the attempt
-number and error and could answer `"retry"` or `"stop"`. Against it: the
-frame source is already the seam for transport, and with C a builder is
-told when a follow does end.
-
-### G. A deprecated key on a pushed proof
-
-`on_deprecated_key` is asked at a knock and at a followed commit. The
-push route also verifies a proof inside the library, and a key of a
-deprecated type there raises only the Python warning. A third place,
-`"push"`, would close that. Against it: the push policy function is
-already called for every pushed proof and could be handed the algorithm.
-
-### H. The producer announced a change to itself
-
-An `#identity` frame makes the follower drop its cached DID document. An
-`#account` frame (the producer saying it is deactivated, for one) is
-ignored. A notification, `on_producer_event`, would hand the builder
-either. Against it: both are advisory, the next commit is verified
-against a fresh document regardless, and FastATP is not an account
-host.
-
 ## Considered and declined
+
+Three had a real decision behind them and a weaker case for a hook. The
+maintainer declined them on 2026-12-06.
+
+- **A reconnect.** The WebSocket source retries a dropped or silent
+  connection for ever, with a capped backoff, and a builder cannot say
+  "give up after ten tries" without writing a frame source. Declined: the
+  silence timeout and the cap are settings, the frame source is the seam
+  for transport, and `on_follow_ended` tells the builder when a follow
+  does end.
+- **A deprecated key on a pushed proof.** `on_deprecated_key` is asked at
+  a knock and at a followed commit, and not on the push route. Declined:
+  the push policy function is already called for every pushed proof.
+- **The producer announced a change to itself.** An `#identity` frame
+  makes the follower drop its cached DID document and an `#account` frame
+  is ignored. Declined: both are advisory, and the next commit is
+  verified against a fresh document regardless.
+
+The rest are places where a builder already has what a hook would give.
 
 | Decision out of sight | Why no hook |
 | --- | --- |
@@ -172,6 +159,7 @@ host.
 | A record seen before is not delivered twice | Already a setting (`dedupe`) |
 | A slow subscriber to this peer's firehose is evicted | The subscriber is told (`ConsumerTooSlow`); the window is a setting. The owner has no decision to make about it |
 | The warning that gated reads cannot be tied to a tunnel | A diagnostic the library keeps state for. E hands the builder each refusal and its reason without that state |
+| A commit signed with an algorithm the follower does not accept is a `"bad-event"`, not a kind of its own (ADR 0009) | The handler can tell it by the error's type, `AlgorithmNotAccepted`, and the answers would be the same |
 | An invalid pushed proof is answered 400 | Validity. The sender is told |
 | The reconciler prunes peers when a revoked subject no longer resolves | Enforcement failing closed. The reconcile report already says what changed |
 | The expiry sweep turns expired capabilities into revocations | Returned in the reconcile report |
@@ -183,7 +171,7 @@ host.
 
 ## Consequences
 
-- Each accepted candidate becomes its own change, in both languages, with
+- Each hook becomes its own change, in both languages, with
   its names added to the `policy` module and its docstring carrying the
   kinds, the default, the answers and an example.
 - All of it is additive. No signature changes, and a peer with no handler
