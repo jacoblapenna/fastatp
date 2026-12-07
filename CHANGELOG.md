@@ -151,6 +151,27 @@ To upgrade safely within one minor line, pin with `~=`, for example
   migration. The test suite hands one directory back and forth between
   the two. A builder's own storage is the builder's format to carry.
 
+- Five more places a builder is asked or told (ADR 0010), in Python and
+  in the `fastatp` crate. With no handler registered a peer does what it
+  did before, with the one change listed under Changed.
+  - `on_refusal("producer-error")` (`Refusal::ProducerError`): the
+    followed peer sent its own error in place of an event
+    (`FutureCursor`, `ConsumerTooSlow`), or in Rust a frame too large to
+    read. Its repo is fetched by default, as before; a handler can answer
+    `"unfollow"`. In Rust, `MirrorError::producer_error` gives the error's
+    name.
+  - `on_refusal("recovery-failed")` (`Refusal::RecoveryFailed`): a
+    recovery did not work, so the copy held may be out of date. Ignored
+    by default, as before; a handler can try once more or unfollow.
+  - `PeerApp.on_follow_ended`: told when a follow ends without being
+    asked to, because the producer closed its firehose or the source
+    failed for good.
+  - `PeerApp.on_dropped`: told of a verified record that was dropped
+    because the handler queue was full, and given the record.
+  - `PeerServer.on_refused_read`: told when the doorman refuses a read of
+    a gated repo, with who asked and why. The answer on the wire is the
+    same with or without a handler.
+
 ### Changed
 
 - What a DID resolver and a shelf decide moved into the Rust core, and
@@ -173,6 +194,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
   the SQLite binding behind `Storage::sqlite` needs it. The Python API
   and the published wheels are unchanged; building the Python package
   from source now needs Rust 1.89.
+
+- `PeerApp` (Python) no longer lists a producer as followed after its
+  follow has ended by itself. `follow()` on that producer was a silent
+  no-op until `unfollow()` was called; it now starts a new follow, as the
+  Rust `PeerApp` does.
 
 ### Fixed
 
