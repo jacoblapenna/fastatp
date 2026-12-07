@@ -320,3 +320,124 @@ async def test_a_wrong_hit_naming_another_repo_is_just_a_miss(serve_app):
     async with serve_app(srv.app) as port:
         assert (await _get(port, b.did)).status_code == 404
         assert (await _get(port, a.did)).status_code == 200  # the walk still finds the truth
+
+
+# --- the builder hears who was turned away (ADR 0010) --------------------------------
+
+
+async def _told(told: list, count: int) -> None:
+    """Wait for the doorman's notifications, which run after the answer."""
+    for _ in range(200):
+        if len(told) >= count:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"told of {len(told)} refused reads, expected {count}")
+
+
+async def test_the_builder_is_told_of_a_refused_read_and_the_answer_is_the_same(serve_app):
+    from fastatp import hooks
+
+    who: dict[str, str | None] = {"caller": ALICE}
+    srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: who["caller"])
+    gated = await srv.register(await _channel_repo())
+    await _admit(gated, BOB)  # Alice is not admitted
+    told: list[hooks.RefusedRead] = []
+
+    async with serve_app(srv.app) as port:
+        before = await _get(port, gated.did)
+
+        @srv.on_refused_read
+        async def turned_away(read):
+            told.append(read)
+
+        # a known caller the repo grants nothing
+        after = await _get(port, gated.did)
+        await _told(told, 1)
+        assert told[0] == hooks.RefusedRead(gated.did, ALICE, "not-admitted")
+        # the wire says what it said with no handler
+        assert (after.status_code, after.text) == (before.status_code, before.text)
+
+        # a connection that names nobody
+        who["caller"] = None
+        assert (await _get(port, gated.did)).status_code == 404
+        await _told(told, 2)
+        assert told[1] == hooks.RefusedRead(gated.did, None, "no-identity")
+
+        # the firehose is a read too
+        with pytest.raises(RepoError, match="RepoNotFound"):
+            await _first_frame(port, gated.did)
+        await _told(told, 3)
+        assert told[2].repo == gated.did
+
+        # an admitted caller, a public repo and an absent DID are not refusals
+        who["caller"] = BOB
+        assert (await _get(port, gated.did)).status_code == 200
+        assert (await _get(port)).status_code == 200
+        assert (await _get(port, "did:web:nobody.example")).status_code == 404
+        await asyncio.sleep(0.05)
+        assert len(told) == 3
+
+
+async def test_a_refused_read_handler_that_raises_changes_nothing(serve_app, caplog):
+    srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
+    gated = await srv.register(await _channel_repo())
+    called = asyncio.Event()
+
+    @srv.on_refused_read
+    def broken(read):  # a plain function works
+        called.set()
+        raise RuntimeError("the builder's bug")
+
+    async with serve_app(srv.app) as port:
+        with caplog.at_level(logging.ERROR, logger="fastatp.hooks"):
+            assert (await _get(port, gated.did)).status_code == 404
+            await asyncio.wait_for(called.wait(), 5)
+            await asyncio.sleep(0.05)
+    assert "on_refused_read handler raised" in caplog.text
+
+
+async def test_refused_read_notifications_are_bounded(serve_app, caplog):
+    """A handler that never returns cannot make the server grow: past the
+    cap a refused read is not reported, and the server says so once."""
+    from fastatp.server import peer_server
+
+    srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
+    gated = await srv.register(await _channel_repo())
+    started = 0
+    stuck = asyncio.Event()
+
+    @srv.on_refused_read
+    async def never_returns(read):
+        nonlocal started
+        started += 1
+        await stuck.wait()
+
+    cap = 3
+    original, peer_server._TELLING_MAX = peer_server._TELLING_MAX, cap
+    try:
+        async with serve_app(srv.app) as port:
+            with caplog.at_level(logging.WARNING, logger="fastatp.peerserver"):
+                for _ in range(cap + 2):
+                    assert (await _get(port, gated.did)).status_code == 404
+                for _ in range(500):
+                    if started == cap:
+                        break
+                    await asyncio.sleep(0.01)
+            assert started == cap
+            assert len(srv._telling) == cap
+            assert caplog.text.count("are not reported until some finish") == 1
+            stuck.set()
+            for _ in range(200):
+                if not srv._telling:
+                    break
+                await asyncio.sleep(0.01)
+            # room again: the next refusal is reported
+            assert (await _get(port, gated.did)).status_code == 404
+            for _ in range(200):
+                if started == cap + 1:
+                    break
+                await asyncio.sleep(0.01)
+            assert started == cap + 1
+    finally:
+        stuck.set()
+        peer_server._TELLING_MAX = original

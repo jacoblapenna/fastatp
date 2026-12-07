@@ -40,7 +40,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from fastatp import _core
+from fastatp import _core, hooks
 from fastatp.authz.capability import ACTION_SUBSCRIBE, live_capabilities
 from fastatp.authz.wireguard import overlay_address
 from fastatp.cid import CID
@@ -79,6 +79,7 @@ _REV_HEADER: str = _SERVE["REV_HEADER"]
 _EVICTED = -1  # queue sentinel: subscriber fell behind and was evicted
 _LOOPBACK = frozenset({None, "127.0.0.1", "::1", "localhost"})
 _PROXY_TRACK_MAX = 4096  # LRU cap on the diagnostic proxy-detection tracking
+_TELLING_MAX = 256  # on_refused_read notifications running at once
 
 
 @dataclass(frozen=True)
@@ -497,6 +498,9 @@ class PeerServer:
         self._primary = primary
         self._hosts: dict[str, _HostedRepo] = {primary.did: primary}
         self._retiring: set[asyncio.Task[None]] = set()
+        self._refused_read_handler: hooks.RefusedReadHandler | None = None
+        self._telling: set[asyncio.Task[None]] = set()
+        self._telling_full = False
         # the doorman: gated repos consult identity_resolver on read
         self.identity_resolver: CallerResolver = identity_resolver or TunnelIdentityResolver(self)
         self._warn_on_proxy = warn_on_proxy
@@ -848,10 +852,9 @@ class PeerServer:
         )
         if verdict == "no-identity":
             self._warn_if_proxy(conn, host)
-            return False, "caller could not be tied to a tunnel identity"
+            return False, verdict
         if verdict == "not-admitted":
-            assert caller is not None
-            return False, f"{caller.did} is not admitted to {host.did}"
+            return False, verdict
         return True, ""
 
     async def _open_read(self, conn: HTTPConnection, did: str | None) -> _HostedRepo | None:
@@ -875,8 +878,79 @@ class PeerServer:
         caller = await self._resolve_caller(conn)
         if host is None:
             return None
-        allowed, _reason = self._admit_caller(conn, caller, host)
-        return host if allowed else None
+        allowed, reason = self._admit_caller(conn, caller, host)
+        if allowed:
+            return host
+        self._tell_refused_read(host, caller, reason)
+        return None
+
+    def on_refused_read(self, handler: hooks.RefusedReadHandler) -> hooks.RefusedReadHandler:
+        """Register ``handler`` to be told when the doorman refuses a read
+        of a gated repo::
+
+            @server.on_refused_read
+            async def turned_away(read):
+                log.info("%s was refused %s: %s", read.caller, read.repo, read.reason)
+
+        A caller with no live capability is answered exactly as if the repo
+        were not hosted here, so a gated repo's existence does not leak. The
+        doorman knows more than it says, and this is where the operator
+        hears it: a peer revoked yesterday whose software still tries, a
+        peer whose capability expired, a stranger probing. The handler gets
+        a :class:`fastatp.hooks.RefusedRead` with the ``repo`` asked for,
+        the ``caller``'s DID when the connection could be tied to one, and
+        the ``reason``:
+
+        - ``"no-identity"``: the connection could not be tied to anyone.
+          ``caller`` is None.
+        - ``"not-admitted"``: the caller is known, and the repo grants it
+          nothing for reading.
+
+        It covers a read that names one repo: its records, blobs,
+        checkpoint and firehose. A repo left out of a listing is not a
+        refused read, and neither is a request for a DID this server does
+        not host.
+
+        The read stays refused and the answer on the wire is the same with
+        or without a handler. The handler runs in a task of its own and the
+        doorman does not wait for it, so time it spends awaiting is not
+        time a caller can measure. Code that blocks the event loop still
+        holds up everything on it, this answer included: do slow work with
+        ``await``, or hand the read to a queue and return.
+
+        It is called for callers that proved nothing, as often as they
+        ask: a handler that keeps what it is told decides how much to keep.
+        At most 256 notifications run at once. One that arrives while that
+        many are still running is not delivered, and a line is logged when
+        that starts, so a slow handler cannot make the server grow without
+        bound.
+
+        It is a notification: what the handler returns is ignored, and one
+        that raises is logged. Registering again replaces the handler.
+        """
+        self._refused_read_handler = handler
+        return handler
+
+    def _tell_refused_read(
+        self, host: _HostedRepo, caller: ResolvedCaller | None, reason: str
+    ) -> None:
+        handler = self._refused_read_handler
+        if handler is None:
+            return
+        if len(self._telling) >= _TELLING_MAX:
+            if not self._telling_full:
+                self._telling_full = True
+                log.warning(
+                    "peerserver: %d on_refused_read notifications are still running; "
+                    "refused reads are not reported until some finish",
+                    _TELLING_MAX,
+                )
+            return
+        self._telling_full = False
+        read = hooks.RefusedRead(host.did, caller.did if caller is not None else None, reason)
+        task = asyncio.create_task(hooks.tell(handler, "on_refused_read", read))
+        self._telling.add(task)
+        task.add_done_callback(self._telling.discard)
 
     @staticmethod
     def _is_owner(caller: ResolvedCaller, host: _HostedRepo) -> bool:

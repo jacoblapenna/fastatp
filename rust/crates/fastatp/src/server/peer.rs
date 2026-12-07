@@ -11,13 +11,14 @@ use fastatp_core::authz::{self, Grant};
 use fastatp_core::cid::Cid;
 use fastatp_core::crypto::decode_did_key;
 use fastatp_core::dagcbor::{DagCborError, Value};
-use fastatp_core::doorman::{self, Caller, CatchUp, OwnerClaim, Standing};
+use fastatp_core::doorman::{self, Caller, CatchUp, OwnerClaim, Standing, Verdict};
 use fastatp_core::serve::{self, Listing, Refusal, SyncRoute};
 use fastatp_core::sync::{self, CommitFrame};
 use thiserror::Error;
 
 use super::{Method, Request, Response};
 use crate::json;
+use crate::policy::{RefusedRead, RefusedReadHandler};
 use crate::repo::{CommitEvent, Repo, RepoError, WriteOp};
 use crate::BoxFuture;
 
@@ -388,6 +389,7 @@ struct Inner {
     hosts: RwLock<HashMap<String, Arc<Host>>>,
     backfill_window: usize,
     resolver: Option<Arc<dyn CallerResolver>>,
+    on_refused_read: RwLock<Option<Arc<dyn RefusedReadHandler>>>,
 }
 
 impl Inner {
@@ -482,6 +484,7 @@ impl PeerServerBuilder {
                 hosts: RwLock::new(hosts),
                 backfill_window: self.backfill_window,
                 resolver: self.resolver,
+                on_refused_read: RwLock::new(None),
             }),
         }
     }
@@ -657,9 +660,9 @@ impl PeerServer {
     /// repo is open. A gated one admits its owner when the host chose
     /// owner pull, and otherwise only a caller with a live `subscribe`
     /// capability in that repo's own records. Every other case is refused.
-    async fn admits(&self, caller: Option<&ResolvedCaller>, host: &Host) -> bool {
+    async fn admits(&self, caller: Option<&ResolvedCaller>, host: &Host) -> Verdict {
         if host.public {
-            return true;
+            return Verdict::Public;
         }
         let repo = host.repo.read().await;
         let owner = caller.is_some_and(|caller| is_owner(caller, host, &repo));
@@ -674,7 +677,81 @@ impl PeerServer {
             owner,
             granted: actions.as_deref(),
         });
-        doorman::admit(false, standing, ACTION_SUBSCRIBE).admits()
+        doorman::admit(false, standing, ACTION_SUBSCRIBE)
+    }
+
+    /// Be told when the doorman refuses a read of a gated repo.
+    ///
+    /// A caller with no live capability is answered exactly as if the
+    /// repo were not hosted here, so a gated repo's existence does not
+    /// leak. The doorman knows more than it says, and this is where the
+    /// operator hears it: a peer revoked yesterday whose software still
+    /// tries, a peer whose capability expired, a stranger probing. The
+    /// handler is given the repo asked for, the caller's DID when the
+    /// request could be tied to one, and why:
+    /// [`Unadmitted::NoIdentity`](crate::policy::Unadmitted::NoIdentity)
+    /// or
+    /// [`Unadmitted::NotAdmitted`](crate::policy::Unadmitted::NotAdmitted).
+    ///
+    /// It covers a read that names one repo: its records, blobs,
+    /// checkpoint and firehose. A repo left out of a listing is not a
+    /// refused read, and neither is a request for a DID this server does
+    /// not host.
+    ///
+    /// The read stays refused, and the answer sent is the same with or
+    /// without a handler. The handler is called before that answer goes
+    /// out and is not awaited, so time spent in it is time a caller can
+    /// measure: hand the read to a channel and return. It is called for
+    /// callers that proved nothing, as often as they ask.
+    ///
+    /// ```
+    /// # use fastatp::server::PeerServer;
+    /// use fastatp::policy::RefusedRead;
+    /// # fn register(server: &PeerServer, seen: std::sync::mpsc::Sender<RefusedRead>) {
+    /// server.on_refused_read(move |read: &RefusedRead| {
+    ///     let _ = seen.send(read.clone());
+    /// });
+    /// # }
+    /// ```
+    ///
+    /// It is a notification: there is nothing to answer, and a handler
+    /// that panics is logged. Registering again replaces the handler.
+    pub fn on_refused_read(&self, handler: impl RefusedReadHandler + 'static) {
+        *self
+            .inner
+            .on_refused_read
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(handler));
+    }
+
+    /// Tell the builder a read of `host` was refused.
+    fn tell_refused(&self, host: &Host, caller: Option<&ResolvedCaller>, verdict: Verdict) {
+        let Some(why) = verdict.unadmitted() else {
+            return;
+        };
+        let handler = self
+            .inner
+            .on_refused_read
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(handler) = handler else {
+            return;
+        };
+        let read = RefusedRead {
+            repo: host.did.clone(),
+            caller: caller.map(|caller| caller.did.clone()),
+            why,
+        };
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler.refused(&read)))
+            .is_err()
+        {
+            log::error!(
+                target: "fastatp::server",
+                "the refused-read handler panicked for {}; nothing else changes",
+                read.repo
+            );
+        }
     }
 
     /// The host a read of `did` may go ahead against. `None` is both "not
@@ -691,7 +768,12 @@ impl PeerServer {
         }
         let caller = self.resolve_caller(request).await;
         let host = host?;
-        self.admits(caller.as_ref(), &host).await.then_some(host)
+        let verdict = self.admits(caller.as_ref(), &host).await;
+        if verdict.admits() {
+            return Some(host);
+        }
+        self.tell_refused(&host, caller.as_ref(), verdict);
+        None
     }
 
     /// Answer one request for a sync route.
@@ -762,7 +844,7 @@ impl PeerServer {
             let Some(host) = self.resolve_host(Some(&did)).await else {
                 continue;
             };
-            if !self.admits(caller.as_ref(), &host).await {
+            if !self.admits(caller.as_ref(), &host).await.admits() {
                 continue;
             }
             let repo = host.repo.read().await;

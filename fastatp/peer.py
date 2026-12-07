@@ -16,7 +16,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastatp.cid import CID
-from fastatp.crypto import AnyPrivateKey, Signer, accepted_algorithms, as_signer
+from fastatp.crypto import (
+    AnyPrivateKey,
+    Signer,
+    accepted_algorithms,
+    algorithm_of,
+    as_signer,
+)
 from fastatp.did.document import DIDDocument
 from fastatp.did.resolver import DIDResolver, chain, web_resolver
 from fastatp.exceptions import (
@@ -43,6 +49,9 @@ class VerifiedRecord:
     issuer_did: str
     record_cid: CID
     path: str
+    #: The type of the key the commit verified under, as
+    #: :func:`fastatp.crypto.algorithm_of` names it.
+    algorithm: str | None = None
 
 
 AuthorizeHook = Callable[[str, str, Any], Any]
@@ -163,7 +172,8 @@ class Peer:
         # the commit carries no key hint, so try the document's candidate
         # signing keys (#atproto-fragment method first) until one verifies
         candidate_keys = await self._resolve_keys(issuer)
-        if not any(commit.verify(key) for key in candidate_keys):
+        proved = next((key for key in candidate_keys if commit.verify(key)), None)
+        if proved is None:
             raise SignatureInvalid(f"{issuer}: commit signature does not verify")
 
         # which record the proof witnesses under the signed root is the
@@ -184,7 +194,11 @@ class Peer:
             if not allowed:
                 raise NotAuthorized(f"{issuer} is not authorized to send {type(record).nsid}")
         return VerifiedRecord(
-            record=record, issuer_did=issuer, record_cid=record_cid, path=resolved_path
+            record=record,
+            issuer_did=issuer,
+            record_cid=record_cid,
+            path=resolved_path,
+            algorithm=algorithm_of(proved),
         )
 
     async def _resolve_keys(self, issuer: str) -> list[Any]:

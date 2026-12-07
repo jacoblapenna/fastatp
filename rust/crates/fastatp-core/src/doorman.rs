@@ -84,6 +84,16 @@ impl Verdict {
     pub fn admits(self) -> bool {
         matches!(self, Verdict::Public | Verdict::Owner | Verdict::Granted)
     }
+
+    /// Why the read is refused, as a builder's handler is told it; None
+    /// when it is admitted.
+    pub fn unadmitted(self) -> Option<crate::policy::Unadmitted> {
+        match self {
+            Verdict::NoIdentity => Some(crate::policy::Unadmitted::NoIdentity),
+            Verdict::NotAdmitted => Some(crate::policy::Unadmitted::NotAdmitted),
+            Verdict::Public | Verdict::Owner | Verdict::Granted => None,
+        }
+    }
 }
 
 /// What the host knows about a caller of a gated repo.

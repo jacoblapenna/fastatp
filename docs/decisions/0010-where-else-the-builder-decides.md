@@ -31,8 +31,9 @@ task or a route the builder's code is not above.
 
 ## The hooks to add
 
-Five, accepted by the maintainer on 2026-12-06 with these names. Each is
-one thing that happens, reported when it happens. With no handler
+Six, accepted by the maintainer with these names: A to E on 2026-12-06,
+and F the day after, having first been declined. Each is one thing that
+happens, reported when it happens. With no handler
 registered, nothing changes. The vocabulary goes in `fastatp-core`'s
 `policy` module and both front ends get every hook.
 
@@ -45,6 +46,9 @@ They are of two sorts, and the rules differ:
   a closed set, and a handler
   that raises or answers something else is logged and treated as the
   kind's default.
+- **F asks too.** It is a new place for `on_deprecated_key` and follows
+  that hook's rules: the handler answers `True` to admit or `False` to
+  refuse, and the default is to admit.
 - **C, D and E tell.** Each is a notification: the handler is given what
   happened and its return value is ignored, so there is no answer and no
   default. Each has one registering method and no kind to name. A handler
@@ -149,9 +153,35 @@ same whether or not a handler is registered. The handler is called for
 callers that proved nothing, so a builder who counts in it decides how
 much to keep.
 
+### F. A deprecated key on a pushed proof
+
+**What happens today.** `on_deprecated_key` is asked at a knock and at a
+followed commit. A peer that takes in pushed proofs verifies each one
+inside the library too, and there a key of a deprecated type raises only
+the Python warning. Nothing the builder has is given the key: the push
+policy function gets the issuer, the record type and the proof's size,
+and the record's handler gets the record.
+
+**Why a hook.** A builder who refuses a deprecated key from the peers it
+follows cannot refuse the same key at its own intake. The audit first
+set this aside as covered by the push policy. It is not, and with no
+hook the case was simply unsupported.
+
+**The hook.** A new place for `on_deprecated_key`, `"pushed-proof"`,
+registered on `PeerApp`. It is named for what was pushed, since a proof
+is not the only thing a peer takes in by push: a shelf takes in chains.
+The handler is asked once a pushed proof has verified and before the
+push policy is asked. Refusing answers the sender as a rejection by
+policy does (403), and the record reaches no handler. Every sighting is
+logged, as at the other places (ADR 0006, decision 5). The
+handler for `"commit"` is not asked about a pushed proof: each place has
+its own. The Rust `PeerApp` takes in no pushed proofs yet, so it has
+nowhere to ask: the place is in the shared vocabulary, and registering
+for it there is refused as a place that app never sees a key.
+
 ## Considered and declined
 
-Three had a real decision behind them and a weaker case for a hook. The
+Two had a real decision behind them and a weaker case for a hook. The
 maintainer declined them on 2026-12-06.
 
 - **A reconnect.** The WebSocket source retries a dropped or silent
@@ -160,14 +190,6 @@ maintainer declined them on 2026-12-06.
   silence timeout and the cap are settings, the frame source is the seam
   for transport, and `on_follow_ended` tells the builder when a follow
   does end.
-- **A deprecated key on a pushed proof.** `on_deprecated_key` is asked at
-  a knock and at a followed commit, and not on the push route, where a
-  key of a deprecated type raises only the Python warning. Declined, and
-  the path is left without a hook on purpose. The push policy function
-  does not cover it: it is given the issuer, the record type and the
-  proof's size, not the key. Neither is the record's handler, so a
-  builder cannot today refuse a pushed proof for the type of key that
-  signed it. That is unsupported, knowingly, until someone needs it.
 - **The producer announced a change to itself.** An `#identity` frame
   makes the follower drop its cached DID document and an `#account` frame
   is ignored. Declined: both are advisory, and the next commit is
@@ -200,5 +222,6 @@ The rest are places where a builder already has what a hook would give.
 - All of it is additive. No signature changes, and a peer with no handler
   registered behaves as it does today, with one exception stated above:
   under C, Python stops listing a follow that has ended.
-- A and B add kinds to `on_refusal`. Neither reaches a handler written
-  before it, by the rule in ADR 0006, decision 2.
+- A and B add kinds to `on_refusal`, and F adds a place to
+  `on_deprecated_key`. None reaches a handler written before it, by the
+  rule in ADR 0006, decision 2.

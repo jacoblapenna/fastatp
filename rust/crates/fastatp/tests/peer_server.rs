@@ -891,3 +891,96 @@ fn the_futures_a_peer_server_awaits_are_send() {
         assert_send(&feed.next());
     });
 }
+
+#[test]
+fn the_builder_is_told_of_a_refused_read_and_the_answer_is_the_same() {
+    use fastatp::policy::{RefusedRead, Unadmitted};
+
+    run(async {
+        let (primary, _pen, _storage) = repo().await;
+        let door = Door::default();
+        let server = PeerServer::builder(primary)
+            .caller_resolver(door.clone())
+            .build();
+        let (private, _pen, _storage) = repo().await;
+        let private_did = private.did().to_owned();
+        let handle = server.register(private, Hosting::gated()).await.unwrap();
+        let bob = "did:web:bob.example";
+        let read = Request::get(GET_REPO_PATH).with_query("did", &private_did);
+
+        let before = server.handle(read.clone()).await;
+        let told = Arc::new(Mutex::new(Vec::<RefusedRead>::new()));
+        let record = told.clone();
+        server.on_refused_read(move |read: &RefusedRead| record.lock().unwrap().push(read.clone()));
+
+        // nobody at the door
+        let after = server.handle(read.clone()).await;
+        // the wire says what it said with no handler
+        assert_eq!((after.status, &after.body), (before.status, &before.body));
+        // somebody the repo grants nothing
+        door.is(Some(ResolvedCaller::unscoped(bob)));
+        assert_eq!(server.handle(read.clone()).await.status, 404);
+        // the firehose is a read too
+        let mut refused = server
+            .subscribe(&firehose().with_query("did", &private_did))
+            .await;
+        assert_eq!(error(&refused.next().await.unwrap()).0, "RepoNotFound");
+
+        {
+            let told = told.lock().unwrap();
+            assert_eq!(told.len(), 3);
+            assert_eq!(
+                (
+                    told[0].repo.as_str(),
+                    told[0].caller.as_deref(),
+                    told[0].why
+                ),
+                (private_did.as_str(), None, Unadmitted::NoIdentity)
+            );
+            assert_eq!(
+                (
+                    told[1].repo.as_str(),
+                    told[1].caller.as_deref(),
+                    told[1].why
+                ),
+                (private_did.as_str(), Some(bob), Unadmitted::NotAdmitted)
+            );
+            assert_eq!(told[2].why, Unadmitted::NotAdmitted);
+        }
+
+        // an admitted caller, a public repo, a listing and an absent DID
+        // are not refused reads
+        handle
+            .put_record(
+                CAPABILITY_COLLECTION,
+                "3kaaaaaaaaa22",
+                capability(bob, &["subscribe"], None),
+            )
+            .await
+            .unwrap();
+        assert_eq!(server.handle(read.clone()).await.status, 200);
+        assert_eq!(server.handle(Request::get(GET_REPO_PATH)).await.status, 200);
+        door.is(None);
+        assert_eq!(
+            server.handle(Request::get(LIST_REPOS_PATH)).await.status,
+            200
+        );
+        let absent = Request::get(GET_REPO_PATH).with_query("did", "did:web:absent.example");
+        assert_eq!(server.handle(absent).await.status, 404);
+        assert_eq!(told.lock().unwrap().len(), 3);
+
+        // a handler that panics changes nothing
+        let panics = Arc::new(AtomicUsize::new(0));
+        let called = panics.clone();
+        server.on_refused_read(move |_: &RefusedRead| {
+            called.fetch_add(1, Ordering::SeqCst);
+            panic!("the builder's bug")
+        });
+        let panicked = server.handle(read).await;
+        assert_eq!(panics.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            (panicked.status, &panicked.body),
+            (before.status, &before.body)
+        );
+    });
+}

@@ -331,10 +331,17 @@ own, and it keeps no record of what it told you; a handler that needs to
 relate one refusal to the next carries that state itself. With no handler
 registered, nothing changes.
 
+Other handlers are only told: `PeerApp.on_follow_ended`,
+`PeerApp.on_dropped` and `PeerServer.on_refused_read`. The first is how
+you hear that a follow stopped without anyone unfollowing: the producer
+closed its firehose, or the connection failed for good. FastATP lets go
+of that follow, and following again is yours to do.
+
 The kinds, the answers and what each does are in the API reference under
 [`PeerApp.on_refusal`](https://fastatp.com/api/peerapp/) and
 `PeerApp.on_deprecated_key`; the reasoning is in
-[ADR 0006](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0006-the-builder-decides.md).
+[ADR 0006](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0006-the-builder-decides.md)
+and [ADR 0010](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0010-where-else-the-builder-decides.md).
 
 ### The signing algorithm: yours to choose, atproto's by default
 

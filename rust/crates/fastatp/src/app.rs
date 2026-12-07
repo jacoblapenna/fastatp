@@ -51,7 +51,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 
-use fastatp_core::sync::{decode_frame, FrameError};
+use fastatp_core::sync::decode_frame;
 use futures_util::FutureExt;
 use thiserror::Error;
 use tokio::sync::{mpsc, Notify, Semaphore};
@@ -63,7 +63,8 @@ use crate::dagcbor::Value;
 use crate::mirror::{MirrorError, RepoMirror};
 use crate::pen::BoxFuture;
 use crate::policy::{
-    DeprecatedKey, DeprecatedKeyHandler, Next, Refusal, RefusalHandler, Refused, Seen,
+    DeprecatedKey, DeprecatedKeyHandler, DroppedHandler, Ended, FollowEnded, FollowEndedHandler,
+    Next, Refusal, RefusalHandler, Refused, Seen,
 };
 use crate::repo::CommitEvent;
 use crate::resolver::Resolver;
@@ -197,6 +198,8 @@ impl PeerAppBuilder {
                 handlers: RwLock::new(HashMap::new()),
                 on_refusal: RwLock::new(HashMap::new()),
                 on_deprecated_key: RwLock::new(None),
+                on_follow_ended: RwLock::new(None),
+                on_dropped: RwLock::new(None),
                 followed: Mutex::new(Followed::default()),
                 seen: Mutex::new(Recent::new(self.dedupe_limit)),
                 permits: Arc::new(Semaphore::new(self.max_concurrency)),
@@ -215,6 +218,8 @@ struct Inner {
     handlers: RwLock<HashMap<String, Registration>>,
     on_refusal: RwLock<HashMap<Refusal, Arc<dyn RefusalHandler>>>,
     on_deprecated_key: RwLock<Option<Arc<dyn DeprecatedKeyHandler>>>,
+    on_follow_ended: RwLock<Option<Arc<dyn FollowEndedHandler>>>,
+    on_dropped: RwLock<Option<Arc<dyn DroppedHandler>>>,
     followed: Mutex<Followed>,
     seen: Mutex<Recent>,
     permits: Arc<Semaphore>,
@@ -396,11 +401,41 @@ impl PeerApp {
     /// fetching the producer's repo and anything else is dropped
     /// ([`Refusal::default_next`]).
     ///
+    /// Two kinds are not about an event this app refused:
+    ///
+    /// - [`Refusal::ProducerError`]: the producer sent its own error in
+    ///   place of an event (`FutureCursor`, `ConsumerTooSlow`), or a
+    ///   frame too large to read. Its repo is fetched by default; the
+    ///   answers are [`Next::Recover`] and [`Next::Unfollow`], since
+    ///   there is no event to ignore.
+    ///   [`MirrorError::producer_error`] gives the producer's error name.
+    /// - [`Refusal::RecoveryFailed`]: a recovery did not work. The repo
+    ///   could not be fetched, the frame source has no way to fetch one,
+    ///   or what was fetched did not verify. The copy held stays as it
+    ///   was, and by default nothing more is done. [`Next::Recover`]
+    ///   tries once more, and the handler is asked again if that fails
+    ///   too, so a handler that always answers it should wait first.
+    ///
     /// A handler decides policy, never validity: every answer leaves the
     /// event refused. It is told of one refusal at the time it happens,
     /// and the app keeps no record of earlier ones. A builder who wants
-    /// to act on a run of them keeps that count. A handler that panics
+    /// to act on a run of them keeps that count. A handler that panics,
+    /// or answers what its kind does not take ([`Refusal::answers`]),
     /// gets the default.
+    ///
+    /// ```no_run
+    /// # use fastatp::app::PeerApp;
+    /// use fastatp::policy::{Next, Refusal, Refused};
+    /// # fn register(app: &PeerApp) {
+    /// // let go of a producer that dropped this app for being slow
+    /// app.on_refusal(Refusal::ProducerError, |refused: &Refused<'_>| {
+    ///     match refused.error.producer_error() {
+    ///         Some(("ConsumerTooSlow", _)) => Next::Unfollow,
+    ///         _ => Next::Recover,
+    ///     }
+    /// });
+    /// # }
+    /// ```
     pub fn on_refusal(&self, kind: Refusal, handler: impl RefusalHandler + 'static) {
         self.inner
             .on_refusal
@@ -411,7 +446,10 @@ impl PeerApp {
 
     /// Decide whether a followed peer whose signing key is of a
     /// deprecated type is still listened to. `seen` is [`Seen::Commit`],
-    /// the one place an app sees such a key.
+    /// the one place this app sees such a key. A Python app also sees one
+    /// on a pushed proof ([`Seen::PushedProof`]); this app takes in no pushed
+    /// proofs, so it has nowhere to ask and answers
+    /// [`AppError::NotSeenHere`] for it.
     ///
     /// The handler is asked once a commit has verified and before it is
     /// applied. A deprecated key is still a valid key: without a handler
@@ -433,6 +471,77 @@ impl PeerApp {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(handler));
         Ok(())
+    }
+
+    /// Be told when a follow ends without this app asking it to.
+    ///
+    /// A follow is a task, so nothing returns or fails when it stops.
+    /// The handler is given the producer and the cause:
+    /// [`Ended::Closed`] when the producer closed its firehose,
+    /// [`Ended::Failed`] with the error when the source failed in a way
+    /// it does not retry. A dropped connection the source reconnects is
+    /// not an ending.
+    ///
+    /// By the time the handler runs the app has let go of the follow, so
+    /// [`follow`](Self::follow) on the same producer starts a new one. It
+    /// is not called for an ending the builder chose:
+    /// [`unfollow`](Self::unfollow), [`close`](Self::close), or a
+    /// [`Next::Unfollow`] from a refusal handler.
+    ///
+    /// ```no_run
+    /// # use fastatp::app::PeerApp;
+    /// use fastatp::policy::{Ended, FollowEnded};
+    /// # fn register(app: &PeerApp) {
+    /// app.on_follow_ended(|ended: &FollowEnded| {
+    ///     if ended.cause == Ended::Closed {
+    ///         eprintln!("{} closed its firehose", ended.did);
+    ///     }
+    /// });
+    /// # }
+    /// ```
+    ///
+    /// It is a notification: there is nothing to answer, and a handler
+    /// that panics is logged. Registering again replaces the handler.
+    pub fn on_follow_ended(&self, handler: impl FollowEndedHandler + 'static) {
+        *self
+            .inner
+            .on_follow_ended
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(handler));
+    }
+
+    /// Be told when a verified record is dropped before its handler ran.
+    ///
+    /// Verified records wait for their handlers in a queue per producer
+    /// ([`PeerAppBuilder::queue_size`]). When it is full the next record
+    /// is dropped, so a slow handler cannot make the app grow without
+    /// bound. The handler here is given that record's [`Envelope`]: the
+    /// record itself, verified, with who signed it and where it lives. It
+    /// is given every record shed, whether or not a handler is registered
+    /// for its type.
+    ///
+    /// It reports a loss and promises nothing more. It does not make
+    /// delivery at-least-once: a record seen before is still skipped when
+    /// [`dedupe`](PeerAppBuilder::dedupe) is on. The follow waits while
+    /// the handler runs, so keep it short.
+    ///
+    /// ```no_run
+    /// # use fastatp::app::{Envelope, PeerApp};
+    /// # fn register(app: &PeerApp, later: std::sync::mpsc::Sender<Envelope>) {
+    /// app.on_dropped(move |shed: &Envelope| {
+    ///     let _ = later.send(shed.clone());
+    /// });
+    /// # }
+    /// ```
+    ///
+    /// It is a notification: there is nothing to answer, and a handler
+    /// that panics is logged. Registering again replaces the handler.
+    pub fn on_dropped(&self, handler: impl DroppedHandler + 'static) {
+        *self
+            .inner
+            .on_dropped
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(handler));
     }
 
     // --- producing ------------------------------------------------------
@@ -632,6 +741,8 @@ struct Following {
 
 impl Following {
     async fn run(mut self) {
+        // set when the follow ends and nobody asked it to
+        let mut ended: Option<(Ended, Option<SourceError>)> = None;
         loop {
             let frame = tokio::select! {
                 biased;
@@ -646,33 +757,43 @@ impl Following {
                 }
                 Ok(None) => {
                     log::warn!("{} ended its firehose; no longer following", self.did);
-                    self.forget();
+                    if self.forget() {
+                        ended = Some((Ended::Closed, None));
+                    }
                     break;
                 }
                 Err(SourceError::FrameTooLarge { limit }) => {
                     // the frame cannot be read, so what it said is had
                     // from a checkpoint, which also moves the cursor past
-                    log::warn!(
-                        "{} sent a frame over {limit} bytes; recovering through a checkpoint",
-                        self.did
-                    );
-                    let learned = self.recover().await;
-                    self.deliver(learned);
+                    let unread = MirrorError::FrameTooLarge {
+                        did: self.did.clone(),
+                        limit,
+                    };
+                    if !self.refused(unread).await {
+                        break;
+                    }
                 }
                 Err(error) => {
                     log::warn!("following {} ended: {error}", self.did);
-                    self.forget();
+                    if self.forget() {
+                        ended = Some((Ended::Failed, Some(error)));
+                    }
                     break;
                 }
             }
         }
         self.source.close().await;
+        if let Some((cause, error)) = ended {
+            self.tell_ended(cause, error.as_ref()).await;
+        }
     }
 
     /// Take the follow off the app's books, if it is still this one.
-    fn forget(&self) {
+    /// False when it was already off them: the app was closed or dropped,
+    /// or the builder unfollowed first.
+    fn forget(&self) -> bool {
         let Some(app) = self.app.upgrade() else {
-            return;
+            return false;
         };
         let mut followed = lock(&app.followed);
         if followed
@@ -683,7 +804,38 @@ impl Following {
             if let Some(follow) = followed.live.remove(&self.did) {
                 followed.draining.retain(|worker| !worker.is_finished());
                 followed.draining.push(follow.worker);
+                return true;
             }
+        }
+        false
+    }
+
+    /// Tell the builder the follow ended. The app has let go of it, so
+    /// the handler can follow the producer again.
+    async fn tell_ended(&mut self, cause: Ended, error: Option<&SourceError>) {
+        let handler = self.app.upgrade().and_then(|app| {
+            app.on_follow_ended
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        });
+        let Some(handler) = handler else {
+            return;
+        };
+        let ended = FollowEnded {
+            did: &self.did,
+            cause,
+            error,
+        };
+        if AssertUnwindSafe(async { handler.ended(&ended).await })
+            .catch_unwind()
+            .await
+            .is_err()
+        {
+            log::error!(
+                "the follow-ended handler panicked for {}; nothing else changes",
+                self.did
+            );
         }
     }
 
@@ -700,27 +852,18 @@ impl Following {
                 .into_iter()
                 .map(|new| (new.path, new.cid, new.record))
                 .collect(),
-            Err(MirrorError::Frame(FrameError::ErrorFrame { error, message })) => {
-                // the producer's own word that the stream cannot be
-                // followed from here (a cursor it no longer has, a
-                // consumer it dropped): fetch its state, never drop it
-                log::warn!(
-                    "{} sent an error frame ({:?}: {:?}); recovering through a checkpoint",
-                    self.did,
-                    error.as_ref().and_then(Value::as_str),
-                    message.as_ref().and_then(Value::as_str),
-                );
-                let learned = self.recover().await;
-                self.deliver(learned);
-                return true;
-            }
+            // an event that was refused, or the producer's own word that
+            // the stream cannot be followed from here (a cursor it no
+            // longer has, a consumer it dropped)
             Err(error) => return self.refused(error).await,
         };
 
         if self.mirror.resync_target().is_some() {
             // what this brings is counted below, against what was held
             // before the #sync
-            self.recover().await;
+            if self.recover().await.is_none() {
+                return false;
+            }
         }
         if let Some(before) = before {
             found.extend(self.learned_since(&before));
@@ -731,7 +874,7 @@ impl Following {
             self.source.advance(seq);
         }
 
-        self.deliver(found);
+        self.deliver(found).await;
         true
     }
 
@@ -754,7 +897,7 @@ impl Following {
     }
 
     /// Queue verified records for their handlers.
-    fn deliver(&self, found: Vec<(String, Cid, Value)>) {
+    async fn deliver(&mut self, found: Vec<(String, Cid, Value)>) {
         let received_at = now_iso();
         for (path, record_cid, record) in found {
             let Some((collection, rkey)) = path.split_once('/') else {
@@ -771,12 +914,15 @@ impl Following {
             match self.queue.try_send(envelope) {
                 Ok(()) => {}
                 // shed, never grow without bound, and say so
-                Err(mpsc::error::TrySendError::Full(dropped)) => log::warn!(
-                    "the handler queue for {} is full; dropping {} {}",
-                    self.did,
-                    dropped.collection,
-                    dropped.rkey
-                ),
+                Err(mpsc::error::TrySendError::Full(dropped)) => {
+                    log::warn!(
+                        "the handler queue for {} is full; dropping {} {}",
+                        self.did,
+                        dropped.collection,
+                        dropped.rkey
+                    );
+                    self.tell_dropped(&dropped).await;
+                }
                 // the app closed or was dropped, and this follow is
                 // being stopped: there is nobody to hand it to
                 Err(mpsc::error::TrySendError::Closed(_)) => {}
@@ -784,10 +930,34 @@ impl Following {
         }
     }
 
-    /// An event was refused: ask what follows. False when the answer was
-    /// to unfollow.
-    async fn refused(&mut self, error: MirrorError) -> bool {
-        let kind = error.refusal();
+    /// Tell the builder a verified record was shed.
+    async fn tell_dropped(&mut self, dropped: &Envelope) {
+        let handler = self.app.upgrade().and_then(|app| {
+            app.on_dropped
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        });
+        let Some(handler) = handler else {
+            return;
+        };
+        if AssertUnwindSafe(async { handler.dropped(dropped).await })
+            .catch_unwind()
+            .await
+            .is_err()
+        {
+            log::error!(
+                "the dropped-record handler panicked for {} {}; nothing else changes",
+                dropped.collection,
+                dropped.rkey
+            );
+        }
+    }
+
+    /// Ask what follows a refusal of `kind`: the builder's handler, or
+    /// the kind's default when there is none, it panics, or it answers
+    /// something the kind does not take.
+    async fn ask(&mut self, kind: Refusal, error: &MirrorError) -> Next {
         let default = kind.default_next();
         let handler = self.app.upgrade().and_then(|app| {
             app.on_refusal
@@ -796,43 +966,63 @@ impl Following {
                 .get(&kind)
                 .cloned()
         });
-        let next = match handler {
-            None => default,
-            Some(handler) => {
-                let refused = Refused {
-                    kind,
-                    did: &self.did,
-                    error: &error,
-                };
-                // inside the guard: a plain function answers when called
-                match AssertUnwindSafe(async { handler.decide(&refused).await })
-                    .catch_unwind()
-                    .await
-                {
-                    Ok(next) => next,
-                    Err(_) => {
-                        log::error!(
-                            "the {} refusal handler panicked for {}; doing the default ({})",
-                            kind.name(),
-                            self.did,
-                            default.name()
-                        );
-                        default
-                    }
-                }
-            }
+        let Some(handler) = handler else {
+            return default;
         };
-        log::warn!(
-            "refused an event from {} ({}: {error}); {}",
-            self.did,
-            kind.name(),
-            next.name()
-        );
-        match next {
-            Next::Recover => {
-                let learned = self.recover().await;
-                self.deliver(learned);
+        let refused = Refused {
+            kind,
+            did: &self.did,
+            error,
+        };
+        // inside the guard: a plain function answers when called
+        match AssertUnwindSafe(async { handler.decide(&refused).await })
+            .catch_unwind()
+            .await
+        {
+            Ok(next) if kind.answers().contains(&next) => next,
+            Ok(next) => {
+                log::error!(
+                    "the {} refusal handler answered {} for {}, which that kind does not \
+                     take; doing the default ({})",
+                    kind.name(),
+                    next.name(),
+                    self.did,
+                    default.name()
+                );
+                default
             }
+            Err(_) => {
+                log::error!(
+                    "the {} refusal handler panicked for {}; doing the default ({})",
+                    kind.name(),
+                    self.did,
+                    default.name()
+                );
+                default
+            }
+        }
+    }
+
+    /// An event was refused, or the producer sent its own error in place
+    /// of one: ask what follows. False when the follow is over.
+    async fn refused(&mut self, error: MirrorError) -> bool {
+        let kind = error.refusal();
+        let next = self.ask(kind, &error).await;
+        if kind == Refusal::ProducerError {
+            log::warn!("{error}; {}", next.name());
+        } else {
+            log::warn!(
+                "refused an event from {} ({}: {error}); {}",
+                self.did,
+                kind.name(),
+                next.name()
+            );
+        }
+        match next {
+            Next::Recover => match self.recover().await {
+                Some(learned) => self.deliver(learned).await,
+                None => return false,
+            },
             Next::Unfollow => {
                 self.forget();
                 return false;
@@ -846,34 +1036,62 @@ impl Following {
     /// Fetch the producer's whole repo, verify it and adopt it. Answers
     /// with the records that brought which were not held before: they
     /// are as verified as any that came by a commit, and a handler is
-    /// owed them. A fetch that fails or a repo that does not verify
-    /// leaves the mirror as it was: the next gap or `#sync` asks again.
-    async fn recover(&mut self) -> Vec<(String, Cid, Value)> {
+    /// owed them.
+    ///
+    /// A fetch that fails or a repo that does not verify leaves the
+    /// mirror as it was, and the builder's `RecoveryFailed` handler says
+    /// what follows: nothing by default (the next gap or `#sync` asks
+    /// again), another try, or the end of the follow, which is None.
+    async fn recover(&mut self) -> Option<Vec<(String, Cid, Value)>> {
+        loop {
+            let error = match self.fetch_and_adopt().await {
+                Ok(learned) => return Some(learned),
+                Err(error) => error,
+            };
+            let next = self.ask(Refusal::RecoveryFailed, &error).await;
+            log::warn!(
+                "recovering {} failed ({error}); {}",
+                self.did,
+                match next {
+                    Next::Recover => "trying once more",
+                    Next::Unfollow => "unfollowing",
+                    _ => "the copy held stays out of date",
+                }
+            );
+            match next {
+                Next::Recover => {}
+                Next::Unfollow => {
+                    self.forget();
+                    return None;
+                }
+                _ => return Some(Vec::new()),
+            }
+        }
+    }
+
+    /// One try at a recovery. The mirror is unchanged when it fails.
+    async fn fetch_and_adopt(&mut self) -> Result<Vec<(String, Cid, Value)>, MirrorError> {
+        let not_fetched = |did: &str, reason: String| MirrorError::NotFetched {
+            did: did.to_owned(),
+            reason,
+        };
         let fetched = match self.source.checkpoint(&self.did).await {
             Ok(Some(fetched)) => fetched,
             Ok(None) => {
-                log::warn!(
-                    "{} needs its repo fetched and this frame source cannot; \
-                     the copy held stays out of date",
-                    self.did
-                );
-                return Vec::new();
+                return Err(not_fetched(
+                    &self.did,
+                    "this frame source has no way to fetch a repo".to_owned(),
+                ))
             }
-            Err(error) => {
-                log::warn!("{error}; the copy of {} stays out of date", self.did);
-                return Vec::new();
-            }
+            Err(error) => return Err(not_fetched(&self.did, error.to_string())),
         };
         let before = self.mirror.entries().clone();
-        if let Err(error) = self.mirror.load_checkpoint(&fetched.car).await {
-            log::warn!("the checkpoint for {} did not verify: {error}", self.did);
-            return Vec::new();
-        }
+        self.mirror.load_checkpoint(&fetched.car).await?;
         if let Some(seq) = fetched.seq {
             self.mirror.resume_from(seq);
             self.source.advance(seq);
         }
-        self.learned_since(&before)
+        Ok(self.learned_since(&before))
     }
 }
 

@@ -45,6 +45,18 @@ pub enum Refusal {
     /// Any other event that was refused: the kind for a refusal with no
     /// kind of its own.
     BadEvent,
+    /// The producer sent its own error in place of an event: it cannot
+    /// serve the follower from where the follower asked (a cursor it has
+    /// not reached, a follower it dropped for falling behind). There the
+    /// producer did the refusing, as in no other kind. A frame too large
+    /// for the follower to take in is reported here as well: it was not
+    /// read, so like an error frame it leaves no event to check and a
+    /// stream that cannot be followed from where it is.
+    ProducerError,
+    /// A recovery did not work: the producer's repo could not be fetched,
+    /// or what was fetched did not verify. The copy held stays as it was,
+    /// and may be out of date.
+    RecoveryFailed,
 }
 
 impl Refusal {
@@ -56,6 +68,8 @@ impl Refusal {
         Refusal::DeprecatedKey,
         Refusal::Unresolved,
         Refusal::BadEvent,
+        Refusal::ProducerError,
+        Refusal::RecoveryFailed,
     ];
 
     pub fn name(self) -> &'static str {
@@ -66,6 +80,8 @@ impl Refusal {
             Refusal::DeprecatedKey => "deprecated-key",
             Refusal::Unresolved => "unresolved",
             Refusal::BadEvent => "bad-event",
+            Refusal::ProducerError => "producer-error",
+            Refusal::RecoveryFailed => "recovery-failed",
         }
     }
 
@@ -74,12 +90,23 @@ impl Refusal {
     }
 
     /// What a peer does about this kind when its builder has registered
-    /// nothing. A gap is closed by fetching the producer's state; anything
-    /// else is dropped. No default unfollows: that is always the builder's.
+    /// nothing. A gap, and a producer's own error, is answered by fetching
+    /// the producer's state; anything else is dropped. No default
+    /// unfollows: that is always the builder's.
     pub fn default_next(self) -> Next {
         match self {
-            Refusal::CommitGap => Next::Recover,
+            Refusal::CommitGap | Refusal::ProducerError => Next::Recover,
             _ => Next::Ignore,
+        }
+    }
+
+    /// The answers a handler for this kind can give. Any other is treated
+    /// as the default. A producer's error cannot be ignored: there is no
+    /// event to drop, and the stream cannot be followed from where it is.
+    pub fn answers(self) -> &'static [Next] {
+        match self {
+            Refusal::ProducerError => &[Next::Recover, Next::Unfollow],
+            _ => Next::ALL,
         }
     }
 
@@ -133,20 +160,73 @@ pub enum Seen {
     Knock,
     /// A followed peer's commit that verified.
     Commit,
+    /// A proof pushed to a peer's intake, whose commit verified.
+    PushedProof,
 }
 
 impl Seen {
-    pub const ALL: &'static [Seen] = &[Seen::Knock, Seen::Commit];
+    pub const ALL: &'static [Seen] = &[Seen::Knock, Seen::Commit, Seen::PushedProof];
 
     pub fn name(self) -> &'static str {
         match self {
             Seen::Knock => "knock",
             Seen::Commit => "commit",
+            Seen::PushedProof => "pushed-proof",
         }
     }
 
     pub fn parse(name: &str) -> Option<Seen> {
         Self::ALL.iter().copied().find(|seen| seen.name() == name)
+    }
+}
+
+/// Why a follow ended without the builder asking it to.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ended {
+    /// The producer closed its firehose.
+    Closed,
+    /// The source failed in a way it does not retry.
+    Failed,
+}
+
+impl Ended {
+    pub const ALL: &'static [Ended] = &[Ended::Closed, Ended::Failed];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Ended::Closed => "closed",
+            Ended::Failed => "failed",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Ended> {
+        Self::ALL.iter().copied().find(|ended| ended.name() == name)
+    }
+}
+
+/// Why the doorman refused a read of a gated repo.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unadmitted {
+    /// The connection could not be tied to any identity.
+    NoIdentity,
+    /// The caller is known, and the repo grants it nothing for reading.
+    NotAdmitted,
+}
+
+impl Unadmitted {
+    pub const ALL: &'static [Unadmitted] = &[Unadmitted::NoIdentity, Unadmitted::NotAdmitted];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Unadmitted::NoIdentity => "no-identity",
+            Unadmitted::NotAdmitted => "not-admitted",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Unadmitted> {
+        Self::ALL.iter().copied().find(|why| why.name() == name)
     }
 }
 
@@ -165,21 +245,35 @@ mod tests {
         for seen in Seen::ALL {
             assert_eq!(Seen::parse(seen.name()), Some(*seen));
         }
+        for ended in Ended::ALL {
+            assert_eq!(Ended::parse(ended.name()), Some(*ended));
+        }
+        for why in Unadmitted::ALL {
+            assert_eq!(Unadmitted::parse(why.name()), Some(*why));
+        }
         assert_eq!(Refusal::parse("gap"), None);
         assert_eq!(Next::parse("accept"), None);
         assert_eq!(Seen::parse(""), None);
     }
 
     #[test]
-    fn only_a_gap_recovers_and_nothing_unfollows_by_default() {
+    fn only_a_gap_and_a_producer_error_recover_and_nothing_unfollows_by_default() {
         for kind in Refusal::ALL {
-            let expected = if *kind == Refusal::CommitGap {
+            let expected = if matches!(kind, Refusal::CommitGap | Refusal::ProducerError) {
                 Next::Recover
             } else {
                 Next::Ignore
             };
             assert_eq!(kind.default_next(), expected);
         }
+    }
+
+    #[test]
+    fn every_default_is_an_answer_its_kind_takes() {
+        for kind in Refusal::ALL {
+            assert!(kind.answers().contains(&kind.default_next()));
+        }
+        assert!(!Refusal::ProducerError.answers().contains(&Next::Ignore));
     }
 
     #[test]
