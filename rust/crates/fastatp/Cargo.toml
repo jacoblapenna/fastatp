@@ -23,11 +23,19 @@ default = ["sqlite", "http", "axum"]
 # files the Python package's `SqliteStorage` keeps. It compiles SQLite in,
 # so nothing has to be installed. Leave it out to bring your own database.
 sqlite = ["dep:rusqlite"]
-# `http` is an HTTP client for the resolvers (`resolver::HttpFetch`), built
-# on reqwest with rustls. A resolver takes any `Fetch`, so an application
-# with its own client implements that one method and leaves this out.
-# reqwest runs on tokio.
-http = ["dep:reqwest"]
+# `http` is the network a peer reaches out over: an HTTP client for the
+# resolvers (`resolver::HttpFetch`, built on reqwest with rustls) and a
+# WebSocket client to follow a firehose (`source::WebSocketSource`, built
+# on tokio-tungstenite). A resolver takes any `Fetch` and a follower any
+# `FrameSource`, so an application with its own clients implements those
+# and leaves this out. Both run on tokio.
+http = [
+    "dep:reqwest",
+    "dep:tokio",
+    "tokio/time",
+    "dep:tokio-tungstenite",
+    "dep:futures-util",
+]
 # `axum` turns a server into an `axum::Router` (`DidServer::router`,
 # `PeerServer::router`), the firehose included, as a WebSocket. A server
 # answers a `Request` with a `Response` and hands out a stream of frames
@@ -49,6 +57,13 @@ async-channel = "2"
 axum = { version = "0.8", default-features = false, features = ["ws"], optional = true }
 tokio = { version = "1", default-features = false, features = ["macros"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
+# the version axum's own WebSocket is built on, so one copy is compiled
+tokio-tungstenite = { version = "0.29", default-features = false, features = [
+    "connect",
+    "handshake",
+    "rustls-tls-native-roots",
+], optional = true }
+futures-util = { version = "0.3", default-features = false, optional = true }
 
 [dev-dependencies]
 pollster = "1.0"

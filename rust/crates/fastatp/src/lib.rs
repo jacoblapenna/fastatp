@@ -24,6 +24,9 @@
 //!   makes it a router, the firehose a WebSocket.
 //! - [`mirror`]: a verified copy of another peer's repo, kept from the
 //!   firehose frames and checkpoints it is fed.
+//! - [`source`]: where a mirror's frames come from. With the `http`
+//!   feature, `WebSocketSource` reads a
+//!   firehose over a WebSocket and reconnects from the cursor it reached.
 //! - [`proof`]: checking a record proof against a resolver: signed mail,
 //!   verified by whoever holds it.
 //! - [`policy`]: the decisions a builder can take over, by name.
@@ -35,8 +38,8 @@
 //! - the atproto wire format: [`cid`], [`tid`], [`dagcbor`], [`car`], and
 //!   [`json`] for records as JSON.
 //!
-//! A peer that follows others over the network on its own arrives
-//! release by release. Within a minor
+//! A peer type that follows others and hands their records to your
+//! handlers arrives release by release. Within a minor
 //! version this crate's API only grows.
 //!
 //! A peer written in Rust and one written in Python keep the same files:
@@ -78,6 +81,7 @@ pub mod proof;
 pub mod repo;
 pub mod resolver;
 pub mod server;
+pub mod source;
 pub mod storage;
 
 pub use pen::BoxFuture;
