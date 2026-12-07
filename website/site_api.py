@@ -105,9 +105,11 @@ class Docs:
         name, _, member = dotted.partition(".")
         if name == "fastatp":
             # written with its module, as a Sphinx role is: the page is the
-            # first part that has one, and what follows is its member
+            # last part that has one (`fastatp.hooks.Refusal` is `Refusal`'s
+            # page, not the module's), and what follows is its member
             parts = dotted.split(".")
-            at = next((i for i, part in enumerate(parts) if part in self.members), None)
+            found = [i for i, part in enumerate(parts) if part in self.members]
+            at = found[-1] if found else None
             if at is None:
                 return match.group(0)
             name, member = parts[at], ".".join(parts[at + 1 :])

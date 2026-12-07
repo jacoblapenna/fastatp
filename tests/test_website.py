@@ -315,6 +315,13 @@ def test_every_handler_can_be_found(built: tuple[Path, list]) -> None:
     peerapp = (out / "api/peerapp.md").read_text()
     for word in (*hooks.REFUSALS, *hooks.ANSWERS, *hooks.FOLLOW_ENDINGS):
         assert f'"{word}"' in peerapp, word
+    # and a handler's docs link to what it is given, not to the module it is in
+    for given in ("Refusal", "DeprecatedKey", "FollowEnded"):
+        assert (
+            f"[`fastatp.hooks.{given}`](https://fastatp.com/api/{given.lower()}.md)" in peerapp
+        ), given
+    server = (out / "api/peerserver.md").read_text()
+    assert "[`fastatp.hooks.RefusedRead`](https://fastatp.com/api/refusedread.md)" in server
     peerserver = (out / "api/peerserver.md").read_text()
     for word in hooks.READ_REFUSALS:
         assert f'"{word}"' in peerserver, word

@@ -472,7 +472,7 @@ def resources_index(pages: list[Page]) -> Page:
 RUST_DOC = ROOT / "rust" / "target" / "doc"
 RUST_URL = "/api/rust/"
 RUST_HOME = f"{RUST_URL}fastatp/"
-RUST_BUILD = "RUSTDOCFLAGS='-D warnings' cargo doc -p fastatp --no-deps"
+RUST_BUILD = "RUSTDOCFLAGS='-D warnings' cargo doc --locked -p fastatp --no-deps"
 
 
 def rust_built() -> bool:
