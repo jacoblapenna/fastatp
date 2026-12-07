@@ -229,6 +229,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: The crate's example runs end to end, two peers on real sockets
+        run: timeout 120 cargo run --locked -p fastatp --example two_peers
       # the workspace build has every feature of `fastatp` on, which is
       # also what `cargo add fastatp` gives, so its other shapes are built
       # here: no feature at all, and each one alone

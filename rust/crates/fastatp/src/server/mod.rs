@@ -21,9 +21,11 @@ mod peer;
 pub use did::{DidServer, DidSource, Documents, ShelfStore};
 pub use fastatp_core::serve::{
     Refusal, FIREHOSE_PATH, GET_BLOB_PATH, GET_LATEST_COMMIT_PATH, GET_RECORD_PATH, GET_REPO_PATH,
-    LIST_BLOBS_PATH, LIST_REPOS_PATH,
+    LIST_BLOBS_PATH, LIST_REPOS_PATH, REV_HEADER, SEQ_HEADER,
 };
 pub use fastatp_core::shelf::{ShelfRefusal, SHELF_INTAKE_PATH};
+#[cfg(feature = "http")]
+pub(crate) use peer::now_iso;
 pub use peer::{
     CallerResolver, Hosting, PeerServer, PeerServerBuilder, PeerServerError, RepoHandle, RepoRead,
     RepoWrite, ResolvedCaller, Subscription, ACTION_SUBSCRIBE, CAPABILITY_COLLECTION,

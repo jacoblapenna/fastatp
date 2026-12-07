@@ -397,6 +397,7 @@ fn sync_error(error: SyncError) -> PyErr {
                 repr(&local_rev)
             ))
         }
+        SyncError::NothingHeld => return CommitGap::new_err(error.to_string()),
         SyncError::PrevDataMismatch { event, local } => {
             return CommitGap::new_err(format!(
                 "prevData mismatch: event says {} but local data root is {local}",

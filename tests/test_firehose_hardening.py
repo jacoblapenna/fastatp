@@ -72,6 +72,34 @@ async def test_commit_gap_is_typed():
     await run()
 
 
+async def test_a_mirror_that_holds_nothing_sees_a_gap_when_it_joins_late():
+    """A commit that builds on records the mirror never saw is a CommitGap,
+    which a follow closes by fetching the repo. It used to be a RepoError,
+    so a follow that joined a producer with records dropped every commit."""
+    key = crypto.generate_keypair("k256")
+    doc = build_did_document(did=DID, signing_key=key.public_key())
+
+    async def resolver(did):
+        return doc if did == DID else None
+
+    from fastatp.repo.repo import Repo
+
+    repo = await Repo.create(DID, key)
+    first = await repo.put_record(NSID, "a", _note(0))
+    second = await repo.put_record(NSID, "b", _note(1))
+
+    late = RepoMirror(DID, resolver=resolver)
+    with pytest.raises(CommitGap):
+        await late.apply_commit(commit_frame_body(DID, 2, second))
+    assert late.commit is None and late.entries == {}
+
+    # from the producer's first write a mirror needs nothing to start
+    early = RepoMirror(DID, resolver=resolver)
+    await early.apply_commit(commit_frame_body(DID, 1, first))
+    await early.apply_commit(commit_frame_body(DID, 2, second))
+    assert set(early.entries) == {f"{NSID}/a", f"{NSID}/b"}
+
+
 # --- WebSocketFrameSource: cursor and reconnect ----------------------------------
 
 

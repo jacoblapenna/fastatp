@@ -1,0 +1,921 @@
+//! A peer as an application: write records, follow other peers, and have
+//! their verified records handed to your handlers.
+//!
+//! A [`PeerApp`] wraps a [`PeerServer`] and adds the following half. For
+//! each peer it follows it keeps a [`RepoMirror`], feeds it from a
+//! [`FrameSource`], and passes the records that verified to the handler
+//! registered for the record's `$type`. A handler never sees a record
+//! that failed a check, and nothing is called on the other peer: what
+//! arrives is signed mail, and an answer is a record of your own.
+//!
+//! ```no_run
+//! use fastatp::app::PeerApp;
+//! use fastatp::dagcbor::Value;
+//! use fastatp::identity::Identity;
+//! use fastatp::repo::Repo;
+//! use fastatp::resolver::KeyResolver;
+//! use fastatp::server::PeerServer;
+//!
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! let me = Identity::builder().state_dir("state").bootstrap().await?;
+//! let repo = Repo::open(me.did(), Some(me.pen().clone()), me.storage().clone()).await?;
+//! let app = PeerApp::new(PeerServer::new(repo), KeyResolver);
+//!
+//! // every verified note from a peer this app follows
+//! let replies = app.clone();
+//! app.on("com.example.note", move |mail| {
+//!     let replies = replies.clone();
+//!     async move {
+//!         let thanks = Value::map(vec![
+//!             ("$type", Value::from("com.example.thanks")),
+//!             ("to", Value::from(mail.issuer_did.as_str())),
+//!         ]);
+//!         replies.emit("com.example.thanks", &mail.rkey, thanks).await?;
+//!         Ok(())
+//!     }
+//! });
+//!
+//! // the firehose to read is yours to name: the crate ships no hostname
+//! let alice = "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme";
+//! app.follow_url(alice, "wss://alice.example/xrpc/com.atproto.sync.subscribeRepos").await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The app runs on tokio: each follow is a task, and so is each handler
+//! call. It is here with the `http` feature, which is on by default.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
+
+use fastatp_core::sync::{decode_frame, FrameError};
+use futures_util::FutureExt;
+use thiserror::Error;
+use tokio::sync::{mpsc, Notify, Semaphore};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
+
+use crate::cid::Cid;
+use crate::dagcbor::Value;
+use crate::mirror::{MirrorError, RepoMirror};
+use crate::pen::BoxFuture;
+use crate::policy::{
+    DeprecatedKey, DeprecatedKeyHandler, Next, Refusal, RefusalHandler, Refused, Seen,
+};
+use crate::repo::CommitEvent;
+use crate::resolver::Resolver;
+use crate::server::{now_iso, PeerServer, PeerServerError};
+use crate::source::{FrameSource, SourceError, WebSocketSource};
+
+/// A verified record, as a handler receives it.
+///
+/// By the time a handler runs, the commit that carries the record has
+/// verified under a signing key of the issuer's DID document, and the
+/// record's place in the signed tree has been checked.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Envelope {
+    /// Whose repo the record is in: who signed for it.
+    pub issuer_did: String,
+    /// The record's CID.
+    pub record_cid: Cid,
+    /// When this app took it in, as atproto writes a time.
+    pub received_at: String,
+    /// The record.
+    pub record: Value,
+    /// The collection it is in.
+    pub collection: String,
+    /// Its key in that collection.
+    pub rkey: String,
+}
+
+impl Envelope {
+    /// The record's `$type`: the name handlers are registered for.
+    pub fn record_type(&self) -> Option<&str> {
+        self.record.get("$type").and_then(Value::as_str)
+    }
+
+    /// The record's `context_id`, when it has one: what ties a reply to
+    /// the request it answers. The app assumes nothing else of a record's
+    /// shape.
+    pub fn context_id(&self) -> Option<&str> {
+        self.record.get("context_id").and_then(Value::as_str)
+    }
+}
+
+/// What a handler answers with. An error is logged and the app carries
+/// on: one record a handler could not deal with does not stop a follow.
+pub type HandlerResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+type Handler = Arc<dyn Fn(Envelope) -> BoxFuture<'static, HandlerResult> + Send + Sync>;
+
+#[derive(Clone)]
+struct Registration {
+    handler: Handler,
+    ordered: bool,
+}
+
+/// Why the app could not do what was asked.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum AppError {
+    /// The subscription to a producer could not be opened.
+    #[error(transparent)]
+    Source(#[from] SourceError),
+    /// This app's own server refused a write.
+    #[error(transparent)]
+    Server(#[from] PeerServerError),
+    /// A handler was registered for a place this app never sees a key.
+    #[error("a PeerApp sees a key at a commit, not at a {}", .0.name())]
+    NotSeenHere(Seen),
+    /// The app was closed.
+    #[error("the app is closed")]
+    Closed,
+}
+
+/// The settings of a [`PeerApp`], before it is built.
+pub struct PeerAppBuilder {
+    server: PeerServer,
+    resolver: Arc<dyn Resolver>,
+    max_concurrency: usize,
+    queue_size: usize,
+    dedupe: bool,
+    dedupe_limit: usize,
+}
+
+impl PeerAppBuilder {
+    /// The most handler calls running at once, across every peer
+    /// followed; 32 unless set. Handlers registered with
+    /// [`PeerApp::on_ordered`] run one at a time per producer besides.
+    pub fn max_concurrency(mut self, calls: usize) -> Self {
+        self.max_concurrency = calls.max(1);
+        self
+    }
+
+    /// How many verified records may wait for a handler, per producer;
+    /// 256 unless set. When the queue is full a record is dropped and
+    /// logged, never held: the mirror still has it.
+    pub fn queue_size(mut self, records: usize) -> Self {
+        self.queue_size = records.max(1);
+        self
+    }
+
+    /// Whether a record already handed to a handler is skipped when it
+    /// comes again, by its CID; on unless set. What was seen is kept in
+    /// memory and forgotten when the process ends.
+    pub fn dedupe(mut self, dedupe: bool) -> Self {
+        self.dedupe = dedupe;
+        self
+    }
+
+    /// How many record CIDs are remembered for [`dedupe`](Self::dedupe);
+    /// 100,000 unless set.
+    pub fn dedupe_limit(mut self, records: usize) -> Self {
+        self.dedupe_limit = records.max(1);
+        self
+    }
+
+    /// Build the app.
+    pub fn build(self) -> PeerApp {
+        PeerApp {
+            inner: Arc::new(Inner {
+                server: self.server,
+                resolver: self.resolver,
+                handlers: RwLock::new(HashMap::new()),
+                on_refusal: RwLock::new(HashMap::new()),
+                on_deprecated_key: RwLock::new(None),
+                followed: Mutex::new(Followed::default()),
+                seen: Mutex::new(Recent::new(self.dedupe_limit)),
+                permits: Arc::new(Semaphore::new(self.max_concurrency)),
+                queue_size: self.queue_size,
+                dedupe: self.dedupe,
+                next_follow: AtomicU64::new(0),
+            }),
+        }
+    }
+}
+
+struct Inner {
+    server: PeerServer,
+    resolver: Arc<dyn Resolver>,
+    handlers: RwLock<HashMap<String, Registration>>,
+    on_refusal: RwLock<HashMap<Refusal, Arc<dyn RefusalHandler>>>,
+    on_deprecated_key: RwLock<Option<Arc<dyn DeprecatedKeyHandler>>>,
+    followed: Mutex<Followed>,
+    seen: Mutex<Recent>,
+    permits: Arc<Semaphore>,
+    queue_size: usize,
+    dedupe: bool,
+    next_follow: AtomicU64,
+}
+
+impl Drop for Inner {
+    /// The last handle on the app is gone without a `close`: stop what
+    /// it started, since nothing can reach it to stop it later.
+    fn drop(&mut self) {
+        let followed = self
+            .followed
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for follow in followed.live.values() {
+            follow.stop.notify_one();
+            follow.worker.abort();
+        }
+        for worker in &followed.draining {
+            worker.abort();
+        }
+    }
+}
+
+/// The follows that are running, and the handler queues still draining
+/// after theirs ended.
+#[derive(Default)]
+struct Followed {
+    closed: bool,
+    live: HashMap<String, Follow>,
+    draining: Vec<AbortHandle>,
+}
+
+struct Follow {
+    id: u64,
+    stop: Arc<Notify>,
+    ingest: JoinHandle<()>,
+    worker: AbortHandle,
+}
+
+/// The CIDs of the records most recently handed on.
+struct Recent {
+    limit: usize,
+    order: VecDeque<Vec<u8>>,
+    held: HashSet<Vec<u8>>,
+}
+
+impl Recent {
+    fn new(limit: usize) -> Self {
+        Recent {
+            limit,
+            order: VecDeque::new(),
+            held: HashSet::new(),
+        }
+    }
+
+    /// Whether `cid` is new; it is remembered either way.
+    fn first_sight(&mut self, cid: &Cid) -> bool {
+        let key = cid.to_bytes();
+        if !self.held.insert(key.clone()) {
+            return false;
+        }
+        self.order.push_back(key);
+        while self.order.len() > self.limit {
+            if let Some(oldest) = self.order.pop_front() {
+                self.held.remove(&oldest);
+            }
+        }
+        true
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // a handler that panicked while holding nothing of ours cannot have
+    // left this state half-written
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// One DID's peer server, the peers it follows and the handlers their
+/// records go to. Cloning it gives another handle on the same app, which
+/// is how a handler holds the app it replies through.
+#[derive(Clone)]
+pub struct PeerApp {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for PeerApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerApp")
+            .field("did", &self.did())
+            .field("following", &self.following())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PeerApp {
+    /// An app over `server`, with `resolver` to find the documents of the
+    /// peers it follows.
+    pub fn new(server: PeerServer, resolver: impl Resolver + 'static) -> Self {
+        Self::builder(server, resolver).build()
+    }
+
+    /// An app whose queues and limits are set before it is built.
+    pub fn builder(server: PeerServer, resolver: impl Resolver + 'static) -> PeerAppBuilder {
+        PeerAppBuilder {
+            server,
+            resolver: Arc::new(resolver),
+            max_concurrency: 32,
+            queue_size: 256,
+            dedupe: true,
+            dedupe_limit: 100_000,
+        }
+    }
+
+    /// The DID this app writes as.
+    pub fn did(&self) -> String {
+        self.inner.server.primary().did().to_owned()
+    }
+
+    /// The server this app writes through: its sync routes and firehose
+    /// are what other peers follow.
+    pub fn server(&self) -> &PeerServer {
+        &self.inner.server
+    }
+
+    // --- registration ---------------------------------------------------
+
+    /// Hand verified records whose `$type` is `record_type` to
+    /// `handler`. Calls run side by side, up to the app's limit. A later
+    /// registration for the same type replaces the earlier one.
+    ///
+    /// Only what verified is handed on, and two things keep a verified
+    /// record from a handler: it was handed on before (see
+    /// [`PeerAppBuilder::dedupe`]), or the handler queue was full (see
+    /// [`PeerAppBuilder::queue_size`]). The mirror holds it either way.
+    pub fn on<F, Fut>(&self, record_type: impl Into<String>, handler: F)
+    where
+        F: Fn(Envelope) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.register(record_type.into(), handler, false);
+    }
+
+    /// As [`on`](Self::on), with each producer's records handled one at
+    /// a time in the order that producer committed them. Records that
+    /// arrive by a checkpoint (after a gap, or a `#sync`) come in the
+    /// order of their paths: a repo fetched whole says what it holds,
+    /// not in what order it was written.
+    pub fn on_ordered<F, Fut>(&self, record_type: impl Into<String>, handler: F)
+    where
+        F: Fn(Envelope) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.register(record_type.into(), handler, true);
+    }
+
+    fn register<F, Fut>(&self, record_type: String, handler: F, ordered: bool)
+    where
+        F: Fn(Envelope) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HandlerResult> + Send + 'static,
+    {
+        let handler: Handler = Arc::new(move |envelope| Box::pin(handler(envelope)));
+        let registration = Registration { handler, ordered };
+        self.inner
+            .handlers
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(record_type, registration);
+    }
+
+    /// Decide what follows when a followed peer's event is refused for
+    /// the reason `kind` names. Without a handler a gap is closed by
+    /// fetching the producer's repo and anything else is dropped
+    /// ([`Refusal::default_next`]).
+    ///
+    /// A handler decides policy, never validity: every answer leaves the
+    /// event refused. It is told of one refusal at the time it happens,
+    /// and the app keeps no record of earlier ones. A builder who wants
+    /// to act on a run of them keeps that count. A handler that panics
+    /// gets the default.
+    pub fn on_refusal(&self, kind: Refusal, handler: impl RefusalHandler + 'static) {
+        self.inner
+            .on_refusal
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(kind, Arc::new(handler));
+    }
+
+    /// Decide whether a followed peer whose signing key is of a
+    /// deprecated type is still listened to. `seen` is [`Seen::Commit`],
+    /// the one place an app sees such a key.
+    ///
+    /// The handler is asked once a commit has verified and before it is
+    /// applied. A deprecated key is still a valid key: without a handler
+    /// the commit is applied, and the handler exists so a builder can be
+    /// stricter. A commit it refuses becomes a
+    /// [`Refusal::DeprecatedKey`] refusal. It applies to follows already
+    /// running as well as later ones.
+    pub fn on_deprecated_key(
+        &self,
+        seen: Seen,
+        handler: impl DeprecatedKeyHandler + 'static,
+    ) -> Result<(), AppError> {
+        if seen != Seen::Commit {
+            return Err(AppError::NotSeenHere(seen));
+        }
+        *self
+            .inner
+            .on_deprecated_key
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(handler));
+        Ok(())
+    }
+
+    // --- producing ------------------------------------------------------
+
+    /// Write a record into this app's repo and announce it on the
+    /// firehose. None means another writer on the same storage had
+    /// already made exactly this change.
+    pub async fn emit(
+        &self,
+        collection: &str,
+        rkey: &str,
+        record: Value,
+    ) -> Result<Option<CommitEvent>, AppError> {
+        let primary = self.inner.server.primary();
+        Ok(primary.put_record(collection, rkey, record).await?)
+    }
+
+    // --- following ------------------------------------------------------
+
+    /// Follow `producer_did` on the firehose at `url`, over a WebSocket.
+    /// See [`follow`](Self::follow).
+    pub async fn follow_url(
+        &self,
+        producer_did: &str,
+        url: impl Into<String>,
+    ) -> Result<(), AppError> {
+        self.follow(producer_did, WebSocketSource::new(url)).await
+    }
+
+    /// Follow `producer_did`, reading its firehose from `source`.
+    ///
+    /// When this answers, the subscription is open: a record the
+    /// producer writes afterwards is not missed. Following a producer
+    /// that is already followed does nothing, and `source` is dropped
+    /// unopened.
+    pub async fn follow(
+        &self,
+        producer_did: &str,
+        source: impl FrameSource + 'static,
+    ) -> Result<(), AppError> {
+        {
+            let followed = lock(&self.inner.followed);
+            if followed.closed {
+                return Err(AppError::Closed);
+            }
+            if followed.live.contains_key(producer_did) {
+                return Ok(());
+            }
+        }
+        let mut source: Box<dyn FrameSource> = Box::new(source);
+        source.open().await?;
+
+        let mirror = RepoMirror::new(producer_did, self.inner.resolver.clone())
+            // asked through the app at that moment, so a handler
+            // registered after the follow began still counts
+            .on_deprecated_key(AskApp(Arc::downgrade(&self.inner)));
+        let id = self.inner.next_follow.fetch_add(1, Ordering::Relaxed);
+        let stop = Arc::new(Notify::new());
+        let (queue, waiting) = mpsc::channel(self.inner.queue_size);
+
+        let following = Following {
+            app: Arc::downgrade(&self.inner),
+            id,
+            did: producer_did.to_owned(),
+            source,
+            mirror,
+            queue,
+            stop: stop.clone(),
+        };
+        // the lock is held across both spawns: the follow is on the books
+        // before its task can ask to be taken off them
+        let lost = {
+            let mut followed = lock(&self.inner.followed);
+            if followed.closed || followed.live.contains_key(producer_did) {
+                Some((following, followed.closed))
+            } else {
+                let worker =
+                    tokio::spawn(work(Arc::downgrade(&self.inner), waiting)).abort_handle();
+                let ingest = tokio::spawn(following.run());
+                followed.live.insert(
+                    producer_did.to_owned(),
+                    Follow {
+                        id,
+                        stop,
+                        ingest,
+                        worker,
+                    },
+                );
+                None
+            }
+        };
+        match lost {
+            None => Ok(()),
+            // a close, or another follow of the same producer, got there
+            // first
+            Some((mut following, closed)) => {
+                following.source.close().await;
+                if closed {
+                    Err(AppError::Closed)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    /// Stop following `producer_did`. Records already verified and
+    /// waiting for a handler are still handled.
+    pub async fn unfollow(&self, producer_did: &str) {
+        let follow = {
+            let mut followed = lock(&self.inner.followed);
+            let follow = followed.live.remove(producer_did);
+            if let Some(follow) = &follow {
+                followed.draining.retain(|worker| !worker.is_finished());
+                followed.draining.push(follow.worker.clone());
+            }
+            follow
+        };
+        if let Some(follow) = follow {
+            follow.stop.notify_one();
+            // the task closes its source on the way out
+            let _ = follow.ingest.await;
+        }
+    }
+
+    /// The DIDs this app is following.
+    pub fn following(&self) -> Vec<String> {
+        let mut dids: Vec<String> = lock(&self.inner.followed).live.keys().cloned().collect();
+        dids.sort();
+        dids
+    }
+
+    /// Stop every follow and every handler call. The server is left as
+    /// it is: what serves it is the application's to stop.
+    pub async fn close(&self) {
+        let (follows, draining) = {
+            let mut followed = lock(&self.inner.followed);
+            followed.closed = true;
+            let follows: Vec<Follow> = followed.live.drain().map(|(_, follow)| follow).collect();
+            (follows, std::mem::take(&mut followed.draining))
+        };
+        for follow in follows {
+            follow.stop.notify_one();
+            let _ = follow.ingest.await;
+            follow.worker.abort();
+        }
+        for worker in draining {
+            worker.abort();
+        }
+    }
+}
+
+/// The app's deprecated-key handler, looked up when a key is seen.
+struct AskApp(Weak<Inner>);
+
+impl DeprecatedKeyHandler for AskApp {
+    fn admit<'a>(&'a self, key: &'a DeprecatedKey) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let handler = self.0.upgrade().and_then(|app| {
+                app.on_deprecated_key
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone()
+            });
+            let Some(handler) = handler else {
+                return true;
+            };
+            match AssertUnwindSafe(async { handler.admit(key).await })
+                .catch_unwind()
+                .await
+            {
+                Ok(answer) => answer,
+                Err(_) => {
+                    log::error!(
+                        "the deprecated-key handler panicked for {}; admitting, the default",
+                        key.did
+                    );
+                    true
+                }
+            }
+        })
+    }
+}
+
+/// One follow: a source, the mirror it feeds, and the queue its verified
+/// records leave by.
+struct Following {
+    app: Weak<Inner>,
+    id: u64,
+    did: String,
+    source: Box<dyn FrameSource>,
+    mirror: RepoMirror,
+    queue: mpsc::Sender<Envelope>,
+    stop: Arc<Notify>,
+}
+
+impl Following {
+    async fn run(mut self) {
+        loop {
+            let frame = tokio::select! {
+                biased;
+                () = self.stop.notified() => break,
+                frame = self.source.next() => frame,
+            };
+            match frame {
+                Ok(Some(frame)) => {
+                    if !self.take(&frame).await {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    log::warn!("{} ended its firehose; no longer following", self.did);
+                    self.forget();
+                    break;
+                }
+                Err(SourceError::FrameTooLarge { limit }) => {
+                    // the frame cannot be read, so what it said is had
+                    // from a checkpoint, which also moves the cursor past
+                    log::warn!(
+                        "{} sent a frame over {limit} bytes; recovering through a checkpoint",
+                        self.did
+                    );
+                    let learned = self.recover().await;
+                    self.deliver(learned);
+                }
+                Err(error) => {
+                    log::warn!("following {} ended: {error}", self.did);
+                    self.forget();
+                    break;
+                }
+            }
+        }
+        self.source.close().await;
+    }
+
+    /// Take the follow off the app's books, if it is still this one.
+    fn forget(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let mut followed = lock(&app.followed);
+        if followed
+            .live
+            .get(&self.did)
+            .is_some_and(|f| f.id == self.id)
+        {
+            if let Some(follow) = followed.live.remove(&self.did) {
+                followed.draining.retain(|worker| !worker.is_finished());
+                followed.draining.push(follow.worker);
+            }
+        }
+    }
+
+    /// Take in one frame. False when the follow is over.
+    async fn take(&mut self, frame: &[u8]) -> bool {
+        // a #sync can bring records without naming them, so what is held
+        // is compared before and after
+        let is_sync = decode_frame(frame)
+            .is_ok_and(|(header, _)| header.get("t").and_then(Value::as_str) == Some("#sync"));
+        let before: Option<BTreeMap<String, Cid>> = is_sync.then(|| self.mirror.entries().clone());
+
+        let mut found: Vec<(String, Cid, Value)> = match self.mirror.handle_frame(frame).await {
+            Ok(records) => records
+                .into_iter()
+                .map(|new| (new.path, new.cid, new.record))
+                .collect(),
+            Err(MirrorError::Frame(FrameError::ErrorFrame { error, message })) => {
+                // the producer's own word that the stream cannot be
+                // followed from here (a cursor it no longer has, a
+                // consumer it dropped): fetch its state, never drop it
+                log::warn!(
+                    "{} sent an error frame ({:?}: {:?}); recovering through a checkpoint",
+                    self.did,
+                    error.as_ref().and_then(Value::as_str),
+                    message.as_ref().and_then(Value::as_str),
+                );
+                let learned = self.recover().await;
+                self.deliver(learned);
+                return true;
+            }
+            Err(error) => return self.refused(error).await,
+        };
+
+        if self.mirror.resync_target().is_some() {
+            // what this brings is counted below, against what was held
+            // before the #sync
+            self.recover().await;
+        }
+        if let Some(before) = before {
+            found.extend(self.learned_since(&before));
+        }
+        // the resume point follows verification: a reconnect replays
+        // from the last event applied
+        if let Some(seq) = self.mirror.seq() {
+            self.source.advance(seq);
+        }
+
+        self.deliver(found);
+        true
+    }
+
+    /// The records held now that were not held in `before`, or were
+    /// another version there.
+    fn learned_since(&self, before: &BTreeMap<String, Cid>) -> Vec<(String, Cid, Value)> {
+        let mut learned = Vec::new();
+        for (path, cid) in self.mirror.entries() {
+            if before.get(path) == Some(cid) {
+                continue;
+            }
+            let Some((collection, rkey)) = path.split_once('/') else {
+                continue;
+            };
+            if let Ok(Some(record)) = self.mirror.get_record(collection, rkey) {
+                learned.push((path.clone(), cid.clone(), record));
+            }
+        }
+        learned
+    }
+
+    /// Queue verified records for their handlers.
+    fn deliver(&self, found: Vec<(String, Cid, Value)>) {
+        let received_at = now_iso();
+        for (path, record_cid, record) in found {
+            let Some((collection, rkey)) = path.split_once('/') else {
+                continue;
+            };
+            let envelope = Envelope {
+                issuer_did: self.did.clone(),
+                record_cid,
+                received_at: received_at.clone(),
+                record,
+                collection: collection.to_owned(),
+                rkey: rkey.to_owned(),
+            };
+            match self.queue.try_send(envelope) {
+                Ok(()) => {}
+                // shed, never grow without bound, and say so
+                Err(mpsc::error::TrySendError::Full(dropped)) => log::warn!(
+                    "the handler queue for {} is full; dropping {} {}",
+                    self.did,
+                    dropped.collection,
+                    dropped.rkey
+                ),
+                // the app closed or was dropped, and this follow is
+                // being stopped: there is nobody to hand it to
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
+            }
+        }
+    }
+
+    /// An event was refused: ask what follows. False when the answer was
+    /// to unfollow.
+    async fn refused(&mut self, error: MirrorError) -> bool {
+        let kind = error.refusal();
+        let default = kind.default_next();
+        let handler = self.app.upgrade().and_then(|app| {
+            app.on_refusal
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&kind)
+                .cloned()
+        });
+        let next = match handler {
+            None => default,
+            Some(handler) => {
+                let refused = Refused {
+                    kind,
+                    did: &self.did,
+                    error: &error,
+                };
+                // inside the guard: a plain function answers when called
+                match AssertUnwindSafe(async { handler.decide(&refused).await })
+                    .catch_unwind()
+                    .await
+                {
+                    Ok(next) => next,
+                    Err(_) => {
+                        log::error!(
+                            "the {} refusal handler panicked for {}; doing the default ({})",
+                            kind.name(),
+                            self.did,
+                            default.name()
+                        );
+                        default
+                    }
+                }
+            }
+        };
+        log::warn!(
+            "refused an event from {} ({}: {error}); {}",
+            self.did,
+            kind.name(),
+            next.name()
+        );
+        match next {
+            Next::Recover => {
+                let learned = self.recover().await;
+                self.deliver(learned);
+            }
+            Next::Unfollow => {
+                self.forget();
+                return false;
+            }
+            // dropped: the copy held is as it was before the event
+            _ => {}
+        }
+        true
+    }
+
+    /// Fetch the producer's whole repo, verify it and adopt it. Answers
+    /// with the records that brought which were not held before: they
+    /// are as verified as any that came by a commit, and a handler is
+    /// owed them. A fetch that fails or a repo that does not verify
+    /// leaves the mirror as it was: the next gap or `#sync` asks again.
+    async fn recover(&mut self) -> Vec<(String, Cid, Value)> {
+        let fetched = match self.source.checkpoint(&self.did).await {
+            Ok(Some(fetched)) => fetched,
+            Ok(None) => {
+                log::warn!(
+                    "{} needs its repo fetched and this frame source cannot; \
+                     the copy held stays out of date",
+                    self.did
+                );
+                return Vec::new();
+            }
+            Err(error) => {
+                log::warn!("{error}; the copy of {} stays out of date", self.did);
+                return Vec::new();
+            }
+        };
+        let before = self.mirror.entries().clone();
+        if let Err(error) = self.mirror.load_checkpoint(&fetched.car).await {
+            log::warn!("the checkpoint for {} did not verify: {error}", self.did);
+            return Vec::new();
+        }
+        if let Some(seq) = fetched.seq {
+            self.mirror.resume_from(seq);
+            self.source.advance(seq);
+        }
+        self.learned_since(&before)
+    }
+}
+
+/// Hand one producer's verified records to their handlers, in the order
+/// they were verified.
+async fn work(app: Weak<Inner>, mut waiting: mpsc::Receiver<Envelope>) {
+    // dropped with this task, which stops every call still running
+    let mut running = JoinSet::new();
+    while let Some(envelope) = waiting.recv().await {
+        while running.try_join_next().is_some() {}
+        let Some(app) = app.upgrade() else {
+            break;
+        };
+        let registration = envelope.record_type().and_then(|record_type| {
+            app.handlers
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(record_type)
+                .cloned()
+        });
+        // a type nobody registered for is not this app's business
+        let Some(registration) = registration else {
+            continue;
+        };
+        // counted as seen only once there is a handler to give it to, so
+        // a type registered later still gets a record that comes again
+        if app.dedupe && !lock(&app.seen).first_sight(&envelope.record_cid) {
+            continue;
+        }
+        let Ok(permit) = app.permits.clone().acquire_owned().await else {
+            break;
+        };
+        drop(app);
+        if registration.ordered {
+            call(registration.handler, envelope).await;
+            drop(permit);
+        } else {
+            running.spawn(async move {
+                call(registration.handler, envelope).await;
+                drop(permit);
+            });
+        }
+    }
+    // the follow ended: let what is running finish
+    while running.join_next().await.is_some() {}
+}
+
+/// Call one handler. Its error, or its panic, is logged and goes no
+/// further.
+async fn call(handler: Handler, envelope: Envelope) {
+    let (collection, rkey) = (envelope.collection.clone(), envelope.rkey.clone());
+    let outcome = AssertUnwindSafe(async move { handler(envelope).await })
+        .catch_unwind()
+        .await;
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => log::error!("the handler for {collection} {rkey} failed: {error}"),
+        Err(_) => log::error!("the handler for {collection} {rkey} panicked"),
+    }
+}

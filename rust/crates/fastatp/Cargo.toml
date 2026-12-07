@@ -33,6 +33,8 @@ http = [
     "dep:reqwest",
     "dep:tokio",
     "tokio/time",
+    "tokio/rt",
+    "tokio/sync",
     "dep:tokio-tungstenite",
     "dep:futures-util",
 ]
@@ -63,8 +65,15 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = [
     "handshake",
     "rustls-tls-native-roots",
 ], optional = true }
-futures-util = { version = "0.3", default-features = false, optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
+
+[[example]]
+name = "two_peers"
+required-features = ["http", "axum"]
 
 [dev-dependencies]
 pollster = "1.0"
+# the example's listener; the crate's own axum has no server in it
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
 tempfile = "3"

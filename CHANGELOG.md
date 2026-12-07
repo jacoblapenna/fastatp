@@ -80,10 +80,22 @@ To upgrade safely within one minor line, pin with `~=`, for example
     the signer's document is resolved, the commit must verify under one
     of its signing keys (never a rotation key), and `Expect` says which
     signer and which record the caller requires.
+  - `fastatp::app::PeerApp` is a peer as an application, as Python's
+    `PeerApp` is for the public side: `emit` writes a record, `follow`
+    and `follow_url` follow another peer, and `on` and `on_ordered` hand
+    every verified record of a `$type` to a handler as an `Envelope`.
+    `on_refusal` and `on_deprecated_key` are the builder's say (ADR
+    0006), by the same names as in Python. It is here with the `http`
+    feature and runs on tokio. Records a checkpoint brings reach the
+    handlers whichever way the checkpoint was asked for. Not here yet:
+    `call`, private channels, attestations and the push intake.
+    `examples/two_peers.rs` is two peers on real sockets, start to end.
   - `fastatp::policy`: the shared policy vocabulary (`Refusal`, `Next`,
-    `Seen`), and `DeprecatedKeyHandler`, which a mirror asks
-    after a commit verified under a key whose type is deprecated. It can
-    only refuse.
+    `Seen`), `RefusalHandler` with the `Refused` it is told of, and
+    `DeprecatedKeyHandler`, which a mirror asks after a commit verified
+    under a key whose type is deprecated. It can only refuse.
+  - `fastatp::server` exports `SEQ_HEADER` and `REV_HEADER`, the names
+    of the headers a `getRepo` answer says its place in the stream with.
   - `http` and `axum` are on by default, like `sqlite`, so
     `cargo add fastatp` gives a peer that stores, resolves and serves.
     Building the defaults needs a C compiler (SQLite and the TLS
@@ -120,6 +132,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A follower that holds nothing and joins a producer that already has
+  records now sees the first commit as a commit gap (`CommitGap`, the
+  `"commit-gap"` refusal), which a `PeerApp` closes by fetching the
+  repo. It used to be refused as a bad event, and so was every commit
+  after it, so a `follow` at the live tail of a repo with records heard
+  nothing. Following from the producer's first write is unchanged.
 - A `did:web` whose host or path, once percent-decoded, holds a
   character that changes where its URL leads (`@`, `/`, `?`, `#`, a
   backslash, a space, a port that is not a number) is refused with

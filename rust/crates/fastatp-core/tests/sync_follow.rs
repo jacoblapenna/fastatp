@@ -123,10 +123,10 @@ fn story() -> Story {
             ])
             .await
             .unwrap();
-        // the follower starts from nothing, so the genesis-like first
-        // event it sees is checked by induction from an empty map only if
-        // it carries no prevData; a repo's first write does carry one (the
-        // empty tree), so start it from the repo's own genesis state
+        // start it from the repo's own genesis state, as a follower that
+        // loaded a checkpoint of the empty repo would be, so the first
+        // event is checked against a commit held (its `since` and
+        // `prevData`) as every later one is
         follower.local = Some((
             first.since.clone().unwrap(),
             first.prev_data.clone().unwrap(),
@@ -180,6 +180,35 @@ fn an_honest_commit_is_followed() {
         .collect();
     assert_eq!(held, served);
     assert!(verify_commit_inversion(&story.next).unwrap().is_some());
+}
+
+#[test]
+fn a_follower_that_holds_nothing_starts_from_nothing_or_sees_a_gap() {
+    pollster::block_on(async {
+        let key = PrivateKey::generate(Curve::K256);
+        let mut repo = Repo::new(DID, SoftwareSigner::new(key)).await.unwrap();
+        let first = repo
+            .put_record("com.example.note", "a", record("one"))
+            .await
+            .unwrap();
+        let second = repo
+            .put_record("com.example.note", "b", record("two"))
+            .await
+            .unwrap();
+
+        // a repo's first write starts from the empty tree: it can be
+        // checked with nothing held
+        let mut from_the_start = Follower::default();
+        from_the_start.follow(&body(1, &first));
+        from_the_start.follow(&body(2, &second));
+
+        // joining later, the commit builds on a record never seen. It is
+        // a gap, to close by fetching the repo, and not a bad event
+        let late = Follower::default();
+        let refused = late.check(&body(2, &second)).unwrap_err();
+        assert!(matches!(refused, SyncError::NothingHeld));
+        assert_eq!(Refusal::of(&refused), Refusal::CommitGap);
+    });
 }
 
 #[test]

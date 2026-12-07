@@ -25,8 +25,11 @@ resolver by whoever holds it. A frame source brings a mirror its frames:
 cursor it had reached, and fetches a checkpoint from the same host. Under
 those sit the atproto wire format:
 CIDs, TIDs, canonical DAG-CBOR and CAR files, checked against the
-atproto interop vectors. A peer type that follows others and hands their
-records to your handlers arrives release by release.
+atproto interop vectors. `PeerApp` (with the `http` feature) puts these together: it
+writes records, follows other peers, and hands the records that verified
+to the handler you registered for their type
+([`examples/two_peers.rs`](examples/two_peers.rs) runs two of them on
+real sockets). Private channels arrive release by release.
 
 ```rust
 use fastatp::dagcbor::Value;
@@ -82,7 +85,7 @@ resolves and serves with nothing else to choose:
 | Feature | Gives |
 | --- | --- |
 | `sqlite` | `Storage::sqlite`, the built-in durable storage, with SQLite compiled in |
-| `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls; `source::WebSocketSource`, a WebSocket client to follow a firehose, on tokio-tungstenite |
+| `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls; `source::WebSocketSource`, a WebSocket client to follow a firehose, on tokio-tungstenite; `app::PeerApp`, which follows with it |
 | `axum` | `DidServer::router()` and `PeerServer::router()`: a server as an `axum::Router`, the firehose a WebSocket |
 
 `http` and `axum` run on tokio. The application still starts the runtime

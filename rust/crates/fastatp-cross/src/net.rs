@@ -28,8 +28,17 @@
 //!       `entries`). The DID's document is read from the file, or from
 //!       the DID itself when it is a did:key (`-`).
 
+//!   app <state_dir> <port> <peer_did> <peer_firehose_url>
+//!       A Rust `PeerApp`: mint or load the did:key identity in
+//!       `state_dir`, serve its repo on 127.0.0.1:<port>, print one JSON
+//!       line (`did`), follow the peer and print another (`following`).
+//!       It thanks the peer for every note (`noted`) and says when the
+//!       peer thanks it (`thanked`). Each line of stdin is
+//!       `put <rkey> <text>`: write a note.
+
 use std::sync::Arc;
 
+use fastatp::app::PeerApp;
 use fastatp::dagcbor::Value;
 use fastatp::identity::Identity;
 use fastatp::json;
@@ -244,6 +253,93 @@ pub fn follow(args: &[String]) -> Result<(), String> {
                 "done": true, "rev": mirror.rev(), "seq": mirror.seq(), "entries": entries,
             })
         );
+        Ok(())
+    })
+}
+
+const THANKS: &str = "com.example.crossSyncThanks";
+
+pub fn app(args: &[String]) -> Result<(), String> {
+    let [state, port, peer_did, peer_firehose] = args else {
+        return Err("app <state_dir> <port> <peer_did> <peer_firehose_url>".into());
+    };
+    let port: u16 = port.parse().map_err(|_| "port must be a number")?;
+    runtime()?.block_on(async {
+        let identity = Identity::builder()
+            .state_dir(state)
+            .bootstrap()
+            .await
+            .map_err(|e| e.to_string())?;
+        let repo = Repo::open(
+            identity.did(),
+            Some(identity.pen().clone()),
+            identity.storage().clone(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let app = PeerApp::new(PeerServer::new(repo), KeyResolver);
+
+        // every note the peer signs is answered with a record of our own
+        let replies = app.clone();
+        app.on(NOTE, move |mail| {
+            let replies = replies.clone();
+            async move {
+                let thanks = Value::map(vec![
+                    ("$type", Value::from(THANKS)),
+                    ("to", Value::from(mail.issuer_did.as_str())),
+                    ("context_id", Value::from(mail.rkey.as_str())),
+                ]);
+                replies.emit(THANKS, &mail.rkey, thanks).await?;
+                println!(
+                    "{}",
+                    serde_json::json!({"noted": mail.rkey, "from": mail.issuer_did})
+                );
+                Ok(())
+            }
+        });
+        app.on(THANKS, |mail| async move {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "thanked": mail.context_id(), "by": mail.issuer_did,
+                    "cid": mail.record_cid.to_string(),
+                })
+            );
+            Ok(())
+        });
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .map_err(|e| e.to_string())?;
+        let router = app.server().clone().router();
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(listener, router).await {
+                eprintln!("the server stopped: {error}");
+            }
+        });
+        println!("{}", serde_json::json!({"did": identity.did()}));
+
+        app.follow_url(peer_did, peer_firehose.as_str())
+            .await
+            .map_err(|e| e.to_string())?;
+        println!("{}", serde_json::json!({"following": peer_did}));
+
+        let mut lines = BufReader::new(tokio::io::stdin()).lines();
+        while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
+            match line.split(' ').collect::<Vec<_>>().as_slice() {
+                ["put", rkey, text @ ..] => {
+                    let note = Value::map(vec![
+                        ("$type", Value::from(NOTE)),
+                        ("text", Value::from(text.join(" ").as_str())),
+                    ]);
+                    app.emit(NOTE, rkey, note)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                _ => return Err(format!("unknown command: {line}")),
+            }
+        }
+        app.close().await;
         Ok(())
     })
 }
