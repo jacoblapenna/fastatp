@@ -460,9 +460,10 @@ class PeerApp:
           Ignore.
         - ``"bad-signature"``: the commit does not verify under the
           producer's current keys. Ignore.
-        - ``"algorithm-not-accepted"``: the producer signs with an
-          algorithm this app has not chosen to accept
-          (``accept_algorithms``), so its signature was never looked at.
+        - ``"algorithm-not-accepted"``: the producer's DID document
+          offers no signing key of an algorithm this app has chosen to
+          accept (``accept_algorithms``), so its signature was never
+          looked at.
           Every commit from it is refused the same way until that
           changes; ``refusal.error`` is the
           :class:`~fastatp.exceptions.AlgorithmNotAccepted`, which names

@@ -190,9 +190,12 @@ could tell the case only by the type of the error.
 **Why a hook.** The audit first left this as it was: the error's type
 tells it apart and the answers are the same. The maintainer's rule is
 the better one: `"bad-event"` is for what the library cannot tell
-apart, and this it can. It is also not one bad event. Every commit from
-that producer is refused the same way until this peer accepts the
-algorithm or the producer changes its key, so a follow of it hears
+apart, and this it can. It is also not one bad event. It is the kind
+when the producer's document offers no signing key of an accepted
+algorithm (one that offers an accepted key beside another is checked
+against the accepted one), and then every commit from that producer is
+refused the same way until this peer accepts the algorithm or the
+producer rotates to one it accepts, so a follow of it hears
 nothing for as long as it lasts, and that is worth being told by name.
 
 **The hook.** A new kind for `on_refusal`, `"algorithm-not-accepted"`,
@@ -245,6 +248,6 @@ The rest are places where a builder already has what a hook would give.
 - All of it is additive. No signature changes, and a peer with no handler
   registered behaves as it does today, with one exception stated above:
   under C, Python stops listing a follow that has ended.
-- A and B add kinds to `on_refusal`, and F adds a place to
+- A, B and G add kinds to `on_refusal`, and F adds a place to
   `on_deprecated_key`. None reaches a handler written before it, by the
   rule in ADR 0006, decision 2.

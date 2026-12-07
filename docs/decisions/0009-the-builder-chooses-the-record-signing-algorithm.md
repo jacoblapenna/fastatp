@@ -92,11 +92,14 @@ The default is atproto's two curves, whatever the peer's own pen is.
   (`AlgorithmNotAccepted`) and names the algorithm. This record first
   left it a `"bad-event"` and the question to the audit of hooks; the
   maintainer settled it before either shipped (2026-12-07): `"bad-event"`
-  is for what the library cannot tell apart, and this it can. Every
-  commit from such a producer is refused the same way, so it is worth
-  knowing about by name. No handler written for `"bad-event"` loses
-  anything: no peer could sign this way before the release that adds
-  the kind.
+  is for what the library cannot tell apart, and this it can. It is the
+  kind when a document offers no signing key of an accepted algorithm,
+  as the item above says, and then every commit from that producer is
+  refused the same way, so it is worth knowing about by name. A handler
+  registered for `"bad-event"` is not asked about it: the new kind is
+  not carried over to old handlers. Nothing in a release is lost by
+  that, since no peer could sign this way, and no handler could be given
+  this error, before the release that adds the kind.
 - The set can be widened (atproto's curves and ML-DSA-87) or replaced (a
   peer that accepts ML-DSA-87 only, and so refuses every ECDSA signature,
   atproto's included).
