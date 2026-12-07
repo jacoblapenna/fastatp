@@ -504,18 +504,16 @@ impl AnyPublicKey {
     }
 }
 
-/// A key prints as its algorithm and the start of its Multikey: a large
-/// key is not printed whole.
+/// A key prints as its algorithm and the first bytes of the key in hex: a
+/// large key is not printed whole, nor encoded whole to print a part.
 impl std::fmt::Debug for AnyPublicKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = encode_any_multikey(self);
-        let shown = name.get(..48).unwrap_or(&name);
-        let more = if shown.len() < name.len() { "..." } else { "" };
-        write!(
-            f,
-            "AnyPublicKey({}, {shown}{more})",
-            self.algorithm().name()
-        )
+        let bytes = self.public_bytes();
+        write!(f, "AnyPublicKey({}, ", self.algorithm().name())?;
+        for byte in bytes.iter().take(12) {
+            write!(f, "{byte:02x}")?;
+        }
+        f.write_str(if bytes.len() > 12 { "...)" } else { ")" })
     }
 }
 
