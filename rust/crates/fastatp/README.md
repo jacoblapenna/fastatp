@@ -20,10 +20,13 @@ peer server hosts repos and serves them over the `com.atproto.sync`
 routes and a firehose, with the doorman deciding who reads a gated one.
 A mirror keeps a verified copy of another peer's repo from the frames
 and checkpoints it is fed, and a record proof is checked against a
-resolver by whoever holds it. Under those sit the atproto wire format:
+resolver by whoever holds it. A frame source brings a mirror its frames:
+`WebSocketSource` reads a firehose over a WebSocket, reconnects from the
+cursor it had reached, and fetches a checkpoint from the same host. Under
+those sit the atproto wire format:
 CIDs, TIDs, canonical DAG-CBOR and CAR files, checked against the
-atproto interop vectors. A peer that follows others over the network on
-its own arrives release by release.
+atproto interop vectors. A peer type that follows others and hands their
+records to your handlers arrives release by release.
 
 ```rust
 use fastatp::dagcbor::Value;
@@ -79,7 +82,7 @@ resolves and serves with nothing else to choose:
 | Feature | Gives |
 | --- | --- |
 | `sqlite` | `Storage::sqlite`, the built-in durable storage, with SQLite compiled in |
-| `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls |
+| `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls; `source::WebSocketSource`, a WebSocket client to follow a firehose, on tokio-tungstenite |
 | `axum` | `DidServer::router()` and `PeerServer::router()`: a server as an `axum::Router`, the firehose a WebSocket |
 
 `http` and `axum` run on tokio. The application still starts the runtime
