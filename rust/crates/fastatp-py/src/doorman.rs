@@ -122,12 +122,15 @@ pub fn doorman_admit(
         owner,
         granted: actions.as_deref(),
     });
-    match doorman::admit(public, standing, action) {
-        Verdict::Public => "public",
+    let verdict = doorman::admit(public, standing, action);
+    if let Some(why) = verdict.unadmitted() {
+        // the name a builder's on_refused_read handler is given
+        return why.name();
+    }
+    match verdict {
         Verdict::Owner => "owner",
         Verdict::Granted => "granted",
-        Verdict::NoIdentity => "no-identity",
-        Verdict::NotAdmitted => "not-admitted",
+        _ => "public",
     }
 }
 

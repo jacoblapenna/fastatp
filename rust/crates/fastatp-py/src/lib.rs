@@ -146,6 +146,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(policy::policy_refusals, module)?)?;
     module.add_function(wrap_pyfunction!(policy::policy_answers, module)?)?;
     module.add_function(wrap_pyfunction!(policy::policy_key_places, module)?)?;
+    module.add_function(wrap_pyfunction!(policy::policy_refusal_answers, module)?)?;
+    module.add_function(wrap_pyfunction!(policy::policy_follow_endings, module)?)?;
+    module.add_function(wrap_pyfunction!(policy::policy_read_refusals, module)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

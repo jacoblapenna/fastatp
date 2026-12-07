@@ -486,3 +486,13 @@ def policy_answers() -> list[str]:
 
 def policy_key_places() -> list[str]:
     """The places a key of a deprecated type can be seen."""
+
+def policy_refusal_answers(kind: str) -> list[str] | None:
+    """The answers a handler for one kind of refusal can give, or None for
+    a name that is not a kind (ADR 0010)."""
+
+def policy_follow_endings() -> list[str]:
+    """The ways a follow ends without the builder asking it to."""
+
+def policy_read_refusals() -> list[str]:
+    """The reasons the doorman refuses a read of a gated repo."""

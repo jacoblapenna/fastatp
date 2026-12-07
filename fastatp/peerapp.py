@@ -44,7 +44,7 @@ from fastatp.authz.wireguard import (
 )
 from fastatp.cid import CID
 from fastatp.crypto import accepted_algorithms, encode_did_key, generate_keypair
-from fastatp.exceptions import FastATPError, FirehoseErrorFrame
+from fastatp.exceptions import FastATPError, RepoError
 from fastatp.lexicon import Lexicon, parse_record
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo
 from fastatp.repo.sync import RepoMirror, decode_frame
@@ -62,6 +62,24 @@ _NEXT = {
     "unfollow": "unfollowing",
     "ignore": "dropping it",
 }
+_RECOVERY_NEXT = {
+    "recover": "trying once more",
+    "unfollow": "unfollowing",
+    "ignore": "the copy stays out of sync until the next recovery signal",
+}
+
+
+class _ResyncFailed(Exception):
+    """A ``#sync`` announced state this app does not hold, and it could not
+    be had. ``was`` is the kind of refusal this was before it had a kind of
+    its own, or None when it was only logged."""
+
+    def __init__(self, error: Exception, was: str | None) -> None:
+        super().__init__(str(error))
+        self.error = error
+        self.was = was
+
+
 PushPolicy = Callable[[str, str, int], bool]
 """``policy(issuer_did, nsid, proof_size) -> bool`` — a board's edge decision
 to accept a pushed record (rate-limit / size-cap / filter). Default: accept."""
@@ -380,6 +398,8 @@ class PeerApp:
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
         self._refusal_handlers: dict[str, hooks.RefusalHandler] = {}
         self._deprecated_key_handler: hooks.DeprecatedKeyHandler | None = None
+        self._follow_ended_handler: hooks.FollowEndedHandler | None = None
+        self._dropped_handler: hooks.DroppedHandler | None = None
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._queues: dict[str, asyncio.Queue[Envelope | None]] = {}
         self._semaphore = asyncio.Semaphore(max_concurrency)
@@ -446,6 +466,19 @@ class PeerApp:
           fault, a timeout) or may not (a DID that is unknown, or
           deactivated); ``refusal.error`` says which. Ignore.
         - ``"bad-event"``: any other refused event. Ignore.
+        - ``"producer-error"``: the producer sent its own error in place of
+          an event (``FutureCursor``, ``ConsumerTooSlow``): it cannot serve
+          this app from where it asked. The one kind where the producer did
+          the refusing; ``refusal.error`` is the
+          :class:`~fastatp.exceptions.FirehoseErrorFrame`. Recover. It
+          cannot be ignored, so its answers are ``"recover"`` and
+          ``"unfollow"``.
+        - ``"recovery-failed"``: a recovery did not work: the producer's
+          repo could not be fetched, this frame source cannot fetch one, or
+          what was fetched did not verify. This app's copy stays as it was
+          and may be out of date. Ignore. Answering ``"recover"`` tries
+          once more, and the handler is asked again if that fails too, so
+          a handler that always answers ``"recover"`` should wait first.
 
         The handler gets a :class:`fastatp.hooks.Refusal` and answers with
         one of three words. All three leave the refused event refused:
@@ -497,6 +530,21 @@ class PeerApp:
         to choose. A handler that raises, or answers anything else, is
         logged and the default is done.
 
+        To stop trusting a copy that could not be brought up to date, and
+        let go of a producer that keeps dropping this app::
+
+            stale: set[str] = set()
+
+            @app.on_refusal("recovery-failed")
+            async def out_of_date(refusal):
+                stale.add(refusal.did)
+                return "ignore"
+
+            @app.on_refusal("producer-error")
+            async def dropped_by(refusal):
+                slow = refusal.error.error == "ConsumerTooSlow"
+                return "unfollow" if slow else "recover"
+
         ``kind`` is required, and an unknown one is a ValueError: a kind
         added in a later release never reaches a handler written before it.
         """
@@ -535,6 +583,61 @@ class PeerApp:
             return handler
 
         return decorator
+
+    def on_follow_ended(self, handler: hooks.FollowEndedHandler) -> hooks.FollowEndedHandler:
+        """Register ``handler`` to be told when a follow ends without this
+        app asking it to::
+
+            @app.on_follow_ended
+            async def ended(follow):
+                if follow.cause == "closed":
+                    await app.follow(follow.did, firehose_url=URLS[follow.did])
+
+        A follow runs in a background task, so nothing returns or raises
+        when it stops. The handler gets a :class:`fastatp.hooks.FollowEnded`
+        with the producer's ``did``, the ``cause`` and, for a failure, the
+        ``error``:
+
+        - ``"closed"``: the producer closed its firehose.
+        - ``"failed"``: the frame source failed in a way it does not retry.
+          A dropped or silent connection is retried by the source and is
+          not an ending.
+
+        By the time the handler runs the app has let go of the follow, so
+        :meth:`follow` on the same producer starts a new one. It is not
+        called for an ending the builder chose: :meth:`unfollow`,
+        :meth:`aclose`, or an ``"unfollow"`` answer from :meth:`on_refusal`.
+
+        It is a notification: what the handler returns is ignored, and one
+        that raises is logged. Registering again replaces the handler.
+        """
+        self._follow_ended_handler = handler
+        return handler
+
+    def on_dropped(self, handler: hooks.DroppedHandler) -> hooks.DroppedHandler:
+        """Register ``handler`` to be told when a verified record is dropped
+        before its handler ran::
+
+            @app.on_dropped
+            async def shed(envelope):
+                await later.put(envelope)
+
+        Verified records wait for their handlers in a queue per producer,
+        ``queue_size`` long. When it is full the next record is dropped,
+        so a slow handler cannot make the app grow without bound. The
+        handler here gets that record's :class:`Envelope`: the record
+        itself, verified, with who signed it and where it lives.
+
+        It reports a loss and promises nothing more. Delivery is not made
+        at-least-once by it: a record seen before is still skipped when
+        ``dedupe`` is on. The follow waits while the handler runs, so keep
+        it short: put the envelope somewhere and return.
+
+        It is a notification: what the handler returns is ignored, and one
+        that raises is logged. Registering again replaces the handler.
+        """
+        self._dropped_handler = handler
+        return handler
 
     # --- producing ------------------------------------------------------------
 
@@ -907,36 +1010,47 @@ class PeerApp:
             async for frame in source:
                 try:
                     envelopes = await self._frame_to_envelopes(frame, mirror, source)
-                except FirehoseErrorFrame as e:
-                    # a deliberate protocol signal (FutureCursor, ConsumerTooSlow)
-                    # — recover state explicitly, never silently drop
-                    log.warning("peerapp: %s sent %s; recovering via checkpoint", producer_did, e)
-                    await self._recover(producer_did, source, mirror)
+                except _ResyncFailed as e:
+                    answer = await self._ask_recovery_failed(producer_did, e.error, e.was)
+                    if answer == "unfollow":
+                        await self._let_go(producer_did, source)
+                        return
+                    if answer == "recover" and not await self._recover(
+                        producer_did, source, mirror
+                    ):
+                        return
+                    if mirror.seq is not None:
+                        source.advance(mirror.seq)
                     continue
                 except Exception as e:
-                    # the event was refused. What happens next is the
-                    # builder's to say (on_refusal); with no handler a gap
-                    # is closed by refetching state, since every later
-                    # commit would fail the same way, and anything else is
-                    # dropped: a bad frame must not kill the loop
+                    # the event was refused, or the producer sent its own
+                    # error in place of one (FutureCursor, ConsumerTooSlow).
+                    # What happens next is the builder's to say (on_refusal);
+                    # with no handler a gap or a producer's error is answered
+                    # by refetching state, since every later commit would
+                    # fail the same way, and anything else is dropped: a bad
+                    # frame must not kill the loop
                     kind = hooks.refusal_kind(e)
                     answer = await hooks.ask_refusal(
                         self._refusal_handlers.get(kind),
                         hooks.Refusal(kind, producer_did, e),
                     )
-                    log.warning(
-                        "peerapp: refused an event from %s (%s: %s); %s",
-                        producer_did,
-                        kind,
-                        e,
-                        _NEXT[answer],
-                    )
+                    if kind == "producer-error":
+                        log.warning("peerapp: %s sent %s; %s", producer_did, e, _NEXT[answer])
+                    else:
+                        log.warning(
+                            "peerapp: refused an event from %s (%s: %s); %s",
+                            producer_did,
+                            kind,
+                            e,
+                            _NEXT[answer],
+                        )
                     if answer == "recover":
-                        await self._recover(producer_did, source, mirror)
+                        if not await self._recover(producer_did, source, mirror):
+                            return
                     elif answer == "unfollow":
                         # this task is the follow: let go of it and end
-                        if self._followed.pop(producer_did, None) is not None:
-                            await source.close()
+                        await self._let_go(producer_did, source)
                         return
                     continue
                 # resume point follows verification, not construction: a
@@ -947,46 +1061,82 @@ class PeerApp:
                     await self._enqueue(producer_did, env)
         except asyncio.CancelledError:
             raise
-        except Exception as e:  # pragma: no cover - transport teardown
+        except Exception as e:
             log.warning("peerapp: ingest loop for %s ended: %s", producer_did, e)
+            await self._follow_ended(source, hooks.FollowEnded(producer_did, "failed", e))
+        else:
+            log.warning("peerapp: %s closed its firehose; no longer following", producer_did)
+            await self._follow_ended(source, hooks.FollowEnded(producer_did, "closed"))
+
+    async def _let_go(self, producer_did: str, source: FrameSource) -> None:
+        """Take a follow off the books from inside its own task."""
+        if self._followed.pop(producer_did, None) is not None:
+            await source.close()
+
+    async def _follow_ended(self, source: FrameSource, ended: hooks.FollowEnded) -> None:
+        """A follow ended that nobody asked to end: forget it, so it can be
+        followed again, and tell the builder."""
+        entry = self._followed.get(ended.did)
+        if entry is None or entry[1] is not source:
+            return  # the builder let go of it first; that is not news
+        del self._followed[ended.did]
+        with contextlib.suppress(Exception):
+            await source.close()
+        await hooks.tell(self._follow_ended_handler, "on_follow_ended", ended)
 
     async def _ask_deprecated_key(self, seen: hooks.DeprecatedKey) -> bool:
         return await hooks.ask_deprecated_key(self._deprecated_key_handler, seen)
 
-    async def _recover(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> None:
+    async def _recover(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> bool:
         """State recovery: adopt a full checkpoint, then rejoin the live tail.
+        False when the follow is over, because a handler said to unfollow.
 
         Any events between the checkpoint fetch and the resubscribe are
         caught by the mirror's gap checks, which route back here — the loop
         converges because each pass adopts a strictly newer state.
         """
         # a failed fetch (HTTP error, malformed CAR) must degrade to
-        # out-of-sync, never kill the ingest loop: the next gap or #sync
-        # retriggers recovery
-        try:
-            car = await source.checkpoint(producer_did)
-        except Exception as e:
-            log.warning(
-                "peerapp: checkpoint fetch for %s failed (%s); mirror stays "
-                "out of sync until the next recovery signal",
-                producer_did,
-                e,
-            )
-            return
-        if car is None:
-            log.warning(
-                "peerapp: %s needs state recovery but this frame source cannot "
-                "fetch a checkpoint; mirror stays out of sync",
-                producer_did,
-            )
-            return
-        try:
-            await mirror.load_checkpoint(car)
-        except Exception as e:
-            log.warning("peerapp: checkpoint for %s did not verify (%s)", producer_did, e)
-            return
-        if mirror.seq is not None:
-            source.advance(mirror.seq)
+        # out-of-sync, never kill the ingest loop: with no handler the next
+        # gap or #sync retriggers recovery
+        while True:
+            try:
+                car = await source.checkpoint(producer_did)
+                if car is None:
+                    raise RepoError("this frame source cannot fetch a checkpoint")
+                await mirror.load_checkpoint(car)
+            except Exception as e:
+                answer = await self._ask_recovery_failed(producer_did, e, None)
+                if answer == "recover":
+                    continue
+                if answer == "unfollow":
+                    await self._let_go(producer_did, source)
+                    return False
+                return True
+            if mirror.seq is not None:
+                source.advance(mirror.seq)
+            return True
+
+    async def _ask_recovery_failed(
+        self, producer_did: str, error: Exception, was: str | None
+    ) -> str:
+        """A recovery did not work: what next. ``was`` is the kind this
+        failure had before ``"recovery-failed"`` existed: a handler for it
+        goes on being asked until the builder registers one for the new
+        kind (ADR 0006, decision 3)."""
+        kind = "recovery-failed"
+        handler = self._refusal_handlers.get(kind)
+        if handler is None and was is not None:
+            kind, handler = was, self._refusal_handlers.get(was)
+            if handler is None:
+                kind = "recovery-failed"
+        answer = await hooks.ask_refusal(handler, hooks.Refusal(kind, producer_did, error))
+        log.warning(
+            "peerapp: recovery of %s failed (%s); %s",
+            producer_did,
+            error,
+            _RECOVERY_NEXT[answer],
+        )
+        return answer
 
     async def _frame_to_envelopes(
         self, frame: bytes, mirror: RepoMirror, source: FrameSource
@@ -1007,14 +1157,15 @@ class PeerApp:
             await mirror.apply_sync(body)
             if mirror.resync_target is not None:
                 # spec shape: #sync announced a state we don't hold; re-fetch
-                car = await source.checkpoint(mirror.did)
-                if car is not None:
-                    await mirror.load_checkpoint(car)
-                else:
-                    log.warning(
-                        "peerapp: %s announced new state but this frame source "
-                        "cannot fetch a checkpoint; mirror is out of sync",
-                        mirror.did,
+                try:
+                    car = await source.checkpoint(mirror.did)
+                    if car is not None:
+                        await mirror.load_checkpoint(car)
+                except Exception as e:
+                    raise _ResyncFailed(e, hooks.refusal_kind(e)) from e
+                if car is None:
+                    raise _ResyncFailed(
+                        RepoError("this frame source cannot fetch a checkpoint"), None
                     )
             out = []
             for path, cid in mirror.entries.items():
@@ -1070,6 +1221,7 @@ class PeerApp:
                 env.collection,
                 env.rkey,
             )
+            await hooks.tell(self._dropped_handler, "on_dropped", env)
 
     async def _worker(self, producer_did: str, queue: asyncio.Queue[Envelope | None]) -> None:
         inflight: set[asyncio.Task[None]] = set()

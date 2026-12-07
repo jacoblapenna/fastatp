@@ -5,7 +5,8 @@ a background task, so nothing the builder wrote is above it to catch an
 exception. A handler is a function the builder registers and the library
 calls at the moment of the decision, acting on its answer (ADR 0006).
 
-Two kinds exist. Each is registered for one thing by name::
+Some handlers are asked and answer. Each is registered for one thing by
+name::
 
     @app.on_refusal("commit-gap")
     async def react(refusal):
@@ -14,6 +15,18 @@ Two kinds exist. Each is registered for one thing by name::
     @gate.on_deprecated_key("knock")
     async def decide(seen):
         return False  # refuse
+
+Others are only told (ADR 0010): what they return is ignored, and one that
+raises is logged with nothing else changed::
+
+    @app.on_follow_ended
+    async def ended(follow): ...
+
+    @app.on_dropped
+    async def dropped(envelope): ...
+
+    @server.on_refused_read
+    async def turned_away(read): ...
 
 A handler decides policy, never validity. It can make a peer stricter than
 the default, or choose what happens after a refusal. It can never make the
@@ -30,6 +43,7 @@ import inspect
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from fastatp import _core
 from fastatp.exceptions import (
@@ -37,24 +51,33 @@ from fastatp.exceptions import (
     CommitSignatureInvalid,
     DeprecatedKeyRefused,
     DIDError,
+    FirehoseErrorFrame,
     MalformedTree,
 )
 
 __all__ = [
     "ANSWERS",
+    "FOLLOW_ENDINGS",
     "KEY_PLACES",
+    "READ_REFUSALS",
     "REFUSALS",
     "DeprecatedKey",
     "DeprecatedKeyHandler",
+    "DroppedHandler",
+    "FollowEnded",
+    "FollowEndedHandler",
     "Refusal",
     "RefusalHandler",
+    "RefusedRead",
+    "RefusedReadHandler",
 ]
 
 log = logging.getLogger("fastatp.hooks")
 
 #: Each kind of refusal, with what a peer does about it when no handler is
 #: registered: ``"commit-gap"``, ``"malformed-tree"``, ``"bad-signature"``,
-#: ``"deprecated-key"``, ``"unresolved"`` and ``"bad-event"``.
+#: ``"deprecated-key"``, ``"unresolved"``, ``"bad-event"``,
+#: ``"producer-error"`` and ``"recovery-failed"``.
 REFUSALS: dict[str, str] = dict(_core.policy_refusals())
 
 #: What a refusal handler can answer. All three leave the event refused.
@@ -69,6 +92,22 @@ ANSWERS: tuple[str, ...] = tuple(_core.policy_answers())
 
 #: Where a key of a deprecated type can be seen: ``"knock"`` and ``"commit"``.
 KEY_PLACES: tuple[str, ...] = tuple(_core.policy_key_places())
+
+#: How a follow ends without the builder asking: ``"closed"`` (the producer
+#: closed its firehose) and ``"failed"`` (the source failed in a way it does
+#: not retry).
+FOLLOW_ENDINGS: tuple[str, ...] = tuple(_core.policy_follow_endings())
+
+#: Why the doorman refuses a read of a gated repo: ``"no-identity"`` (the
+#: connection could not be tied to anyone) and ``"not-admitted"`` (the
+#: caller is known and the repo grants it nothing for reading).
+READ_REFUSALS: tuple[str, ...] = tuple(_core.policy_read_refusals())
+
+
+def answers_for(kind: str) -> tuple[str, ...]:
+    """The answers a handler for ``kind`` can give. Most kinds take all of
+    :data:`ANSWERS`; a ``"producer-error"`` cannot be ignored."""
+    return tuple(_core.policy_refusal_answers(kind) or ())
 
 
 @dataclass(frozen=True)
@@ -97,12 +136,46 @@ class DeprecatedKey:
     successor: str
 
 
+@dataclass(frozen=True)
+class FollowEnded:
+    """A follow that ended without the builder asking it to."""
+
+    #: The producer that was being followed.
+    did: str
+    #: One of :data:`FOLLOW_ENDINGS`.
+    cause: str
+    #: What the source failed with, when ``cause`` is ``"failed"``.
+    error: Exception | None = None
+
+
+@dataclass(frozen=True)
+class RefusedRead:
+    """A read of a gated repo that the doorman refused."""
+
+    #: The repo that was asked for.
+    repo: str
+    #: Who asked, when the connection could be tied to someone.
+    caller: str | None
+    #: One of :data:`READ_REFUSALS`.
+    reason: str
+
+
 #: Answers with one of :data:`ANSWERS`. May be a plain function or a
 #: coroutine function.
 RefusalHandler = Callable[[Refusal], "Awaitable[str] | str"]
 
 #: Answers ``True`` to admit the key, ``False`` to refuse it.
 DeprecatedKeyHandler = Callable[[DeprecatedKey], "Awaitable[bool] | bool"]
+
+#: Told that a follow ended. What it returns is ignored.
+FollowEndedHandler = Callable[[FollowEnded], "Awaitable[object] | object"]
+
+#: Told of a verified record (its :class:`~fastatp.peerapp.Envelope`) that
+#: was shed before its handler ran. What it returns is ignored.
+DroppedHandler = Callable[[Any], "Awaitable[object] | object"]
+
+#: Told that the doorman refused a read. What it returns is ignored.
+RefusedReadHandler = Callable[[RefusedRead], "Awaitable[object] | object"]
 
 
 def check_name(name: object, valid: Iterable[str], what: str) -> str:
@@ -126,6 +199,8 @@ def refusal_kind(error: BaseException) -> str:
         return "bad-signature"
     if isinstance(error, DeprecatedKeyRefused):
         return "deprecated-key"
+    if isinstance(error, FirehoseErrorFrame):
+        return "producer-error"
     if isinstance(error, DIDError):
         return "unresolved"
     return "bad-event"
@@ -150,18 +225,32 @@ async def ask_refusal(handler: RefusalHandler | None, refusal: Refusal) -> str:
             default,
         )
         return default
-    if not isinstance(answer, str) or answer not in ANSWERS:
+    allowed = answers_for(refusal.kind)
+    if not isinstance(answer, str) or answer not in allowed:
         log.error(
             "the %r refusal handler answered %r for %s, which is not one of %s; "
             "doing the default (%s)",
             refusal.kind,
             answer,
             refusal.did,
-            ", ".join(ANSWERS),
+            ", ".join(allowed),
             default,
         )
         return default
     return answer
+
+
+async def tell(handler: Callable[[Any], Any] | None, what: str, told: object) -> None:
+    """Tell a handler that only listens. What it returns is ignored, and
+    one that raises is logged: nothing the library does depends on it."""
+    if handler is None:
+        return
+    try:
+        answer = handler(told)
+        if inspect.isawaitable(answer):
+            await answer
+    except Exception:
+        log.exception("the %s handler raised; nothing else changes", what)
 
 
 async def ask_deprecated_key(handler: DeprecatedKeyHandler | None, seen: DeprecatedKey) -> bool:
