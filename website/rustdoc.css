@@ -1,0 +1,20 @@
+/* The site's header on rustdoc's pages (/api/rust/), which are rustdoc's
+   own and lay themselves out as one row: sidebar, then page. The header
+   takes a row of its own above that, and keeps the site's colors whatever
+   theme the reader picked in rustdoc's settings. */
+body.rustdoc { flex-wrap: wrap; }
+body.rustdoc > .site-top {
+  flex: 0 0 100%; box-sizing: border-box;
+  background: var(--color-bg); font-family: var(--font-sans, system-ui, sans-serif);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+body.rustdoc > .site-top .top { max-width: none; border-bottom: 0; padding: 10px 16px; }
+body.rustdoc > .site-top .langs {
+  margin: 0; padding: 0 16px 10px; font-size: 14px; color: var(--color-text-soft);
+}
+body.rustdoc > .site-top .langs a { color: var(--color-accent-text); }
+body.rustdoc > .site-top .langs strong { color: var(--color-text); }
+/* a narrow window: rustdoc stacks, and its own bar sticks to the top */
+@media (max-width: 700px) {
+  body.rustdoc > .site-top { flex: none; }
+}

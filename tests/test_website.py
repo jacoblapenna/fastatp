@@ -143,8 +143,6 @@ def test_every_page_carries_the_site_header(built: tuple[Path, list]) -> None:
     out, _ = built
     assert (out / "header.css").is_file()
     for page in out.rglob("index.html"):
-        if out / "api" / "rust" in page.parents:
-            continue  # rustdoc's pages are its own
         text = page.read_text()
         assert '<header class="top">' in text and 'href="/header.css"' in text, page
 
@@ -328,18 +326,44 @@ def test_every_handler_can_be_found(built: tuple[Path, list]) -> None:
 
 
 def test_the_rust_reference_is_carried_when_cargo_has_built_it(tmp_path: Path) -> None:
-    """rustdoc's output goes to /api/rust/ whole and the Python reference
-    points at it; without it the site is still built, unless told to need it."""
+    """rustdoc's output goes to /api/rust/ and the Python reference points
+    at it; without it the site is still built, unless told to need it. Each
+    of its pages gets the site's header, so the way out of the Rust
+    reference is the one every page has, and is otherwise rustdoc's."""
     site = _site()
     made = tmp_path / "doc"
     (made / "fastatp").mkdir(parents=True)
-    (made / "fastatp" / "index.html").write_text("<title>fastatp - Rust</title>")
+    page = (
+        "<html><head><title>fastatp - Rust</title></head>"
+        '<body class="rustdoc mod crate"><main>the crate</main></body></html>'
+    )
+    moved = '<html><head><meta http-equiv="refresh" content="0;URL=index.html"></head></html>'
+    (made / "fastatp" / "index.html").write_text(page)
+    (made / "fastatp" / "app").mkdir()
+    (made / "fastatp" / "app" / "struct.PeerApp.html").write_text(
+        page.replace("mod crate", "struct").replace("the crate", "a struct")
+    )
+    (made / "fastatp" / "old.html").write_text(moved)
     real = site.RUST_DOC
     try:
         site.RUST_DOC = made
         out = tmp_path / "with"
         site.build(out, require_rust_reference=True)
-        assert (out / "api/rust/fastatp/index.html").read_text() == "<title>fastatp - Rust</title>"
+        carried = (out / "api/rust/fastatp/index.html").read_text()
+        assert "<title>fastatp - Rust</title>" in carried and "<main>the crate</main>" in carried
+        top = carried.index('<header class="top">')
+        assert carried.index('<body class="rustdoc mod crate">') < top < carried.index("<main>")
+        assert '<a href="/api/" aria-current=page>' in carried  # the header's own tab
+        assert '<a href="/api/">Python</a> · <strong>Rust</strong>' in carried
+        for sheet in ("/tokens.css", "/header.css", "/rustdoc.css"):
+            assert f'href="{sheet}"' in carried.split("</head>")[0], sheet
+            assert (out / sheet.strip("/")).is_file(), sheet
+        # a page that is not an index, deeper in, gets the same
+        deeper = (out / "api/rust/fastatp/app/struct.PeerApp.html").read_text()
+        assert '<body class="rustdoc struct"><div class="site-top"><header class="top">' in deeper
+        assert all(f'href="{sheet}"' in deeper for sheet in ("/header.css", "/rustdoc.css"))
+        # a page that only redirects has no body to head
+        assert (out / "api/rust/fastatp/old.html").read_text() == moved
         assert f'href="{site.SITE}{site.RUST_HOME}"' in (out / "api/index.html").read_text()
         assert f"{site.SITE}{site.RUST_HOME}" in (out / "llms.txt").read_text()
 
