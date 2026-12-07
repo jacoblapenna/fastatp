@@ -995,7 +995,17 @@ async def test_a_builder_can_refuse_a_deprecated_key_at_the_push_intake(signing_
             seen.append(key)
             return False
 
-        # refused before the policy is asked, and answered as a rejection
+        # refused before the policy is asked, and answered as a rejection.
+        # Nothing is queued for a handler: counted at the queue, since
+        # waiting to see nothing arrive proves little
+        queued: list[Any] = []
+        enqueue = app._enqueue
+
+        async def counting(producer_did, envelope):
+            queued.append(envelope)
+            await enqueue(producer_did, envelope)
+
+        app._enqueue = counting  # type: ignore[method-assign]
         transport = httpx.ASGITransport(app=app.server.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://board") as client:
             answer = await client.post(PUSH_INTAKE_PATH, content=proof)
@@ -1005,8 +1015,8 @@ async def test_a_builder_can_refuse_a_deprecated_key_at_the_push_intake(signing_
             "pushed-proof", did, signing_type_deprecated, "the-next-one"
         )
         assert asked_policy == [did]  # not asked again
-        await asyncio.sleep(0.05)
-        assert heard == [did]  # the refused record reached no handler
+        assert queued == []  # the refused record reaches no handler
+        assert heard == [did]
     finally:
         await app.aclose()
 

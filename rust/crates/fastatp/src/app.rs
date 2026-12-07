@@ -446,7 +446,7 @@ impl PeerApp {
 
     /// Decide whether a followed peer whose signing key is of a
     /// deprecated type is still listened to. `seen` is [`Seen::Commit`],
-    /// the one place an app sees such a key. A Python app also sees one
+    /// the one place this app sees such a key. A Python app also sees one
     /// on a pushed proof ([`Seen::PushedProof`]); this app takes in no pushed
     /// proofs, so it has nowhere to ask and answers
     /// [`AppError::NotSeenHere`] for it.
