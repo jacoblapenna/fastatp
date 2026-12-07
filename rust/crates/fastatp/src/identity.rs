@@ -297,7 +297,7 @@ fn new_meta(kind: &str, did: &str, domain: Option<&str>, algorithm: Algorithm) -
 /// hardware pen as its public key alone (the application brings the pen
 /// back on the next load). `meta` is updated and written.
 fn write_pen(sdir: &Path, pen: &Pen, meta: &mut Meta) -> Result<(), IdentityError> {
-    let key = pen.software_any_key();
+    let key = pen.software_key();
     let kind = if key.is_some() {
         "software"
     } else {
@@ -678,7 +678,7 @@ async fn load(
         remove_if_there(&sdir.join(SIGNING_KEY))?;
         pen
     } else if let Some(pen) = given {
-        if pen.software_any_key().is_some() || head_key.as_deref() != Some(&pen.multikey()) {
+        if pen.software_key().is_some() || head_key.as_deref() != Some(&pen.multikey()) {
             return Err(IdentityError::SoftwarePen(did));
         }
         // a rotation onto this hardware pen was interrupted after the chain
@@ -906,7 +906,7 @@ impl Identity {
         // prove the new pen before anything changes: a hardware pen that is
         // unavailable, or signs with a key other than the one it reports,
         // fails here, with the chain, the state_dir and the head untouched
-        new_pen.sign_commit(b"fastatp: rotation probe").await?;
+        new_pen.sign(b"fastatp: rotation probe").await?;
         if next_rotation_keys.is_empty() {
             return Err(IdentityError::NoRotationKeys);
         }
@@ -971,10 +971,12 @@ impl Identity {
             self.repo.import_car(data, Import::default()).await?;
             return Ok(());
         }
-        let key = self.pen.any_public_key();
-        self.repo
-            .import_car_signed_by(data, &key, Import::default())
-            .await?;
+        let key = self.pen.public_key();
+        let signed = Import {
+            verify_key: Some(&key),
+            ..Import::default()
+        };
+        self.repo.import_car(data, signed).await?;
         Ok(())
     }
 }
