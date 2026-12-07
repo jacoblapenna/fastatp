@@ -212,7 +212,7 @@ fn a_follower_can_verify_every_commit_by_inverting_it() {
         );
         assert_eq!(events.len(), 43);
         for event in &events {
-            assert!(event.commit.verify(&pen.public_key()));
+            assert!(event.commit.verify_any(&pen.public_key()));
             // the event's own blocks are enough to rebuild the tree it replaced
             let previous = verify_commit_inversion(&body(&did, event)).unwrap();
             assert_eq!(previous, event.prev_data);
@@ -368,7 +368,9 @@ impl fastatp::crypto::HardwareSigner for Broken {
 #[test]
 fn a_genesis_the_pen_cannot_sign_leaves_nothing_in_the_store() {
     run(async {
-        let pen = Pen::hardware(Broken(Pen::generate(SIGNING_ALGORITHM).public_key()));
+        let pen = Pen::hardware(Broken(
+            fastatp::crypto::PrivateKey::generate(SIGNING_ALGORITHM).public_key(),
+        ));
         let storage = Storage::memory();
         let failed = Repo::create(pen.did_key(), pen, storage.clone()).await;
         assert!(matches!(failed.unwrap_err(), RepoError::Commit(_)));
@@ -598,14 +600,14 @@ fn a_proof_is_a_record_anyone_can_check_with_the_owners_key() {
         let proof = repo.prove(NOTE, "the-one").unwrap();
         // a slice of the repo, not the whole of it
         assert!(proof.len() < repo.export_car().unwrap().len() / 2);
-        let verified = verify_proof(&proof, &pen.any_public_key(), None).unwrap();
+        let verified = verify_proof(&proof, &pen.public_key(), None).unwrap();
         assert_eq!(
             (verified.did.as_str(), verified.rkey.as_str()),
             (repo.did(), "the-one")
         );
         assert_eq!(verified.record, note("signed mail"));
         let stranger = Pen::generate(SIGNING_ALGORITHM).public_key();
-        assert!(verify_proof(&proof, &stranger.clone().into(), None).is_err());
+        assert!(verify_proof(&proof, &stranger.clone(), None).is_err());
         assert!(matches!(
             repo.prove(NOTE, "absent").unwrap_err(),
             RepoError::NoRecord(_)

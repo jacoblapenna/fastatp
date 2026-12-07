@@ -7,8 +7,7 @@ use std::sync::Arc;
 
 use fastatp_core::crypto::{
     commit_context, encode_any_did_key, encode_any_multikey, normalize_signature, sign_any,
-    verify_signature, Algorithm, AnyPrivateKey, AnyPublicKey, CryptoError, Curve, PrivateKey,
-    PublicKey, Signer,
+    verify_signature, Algorithm, AnyPrivateKey, AnyPublicKey, CryptoError, PublicKey, Signer,
 };
 
 /// A boxed future that can move between threads: what an async method of a
@@ -66,28 +65,27 @@ enum Inner {
 /// verified against the pen's own public key.
 ///
 /// ```
-/// use fastatp::crypto::{verify_signature, Pen, SIGNING_ALGORITHM};
+/// use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
 ///
 /// let pen = Pen::generate(SIGNING_ALGORITHM);
 /// let signature = pollster::block_on(pen.sign(b"hello")).unwrap();
-/// assert!(verify_signature(&pen.public_key(), b"hello", &signature));
+/// assert_eq!(signature.len(), 64);
+/// assert!(pen.public_key().verify_commit(b"hello", &signature));
 /// assert!(pen.did_key().starts_with("did:key:z"));
 /// ```
 ///
 /// The pen's algorithm is the builder's choice among those the core
 /// implements (ADR 0009). The default is atproto's; a post-quantum pen
 /// signs a repo that only peers which chose to accept its algorithm will
-/// read. Ask such a pen for [`Pen::any_public_key`] and
-/// [`Pen::sign_commit`]: the ECDSA-typed [`Pen::public_key`],
-/// [`Pen::curve`] and [`Pen::sign`] cannot describe it.
+/// read. Every pen is asked the same way, whatever its algorithm:
 ///
 /// ```
 /// use fastatp::crypto::{Pen, POST_QUANTUM_SIGNING_ALGORITHM};
 ///
 /// let pen = Pen::generate(POST_QUANTUM_SIGNING_ALGORITHM);
 /// assert_eq!(pen.algorithm(), POST_QUANTUM_SIGNING_ALGORITHM);
-/// let signature = pollster::block_on(pen.sign_commit(b"hello")).unwrap();
-/// assert!(pen.any_public_key().verify_commit(b"hello", &signature));
+/// let signature = pollster::block_on(pen.sign(b"hello")).unwrap();
+/// assert!(pen.public_key().verify_commit(b"hello", &signature));
 /// ```
 #[derive(Clone)]
 pub struct Pen {
@@ -121,40 +119,12 @@ impl Pen {
         }
     }
 
-    /// The verifying half of an ECDSA pen.
-    ///
-    /// # Panics
-    ///
-    /// If the pen is not ECDSA. [`Pen::any_public_key`] answers for every
-    /// pen.
-    pub fn public_key(&self) -> PublicKey {
-        match &self.public {
-            AnyPublicKey::Ecdsa(key) => key.clone(),
-            _ => panic!(
-                "a {} pen has no ECDSA public key: ask for any_public_key()",
-                self.algorithm().name()
-            ),
-        }
-    }
-
     /// The verifying half, whatever the pen's algorithm.
-    pub fn any_public_key(&self) -> AnyPublicKey {
+    pub fn public_key(&self) -> AnyPublicKey {
         self.public.clone()
     }
 
-    /// The curve of an ECDSA pen.
-    ///
-    /// # Panics
-    ///
-    /// If the pen is not ECDSA. [`Pen::algorithm`] answers for every pen.
-    pub fn curve(&self) -> Curve {
-        match self.algorithm() {
-            Algorithm::Ecdsa(curve) => curve,
-            other => panic!("a {} pen has no curve: ask for algorithm()", other.name()),
-        }
-    }
-
-    /// The pen's algorithm.
+    /// The pen's algorithm: a curve, or any other the core implements.
     pub fn algorithm(&self) -> Algorithm {
         self.public.algorithm()
     }
@@ -171,49 +141,25 @@ impl Pen {
         encode_any_did_key(&self.public)
     }
 
-    /// The private key, when the pen is a software ECDSA one; `None` for a
-    /// pen in hardware, and for a software pen of another algorithm, which
-    /// [`Pen::software_any_key`] gives.
-    pub fn software_key(&self) -> Option<&PrivateKey> {
-        match &*self.inner {
-            Inner::Software(AnyPrivateKey::Ecdsa(key)) => Some(key),
-            _ => None,
-        }
-    }
-
-    /// The private key, when the pen is a software one of any algorithm;
-    /// `None` for a pen in hardware.
-    pub fn software_any_key(&self) -> Option<&AnyPrivateKey> {
+    /// The private key, when the pen is a software one; `None` for a pen
+    /// in hardware.
+    pub fn software_key(&self) -> Option<&AnyPrivateKey> {
         match &*self.inner {
             Inner::Software(key) => Some(key),
             Inner::Hardware(_) => None,
         }
     }
 
-    /// Sign `message` with an ECDSA pen: a compact 64-byte low-S
-    /// signature, verified against this pen's public key before it is
-    /// returned. A device that answers with anything else is a
-    /// [`CryptoError`], and so is a pen that is not ECDSA:
-    /// [`Pen::sign_commit`] signs with every pen.
-    pub async fn sign(&self, message: &[u8]) -> Result<[u8; 64], CryptoError> {
-        if !matches!(self.public, AnyPublicKey::Ecdsa(_)) {
-            return Err(CryptoError::SigningFailed(format!(
-                "a {} pen gives no 64-byte ECDSA signature: sign with sign_commit()",
-                self.algorithm().name()
-            )));
-        }
-        let signature = self.sign_commit(message).await?;
-        signature.as_slice().try_into().map_err(|_| {
-            CryptoError::SigningFailed("an ECDSA signature that is not 64 bytes".into())
-        })
-    }
-
-    /// Sign a commit's bytes, whatever the pen's algorithm: what
-    /// [`Pen::sign`] gives for an ECDSA pen, and for any other a signature
-    /// made under the commit context, which
-    /// [`AnyPublicKey::verify_commit`] checks. What a device answers is
-    /// verified against this pen's public key before it is returned.
-    pub async fn sign_commit(&self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    /// Sign a commit's bytes, whatever the pen's algorithm. An ECDSA pen
+    /// gives the compact 64-byte low-S signature atproto verifies. A pen
+    /// of an algorithm that signs under a context signs under the commit
+    /// context, so its signature can never pass for one made in another
+    /// role (ADR 0009). [`AnyPublicKey::verify_commit`] checks either.
+    ///
+    /// What a device answers is normalized and verified against this
+    /// pen's public key before it is returned, so a misbehaving device
+    /// fails at the write and not at a follower.
+    pub async fn sign(&self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
         match &*self.inner {
             Inner::Software(key) => sign_any(key, message, commit_context(key.algorithm())),
             Inner::Hardware(device) => {
@@ -257,7 +203,7 @@ impl Signer for Pen {
     fn sign(&self, message: &[u8]) -> impl Future<Output = Result<Vec<u8>, CryptoError>> + '_ {
         // the seam's future may not borrow the message
         let message = message.to_vec();
-        async move { Pen::sign_commit(self, &message).await }
+        async move { Pen::sign(self, &message).await }
     }
 
     fn public_multikey(&self) -> String {
