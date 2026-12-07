@@ -90,10 +90,12 @@ def test_every_guide_in_the_series_has_a_page(built: tuple[Path, list]) -> None:
 def test_no_page_needs_javascript_and_no_cue_reaches_one(built: tuple[Path, list]) -> None:
     """A page reads without scripts: only an explainer's live parts load one, beside the text."""
     out, _ = built
-    tools = (out / "search", out / "pagefind")
+    # the search box, and rustdoc's own pages, which are a crate's docs as
+    # every crate has them and not pages of this site
+    tools = (out / "search", out / "pagefind", out / "api" / "rust")
     for page in out.rglob("*.html"):
         if any(tool in page.parents for tool in tools):
-            continue  # the search box
+            continue
         text = page.read_text()
         scripts = re.findall(r"<script\b[^>]*>", text, re.IGNORECASE)
         live = 'src="/live/islands.js"'
@@ -113,13 +115,15 @@ def test_a_link_that_leads_nowhere_is_an_error(tmp_path: Path) -> None:
 
 
 def test_every_public_name_has_a_reference_page(built: tuple[Path, list]) -> None:
-    """The API reference is `fastatp.__all__`, no more and no less."""
+    """The API reference is `fastatp.__all__` and the names a handler's docs
+    refer to, no more and no less."""
     import fastatp
 
     out, pages = built
     site = _site()
+    also = {dotted.rpartition(".")[2] for dotted in site.site_api.ALSO}
     reference = {p.title: p for p in pages if p.url.startswith("/api/") and p.url != "/api/"}
-    assert set(reference) == set(fastatp.__all__)
+    assert set(reference) == set(fastatp.__all__) | also
     index = (out / "api/index.html").read_text()
     for name, page in reference.items():
         assert f'href="{page.url}"' in index, name
@@ -139,6 +143,8 @@ def test_every_page_carries_the_site_header(built: tuple[Path, list]) -> None:
     out, _ = built
     assert (out / "header.css").is_file()
     for page in out.rglob("index.html"):
+        if out / "api" / "rust" in page.parents:
+            continue  # rustdoc's pages are its own
         text = page.read_text()
         assert '<header class="top">' in text and 'href="/header.css"' in text, page
 
@@ -274,3 +280,75 @@ def test_a_live_part_is_known_however_its_key_is_written() -> None:
     assert site.live_names(source) == {"hash-chain", "roll-tree", "walkTree"}
     real = site.live_names(site.LIVE_PARTS.read_text())
     assert real == {"hash-chain", "roll-tree", "walk-tree"}
+
+
+def test_every_handler_can_be_found(built: tuple[Path, list]) -> None:
+    """Nothing fails when a handler is never registered, so the reference
+    lists each one, with what it is given and what it raises."""
+    import fastatp
+    from fastatp import hooks
+    from fastatp.server.browser_gate import BrowserGate
+
+    out, _ = built
+    index = (out / "api/index.html").read_text()
+    llms = (out / "llms.txt").read_text()
+    owners = (fastatp.PeerApp, fastatp.PeerServer, BrowserGate)
+    handlers = [
+        (owner.__name__, name) for owner in owners for name in vars(owner) if name.startswith("on_")
+    ]
+    assert ("PeerApp", "on_refusal") in handlers and ("PeerServer", "on_refused_read") in handlers
+    for owner, name in handlers:
+        page = (out / f"api/{owner.lower()}/index.html").read_text()
+        assert f'id="{name}"' in page, (owner, name)
+        assert f'href="/api/{owner.lower()}/#{name}"' in index, (owner, name)
+        assert f"/api/{owner.lower()}.md#{name}" in llms, (owner, name)
+    assert llms.index("## API reference") < llms.index("## Handlers") < llms.index("## Resources")
+
+    # what a handler is given: a page each, with every field described
+    for given in (hooks.Refusal, hooks.DeprecatedKey, hooks.FollowEnded, hooks.RefusedRead):
+        page = (out / f"api/{given.__name__.lower()}.md").read_text()
+        assert f"from fastatp.hooks import {given.__name__}" in page
+        for field in given.__dataclass_fields__:
+            line = next(line for line in page.splitlines() if line.startswith(f"- `{field}:"))
+            assert line.split("`: ", 1)[1].strip(), (given.__name__, field)
+    # every kind of refusal and every answer is on the page that registers for them
+    peerapp = (out / "api/peerapp.md").read_text()
+    for word in (*hooks.REFUSALS, *hooks.ANSWERS, *hooks.FOLLOW_ENDINGS):
+        assert f'"{word}"' in peerapp, word
+    # and a handler's docs link to what it is given, not to the module it is in
+    for given in ("Refusal", "DeprecatedKey", "FollowEnded"):
+        assert (
+            f"[`fastatp.hooks.{given}`](https://fastatp.com/api/{given.lower()}.md)" in peerapp
+        ), given
+    server = (out / "api/peerserver.md").read_text()
+    assert "[`fastatp.hooks.RefusedRead`](https://fastatp.com/api/refusedread.md)" in server
+    peerserver = (out / "api/peerserver.md").read_text()
+    for word in hooks.READ_REFUSALS:
+        assert f'"{word}"' in peerserver, word
+
+
+def test_the_rust_reference_is_carried_when_cargo_has_built_it(tmp_path: Path) -> None:
+    """rustdoc's output goes to /api/rust/ whole and the Python reference
+    points at it; without it the site is still built, unless told to need it."""
+    site = _site()
+    made = tmp_path / "doc"
+    (made / "fastatp").mkdir(parents=True)
+    (made / "fastatp" / "index.html").write_text("<title>fastatp - Rust</title>")
+    real = site.RUST_DOC
+    try:
+        site.RUST_DOC = made
+        out = tmp_path / "with"
+        site.build(out, require_rust_reference=True)
+        assert (out / "api/rust/fastatp/index.html").read_text() == "<title>fastatp - Rust</title>"
+        assert f'href="{site.SITE}{site.RUST_HOME}"' in (out / "api/index.html").read_text()
+        assert f"{site.SITE}{site.RUST_HOME}" in (out / "llms.txt").read_text()
+
+        site.RUST_DOC = tmp_path / "nothing"
+        out = tmp_path / "without"
+        site.build(out)
+        assert not (out / "api/rust").exists()
+        assert site.RUST_HOME not in (out / "api/index.html").read_text()
+        with pytest.raises(site.BuildError, match="the Rust reference is not built"):
+            site.build(tmp_path / "needed", require_rust_reference=True)
+    finally:
+        site.RUST_DOC = real

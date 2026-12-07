@@ -466,9 +466,52 @@ def resources_index(pages: list[Page]) -> Page:
     )
 
 
+# The `fastatp` crate's own reference is rustdoc's, made by `cargo doc` and
+# carried into the site whole: it looks like any crate's docs, and its links
+# are its own. The Python reference's first page points at it.
+RUST_DOC = ROOT / "rust" / "target" / "doc"
+RUST_URL = "/api/rust/"
+RUST_HOME = f"{RUST_URL}fastatp/"
+RUST_BUILD = "RUSTDOCFLAGS='-D warnings' cargo doc --locked -p fastatp --no-deps"
+
+
+def rust_built() -> bool:
+    return (RUST_DOC / "fastatp" / "index.html").is_file()
+
+
+def rust_missing(required: bool) -> list[str]:
+    """An error when the build needs the Rust reference and cargo has not
+    made it. Without one the Python reference still reads, and does not
+    point at it."""
+    if required and not rust_built():
+        return [f"the Rust reference is not built: run `{RUST_BUILD}` in rust/"]
+    return []
+
+
+def rust_reference(out: Path) -> None:
+    """Carry rustdoc's output into the site, if cargo has made it."""
+    if rust_built():
+        shutil.copytree(RUST_DOC, out / RUST_URL.strip("/"), ignore=shutil.ignore_patterns(".lock"))
+
+
+def handler_rows(reference: list[site_api.ApiPage]) -> list[str]:
+    """One line a handler for llms.txt: nothing fails when none is registered,
+    so a reader finds them only by being told."""
+    rows = []
+    for ref in reference:
+        for method, summary in ref.handlers:
+            address = f"{SITE}{twin_url(f'/api/{slug(ref.name)}/')}#{method}"
+            rows.append(f"- [{ref.name}.{method}]({address}): {summary}")
+    return rows
+
+
+HANDLERS: list[str] = []  # filled by api_pages, read by llms_txt
+
+
 def api_pages(where: dict[str, str]) -> list[Page]:
     """The reference pages, added to `where` so every page can link to them."""
-    reference, index = site_api.pages(ROOT)
+    reference, index = site_api.pages(ROOT, rust=f"{SITE}{RUST_HOME}" if rust_built() else None)
+    HANDLERS[:] = handler_rows(reference)
     made = [
         Page(
             "/api/",
@@ -815,6 +858,19 @@ def llms_txt(pages: list[Page]) -> str:
             "",
             *map(row, reference),
             "",
+            "## Handlers",
+            "",
+            "Where a builder takes over a decision the library makes, or is told of",
+            "one. Nothing fails when none is registered. The Rust `PeerApp` and",
+            "`PeerServer` have the same ones.",
+            "",
+            *HANDLERS,
+            *(
+                [f"- [The Rust reference]({SITE}{RUST_HOME}): the `fastatp` crate, from rustdoc."]
+                if rust_built()
+                else []
+            ),
+            "",
             "## Resources",
             "",
             *map(row, resources),
@@ -875,7 +931,12 @@ def decision_list() -> str:
     return "\n## The records\n\n" + "\n".join(rows) + "\n"
 
 
-def build(out: Path, require_explainers: bool = False, require_cards: bool = False) -> list[Page]:
+def build(
+    out: Path,
+    require_explainers: bool = False,
+    require_cards: bool = False,
+    require_rust_reference: bool = False,
+) -> list[Page]:
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -909,6 +970,7 @@ def build(out: Path, require_explainers: bool = False, require_cards: bool = Fal
     for p in pages:
         p.twin = twin_text(p, where, out)
     errors += live_parts(out, pages, require_explainers)
+    errors += rust_missing(require_rust_reference)
     pages.insert(1, resources_index(pages))
 
     ids = {p.url: p.ids for p in pages}
@@ -921,6 +983,7 @@ def build(out: Path, require_explainers: bool = False, require_cards: bool = Fal
         raise BuildError("\n".join(sorted(set(errors))))
 
     cards(out, pages, require_cards)
+    rust_reference(out)
     for p in pages:
         write(out, p.url, layout(p))
         write(out, twin_url(p.url), p.twin)
@@ -962,9 +1025,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="fail when there is no Chrome to draw the share cards (the deploy passes this)",
     )
+    parser.add_argument(
+        "--require-rust-reference",
+        action="store_true",
+        help="fail when cargo has not built the crate's docs (the deploy passes this)",
+    )
     args = parser.parse_args(argv)
     try:
-        pages = build(args.out, args.require_explainers, args.require_cards)
+        pages = build(
+            args.out, args.require_explainers, args.require_cards, args.require_rust_reference
+        )
     except BuildError as e:
         print(f"build failed:\n{e}", file=sys.stderr)
         return 1
