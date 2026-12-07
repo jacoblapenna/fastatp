@@ -483,6 +483,9 @@ async fn a_deprecated_key_handler_is_for_commits() {
         .is_ok());
     let refused = bob.on_deprecated_key(Seen::Knock, |_: &DeprecatedKey| false);
     assert!(matches!(refused, Err(AppError::NotSeenHere(Seen::Knock))));
+    // a Rust app takes in no pushed proofs, so it has nowhere to ask
+    let refused = bob.on_deprecated_key(Seen::Push, |_: &DeprecatedKey| false);
+    assert!(matches!(refused, Err(AppError::NotSeenHere(Seen::Push))));
 }
 
 #[tokio::test]

@@ -151,7 +151,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
   migration. The test suite hands one directory back and forth between
   the two. A builder's own storage is the builder's format to carry.
 
-- Five more places a builder is asked or told (ADR 0010), in Python and
+- Six more places a builder is asked or told (ADR 0010), in Python and
   in the `fastatp` crate. With no handler registered a peer does what it
   did before, with the one change listed under Changed.
   - `on_refusal("producer-error")` (`Refusal::ProducerError`): the
@@ -167,6 +167,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
     the handler for the kind its exception had, such as `"bad-event"`.
     That handler is still asked, until one is registered for
     `"recovery-failed"`.
+  - `on_deprecated_key("push")` on `PeerApp`: asked when a proof pushed
+    to the intake verified under a key of a deprecated type, before the
+    push policy is asked. Admitted by default, as before; a handler can
+    refuse, and the sender is answered as when the policy rejects (403).
+    Every sighting is logged. `Peer.verify_detailed` now also says which
+    type of key the proof verified under (`VerifiedRecord.algorithm`).
+    The Rust `PeerApp` takes in no pushed proofs, so it has nowhere to
+    ask; `Seen::Push` is in the shared vocabulary.
   - `PeerApp.on_follow_ended`: told when a follow ends without being
     asked to, because the producer closed its firehose or the source
     failed for good.

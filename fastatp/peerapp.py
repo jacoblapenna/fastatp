@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from fastatp import crypto as _crypto
 from fastatp import hooks
 from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.authz.capability import ACTION_SUBSCRIBE
@@ -397,7 +398,7 @@ class PeerApp:
         self._registrations: dict[str, _Registration] = {}
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
         self._refusal_handlers: dict[str, hooks.RefusalHandler] = {}
-        self._deprecated_key_handler: hooks.DeprecatedKeyHandler | None = None
+        self._deprecated_key_handlers: dict[str, hooks.DeprecatedKeyHandler] = {}
         self._follow_ended_handler: hooks.FollowEndedHandler | None = None
         self._dropped_handler: hooks.DroppedHandler | None = None
         self._workers: dict[str, asyncio.Task[None]] = {}
@@ -559,27 +560,39 @@ class PeerApp:
     def on_deprecated_key(
         self, where: str
     ) -> Callable[[hooks.DeprecatedKeyHandler], hooks.DeprecatedKeyHandler]:
-        """Register ``handler`` to decide whether a followed peer whose
-        signing key is of a deprecated type is still listened to. ``where``
-        is ``"commit"``, the one place this app sees such a key::
+        """Register ``handler`` to decide whether a peer whose signing key
+        is of a deprecated type is still listened to. ``where`` names one
+        of the two places this app sees such a key::
 
             @app.on_deprecated_key("commit")
             async def decide(seen):
                 return seen.did in TRUSTED  # True admits, False refuses
 
-        The handler is asked once a commit has verified, before it is
-        applied, with a :class:`fastatp.hooks.DeprecatedKey`. A deprecated
-        key is still a valid key: with no handler the commit is applied, and
-        the handler exists so a builder can be stricter. A refused commit is
-        not applied and becomes a ``"deprecated-key"`` refusal (see
-        :meth:`on_refusal`), which by default drops the event and keeps
-        following. For a browser pen's knock, register on the
-        :class:`~fastatp.server.browser_gate.BrowserGate`.
+            @app.on_deprecated_key("push")
+            async def at_the_intake(seen):
+                return False
+
+        The handler gets a :class:`fastatp.hooks.DeprecatedKey`. A
+        deprecated key is still a valid key: with no handler it is
+        admitted, and the handler exists so a builder can be stricter.
+
+        - ``"commit"``: a followed peer's commit has verified, and is not
+          yet applied. A refused commit is not applied and becomes a
+          ``"deprecated-key"`` refusal (see :meth:`on_refusal`), which by
+          default drops the event and keeps following.
+        - ``"push"``: a proof pushed to this app's intake
+          (:meth:`enable_push_intake`) has verified, and the push policy
+          has not yet been asked. A refused proof is answered as one the
+          policy rejected (403) and its record reaches no handler.
+
+        Each place has its own handler: one registered for ``"commit"`` is
+        not asked about a pushed proof. For a browser pen's knock, register
+        on the :class:`~fastatp.server.browser_gate.BrowserGate`.
         """
-        hooks.check_name(where, ("commit",), "a place a PeerApp sees a key")
+        hooks.check_name(where, ("commit", "push"), "a place a PeerApp sees a key")
 
         def decorator(handler: hooks.DeprecatedKeyHandler) -> hooks.DeprecatedKeyHandler:
-            self._deprecated_key_handler = handler
+            self._deprecated_key_handlers[where] = handler
             return handler
 
         return decorator
@@ -940,6 +953,14 @@ class PeerApp:
         record = verified.record
         issuer = verified.issuer_did
         record_cid = record.cid()
+        # the key proved itself; if its type is on the way out, say so and
+        # let the builder refuse it (ADR 0010)
+        successor = _crypto._successor(verified.algorithm) if verified.algorithm else None
+        if verified.algorithm is not None and successor is not None:
+            seen = hooks.DeprecatedKey("push", issuer, verified.algorithm, successor)
+            hooks.report_deprecated_key(seen)
+            if not await self._ask_deprecated_key(seen):
+                return False
         if self._push_policy is not None and not self._push_policy(
             issuer, type(record).nsid, len(proof)
         ):
@@ -1085,7 +1106,7 @@ class PeerApp:
         await hooks.tell(self._follow_ended_handler, "on_follow_ended", ended)
 
     async def _ask_deprecated_key(self, seen: hooks.DeprecatedKey) -> bool:
-        return await hooks.ask_deprecated_key(self._deprecated_key_handler, seen)
+        return await hooks.ask_deprecated_key(self._deprecated_key_handlers.get(seen.where), seen)
 
     async def _recover(
         self,

@@ -93,7 +93,8 @@ REFUSALS: dict[str, str] = dict(_core.policy_refusals())
 #: - ``"unfollow"``: stop following the producer.
 ANSWERS: tuple[str, ...] = tuple(_core.policy_answers())
 
-#: Where a key of a deprecated type can be seen: ``"knock"`` and ``"commit"``.
+#: Where a key of a deprecated type can be seen: ``"knock"``, ``"commit"``
+#: and ``"push"``.
 KEY_PLACES: tuple[str, ...] = tuple(_core.policy_key_places())
 
 #: How a follow ends without the builder asking: ``"closed"`` (the producer
@@ -131,7 +132,8 @@ class DeprecatedKey:
 
     #: One of :data:`KEY_PLACES`.
     where: str
-    #: Whose key: the pen that knocked, or the producer that signed.
+    #: Whose key: the pen that knocked, the producer that signed, or the
+    #: issuer of the pushed proof.
     did: str
     #: The key's type, as :func:`fastatp.crypto.algorithm_of` names it.
     algorithm: str
