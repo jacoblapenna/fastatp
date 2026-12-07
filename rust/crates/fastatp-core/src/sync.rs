@@ -262,6 +262,10 @@ pub enum SyncError {
         since: Option<Value>,
         local_rev: String,
     },
+    /// The follower holds nothing, and the event builds on a tree that is
+    /// not the empty one: it joined a producer that already has records.
+    #[error("commit gap: the event builds on a repo this follower does not hold")]
+    NothingHeld,
     /// The event does not start from the tree held.
     #[error("prevData mismatch")]
     PrevDataMismatch { event: Option<Value>, local: Cid },
@@ -437,6 +441,20 @@ impl Event {
                     event: prev_data.cloned(),
                     local: local_data.clone(),
                 });
+            }
+        }
+
+        if local.is_none() && entries.is_empty() {
+            // a follower that holds nothing can check a commit only if it
+            // starts from nothing. One that builds on records is a gap
+            // like any other, closed by fetching the repo; left to the
+            // root check it would be refused as a bad event, and so
+            // would every commit after it
+            if let Some(prev_data) = optional(body, "prevData") {
+                let empty = mst::build(&mut MemoryBlockStore::new(), &BTreeMap::new())?;
+                if prev_data.as_link() != Some(&empty) {
+                    return Err(SyncError::NothingHeld);
+                }
             }
         }
 

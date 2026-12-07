@@ -86,7 +86,9 @@ impl Refusal {
     /// The kind of a refusal the core raised while checking an event.
     pub fn of(error: &SyncError) -> Refusal {
         match error {
-            SyncError::Gap { .. } | SyncError::PrevDataMismatch { .. } => Refusal::CommitGap,
+            SyncError::Gap { .. } | SyncError::NothingHeld | SyncError::PrevDataMismatch { .. } => {
+                Refusal::CommitGap
+            }
             SyncError::MalformedTree(_) => Refusal::MalformedTree,
             _ => Refusal::BadEvent,
         }
