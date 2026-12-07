@@ -339,6 +339,10 @@ def test_the_rust_reference_is_carried_when_cargo_has_built_it(tmp_path: Path) -
     )
     moved = '<html><head><meta http-equiv="refresh" content="0;URL=index.html"></head></html>'
     (made / "fastatp" / "index.html").write_text(page)
+    (made / "fastatp" / "app").mkdir()
+    (made / "fastatp" / "app" / "struct.PeerApp.html").write_text(
+        page.replace("mod crate", "struct").replace("the crate", "a struct")
+    )
     (made / "fastatp" / "old.html").write_text(moved)
     real = site.RUST_DOC
     try:
@@ -354,6 +358,10 @@ def test_the_rust_reference_is_carried_when_cargo_has_built_it(tmp_path: Path) -
         for sheet in ("/tokens.css", "/header.css", "/rustdoc.css"):
             assert f'href="{sheet}"' in carried.split("</head>")[0], sheet
             assert (out / sheet.strip("/")).is_file(), sheet
+        # a page that is not an index, deeper in, gets the same
+        deeper = (out / "api/rust/fastatp/app/struct.PeerApp.html").read_text()
+        assert '<body class="rustdoc struct"><div class="site-top"><header class="top">' in deeper
+        assert all(f'href="{sheet}"' in deeper for sheet in ("/header.css", "/rustdoc.css"))
         # a page that only redirects has no body to head
         assert (out / "api/rust/fastatp/old.html").read_text() == moved
         assert f'href="{site.SITE}{site.RUST_HOME}"' in (out / "api/index.html").read_text()

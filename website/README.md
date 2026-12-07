@@ -54,7 +54,8 @@ uv run python website/build.py --serve   # and serves it on :8000
   registered, and so does `llms.txt`.
 - The `fastatp` crate's reference is rustdoc's own, carried whole to
   `/api/rust/` from `rust/target/doc`, and the Python reference's first
-  page points at it. Each of its pages is given the site's header and a
+  page points at it. Each of its pages that shows something (one that
+  only redirects is left alone) is given the site's header and a
   line back to the Python reference (`rustdoc.css` lays them out), so the
   way out of it is the same as from any page; under that it is rustdoc's. Build it with
   `RUSTDOCFLAGS='-D warnings' cargo doc --locked -p fastatp --no-deps` in `rust/`.
