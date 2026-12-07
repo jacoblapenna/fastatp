@@ -40,6 +40,8 @@ application on any HTTP stack can carry them.
 
 - `http` gives `resolver::HttpFetch`, a `Fetch` on reqwest with rustls: no
   redirects followed, a time limit, a cap on what is read.
+  It also gives `source::WebSocketSource`, a follower's WebSocket on
+  tokio-tungstenite (decision 4).
 - `axum` gives `DidServer::router`, the server as an `axum::Router`.
 
 They are the stacks most Rust applications already run, which is why they
@@ -93,14 +95,17 @@ A subscriber's queue is bounded. One that reads too slowly is dropped,
 not waited for: it gets what it was already given, then a
 `ConsumerTooSlow` error frame, and reconnects with its cursor.
 
-Where something has to run (a WebSocket per subscriber now; timers and
-background tasks for following later), the code is written on tokio
+Where something has to run (a WebSocket per subscriber; a follower's
+WebSocket, its timeout and its wait before reconnecting; background
+tasks for following later), the code is written on tokio
 directly, behind the default-on feature that already means tokio (`axum`
-for serving, `http` for fetching). There is no runtime-neutral layer for
+for serving, `http` for fetching and following). There is no runtime-neutral layer for
 spawning or sleeping and no feature named for the runtime: an ordinary
 peer is a tokio application, and a builder on another transport keeps
 the deciding part and writes its own loop, which it would have to do
-anyway.
+anyway. Following has the same split as serving: a mirror is fed frames
+and calls no runtime, and a `FrameSource` is what brings them. The one
+shipped, `WebSocketSource`, is under `http`.
 
 ### 5. No hostname is shipped
 

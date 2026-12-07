@@ -62,6 +62,20 @@ To upgrade safely within one minor line, pin with `~=`, for example
     checkpoint). It opens no socket. A
     refused event leaves it unchanged, and `MirrorError::refusal()`
     names the kind (`fastatp::policy::Refusal`).
+  - `fastatp::source`: `FrameSource`, where a mirror's frames come
+    from, and with the `http` feature `WebSocketSource`, which reads a
+    firehose over a WebSocket as Python's `WebSocketFrameSource` does:
+    it reconnects with a capped, doubling wait from the cursor it was
+    last told, treats a connected producer that sends no event as gone,
+    holds frames to the sync spec's 5 MB unless told otherwise, and
+    fetches a checkpoint from `getRepo` on the same host, with the seq
+    that answer names so a follower resumes after it
+    (`RepoMirror::resume_from`). A frame over the limit is an error the
+    follower recovers from with a checkpoint, not a silent reconnect. One difference: only a normal closure
+    ends the stream. A producer that says it is going away is
+    reconnected to, where Python's source stops. The `http` feature
+    gains `tokio-tungstenite` for it, the version axum's WebSocket is
+    already built on.
   - `fastatp::proof::verify` checks a record proof against a `Resolver`:
     the signer's document is resolved, the commit must verify under one
     of its signing keys (never a rotation key), and `Expect` says which

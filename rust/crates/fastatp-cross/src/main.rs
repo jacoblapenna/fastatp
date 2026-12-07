@@ -27,6 +27,9 @@
 //!   serve-did, resolve, serve-peer
 //!       A Rust peer's DID server, resolvers and peer server on real
 //!       sockets (see `net.rs`).
+//!   follow
+//!       A Rust mirror following a firehose over a WebSocket (see
+//!       `net.rs`).
 //!   peer <state_dir> <domain|-> <action> ...
 //!       A Rust peer over a state directory, on the `fastatp` crate alone
 //!       (see `peer.rs`).
@@ -62,10 +65,11 @@ fn main() -> ExitCode {
         Some("serve-did") => net::serve_did(&args[1..]),
         Some("resolve") => net::resolve(&args[1..]),
         Some("serve-peer") => net::serve_peer(&args[1..]),
+        Some("follow") => net::follow(&args[1..]),
         _ => Err(
             "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
                   verify-resolved|verify-chain|any-did-key|sign-any|verify-any|peer|\
-                  serve-did|resolve|serve-peer> ..."
+                  serve-did|resolve|serve-peer|follow> ..."
                 .into(),
         ),
     };
