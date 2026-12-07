@@ -1,0 +1,386 @@
+//! A mirror fed a peer server's frames ends where the repo is: through a
+//! gap, a checkpoint, a `#sync`, a rotated key, and everything it refuses.
+//! No socket is opened: a subscription is read and its frames handed over.
+
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+
+use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
+use fastatp::dagcbor::Value;
+use fastatp::mirror::{MirrorError, RepoMirror};
+use fastatp::policy::Refusal;
+use fastatp::repo::{Repo, WriteOp};
+use fastatp::resolver::{KeyResolver, ResolveError, Resolver};
+use fastatp::server::{PeerServer, Request, Subscription, FIREHOSE_PATH, GET_REPO_PATH};
+use fastatp::storage::Storage;
+use fastatp::BoxFuture;
+use fastatp_core::sync::{decode_frame, encode_frame, SyncError};
+
+const NOTE: &str = "com.example.note";
+const ALICE: &str = "did:web:alice.example";
+
+fn note(text: &str) -> Value {
+    Value::map(vec![
+        ("$type", Value::from(NOTE)),
+        ("text", Value::from(text)),
+    ])
+}
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    pollster::block_on(future)
+}
+
+/// A DID document naming `signing` as the `#atproto` key.
+fn document(did: &str, signing: &Pen, rotation: &[&Pen]) -> Value {
+    let method = |fragment: &str, pen: &Pen| {
+        Value::map(vec![
+            ("id", Value::from(format!("{did}#{fragment}"))),
+            ("type", Value::from("Multikey")),
+            ("controller", Value::from(did)),
+            ("publicKeyMultibase", Value::from(pen.multikey())),
+        ])
+    };
+    let mut methods = vec![method("atproto", signing)];
+    methods.extend(rotation.iter().map(|pen| method("rotation", pen)));
+    Value::map(vec![
+        ("id", Value::from(did)),
+        ("verificationMethod", Value::Array(methods)),
+        (
+            "rotationKeys",
+            Value::Array(
+                rotation
+                    .iter()
+                    .map(|pen| Value::from(pen.did_key()))
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+/// A resolver that answers with whatever document the test last set, or
+/// with a fetch that failed when it set none.
+#[derive(Clone, Default)]
+struct Directory(Arc<Mutex<Option<Value>>>);
+
+impl Directory {
+    fn of(document: Value) -> Self {
+        Directory(Arc::new(Mutex::new(Some(document))))
+    }
+    fn set(&self, document: Option<Value>) {
+        *self.0.lock().unwrap() = document;
+    }
+}
+
+impl Resolver for Directory {
+    fn resolve<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<Value, ResolveError>> {
+        let document = self.0.lock().unwrap().clone();
+        Box::pin(async move {
+            document.ok_or(ResolveError::Unreachable {
+                did: did.to_owned(),
+                reason: "nobody home".to_owned(),
+            })
+        })
+    }
+}
+
+/// A served repo for `did`, and the pen that signs it.
+async fn served(did: &str) -> (PeerServer, Pen) {
+    let pen = Pen::generate(SIGNING_ALGORITHM);
+    let repo = Repo::create(did, pen.clone(), Storage::memory_with_blobs())
+        .await
+        .unwrap();
+    (PeerServer::new(repo), pen)
+}
+
+/// A served `did:key` repo and its DID.
+async fn served_key() -> (PeerServer, String) {
+    let pen = Pen::generate(SIGNING_ALGORITHM);
+    let did = pen.did_key();
+    let repo = Repo::create(&did, pen, Storage::memory_with_blobs())
+        .await
+        .unwrap();
+    (PeerServer::new(repo), did)
+}
+
+async fn from_the_start(server: &PeerServer) -> Subscription {
+    let request = Request::get(FIREHOSE_PATH).with_query("cursor", "0");
+    server.subscribe(&request).await
+}
+
+async fn checkpoint(server: &PeerServer) -> Vec<u8> {
+    let answer = server.handle(Request::get(GET_REPO_PATH)).await;
+    assert_eq!(answer.status, 200);
+    answer.body
+}
+
+/// What the mirror holds is what the repo holds.
+async fn assert_caught_up(mirror: &RepoMirror, server: &PeerServer) {
+    let primary = server.primary();
+    let repo = primary.repo().await;
+    assert_eq!(mirror.rev(), Some(repo.rev()));
+    assert_eq!(
+        mirror.commit().map(|commit| &commit.data),
+        Some(repo.root())
+    );
+    let held: Vec<(String, _)> = mirror
+        .entries()
+        .iter()
+        .map(|(path, cid)| (path.clone(), cid.clone()))
+        .collect();
+    let there: Vec<(String, _)> = repo
+        .list_records(NOTE)
+        .into_iter()
+        .map(|(rkey, cid)| (format!("{NOTE}/{rkey}"), cid))
+        .collect();
+    assert_eq!(held, there);
+    for (path, _) in held {
+        let (collection, rkey) = path.split_once('/').unwrap();
+        assert_eq!(
+            mirror.get_record(collection, rkey).unwrap(),
+            repo.get_record(collection, rkey).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_mirror_follows_a_firehose_from_its_first_frame() {
+    run(async {
+        let (server, did) = served_key().await;
+        let primary = server.primary();
+        primary.put_record(NOTE, "a", note("a")).await.unwrap();
+        primary
+            .apply_writes(vec![
+                WriteOp::update(NOTE, "a", note("b")),
+                WriteOp::create(NOTE, "c", note("c")),
+            ])
+            .await
+            .unwrap();
+        primary.delete_record(NOTE, "c").await.unwrap();
+
+        let mut feed = from_the_start(&server).await;
+        let mut mirror = RepoMirror::new(&did, KeyResolver);
+        assert_eq!((mirror.rev(), mirror.seq()), (None, None));
+
+        // #identity and #account change no records
+        for _ in 0..2 {
+            let found = mirror.handle_frame(&feed.next().await.unwrap()).await;
+            assert!(found.unwrap().is_empty());
+        }
+        let created = mirror.handle_frame(&feed.next().await.unwrap()).await;
+        let created = created.unwrap();
+        assert_eq!(created.len(), 1);
+        assert_eq!(
+            (created[0].path.as_str(), created[0].action),
+            ("com.example.note/a", "create")
+        );
+        assert_eq!(created[0].record, note("a"));
+
+        let changed = mirror.handle_frame(&feed.next().await.unwrap()).await;
+        let actions: Vec<&str> = changed.unwrap().iter().map(|new| new.action).collect();
+        assert_eq!(actions, ["update", "create"]);
+
+        // a delete brings no record, and its block is let go
+        let deleted = mirror.handle_frame(&feed.next().await.unwrap()).await;
+        assert!(deleted.unwrap().is_empty());
+        assert_eq!(mirror.get_record(NOTE, "c").unwrap(), None);
+        assert_eq!(mirror.get_record(NOTE, "a").unwrap(), Some(note("b")));
+
+        assert_eq!(mirror.seq(), Some(feed.last_seq()));
+        assert_caught_up(&mirror, &server).await;
+    });
+}
+
+#[test]
+fn a_gap_is_refused_and_a_checkpoint_closes_it() {
+    run(async {
+        let (server, did) = served_key().await;
+        let primary = server.primary();
+        let mut feed = server.subscribe(&Request::get(FIREHOSE_PATH)).await;
+        let mut mirror = RepoMirror::new(&did, KeyResolver);
+        mirror
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+        assert!(mirror.entries().is_empty());
+
+        primary.put_record(NOTE, "a", note("a")).await.unwrap();
+        primary.put_record(NOTE, "b", note("b")).await.unwrap();
+        let _lost = feed.next().await.unwrap();
+        let after = feed.next().await.unwrap();
+
+        let before = mirror.rev().map(str::to_owned);
+        let refused = mirror.handle_frame(&after).await.unwrap_err();
+        assert!(matches!(refused, MirrorError::Event(SyncError::Gap { .. })));
+        assert_eq!(refused.refusal(), Refusal::CommitGap);
+        // refused whole: nothing of the event was kept
+        assert_eq!(mirror.rev().map(str::to_owned), before);
+        assert!(mirror.entries().is_empty());
+        assert_eq!(mirror.seq(), None);
+
+        mirror
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+        assert_caught_up(&mirror, &server).await;
+
+        // and the stream carries on from there
+        primary.put_record(NOTE, "c", note("c")).await.unwrap();
+        let next = feed.next().await.unwrap();
+        assert_eq!(mirror.handle_frame(&next).await.unwrap().len(), 1);
+        assert_eq!(mirror.seq(), Some(feed.last_seq()));
+        assert_caught_up(&mirror, &server).await;
+    });
+}
+
+#[test]
+fn a_sync_confirms_what_is_held_or_asks_for_the_repo() {
+    run(async {
+        let (server, did) = served_key().await;
+        let primary = server.primary();
+        let mut feed = server.subscribe(&Request::get(FIREHOSE_PATH)).await;
+        primary.put_record(NOTE, "a", note("a")).await.unwrap();
+        let _commit = feed.next().await.unwrap();
+        primary.emit_sync().await.unwrap();
+        let sync = feed.next().await.unwrap();
+
+        // a mirror that is already there: confirmed, nothing to fetch
+        let mut there = RepoMirror::new(&did, KeyResolver);
+        there
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+        assert!(there.handle_frame(&sync).await.unwrap().is_empty());
+        assert!(there.resync_target().is_none());
+        assert_eq!(there.seq(), Some(feed.last_seq()));
+        assert_caught_up(&there, &server).await;
+
+        // a mirror that is not: it keeps what it holds and names the
+        // commit to fetch, until a checkpoint brings it
+        let mut behind = RepoMirror::new(&did, KeyResolver);
+        behind.handle_frame(&sync).await.unwrap();
+        let target = behind.resync_target().expect("a state to fetch").clone();
+        assert_eq!(target.rev, primary.repo().await.rev());
+        assert!(behind.commit().is_none() && behind.entries().is_empty());
+        behind
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+        assert!(behind.resync_target().is_none());
+        assert_caught_up(&behind, &server).await;
+    });
+}
+
+#[test]
+fn a_commit_is_checked_against_the_document_resolved_now() {
+    run(async {
+        let (server, pen) = served(ALICE).await;
+        let primary = server.primary();
+        let directory = Directory::of(document(ALICE, &pen, &[]));
+        let mut feed = server.subscribe(&Request::get(FIREHOSE_PATH)).await;
+        let mut mirror = RepoMirror::new(ALICE, directory.clone());
+        mirror
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+
+        primary.put_record(NOTE, "a", note("a")).await.unwrap();
+        let frame = feed.next().await.unwrap();
+
+        // no document to be had: nothing was checked, and it may pass
+        directory.set(None);
+        let refused = mirror.handle_frame(&frame).await.unwrap_err();
+        assert!(matches!(refused, MirrorError::Unresolved(_)));
+        assert_eq!(refused.refusal(), Refusal::Unresolved);
+
+        // the key was rotated away: the same bytes no longer verify
+        let stranger = Pen::generate(SIGNING_ALGORITHM);
+        directory.set(Some(document(ALICE, &stranger, &[])));
+        let refused = mirror.handle_frame(&frame).await.unwrap_err();
+        assert!(matches!(refused, MirrorError::BadSignature(_)));
+        assert_eq!(refused.refusal(), Refusal::BadSignature);
+
+        // the signer is in the document, but as a rotation key: those
+        // manage the identity and never sign records
+        directory.set(Some(document(ALICE, &stranger, &[&pen])));
+        let refused = mirror.handle_frame(&frame).await.unwrap_err();
+        assert_eq!(refused.refusal(), Refusal::BadSignature);
+
+        // a document with nothing but rotation keys has no signing key
+        directory.set(Some(document(ALICE, &pen, &[&pen])));
+        let refused = mirror.handle_frame(&frame).await.unwrap_err();
+        assert!(matches!(refused, MirrorError::BadDocument { .. }));
+        assert_eq!(refused.refusal(), Refusal::BadEvent);
+
+        // a document for somebody else is not alice's
+        directory.set(Some(document("did:web:mallory.example", &pen, &[])));
+        let refused = mirror.handle_frame(&frame).await.unwrap_err();
+        assert!(matches!(refused, MirrorError::BadDocument { .. }));
+
+        // every one of those left the mirror where it was
+        assert!(mirror.entries().is_empty() && mirror.seq().is_none());
+        directory.set(Some(document(ALICE, &pen, &[])));
+        assert_eq!(mirror.handle_frame(&frame).await.unwrap().len(), 1);
+        assert_caught_up(&mirror, &server).await;
+    });
+}
+
+#[test]
+fn another_peers_commit_and_a_doctored_one_are_refused() {
+    run(async {
+        let (server, did) = served_key().await;
+        let (other, _other_did) = served_key().await;
+        let mut feed = server.subscribe(&Request::get(FIREHOSE_PATH)).await;
+        let mut theirs = other.subscribe(&Request::get(FIREHOSE_PATH)).await;
+        let mut mirror = RepoMirror::new(&did, KeyResolver);
+
+        other
+            .primary()
+            .put_record(NOTE, "a", note("a"))
+            .await
+            .unwrap();
+        let foreign = theirs.next().await.unwrap();
+        let refused = mirror.handle_frame(&foreign).await.unwrap_err();
+        assert!(matches!(refused, MirrorError::WrongDid { .. }));
+        assert_eq!(refused.refusal(), Refusal::BadSignature);
+
+        // a sound commit announced with a write it did not make
+        server
+            .primary()
+            .put_record(NOTE, "a", note("a"))
+            .await
+            .unwrap();
+        let frame = feed.next().await.unwrap();
+        let (_header, body) = decode_frame(&frame).unwrap();
+        let Value::Map(mut fields) = body else {
+            panic!("a commit body is a map")
+        };
+        for (name, value) in fields.iter_mut() {
+            if name == "ops" {
+                *value = Value::Array(Vec::new());
+            }
+        }
+        let doctored = encode_frame("#commit", &Value::Map(fields)).unwrap();
+        let refused = mirror.handle_frame(&doctored).await.unwrap_err();
+        assert_eq!(refused.refusal(), Refusal::BadEvent);
+        assert!(mirror.commit().is_none());
+
+        // bytes that are no frame at all
+        let refused = mirror.handle_frame(b"not a frame").await.unwrap_err();
+        assert!(matches!(refused, MirrorError::Frame(_)));
+        assert_eq!(refused.refusal(), Refusal::BadEvent);
+
+        assert_eq!(mirror.handle_frame(&frame).await.unwrap().len(), 1);
+        assert_caught_up(&mirror, &server).await;
+    });
+}
+
+#[test]
+fn a_mirror_and_its_futures_cross_threads() {
+    fn send<T: Send>(_: &T) {}
+    fn sync<T: Sync>(_: &T) {}
+    let mut mirror = RepoMirror::new("did:web:alice.example", KeyResolver);
+    send(&mirror);
+    sync(&mirror);
+    send(&mirror.load_checkpoint(b""));
+    send(&mirror.handle_frame(b""));
+}

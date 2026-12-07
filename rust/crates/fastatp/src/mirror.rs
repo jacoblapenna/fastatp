@@ -1,0 +1,413 @@
+//! A verified copy of one peer's repo, kept up to date from its firehose.
+//!
+//! A [`RepoMirror`] is the following half of sync. It is fed what the
+//! producer sends, frame by frame, and holds what those frames prove: the
+//! records, the last signed commit, and the sequence number to resume
+//! from. It opens no socket and starts nothing: whoever carries the
+//! frames hands them over.
+//!
+//! Every commit is checked three ways before anything changes. Its
+//! signature must verify under a signing key of the producer's DID
+//! document, resolved afresh each time so a rotated key stops working.
+//! The announced writes, applied to the records held, must rebuild
+//! exactly the tree the commit signed. And the event's own blocks, with
+//! the writes undone, must lead back to the tree held before. An event
+//! that fails any of them is refused and the mirror is as it was.
+//!
+//! ```
+//! use fastatp::dagcbor::Value;
+//! use fastatp::identity::Identity;
+//! use fastatp::mirror::RepoMirror;
+//! use fastatp::resolver::KeyResolver;
+//!
+//! # pollster::block_on(async {
+//! let mut alice = Identity::builder().bootstrap().await?;
+//! let note = Value::map(vec![("text", Value::from("hello"))]);
+//! alice.repo_mut().put_record("com.example.note", "first", note).await?;
+//!
+//! // bob holds a copy: the whole repo once, then a frame per commit
+//! let mut copy = RepoMirror::new(alice.did(), KeyResolver);
+//! copy.load_checkpoint(&alice.repo().export_car()?).await?;
+//! assert!(copy.get_record("com.example.note", "first")?.is_some());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! # }).unwrap();
+//! ```
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use fastatp_core::sync::{decode_frame, Event, FrameError, SyncError, Synced};
+use thiserror::Error;
+
+pub use fastatp_core::sync::NewRecord;
+
+use crate::cid::Cid;
+use crate::commit::Commit;
+use crate::crypto::{Algorithm, PublicKey};
+use crate::dagcbor::{self, DagCborError, Value};
+use crate::policy::{DeprecatedKey, DeprecatedKeyHandler, Refusal, Seen};
+use crate::resolver::{signing_keys, KeysError, ResolveError, Resolver};
+
+/// Why the mirror refused what it was fed. The mirror is unchanged.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum MirrorError {
+    /// The bytes are not an event frame, or are the producer's own error
+    /// frame.
+    #[error(transparent)]
+    Frame(#[from] FrameError),
+    /// The event does not hold together, or does not follow what the
+    /// mirror holds.
+    #[error(transparent)]
+    Event(#[from] SyncError),
+    /// The commit is for another DID than the one mirrored.
+    #[error("commit is for {commit}, expected {expected}")]
+    WrongDid {
+        /// The DID the commit names.
+        commit: String,
+        /// The DID this mirror follows.
+        expected: String,
+    },
+    /// The commit's signature verifies under none of the producer's
+    /// current signing keys.
+    #[error("{0}: commit signature does not verify")]
+    BadSignature(String),
+    /// The commit verified under a key of a deprecated type, and the
+    /// handler set with [`RepoMirror::on_deprecated_key`] refused it.
+    #[error(
+        "{did}: commit is signed with a {} key, which this peer's deprecated-key handler refuses",
+        algorithm.name()
+    )]
+    DeprecatedKey {
+        /// The producer.
+        did: String,
+        /// The type of the key that signed.
+        algorithm: Algorithm,
+    },
+    /// No document could be had for the producer, so the event was not
+    /// checked at all. The cause may pass, and the same event may verify
+    /// a moment later.
+    #[error(transparent)]
+    Unresolved(ResolveError),
+    /// The producer's document is not one to check a signature against:
+    /// it is for another DID, or names no usable signing key.
+    #[error("{did}: unusable DID document: {reason}")]
+    BadDocument {
+        /// The producer.
+        did: String,
+        /// What is wrong with its document.
+        reason: String,
+    },
+}
+
+impl MirrorError {
+    /// The kind of refusal this is, by the name a builder's handler is
+    /// registered for.
+    pub fn refusal(&self) -> Refusal {
+        match self {
+            MirrorError::Event(error) => Refusal::of(error),
+            MirrorError::WrongDid { .. } | MirrorError::BadSignature(_) => Refusal::BadSignature,
+            MirrorError::DeprecatedKey { .. } => Refusal::DeprecatedKey,
+            MirrorError::Unresolved(_) => Refusal::Unresolved,
+            MirrorError::Frame(_) | MirrorError::BadDocument { .. } => Refusal::BadEvent,
+        }
+    }
+}
+
+/// A verified follower of one producer's repo.
+pub struct RepoMirror {
+    did: String,
+    resolver: Arc<dyn Resolver>,
+    entries: BTreeMap<String, Cid>,
+    blocks: HashMap<Cid, Vec<u8>>,
+    commit: Option<Commit>,
+    seq: Option<i64>,
+    resync_target: Option<Commit>,
+    on_deprecated_key: Option<Arc<dyn DeprecatedKeyHandler>>,
+}
+
+impl std::fmt::Debug for RepoMirror {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RepoMirror")
+            .field("did", &self.did)
+            .field("rev", &self.rev())
+            .field("seq", &self.seq)
+            .field("records", &self.entries.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RepoMirror {
+    /// An empty mirror of `did`'s repo. `resolver` finds the producer's
+    /// document each time a commit is checked; a `did:key` is read from
+    /// its own name and never asked of it.
+    pub fn new(did: impl Into<String>, resolver: impl Resolver + 'static) -> Self {
+        RepoMirror {
+            did: did.into(),
+            resolver: Arc::new(resolver),
+            entries: BTreeMap::new(),
+            blocks: HashMap::new(),
+            commit: None,
+            seq: None,
+            resync_target: None,
+            on_deprecated_key: None,
+        }
+    }
+
+    /// Ask `handler` when a commit verifies under a key whose type is
+    /// deprecated. It is asked only after the signature verified, and its
+    /// one power is to refuse: without a handler such a key is admitted.
+    pub fn on_deprecated_key(mut self, handler: impl DeprecatedKeyHandler + 'static) -> Self {
+        self.on_deprecated_key = Some(Arc::new(handler));
+        self
+    }
+
+    /// The DID whose repo this mirrors.
+    pub fn did(&self) -> &str {
+        &self.did
+    }
+
+    /// The last commit verified and adopted; none before the first.
+    pub fn commit(&self) -> Option<&Commit> {
+        self.commit.as_ref()
+    }
+
+    /// The revision of the last commit adopted.
+    pub fn rev(&self) -> Option<&str> {
+        self.commit.as_ref().map(|commit| commit.rev.as_str())
+    }
+
+    /// The sequence number of the last event taken in: the cursor to
+    /// resume the firehose from.
+    pub fn seq(&self) -> Option<i64> {
+        self.seq
+    }
+
+    /// Set when a `#sync` announced a state this mirror does not hold.
+    /// Whoever carries the frames should fetch the producer's whole repo
+    /// and hand it to [`load_checkpoint`](Self::load_checkpoint), which
+    /// clears it.
+    pub fn resync_target(&self) -> Option<&Commit> {
+        self.resync_target.as_ref()
+    }
+
+    /// Every record held, as its `collection/rkey` path and its CID.
+    pub fn entries(&self) -> &BTreeMap<String, Cid> {
+        &self.entries
+    }
+
+    /// The record at `collection/rkey`; none when the producer has no
+    /// such record.
+    pub fn get_record(&self, collection: &str, rkey: &str) -> Result<Option<Value>, DagCborError> {
+        let block = self
+            .entries
+            .get(&format!("{collection}/{rkey}"))
+            .and_then(|cid| self.blocks.get(cid));
+        block.map(|block| dagcbor::decode(block)).transpose()
+    }
+
+    /// Take in one frame off the producer's firehose. Answers with the
+    /// records a `#commit` created or updated; a `#sync` and every other
+    /// kind of event answer with none.
+    pub async fn handle_frame(&mut self, frame: &[u8]) -> Result<Vec<NewRecord>, MirrorError> {
+        let (header, body) = decode_frame(frame)?;
+        match header.get("t").and_then(Value::as_str) {
+            Some("#commit") => self.apply_commit(&body).await,
+            Some("#sync") => self.apply_sync(&body).await.map(|()| Vec::new()),
+            // #account, #identity, #info and kinds yet to come change no
+            // records
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// Verify one `#commit` body and apply it. Answers with the records
+    /// it created or updated.
+    pub async fn apply_commit(&mut self, body: &Value) -> Result<Vec<NewRecord>, MirrorError> {
+        let event = Event::open_commit(body)?;
+        self.verify(&event.commit).await?;
+        // the core checks the event against what is held, by induction
+        // and by inversion, and answers with what to change
+        let local = self
+            .commit
+            .as_ref()
+            .map(|commit| (commit.rev.as_str(), &commit.data));
+        let applied = event.apply_commit(body, &self.entries, local)?;
+
+        // nothing changed until here: a refused commit leaves no trace
+        for (path, cid) in applied.changes {
+            match cid {
+                Some(cid) => self.entries.insert(path, cid),
+                None => self.entries.remove(&path),
+            };
+        }
+        self.blocks.extend(applied.blocks);
+        self.commit = Some(event.commit);
+        // keep the blocks of current records only, as the producer's own
+        // store does
+        let live: HashSet<&Cid> = self.entries.values().collect();
+        self.blocks.retain(|cid, _| live.contains(cid));
+        if let Some(seq) = body.get("seq").and_then(Value::as_integer) {
+            self.seq = Some(seq);
+        }
+        Ok(applied.records)
+    }
+
+    /// Verify one `#sync` body: the producer asserting where its repo is.
+    ///
+    /// When that is the tree already held, the commit is adopted and
+    /// nothing else moves. When the event carried the whole tree, it is
+    /// adopted. Otherwise, as in the commit alone that the sync spec
+    /// describes, [`resync_target`](Self::resync_target) is set and the
+    /// records held stay as they are until the repo is fetched.
+    pub async fn apply_sync(&mut self, body: &Value) -> Result<(), MirrorError> {
+        let event = Event::open_sync(body)?;
+        self.verify(&event.commit).await?;
+        let held = self.commit.as_ref().map(|commit| &commit.data);
+        let outcome = event.apply_sync(body, held)?;
+        if let Some(seq) = body.get("seq").and_then(Value::as_integer) {
+            self.seq = Some(seq);
+        }
+        match outcome {
+            Synced::Confirmed => {
+                self.commit = Some(event.commit);
+                self.resync_target = None;
+            }
+            Synced::Resync => self.resync_target = Some(event.commit),
+            Synced::Loaded(entries) => self.adopt(event, entries),
+        }
+        Ok(())
+    }
+
+    /// Adopt the producer's whole repo, as a CAR (what its `getRepo`
+    /// route answers with), in place of whatever is held.
+    pub async fn load_checkpoint(&mut self, car: &[u8]) -> Result<(), MirrorError> {
+        let event = Event::open_checkpoint(car)?;
+        self.verify(&event.commit).await?;
+        let entries = event.load().map_err(SyncError::from)?;
+        self.adopt(event, entries);
+        Ok(())
+    }
+
+    fn adopt(&mut self, event: Event, entries: BTreeMap<String, Cid>) {
+        self.blocks = event.blocks().clone();
+        self.entries = entries;
+        self.commit = Some(event.commit);
+        self.resync_target = None;
+    }
+
+    /// The commit is for this mirror's DID and signed by one of its
+    /// current signing keys.
+    async fn verify(&self, commit: &Commit) -> Result<(), MirrorError> {
+        if commit.did != self.did {
+            return Err(MirrorError::WrongDid {
+                commit: commit.did.clone(),
+                expected: self.did.clone(),
+            });
+        }
+        // resolved for every commit: the resolver has the cache, and a
+        // key pinned here would outlive its rotation
+        let keys = signing_keys(self.resolver.as_ref(), &self.did)
+            .await
+            .map_err(|error| match error {
+                KeysError::Unresolved(error) => MirrorError::Unresolved(error),
+                KeysError::BadDocument(reason) => MirrorError::BadDocument {
+                    did: self.did.clone(),
+                    reason,
+                },
+            })?;
+        let Some(key) = keys.iter().find(|key| commit.verify(key)) else {
+            return Err(MirrorError::BadSignature(self.did.clone()));
+        };
+        let algorithm = algorithm_of(key);
+        self.key_proved(algorithm, algorithm.deprecated_successor())
+            .await
+    }
+
+    /// A commit verified under a key of type `algorithm`. If the type is
+    /// on its way out, say so and let the builder's handler refuse it.
+    async fn key_proved(
+        &self,
+        algorithm: Algorithm,
+        successor: Option<Algorithm>,
+    ) -> Result<(), MirrorError> {
+        let Some(successor) = successor else {
+            return Ok(());
+        };
+        log::warn!(
+            "{}: commit signed with a {} key, which is deprecated; its owner should rotate to {}",
+            self.did,
+            algorithm.name(),
+            successor.name()
+        );
+        let Some(handler) = &self.on_deprecated_key else {
+            return Ok(());
+        };
+        let seen = DeprecatedKey {
+            seen: Seen::Commit,
+            did: self.did.clone(),
+            algorithm,
+            successor,
+        };
+        if handler.admit(&seen).await {
+            return Ok(());
+        }
+        Err(MirrorError::DeprecatedKey {
+            did: self.did.clone(),
+            algorithm,
+        })
+    }
+}
+
+fn algorithm_of(key: &PublicKey) -> Algorithm {
+    Algorithm::Ecdsa(key.curve())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::{ROTATION_ALGORITHM, SIGNING_ALGORITHM};
+    use crate::resolver::KeyResolver;
+
+    // No algorithm is deprecated today, so no commit can reach the
+    // handler from outside: these ask as a verified commit would, with a
+    // successor the table does not hold yet.
+    fn outgoing() -> (Algorithm, Option<Algorithm>) {
+        (
+            Algorithm::Ecdsa(SIGNING_ALGORITHM),
+            Some(ROTATION_ALGORITHM),
+        )
+    }
+
+    #[test]
+    fn a_deprecated_key_is_admitted_until_a_handler_refuses_it() {
+        pollster::block_on(async {
+            let (algorithm, successor) = outgoing();
+            let mirror = RepoMirror::new("did:example:alice", KeyResolver);
+            assert!(mirror.key_proved(algorithm, successor).await.is_ok());
+
+            let mirror = mirror.on_deprecated_key(|key: &DeprecatedKey| {
+                assert_eq!(key.seen, Seen::Commit);
+                assert_eq!(key.did, "did:example:alice");
+                false
+            });
+            let refused = mirror.key_proved(algorithm, successor).await.unwrap_err();
+            assert_eq!(refused.refusal(), Refusal::DeprecatedKey);
+            assert!(refused
+                .to_string()
+                .contains("deprecated-key handler refuses"));
+
+            let mirror = mirror.on_deprecated_key(|_: &DeprecatedKey| true);
+            assert!(mirror.key_proved(algorithm, successor).await.is_ok());
+        });
+    }
+
+    #[test]
+    fn a_current_key_is_never_asked_about() {
+        pollster::block_on(async {
+            let mirror = RepoMirror::new("did:example:alice", KeyResolver)
+                .on_deprecated_key(|_: &DeprecatedKey| panic!("asked about a current key"));
+            let algorithm = Algorithm::Ecdsa(SIGNING_ALGORITHM);
+            assert!(mirror.key_proved(algorithm, None).await.is_ok());
+        });
+    }
+}

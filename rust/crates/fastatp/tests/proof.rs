@@ -1,0 +1,208 @@
+//! A record proof checked against a resolved DID document: who signed it,
+//! which keys may have, and what it carries.
+
+use std::future::Future;
+
+use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
+use fastatp::dagcbor::Value;
+use fastatp::proof::{self, Expect, ProofError, VerifyError};
+use fastatp::repo::Repo;
+use fastatp::resolver::{KeyResolver, ResolveError, Resolver};
+use fastatp::storage::Storage;
+use fastatp::BoxFuture;
+
+const NOTE: &str = "com.example.note";
+const ALICE: &str = "did:web:alice.example";
+
+fn note(text: &str) -> Value {
+    Value::map(vec![
+        ("$type", Value::from(NOTE)),
+        ("text", Value::from(text)),
+    ])
+}
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    pollster::block_on(future)
+}
+
+/// A resolver that knows one document, or none.
+struct Directory(Option<Value>);
+
+impl Resolver for Directory {
+    fn resolve<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<Value, ResolveError>> {
+        Box::pin(async move {
+            self.0
+                .clone()
+                .ok_or(ResolveError::NoResolver(did.to_owned()))
+        })
+    }
+}
+
+fn document(did: &str, signing: &Pen, rotation: &[&Pen]) -> Value {
+    let method = |fragment: &str, pen: &Pen| {
+        Value::map(vec![
+            ("id", Value::from(format!("{did}#{fragment}"))),
+            ("type", Value::from("Multikey")),
+            ("controller", Value::from(did)),
+            ("publicKeyMultibase", Value::from(pen.multikey())),
+        ])
+    };
+    // the signing key is listed last: #atproto is found wherever it sits
+    let mut methods: Vec<Value> = rotation.iter().map(|pen| method("rotation", pen)).collect();
+    methods.push(method("atproto", signing));
+    Value::map(vec![
+        ("id", Value::from(did)),
+        ("verificationMethod", Value::Array(methods)),
+        (
+            "rotationKeys",
+            Value::Array(
+                rotation
+                    .iter()
+                    .map(|pen| Value::from(pen.did_key()))
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+/// Alice's repo with two notes, and the pen that signs it.
+async fn alice() -> (Repo, Pen) {
+    let pen = Pen::generate(SIGNING_ALGORITHM);
+    let mut repo = Repo::create(ALICE, pen.clone(), Storage::memory())
+        .await
+        .unwrap();
+    repo.put_record(NOTE, "one", note("one")).await.unwrap();
+    repo.put_record(NOTE, "two", note("two")).await.unwrap();
+    (repo, pen)
+}
+
+#[test]
+fn a_proof_verifies_through_a_resolver_and_names_who_signed() {
+    run(async {
+        let (repo, pen) = alice().await;
+        let cold = Pen::generate(SIGNING_ALGORITHM);
+        let directory = Directory(Some(document(ALICE, &pen, &[&cold])));
+        let mail = repo.prove(NOTE, "one").unwrap();
+
+        let read = proof::verify(&mail, &directory, Expect::any())
+            .await
+            .unwrap();
+        assert_eq!((read.did.as_str(), read.rev.as_str()), (ALICE, repo.rev()));
+        assert_eq!(
+            (read.collection.as_str(), read.rkey.as_str()),
+            (NOTE, "one")
+        );
+        assert_eq!(read.record, note("one"));
+
+        let expect = Expect::any().signer(ALICE).path("com.example.note/one");
+        let read = proof::verify(&mail, &directory, expect).await.unwrap();
+        assert_eq!(read.record, note("one"));
+
+        // through a resolver held as a trait object, as an app holds one
+        let held: Box<dyn Resolver> = Box::new(directory);
+        assert!(proof::verify(&mail, held.as_ref(), Expect::any())
+            .await
+            .is_ok());
+    });
+}
+
+#[test]
+fn a_did_key_proof_needs_no_resolver_at_all() {
+    run(async {
+        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let did = pen.did_key();
+        let mut repo = Repo::create(&did, pen, Storage::memory()).await.unwrap();
+        repo.put_record(NOTE, "one", note("one")).await.unwrap();
+        let mail = repo.prove(NOTE, "one").unwrap();
+        // a resolver that knows nobody is never asked
+        let read = proof::verify(&mail, &Directory(None), Expect::any().signer(&did)).await;
+        assert_eq!(read.unwrap().did, did);
+    });
+}
+
+#[test]
+fn the_wrong_signer_and_the_wrong_record_are_refused() {
+    run(async {
+        let (repo, pen) = alice().await;
+        let directory = Directory(Some(document(ALICE, &pen, &[])));
+        let mail = repo.prove(NOTE, "one").unwrap();
+
+        let expect = Expect::any().signer("did:web:bob.example");
+        let refused = proof::verify(&mail, &directory, expect).await.unwrap_err();
+        assert!(matches!(refused, VerifyError::SignerMismatch { .. }));
+
+        // the proof walks past a neighbour without carrying it
+        let expect = Expect::any().path("com.example.note/two");
+        let refused = proof::verify(&mail, &directory, expect).await.unwrap_err();
+        assert!(matches!(
+            refused,
+            VerifyError::Proof(ProofError::MissingRecordBlock | ProofError::NotWitnessed(_))
+        ));
+        let expect = Expect::any().path("com.example.note/absent");
+        let refused = proof::verify(&mail, &directory, expect).await.unwrap_err();
+        assert!(matches!(
+            refused,
+            VerifyError::Proof(ProofError::NotWitnessed(_))
+        ));
+    });
+}
+
+#[test]
+fn a_tampered_proof_is_refused_wherever_the_byte_is() {
+    run(async {
+        let (repo, pen) = alice().await;
+        let directory = Directory(Some(document(ALICE, &pen, &[])));
+        let mail = repo.prove(NOTE, "one").unwrap();
+        for index in 0..mail.len() {
+            let mut bent = mail.clone();
+            bent[index] ^= 0x01;
+            let read = proof::verify(&bent, &directory, Expect::any().signer(ALICE)).await;
+            assert!(read.is_err(), "byte {index} changed and the proof held");
+        }
+    });
+}
+
+#[test]
+fn only_a_current_signing_key_of_the_signers_own_document_counts() {
+    run(async {
+        let (repo, pen) = alice().await;
+        let stranger = Pen::generate(SIGNING_ALGORITHM);
+        let mail = repo.prove(NOTE, "one").unwrap();
+        let check = |document: Option<Value>| {
+            let mail = mail.clone();
+            async move {
+                proof::verify(&mail, &Directory(document), Expect::any())
+                    .await
+                    .unwrap_err()
+            }
+        };
+
+        // rotated away
+        let refused = check(Some(document(ALICE, &stranger, &[]))).await;
+        assert!(matches!(
+            refused,
+            VerifyError::Proof(ProofError::SignatureInvalid)
+        ));
+        // in the document, but as a rotation key
+        let refused = check(Some(document(ALICE, &stranger, &[&pen]))).await;
+        assert!(matches!(
+            refused,
+            VerifyError::Proof(ProofError::SignatureInvalid)
+        ));
+        // nothing but rotation keys
+        let refused = check(Some(document(ALICE, &pen, &[&pen]))).await;
+        assert!(matches!(refused, VerifyError::BadDocument(_)));
+        // the right key in somebody else's document
+        let refused = check(Some(document("did:web:mallory.example", &pen, &[]))).await;
+        assert!(matches!(refused, VerifyError::BadDocument(_)));
+        // no document at all
+        let refused = check(None).await;
+        assert!(matches!(refused, VerifyError::Unresolved(_)));
+    });
+}
+
+#[test]
+fn verifying_crosses_threads() {
+    fn send<T: Send>(_: &T) {}
+    send(&proof::verify(b"", &KeyResolver, Expect::any()));
+}
