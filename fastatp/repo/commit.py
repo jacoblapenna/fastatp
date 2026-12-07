@@ -1,8 +1,10 @@
 """Signed repository commits.
 
 A commit is the signed root of the repo: ``{did, version: 3, data: <MST root
-CID>, rev: <TID>, prev: null}`` plus ``sig`` (compact low-S ECDSA over the
-canonical DAG-CBOR of the unsigned object). Present-state repos never point
+CID>, rev: <TID>, prev: null}`` plus ``sig``, the signature over the
+canonical DAG-CBOR of the unsigned object: compact low-S ECDSA, as atproto
+requires, or an ML-DSA-87 signature made under the commit context when the
+builder chose a post-quantum pen (ADR 0009). Present-state repos never point
 ``prev`` at an older commit — there is no walkable history chain.
 
 The checks that make a block or a decoded map a commit are FastATP's Rust
@@ -67,8 +69,9 @@ class Commit:
         """Sign a commit through the signer seam.
 
         ``signing_key`` is a private key or any :class:`Signer` (a TPM, an
-        HSM, a secure element); the signature is normalized to compact low-S
-        and verified against the signer's public key before the commit exists.
+        HSM, a secure element). An ECDSA signature is normalized to compact
+        low-S; an ML-DSA one is taken as it is. Either is verified against
+        the signer's public key before the commit exists.
         """
         validate_did(did)
         validate_tid(rev)

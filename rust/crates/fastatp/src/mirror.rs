@@ -171,8 +171,12 @@ impl RepoMirror {
     }
 
     /// The record-signing algorithms this mirror accepts, in place of the
-    /// default, which is what atproto verifies (ADR 0009). A commit signed
-    /// with any other is refused without its signature being looked at.
+    /// default, which is what atproto verifies (ADR 0009). A key of any
+    /// other algorithm is never tried. When the producer's document offers
+    /// no key of an accepted one, the refusal is
+    /// [`MirrorError::AlgorithmNotAccepted`]; when it offers one beside a
+    /// key that is not accepted, a commit signed by the latter is a
+    /// [`MirrorError::BadSignature`] like any other that fails.
     pub fn accepting(mut self, algorithms: AcceptedAlgorithms) -> Self {
         self.accepted = algorithms;
         self

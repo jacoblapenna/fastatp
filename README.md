@@ -346,25 +346,32 @@ If your peers only talk to each other, you can sign everything with
 ML-DSA-87, a post-quantum algorithm, today:
 
 ```python
+import asyncio
+
 from fastatp import Identity
 from fastatp.crypto import ATPROTO_SIGNING_ALGORITHMS, POST_QUANTUM_SIGNING_ALGORITHM
 
-alice = await Identity.bootstrap(
-    domain="alice.example",
-    state_dir="state",
-    algorithm=POST_QUANTUM_SIGNING_ALGORITHM,  # the pen
-)
-server = alice.create_server(
-    # what this peer reads: atproto's curves, and post-quantum peers too
-    accept_algorithms=(*ATPROTO_SIGNING_ALGORITHMS, POST_QUANTUM_SIGNING_ALGORITHM),
-)
+
+async def main() -> None:
+    alice = await Identity.bootstrap(
+        domain="alice.example",
+        state_dir="state",
+        algorithm=POST_QUANTUM_SIGNING_ALGORITHM,  # the pen
+    )
+    server = alice.create_server(
+        # what this peer reads: atproto's curves, and post-quantum peers too
+        accept_algorithms=(*ATPROTO_SIGNING_ALGORITHMS, POST_QUANTUM_SIGNING_ALGORITHM),
+    )
+
+
+asyncio.run(main())
 ```
 
 Two things follow, and both are deliberate. A repo signed this way is not
 on atproto: an atproto reader refuses its key type. And a FastATP peer
 reads only the algorithms it was told to accept, so a default peer refuses
-such a repo with an error that says which algorithm it would have to
-accept. What a peer signs with and what it accepts are separate settings.
+a peer that signs only this way, with an error that says which algorithm
+it would have to accept. What a peer signs with and what it accepts are separate settings.
 The choice is from the algorithms the library carries, never one you
 supply. A post-quantum peer needs a `did:web` identity, because its
 `did:key` would be longer than a DID may be. The reasoning is in

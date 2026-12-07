@@ -153,8 +153,8 @@ async def test_a_post_quantum_peer_needs_a_domain():
         await Identity.bootstrap(signer=crypto.as_signer(crypto.generate_key(PQ)))
     with pytest.raises(IdentityError, match="disagree"):
         await Identity.bootstrap(domain="a.example", ephemeral_ok=True, curve="k256", algorithm=PQ)
-    # the two names for a curve agree
-    identity = await Identity.bootstrap(curve="p256", algorithm="p256")
+    # the two names for a curve agree, by whichever alias
+    identity = await Identity.bootstrap(curve="secp256r1", algorithm="p256")
     assert identity.curve == "p256"
 
 

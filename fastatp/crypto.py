@@ -283,6 +283,12 @@ def algorithm_of(key: AnyPrivateKey | AnyPublicKey) -> str:
     return curve_name(key.curve)
 
 
+def _algorithm_name(name: str) -> str:
+    """The canonical name of an algorithm given by any name it goes by
+    (a curve's aliases included), so two names for one are seen as one."""
+    return MLDSA87 if name == MLDSA87 else curve_name(name)
+
+
 def generate_key(algorithm: str) -> AnyPrivateKey:
     """Generate a new private key of any algorithm FastATP knows."""
     if algorithm == MLDSA87:

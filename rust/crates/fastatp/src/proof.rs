@@ -63,8 +63,10 @@ impl<'a> Expect<'a> {
     }
 
     /// The record-signing algorithms to accept, in place of the default,
-    /// which is what atproto verifies (ADR 0009). A proof signed with any
-    /// other is refused without its signature being looked at.
+    /// which is what atproto verifies (ADR 0009). A key of any other
+    /// algorithm is never tried: a signer whose document offers no key of
+    /// an accepted one is refused as
+    /// [`VerifyError::AlgorithmNotAccepted`].
     pub fn accepting(mut self, algorithms: &'a AcceptedAlgorithms) -> Self {
         self.accepted = Some(algorithms);
         self

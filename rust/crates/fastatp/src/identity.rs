@@ -718,6 +718,11 @@ async fn load(
         };
         Pen::software(key)
     };
+    if chain.is_none() && !matches!(pen.algorithm(), Algorithm::Ecdsa(_)) {
+        // no mint writes such a state: a did:key of this pen is longer
+        // than a DID may be
+        return Err(IdentityError::DomainRequired(pen.algorithm()));
+    }
 
     let pen_key = pen.multikey();
     if let (Some(pages), Some(head_key)) = (&mut chain, &head_key) {

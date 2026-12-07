@@ -72,12 +72,15 @@ generated or returned here at all; leave it out, as above, and the one
 
 A peer signs with secp256k1, which atproto verifies, and accepts what
 atproto verifies. Both are yours to change, from the algorithms the crate
-carries: `Identity::builder().algorithm(POST_QUANTUM_SIGNING_ALGORITHM)`
-mints an ML-DSA-87 pen, and `AcceptedAlgorithms` (given to a `RepoMirror`,
-a `PeerApp` or `proof::verify`) says which algorithms a peer reads. A repo
-signed with ML-DSA-87 is not on atproto, a peer that was not told to
-accept it refuses it and says why, and such a peer needs a `did:web`
-identity (ADR 0009).
+carries:
+`Identity::builder().algorithm(fastatp::crypto::POST_QUANTUM_SIGNING_ALGORITHM)`
+mints an ML-DSA-87 pen, and `fastatp::crypto::AcceptedAlgorithms` says
+which algorithms a peer reads. It is given to `RepoMirror::accepting`, to
+`PeerApp::builder(..).accepting`, and to `proof::verify` through
+`Expect::accepting`. A repo signed with ML-DSA-87 is not on atproto, and
+a peer that was not told to accept the algorithm refuses it and says why.
+The peer that signs with ML-DSA-87 needs a `did:web` identity; the peer
+that reads it can be any (ADR 0009).
 
 A Rust peer and a Python peer keep the same state directory and the same
 built-in SQLite tables, so a device can switch from one to the other with

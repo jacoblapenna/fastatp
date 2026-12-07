@@ -349,19 +349,24 @@ def test_both_languages_keep_the_same_state_directory(rust, tmp_path):
 async def test_a_post_quantum_identity_goes_back_and_forth(cross_bin, tmp_path):
     pq = crypto.POST_QUANTUM_SIGNING_ALGORITHM
 
-    def rust_peer(*action: str) -> dict:
+    def rust_peer(*action: str, mint: bool = False) -> dict:
+        # the algorithm is asked for at the mint only: after that it is
+        # read from the state directory, with nothing said
+        env = dict(os.environ)
+        env.pop("FASTATP_CROSS_ALGORITHM", None)
+        if mint:
+            env["FASTATP_CROSS_ALGORITHM"] = pq
         result = subprocess.run(
             [str(cross_bin), "peer", str(tmp_path), DOMAIN, *action],
             capture_output=True,
             text=True,
             timeout=60,
-            # the algorithm is asked for at the mint and read from the state after
-            env=dict(os.environ, FASTATP_CROSS_ALGORITHM=pq),
+            env=env,
         )
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
-    minted = rust_peer("put", NOTE, "first", '{"text": "from rust"}')
+    minted = rust_peer("put", NOTE, "first", '{"text": "from rust"}', mint=True)
     assert minted["algorithm"] == pq and minted["signature_bytes"] == 4627
     assert minted["head_verifies"] is True
 

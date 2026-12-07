@@ -56,6 +56,7 @@ from fastatp.crypto import (
     SIGNING_ALGORITHM,
     AnyPrivateKey,
     Signer,
+    _algorithm_name,
     algorithm_of,
     as_signer,
     decode_any_did_key,
@@ -422,7 +423,7 @@ class Identity:
         longer than a DID may be. A pen that is given decides its own."""
         sdir = Path(state_dir) if state_dir is not None else None
         if algorithm is not None:
-            if curve is not None and curve != algorithm:
+            if curve is not None and _algorithm_name(curve) != _algorithm_name(algorithm):
                 raise IdentityError(
                     f"curve={curve!r} and algorithm={algorithm!r} disagree; pass one of them"
                 )
@@ -672,6 +673,13 @@ class Identity:
                 stacklevel=2,
             )
 
+        if chain is None and algorithm_of(signing.public_key) not in ATPROTO_SIGNING_ALGORITHMS:
+            # no mint writes such a state: a did:key of this pen is longer
+            # than a DID may be
+            raise IdentityError(
+                f"{did}'s state_dir holds a {algorithm_of(signing.public_key)} pen, which "
+                "needs a did:web identity"
+            )
         if chain is None and encode_any_did_key(signing.public_key) != did:
             # a did:key's name is its key: a key file that is not that key
             # (damaged, or replaced) would sign what the name cannot verify

@@ -1,9 +1,12 @@
 //! Signed repository commits: what `fastatp.repo.commit` serves to Python.
 //!
 //! A commit is the signed root of the repo: `{did, version: 3, data: <MST
-//! root CID>, rev: <TID>, prev: null}` plus `sig` (compact low-S ECDSA over
-//! the canonical DAG-CBOR of the unsigned object). Present-state repos never
-//! point `prev` at an older commit — there is no walkable history chain.
+//! root CID>, rev: <TID>, prev: null}` plus `sig`, the signature over the
+//! canonical DAG-CBOR of the unsigned object: compact low-S ECDSA, as
+//! atproto requires, or an ML-DSA-87 signature made under the commit context
+//! when the builder chose a post-quantum pen (ADR 0009). Present-state repos
+//! never point `prev` at an older commit — there is no walkable history
+//! chain.
 
 use thiserror::Error;
 
