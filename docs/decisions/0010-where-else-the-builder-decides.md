@@ -32,11 +32,22 @@ task or a route the builder's code is not above.
 ## The hooks to add
 
 Five, accepted by the maintainer on 2026-12-06 with these names. Each is
-one thing that happens, reported when it happens. Every one follows ADR 0006: the kind is named at registration,
-the answers are a closed set, an unknown name raises at registration, a
-handler that raises is logged and treated as the default, and with no
-handler registered nothing changes. The vocabulary goes in
-`fastatp-core`'s `policy` module and both front ends get the hook.
+one thing that happens, reported when it happens. With no handler
+registered, nothing changes. The vocabulary goes in `fastatp-core`'s
+`policy` module and both front ends get every hook.
+
+They are of two sorts, and the rules differ:
+
+- **A and B ask.** They are new kinds for `on_refusal` and follow ADR
+  0006 as its other kinds do: the kind is named at registration, an
+  unknown name raises there, the answers are a closed set, and a handler
+  that raises or answers something else is logged and treated as the
+  kind's default.
+- **C, D and E tell.** Each is a notification: the handler is given what
+  happened and its return value is ignored, so there is no answer and no
+  default. Each has one registering method and no kind to name. A handler
+  that raises is logged and nothing else changes: the follow, the queue
+  or the refused read goes on as if no handler were registered.
 
 ### A. The producer refused the follower
 
@@ -104,8 +115,9 @@ it; the handler never runs for it.
 
 **Why a hook.** The queue size is a setting, but which records were shed
 is knowable only from the log. A builder whose handler must see every
-record (a ledger, a job queue) needs to be told, so it can read the
-record from the copy later.
+record (a ledger, a job queue) needs to be told. The envelope it is
+given holds the record itself, verified, so the handler has in hand what
+the queue shed and can keep it or act on it there.
 
 **The hook.** `PeerApp.on_dropped`, a notification given the envelope
 that was shed. The handler runs outside the queue that was full. Whether
@@ -143,8 +155,13 @@ maintainer declined them on 2026-12-06.
   for transport, and `on_follow_ended` tells the builder when a follow
   does end.
 - **A deprecated key on a pushed proof.** `on_deprecated_key` is asked at
-  a knock and at a followed commit, and not on the push route. Declined:
-  the push policy function is already called for every pushed proof.
+  a knock and at a followed commit, and not on the push route, where a
+  key of a deprecated type raises only the Python warning. Declined, and
+  the path is left without a hook on purpose. The push policy function
+  does not cover it: it is given the issuer, the record type and the
+  proof's size, not the key. A builder who must refuse such keys on
+  pushed records checks the issuer's DID document in the record's
+  handler, which is given the issuer.
 - **The producer announced a change to itself.** An `#identity` frame
   makes the follower drop its cached DID document and an `#account` frame
   is ignored. Declined: both are advisory, and the next commit is
