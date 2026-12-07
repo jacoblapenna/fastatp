@@ -214,6 +214,23 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- In Python, the records a `PeerApp` learns by recovering reach their
+  handlers. When a follower fell behind (a gap between commits, a
+  producer's error, or a `"recover"` answer from a handler) it fetched
+  the producer's whole repo and adopted it, and no handler was called
+  for the records that came that way: only a recovery that followed a
+  `#sync` delivered them. Now every recovery does, as the Rust `PeerApp`
+  does: each record the copy did not hold is queued for its handler,
+  once, in the order of its path. A handler registered with
+  `ordered=True` is called in that order; others run concurrently, as
+  they do for any record. A handler that missed records in a gap
+  is now handed them. They go through the same bounded queue as any
+  record, so one that finds it full is dropped and reported to
+  `on_dropped`: this is not a promise of at-least-once delivery.
+  One case to know: a follower that holds nothing and follows a
+  producer that already has records sees its first commit as a gap, so
+  the handlers now receive every record that repo holds, not only the
+  ones written from then on. That too is what the Rust `PeerApp` does.
 - A follower that holds nothing and joins a producer that already has
   records now sees the first commit as a commit gap (`CommitGap`, the
   `"commit-gap"` refusal), which a `PeerApp` closes by fetching the

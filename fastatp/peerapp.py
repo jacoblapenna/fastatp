@@ -1036,10 +1036,11 @@ class PeerApp:
                     if answer == "unfollow":
                         await self._let_go(producer_did, source)
                         return
-                    if answer == "recover" and not await self._recover(
-                        producer_did, source, mirror, e.was
-                    ):
-                        return
+                    if answer == "recover":
+                        learned = await self._recover(producer_did, source, mirror, e.was)
+                        if learned is None:
+                            return
+                        await self._deliver(producer_did, learned)
                     if mirror.seq is not None:
                         source.advance(mirror.seq)
                     continue
@@ -1067,8 +1068,10 @@ class PeerApp:
                             _NEXT[answer],
                         )
                     if answer == "recover":
-                        if not await self._recover(producer_did, source, mirror):
+                        learned = await self._recover(producer_did, source, mirror)
+                        if learned is None:
                             return
+                        await self._deliver(producer_did, learned)
                     elif answer == "unfollow":
                         # this task is the follow: let go of it and end
                         await self._let_go(producer_did, source)
@@ -1078,8 +1081,7 @@ class PeerApp:
                 # reconnecting source replays from the last applied seq
                 if mirror.seq is not None:
                     source.advance(mirror.seq)
-                for env in envelopes:
-                    await self._enqueue(producer_did, env)
+                await self._deliver(producer_did, envelopes)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -1088,6 +1090,11 @@ class PeerApp:
         else:
             log.warning("peerapp: %s closed its firehose; no longer following", producer_did)
             await self._follow_ended(source, hooks.FollowEnded(producer_did, "closed"))
+
+    async def _deliver(self, producer_did: str, envelopes: list[Envelope]) -> None:
+        """Queue verified records for their handlers."""
+        for env in envelopes:
+            await self._enqueue(producer_did, env)
 
     async def _let_go(self, producer_did: str, source: FrameSource) -> None:
         """Take a follow off the books from inside its own task."""
@@ -1114,9 +1121,12 @@ class PeerApp:
         source: FrameSource,
         mirror: RepoMirror,
         was: str | None = None,
-    ) -> bool:
+    ) -> list[Envelope] | None:
         """State recovery: adopt a full checkpoint, then rejoin the live tail.
-        False when the follow is over, because a handler said to unfollow.
+        Answers with the records the checkpoint brought that the mirror did
+        not hold, for their handlers, in the order of their paths: a repo
+        fetched whole says what it holds, not in what order it was written.
+        None when the follow is over, because a handler said to unfollow.
         ``was`` is carried to :meth:`_ask_recovery_failed` on every try.
 
         Any events between the checkpoint fetch and the resubscribe are
@@ -1126,6 +1136,7 @@ class PeerApp:
         # a failed fetch (HTTP error, malformed CAR) must degrade to
         # out-of-sync, never kill the ingest loop: with no handler the next
         # gap or #sync retriggers recovery
+        before = set(mirror.entries.items())
         while True:
             try:
                 car = await source.checkpoint(producer_did)
@@ -1138,11 +1149,11 @@ class PeerApp:
                     continue
                 if answer == "unfollow":
                     await self._let_go(producer_did, source)
-                    return False
-                return True
+                    return None
+                return []
             if mirror.seq is not None:
                 source.advance(mirror.seq)
-            return True
+            return self._learned_since(mirror, before)
 
     async def _ask_recovery_failed(
         self, producer_did: str, error: Exception, was: str | None
@@ -1195,14 +1206,7 @@ class PeerApp:
                     raise _ResyncFailed(
                         RepoError("this frame source cannot fetch a checkpoint"), None
                     )
-            out = []
-            for path, cid in mirror.entries.items():
-                if (path, cid) in before:
-                    continue  # already had it; only dispatch newly-learned records
-                record_json = mirror.get_record(*path.split("/", 1))
-                if record_json is not None:
-                    out.append(self._envelope(mirror.did, cid, path, record_json, now))
-            return [e for e in out if e is not None]
+            return self._learned_since(mirror, before)
         if t == "#identity":
             # the producer's identity changed: drop any cached DID document so
             # the next verification re-resolves (pattern the #identity event
@@ -1213,6 +1217,19 @@ class PeerApp:
                 invalidate(did)
             return []
         return []  # #info, #account, and future frame types are non-dispatched
+
+    def _learned_since(self, mirror: RepoMirror, before: set[tuple[str, CID]]) -> list[Envelope]:
+        """The records the mirror holds now that it did not hold in
+        ``before``, or held as another version: only those are news."""
+        now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        out = []
+        for path, cid in sorted(mirror.entries.items()):
+            if (path, cid) in before:
+                continue
+            record_json = mirror.get_record(*path.split("/", 1))
+            if record_json is not None:
+                out.append(self._envelope(mirror.did, cid, path, record_json, now))
+        return [e for e in out if e is not None]
 
     def _envelope(
         self, issuer: str, cid: CID, path: str, record_json: dict[str, Any], now: str
