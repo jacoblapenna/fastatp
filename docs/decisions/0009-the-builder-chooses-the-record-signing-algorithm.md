@@ -183,11 +183,17 @@ does not want to live in that window now has a way out of it.
   recorded its curve, `curve`, under the algorithm's name. A library from
   before this decision refuses such a file by that name instead of
   misreading the key.
-- In the `fastatp` crate, the pen's ECDSA-typed accessors (`public_key`,
-  `curve`, `sign`) cannot describe an ML-DSA-87 pen and cannot change
-  within 0.4. On such a pen `sign` is an error and the other two panic;
-  the any-algorithm accessors beside them work for every pen. A breaking
-  release can fold the two sets into one.
+- In the `fastatp` crate a pen has one set of accessors, and each
+  answers for every pen: `public_key` gives a key of any algorithm,
+  `algorithm` names it, and `sign` gives the signature a commit carries.
+  This record first kept a second, ECDSA-typed set beside them
+  (`public_key`, `curve`, `sign`) that panicked or failed on an
+  ML-DSA-87 pen, on the belief that the first set was published and
+  could not change within 0.4. It was not: no release of the crate had
+  a pen in it. The maintainer had the two folded into one before the
+  release that first carries them (2026-12-07), which breaks nobody. A
+  caller who needs an ECDSA key asks the key for one and is answered
+  with none when it is not, never with a panic.
 - The algorithm seam test still holds: outside the seam, code asks for
   "the post-quantum signing algorithm" or "the algorithms atproto
   accepts" by those names.

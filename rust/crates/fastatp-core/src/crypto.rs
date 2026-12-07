@@ -471,6 +471,15 @@ impl AnyPublicKey {
         }
     }
 
+    /// The key as an ECDSA key, when it is one: what the functions typed
+    /// to atproto's two curves take.
+    pub fn ecdsa(&self) -> Option<&PublicKey> {
+        match self {
+            Self::Ecdsa(key) => Some(key),
+            _ => None,
+        }
+    }
+
     /// The bytes a Multikey carries after its prefix: an ECDSA key's
     /// compressed point, or an ML-DSA key's raw encoding.
     pub fn public_bytes(&self) -> Vec<u8> {
@@ -492,6 +501,40 @@ impl AnyPublicKey {
                 ))))
             }
         }
+    }
+}
+
+/// A key prints as its algorithm and the first bytes of the key in hex: a
+/// large key is not printed whole, nor encoded whole to print a part.
+impl std::fmt::Debug for AnyPublicKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let bytes = self.public_bytes();
+        write!(f, "AnyPublicKey({}, ", self.algorithm().name())?;
+        for byte in bytes.iter().take(12) {
+            write!(f, "{byte:02x}")?;
+        }
+        f.write_str(if bytes.len() > 12 { "...)" } else { ")" })
+    }
+}
+
+/// Two keys are the same key when they are of one algorithm and one value.
+impl PartialEq for AnyPublicKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.algorithm() == other.algorithm() && self.public_bytes() == other.public_bytes()
+    }
+}
+
+impl Eq for AnyPublicKey {}
+
+impl PartialEq<PublicKey> for AnyPublicKey {
+    fn eq(&self, other: &PublicKey) -> bool {
+        self.ecdsa() == Some(other)
+    }
+}
+
+impl PartialEq<AnyPublicKey> for PublicKey {
+    fn eq(&self, other: &AnyPublicKey) -> bool {
+        other == self
     }
 }
 

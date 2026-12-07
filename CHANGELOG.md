@@ -142,14 +142,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
   - Python: `crypto.verify_commit_signature`, and `SoftwareSigner`,
     `as_signer`, `Commit.verify`, `Repo.create` and
     `build_did_document` take a key of either kind.
-  - Rust: `Pen::generate` and `Pen::software` take any algorithm, and
-    `Pen::algorithm`, `any_public_key`, `software_any_key` and
-    `sign_commit` answer for every pen. The ECDSA-typed `public_key`
-    and `curve` panic on a post-quantum pen and `sign` is an error
-    there; their signatures cannot change within 0.4. Also
-    `Commit::verify_any`, `Repo::import_car_signed_by`,
-    `resolver::any_signing_key`, `IdentityError::DomainRequired` and
-    `crypto::COMMIT_CONTEXT`.
+  - Rust: a `Pen` is asked the same way whatever its algorithm.
+    `Pen::generate` and `Pen::software` take any algorithm;
+    `Pen::public_key` gives an `AnyPublicKey`, `Pen::algorithm` its
+    algorithm, `Pen::software_key` the key of a software pen, and
+    `Pen::sign` the signature a commit carries. None of them panics or
+    refuses a pen for its algorithm. `AnyPublicKey::ecdsa` gives the
+    ECDSA key when it is one, for the functions typed to atproto's two
+    curves, and an `AnyPublicKey` compares and prints.
+    `Import::verify_key` takes a key of any algorithm. Also
+    `Commit::verify_any`, `resolver::any_signing_key`,
+    `IdentityError::DomainRequired` and `crypto::COMMIT_CONTEXT`.
   - What stays ECDSA: `did:key` identities (ephemeral peers, delegated
     keys, browser pens) and Rust's `HardwareSigner`.
 - A Rust peer and a Python peer keep the same state directory and the
