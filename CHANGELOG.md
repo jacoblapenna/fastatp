@@ -130,7 +130,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
     being looked at, with an error that names the algorithm:
     `AlgorithmNotAccepted` in Python (a `VerificationError` and a
     `RepoError`), and `AlgorithmNotAccepted` on `VerifyError` and
-    `MirrorError` in Rust. To `on_refusal` it is a `"bad-event"`.
+    `MirrorError` in Rust. To `on_refusal` it is a kind of its own,
+    `"algorithm-not-accepted"` (`Refusal::AlgorithmNotAccepted`),
+    ignored by default: every commit from such a producer is refused the
+    same way, so a builder can ask to be told and, say, unfollow.
   - The set can also be narrowed: a peer that accepts ML-DSA-87 only
     refuses every ECDSA signature, `did:key` peers included.
   - Python: `crypto.verify_commit_signature`, and `SoftwareSigner`,

@@ -31,15 +31,15 @@ task or a route the builder's code is not above.
 
 ## The hooks to add
 
-Six, accepted by the maintainer with these names: A to E on 2026-12-06,
-and F the day after, having first been declined. Each is one thing that
+Seven, accepted by the maintainer with these names: A to E on 2026-12-06,
+and F and G the day after, each having first been declined. Each is one thing that
 happens, reported when it happens. With no handler
 registered, nothing changes. The vocabulary goes in `fastatp-core`'s
 `policy` module and both front ends get every hook.
 
 They are of two sorts, and the rules differ:
 
-- **A and B ask.** They are new kinds for `on_refusal` and follow ADR
+- **A, B and G ask.** They are new kinds for `on_refusal` and follow ADR
   0006 as its other kinds do: the kind is named at registration (a name
   in Python, where an unknown one raises there; a value of the `Refusal`
   enum in Rust, where there is no unknown one to give), the answers are
@@ -179,6 +179,30 @@ its own. The Rust `PeerApp` takes in no pushed proofs yet, so it has
 nowhere to ask: the place is in the shared vocabulary, and registering
 for it there is refused as a place that app never sees a key.
 
+### G. A producer signs with an algorithm this peer does not accept
+
+**What happens today.** ADR 0009 lets a builder sign records with a
+post-quantum algorithm, and a peer that has not chosen to accept it
+refuses each of that producer's commits without looking at the
+signature. The follower's handler was asked as for a `"bad-event"`, and
+could tell the case only by the type of the error.
+
+**Why a hook.** The audit first left this as it was: the error's type
+tells it apart and the answers are the same. The maintainer's rule is
+the better one: `"bad-event"` is for what the library cannot tell
+apart, and this it can. It is also not one bad event. Every commit from
+that producer is refused the same way until this peer accepts the
+algorithm or the producer changes its key, so a follow of it hears
+nothing for as long as it lasts, and that is worth being told by name.
+
+**The hook.** A new kind for `on_refusal`, `"algorithm-not-accepted"`,
+default `"ignore"`, which is what happened before. The answers are the
+usual three. `"recover"` fetches the repo, which is signed the same way
+and so is refused too, and that is then a `"recovery-failed"`. No
+handler written for `"bad-event"` is carried over to it as B's are:
+neither the algorithm nor the error existed in a release before the one
+that adds the kind.
+
 ## Considered and declined
 
 Two had a real decision behind them and a weaker case for a hook. The
@@ -204,7 +228,6 @@ The rest are places where a builder already has what a hook would give.
 | A record seen before is not delivered twice | Already a setting (`dedupe`) |
 | A slow subscriber to this peer's firehose is evicted | The subscriber is told (`ConsumerTooSlow`); the window is a setting. The owner has no decision to make about it |
 | The warning that gated reads cannot be tied to a tunnel | A diagnostic the library keeps state for. E hands the builder each refusal and its reason without that state |
-| A commit signed with an algorithm the follower does not accept is a `"bad-event"`, not a kind of its own (ADR 0009) | The handler can tell it by the error's type, `AlgorithmNotAccepted`, and the answers would be the same |
 | An invalid pushed proof is answered 400 | Validity. The sender is told |
 | The reconciler prunes peers when a revoked subject no longer resolves | Enforcement failing closed. The reconcile report already says what changed |
 | The expiry sweep turns expired capabilities into revocations | Returned in the reconcile report |

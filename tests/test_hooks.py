@@ -20,6 +20,7 @@ from starlette.requests import HTTPConnection
 from fastatp import Peer, PeerServer, build_did_document, crypto, dagcbor, hooks
 from fastatp.cid import CID
 from fastatp.exceptions import (
+    AlgorithmNotAccepted,
     CommitGap,
     CommitSignatureInvalid,
     DeprecatedKeyRefused,
@@ -134,6 +135,7 @@ def test_the_kinds_answers_and_places_are_the_cores():
         "commit-gap": "recover",
         "malformed-tree": "ignore",
         "bad-signature": "ignore",
+        "algorithm-not-accepted": "ignore",
         "deprecated-key": "ignore",
         "unresolved": "ignore",
         "bad-event": "ignore",
@@ -157,6 +159,7 @@ def test_each_exception_is_its_kind_and_still_a_repo_error():
         CommitGap("x"): "commit-gap",
         MalformedTree("x"): "malformed-tree",
         CommitSignatureInvalid("x"): "bad-signature",
+        AlgorithmNotAccepted("x", "mldsa87"): "algorithm-not-accepted",
         DeprecatedKeyRefused("x"): "deprecated-key",
         DIDNotFound("x"): "unresolved",
         DIDResolutionTimeout("x"): "unresolved",

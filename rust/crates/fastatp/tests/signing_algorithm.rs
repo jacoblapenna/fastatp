@@ -206,7 +206,7 @@ fn a_mirror_follows_a_post_quantum_repo_only_when_told_to_accept_it() {
             MirrorError::AlgorithmNotAccepted { did, algorithm }
                 if did == alice.did() && *algorithm == POST_QUANTUM_SIGNING_ALGORITHM
         ));
-        assert_eq!(refused.refusal(), Refusal::BadEvent);
+        assert_eq!(refused.refusal(), Refusal::AlgorithmNotAccepted);
         assert!(refused.to_string().contains("mldsa-87"));
         assert!(default.commit().is_none());
     });
