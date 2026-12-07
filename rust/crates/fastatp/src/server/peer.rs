@@ -1302,7 +1302,7 @@ fn now_micros() -> i64 {
 }
 
 /// The time now as atproto writes one: UTC, to the microsecond, with `Z`.
-fn now_iso() -> String {
+pub(crate) fn now_iso() -> String {
     iso(now_micros())
 }
 
