@@ -221,7 +221,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   for the records that came that way: only a recovery that followed a
   `#sync` delivered them. Now every recovery does, as the Rust `PeerApp`
   does: each record the copy did not hold is queued for its handler,
-  once, in the order of its path. A handler that missed records in a gap
+  once, in the order of its path. A handler registered with
+  `ordered=True` is called in that order; others run concurrently, as
+  they do for any record. A handler that missed records in a gap
   is now handed them. They go through the same bounded queue as any
   record, so one that finds it full is dropped and reported to
   `on_dropped`: this is not a promise of at-least-once delivery.
