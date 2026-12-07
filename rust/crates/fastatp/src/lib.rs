@@ -22,6 +22,9 @@
 //!   serves them over the sync routes and a firehose. A server answers
 //!   requests and opens no socket; the `axum` feature (on by default)
 //!   makes it a router, the firehose a WebSocket.
+//! - `app` (with the `http` feature): `PeerApp`, a peer as an
+//!   application. It writes records, follows other peers, and hands
+//!   every record that verified to the handler registered for its type.
 //! - [`mirror`]: a verified copy of another peer's repo, kept from the
 //!   firehose frames and checkpoints it is fed.
 //! - [`source`]: where a mirror's frames come from. With the `http`
@@ -38,8 +41,7 @@
 //! - the atproto wire format: [`cid`], [`tid`], [`dagcbor`], [`car`], and
 //!   [`json`] for records as JSON.
 //!
-//! A peer type that follows others and hands their records to your
-//! handlers arrives release by release. Within a minor
+//! Private channels arrive release by release. Within a minor
 //! version this crate's API only grows.
 //!
 //! A peer written in Rust and one written in Python keep the same files:

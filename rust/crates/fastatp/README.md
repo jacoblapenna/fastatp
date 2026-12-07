@@ -25,8 +25,11 @@ resolver by whoever holds it. A frame source brings a mirror its frames:
 cursor it had reached, and fetches a checkpoint from the same host. Under
 those sit the atproto wire format:
 CIDs, TIDs, canonical DAG-CBOR and CAR files, checked against the
-atproto interop vectors. A peer type that follows others and hands their
-records to your handlers arrives release by release.
+atproto interop vectors. `PeerApp` puts these together: it writes
+records, follows other peers, and hands every record that verified to
+the handler you registered for its type
+([`examples/two_peers.rs`](examples/two_peers.rs) runs two of them on
+real sockets). Private channels arrive release by release.
 
 ```rust
 use fastatp::dagcbor::Value;
