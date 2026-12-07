@@ -62,10 +62,17 @@ jobs:
         run: rustup toolchain install --no-self-update && rustc --version
       - name: Install (from uv.lock)
         run: uv sync --locked --extra dev
+      - name: Build the Rust reference (rustdoc, from the crate's doc comments)
+        # the site carries it under /api/rust/, beside the Python reference
+        working-directory: rust
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked -p fastatp --no-deps
       - name: Build the site
         run: >
           uv run --no-sync python website/build.py
-          --require-explainers --require-cards --out "$RUNNER_TEMP/site"
+          --require-explainers --require-cards --require-rust-reference
+          --out "$RUNNER_TEMP/site"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ${{ runner.temp }}/site

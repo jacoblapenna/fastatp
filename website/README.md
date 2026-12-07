@@ -47,7 +47,18 @@ uv run python website/build.py --serve   # and serves it on :8000
 - `site_api.py` writes the API reference: griffe reads each name in
   `fastatp.__all__` from the source, and the page is markdown that
   `build.py` renders like any other. A name in backticks in a docstring
-  becomes a link when the site has that page.
+  becomes a link when the site has that page. The names in its `ALSO`
+  list get a page too: what a handler is given, raises or is registered
+  on, which `fastatp` does not export. The first page lists every handler
+  (a method named `on_...`), since nothing fails when one is never
+  registered, and so does `llms.txt`.
+- The `fastatp` crate's reference is rustdoc's own, carried whole to
+  `/api/rust/` from `rust/target/doc`, and the Python reference's first
+  page points at it. Build it with
+  `RUSTDOCFLAGS='-D warnings' cargo doc -p fastatp --no-deps` in `rust/`.
+  Without that build the site is made with the Python reference alone;
+  `--require-rust-reference`, which the deploy passes, fails the build
+  instead.
 - Search is Pagefind: after the pages are written, `build.py` runs it over
   the output and it leaves its index in `pagefind/`. Only an `<article>`
   marked `data-pagefind-body` is indexed, so the 404 and the search page
