@@ -43,7 +43,7 @@ import inspect
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastatp import _core
 from fastatp.exceptions import (
@@ -54,6 +54,9 @@ from fastatp.exceptions import (
     FirehoseErrorFrame,
     MalformedTree,
 )
+
+if TYPE_CHECKING:
+    from fastatp.peerapp import Envelope
 
 __all__ = [
     "ANSWERS",
@@ -172,7 +175,7 @@ FollowEndedHandler = Callable[[FollowEnded], "Awaitable[object] | object"]
 
 #: Told of a verified record (its :class:`~fastatp.peerapp.Envelope`) that
 #: was shed before its handler ran. What it returns is ignored.
-DroppedHandler = Callable[[Any], "Awaitable[object] | object"]
+DroppedHandler = Callable[["Envelope"], "Awaitable[object] | object"]
 
 #: Told that the doorman refused a read. What it returns is ignored.
 RefusedReadHandler = Callable[[RefusedRead], "Awaitable[object] | object"]

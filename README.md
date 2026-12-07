@@ -332,7 +332,10 @@ relate one refusal to the next carries that state itself. With no handler
 registered, nothing changes.
 
 Other handlers are only told: `PeerApp.on_follow_ended`,
-`PeerApp.on_dropped` and `PeerServer.on_refused_read`.
+`PeerApp.on_dropped` and `PeerServer.on_refused_read`. The first is how
+you hear that a follow stopped without anyone unfollowing: the producer
+closed its firehose, or the connection failed for good. FastATP lets go
+of that follow, and following again is yours to do.
 
 The kinds, the answers and what each does are in the API reference under
 [`PeerApp.on_refusal`](https://fastatp.com/api/peerapp/) and

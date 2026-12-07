@@ -47,9 +47,11 @@ pub enum Refusal {
     BadEvent,
     /// The producer sent its own error in place of an event: it cannot
     /// serve the follower from where the follower asked (a cursor it has
-    /// not reached, a follower it dropped for falling behind), or it sent
-    /// a frame too large to take in. The one kind where the producer did
-    /// the refusing.
+    /// not reached, a follower it dropped for falling behind). There the
+    /// producer did the refusing, as in no other kind. A frame too large
+    /// for the follower to take in is reported here as well: it was not
+    /// read, so like an error frame it leaves no event to check and a
+    /// stream that cannot be followed from where it is.
     ProducerError,
     /// A recovery did not work: the producer's repo could not be fetched,
     /// or what was fetched did not verify. The copy held stays as it was,

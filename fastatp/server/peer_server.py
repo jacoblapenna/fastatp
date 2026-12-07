@@ -79,6 +79,7 @@ _REV_HEADER: str = _SERVE["REV_HEADER"]
 _EVICTED = -1  # queue sentinel: subscriber fell behind and was evicted
 _LOOPBACK = frozenset({None, "127.0.0.1", "::1", "localhost"})
 _PROXY_TRACK_MAX = 4096  # LRU cap on the diagnostic proxy-detection tracking
+_TELLING_MAX = 256  # on_refused_read notifications running at once
 
 
 @dataclass(frozen=True)
@@ -499,6 +500,7 @@ class PeerServer:
         self._retiring: set[asyncio.Task[None]] = set()
         self._refused_read_handler: hooks.RefusedReadHandler | None = None
         self._telling: set[asyncio.Task[None]] = set()
+        self._telling_full = False
         # the doorman: gated repos consult identity_resolver on read
         self.identity_resolver: CallerResolver = identity_resolver or TunnelIdentityResolver(self)
         self._warn_on_proxy = warn_on_proxy
@@ -910,11 +912,18 @@ class PeerServer:
         not host.
 
         The read stays refused and the answer on the wire is the same with
-        or without a handler. The handler runs after the doorman has
-        decided, in a task of its own, so the time it takes is not time a
-        caller can measure. It is called for callers that proved nothing,
-        as often as they ask: a handler that keeps what it is told decides
-        how much to keep.
+        or without a handler. The handler runs in a task of its own and the
+        doorman does not wait for it, so time it spends awaiting is not
+        time a caller can measure. Code that blocks the event loop still
+        holds up everything on it, this answer included: do slow work with
+        ``await``, or hand the read to a queue and return.
+
+        It is called for callers that proved nothing, as often as they
+        ask: a handler that keeps what it is told decides how much to keep.
+        At most 256 notifications run at once. One that arrives while that
+        many are still running is not delivered, and a line is logged when
+        that starts, so a slow handler cannot make the server grow without
+        bound.
 
         It is a notification: what the handler returns is ignored, and one
         that raises is logged. Registering again replaces the handler.
@@ -928,6 +937,16 @@ class PeerServer:
         handler = self._refused_read_handler
         if handler is None:
             return
+        if len(self._telling) >= _TELLING_MAX:
+            if not self._telling_full:
+                self._telling_full = True
+                log.warning(
+                    "peerserver: %d on_refused_read notifications are still running; "
+                    "refused reads are not reported until some finish",
+                    _TELLING_MAX,
+                )
+            return
+        self._telling_full = False
         read = hooks.RefusedRead(host.did, caller.did if caller is not None else None, reason)
         task = asyncio.create_task(hooks.tell(handler, "on_refused_read", read))
         self._telling.add(task)

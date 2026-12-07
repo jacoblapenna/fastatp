@@ -1016,7 +1016,7 @@ class PeerApp:
                         await self._let_go(producer_did, source)
                         return
                     if answer == "recover" and not await self._recover(
-                        producer_did, source, mirror
+                        producer_did, source, mirror, e.was
                     ):
                         return
                     if mirror.seq is not None:
@@ -1087,9 +1087,16 @@ class PeerApp:
     async def _ask_deprecated_key(self, seen: hooks.DeprecatedKey) -> bool:
         return await hooks.ask_deprecated_key(self._deprecated_key_handler, seen)
 
-    async def _recover(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> bool:
+    async def _recover(
+        self,
+        producer_did: str,
+        source: FrameSource,
+        mirror: RepoMirror,
+        was: str | None = None,
+    ) -> bool:
         """State recovery: adopt a full checkpoint, then rejoin the live tail.
         False when the follow is over, because a handler said to unfollow.
+        ``was`` is carried to :meth:`_ask_recovery_failed` on every try.
 
         Any events between the checkpoint fetch and the resubscribe are
         caught by the mirror's gap checks, which route back here — the loop
@@ -1105,7 +1112,7 @@ class PeerApp:
                     raise RepoError("this frame source cannot fetch a checkpoint")
                 await mirror.load_checkpoint(car)
             except Exception as e:
-                answer = await self._ask_recovery_failed(producer_did, e, None)
+                answer = await self._ask_recovery_failed(producer_did, e, was)
                 if answer == "recover":
                     continue
                 if answer == "unfollow":

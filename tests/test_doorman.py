@@ -394,3 +394,47 @@ async def test_a_refused_read_handler_that_raises_changes_nothing(serve_app, cap
             await asyncio.wait_for(called.wait(), 5)
             await asyncio.sleep(0.05)
     assert "on_refused_read handler raised" in caplog.text
+
+
+async def test_refused_read_notifications_are_bounded(serve_app, caplog):
+    """A handler that never returns cannot make the server grow: past the
+    cap a refused read is not reported, and the server says so once."""
+    from fastatp.server import peer_server
+
+    srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
+    gated = await srv.register(await _channel_repo())
+    started = 0
+    stuck = asyncio.Event()
+
+    @srv.on_refused_read
+    async def never_returns(read):
+        nonlocal started
+        started += 1
+        await stuck.wait()
+
+    cap = 3
+    original, peer_server._TELLING_MAX = peer_server._TELLING_MAX, cap
+    try:
+        async with serve_app(srv.app) as port:
+            with caplog.at_level(logging.WARNING, logger="fastatp.peerserver"):
+                for _ in range(cap + 2):
+                    assert (await _get(port, gated.did)).status_code == 404
+                await asyncio.sleep(0.05)
+            assert started == cap
+            assert len(srv._telling) == cap
+            assert caplog.text.count("are not reported until some finish") == 1
+            stuck.set()
+            for _ in range(200):
+                if not srv._telling:
+                    break
+                await asyncio.sleep(0.01)
+            # room again: the next refusal is reported
+            assert (await _get(port, gated.did)).status_code == 404
+            for _ in range(200):
+                if started == cap + 1:
+                    break
+                await asyncio.sleep(0.01)
+            assert started == cap + 1
+    finally:
+        stuck.set()
+        peer_server._TELLING_MAX = original

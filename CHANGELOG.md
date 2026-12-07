@@ -162,15 +162,19 @@ To upgrade safely within one minor line, pin with `~=`, for example
     name.
   - `on_refusal("recovery-failed")` (`Refusal::RecoveryFailed`): a
     recovery did not work, so the copy held may be out of date. Ignored
-    by default, as before; a handler can try once more or unfollow.
+    by default, as before; a handler can try once more or unfollow. In
+    Python, a fetch that failed while a `#sync` was handled used to reach
+    the handler for the kind its exception had, such as `"bad-event"`.
+    That handler is still asked, until one is registered for
+    `"recovery-failed"`.
   - `PeerApp.on_follow_ended`: told when a follow ends without being
     asked to, because the producer closed its firehose or the source
     failed for good.
   - `PeerApp.on_dropped`: told of a verified record that was dropped
     because the handler queue was full, and given the record.
   - `PeerServer.on_refused_read`: told when the doorman refuses a read of
-    a gated repo, with who asked and why. The answer on the wire is the
-    same with or without a handler.
+    a gated repo, with the caller's DID when it is known, and why. The
+    answer on the wire is the same with or without a handler.
 
 ### Changed
 

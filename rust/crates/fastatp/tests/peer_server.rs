@@ -970,8 +970,14 @@ fn the_builder_is_told_of_a_refused_read_and_the_answer_is_the_same() {
         assert_eq!(told.lock().unwrap().len(), 3);
 
         // a handler that panics changes nothing
-        server.on_refused_read(|_: &RefusedRead| panic!("the builder's bug"));
+        let panics = Arc::new(AtomicUsize::new(0));
+        let called = panics.clone();
+        server.on_refused_read(move |_: &RefusedRead| {
+            called.fetch_add(1, Ordering::SeqCst);
+            panic!("the builder's bug")
+        });
         let panicked = server.handle(read).await;
+        assert_eq!(panics.load(Ordering::SeqCst), 1);
         assert_eq!(
             (panicked.status, &panicked.body),
             (before.status, &before.body)

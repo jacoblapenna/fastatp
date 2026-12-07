@@ -766,6 +766,20 @@ async def test_a_handler_written_before_the_kind_existed_still_hears_a_failed_re
     await _run(app, source)
     assert seen == ["recovery-failed"]
 
+    # the old handler is asked again when the retry it chose fails too
+    seen.clear()
+    source = _Unfetchable([frame], None, failures=2)
+    app = await _app(key)
+
+    @app.on_refusal("bad-event")
+    async def retry_once(refusal):
+        seen.append(refusal.kind)
+        return "recover" if len(seen) == 1 else "ignore"
+
+    await _run(app, source)
+    assert seen == ["bad-event", "bad-event"]
+    assert source.checkpoint_calls == 2
+
 
 class _Broken(_Scripted):
     """A source that fails for good after its frames."""
@@ -788,13 +802,14 @@ async def test_the_builder_is_told_when_a_follow_ends_and_can_follow_again():
 
     app = PeerApp(server, resolver=resolver)
     ended: list[hooks.FollowEnded] = []
+    let_go: list[bool] = []  # an assert in the handler would only be logged
     second = _Broken([frame], checkpoint)
     following_again = asyncio.Event()
 
     @app.on_follow_ended
     async def again(follow):
         ended.append(follow)
-        assert follow.did not in app._followed  # already let go of
+        let_go.append(follow.did not in app._followed)
         if follow.cause == "closed":
             await app.follow(follow.did, source=second)  # no longer a no-op
             following_again.set()
@@ -807,6 +822,7 @@ async def test_the_builder_is_told_when_a_follow_ends_and_can_follow_again():
             break
         await asyncio.sleep(0.01)
     closed, failed = ended
+    assert let_go == [True, True]  # already let go of, both times
     assert (closed.did, closed.cause, closed.error) == (DID, "closed", None)
     assert failed.cause == "failed"
     assert isinstance(failed.error, RuntimeError)

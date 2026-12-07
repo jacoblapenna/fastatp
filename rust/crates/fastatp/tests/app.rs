@@ -638,9 +638,13 @@ async fn a_producers_error_recovers_unless_the_builder_lets_go() {
     let bob = app().await;
     let told = Told::default();
     bob.on_refusal(Refusal::ProducerError, answering(&told, Next::Unfollow));
-    // a handler for another kind is not asked about it
-    bob.on_refusal(Refusal::BadEvent, |_: &Refused<'_>| -> Next {
-        panic!("asked about another kind")
+    // a handler for another kind is not asked about it. Counted, since
+    // a panic in a handler would only be logged
+    let other_kind = Arc::new(AtomicUsize::new(0));
+    let asked = other_kind.clone();
+    bob.on_refusal(Refusal::BadEvent, move |_: &Refused<'_>| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        Next::Ignore
     });
     let source = Faulty::of(&alice, vec![Step::ProducerError("ConsumerTooSlow")]);
     let (checkpoints, closed) = (
@@ -655,6 +659,7 @@ async fn a_producers_error_recovers_unless_the_builder_lets_go() {
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].0, Refusal::ProducerError);
     assert_eq!(told[0].2.as_deref(), Some("ConsumerTooSlow"));
+    assert_eq!(other_kind.load(Ordering::SeqCst), 0);
     bob.close().await;
 
     // it cannot be ignored: there is no event to drop, so the default is
@@ -816,11 +821,20 @@ async fn the_builder_is_told_when_a_follow_ends_and_can_follow_again() {
     assert!(bob.following().is_empty());
 
     // a handler that panics changes nothing
-    bob.on_follow_ended(|_: &FollowEnded<'_>| panic!("the builder's bug"));
+    let panics = Arc::new(AtomicUsize::new(0));
+    let called = panics.clone();
+    bob.on_follow_ended(move |_: &FollowEnded<'_>| {
+        called.fetch_add(1, Ordering::SeqCst);
+        panic!("the builder's bug")
+    });
     let source = Faulty::of(&alice, vec![Step::Close]);
     let closed = source.local.closed.clone();
     bob.follow(&alice.did(), source).await.unwrap();
     until("the follow to end", || closed.load(Ordering::SeqCst) == 1).await;
+    until("the handler to be called", || {
+        panics.load(Ordering::SeqCst) == 1
+    })
+    .await;
     until("bob to let go", || bob.following().is_empty()).await;
     bob.close().await;
 }
