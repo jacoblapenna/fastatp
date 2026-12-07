@@ -213,6 +213,11 @@ class WebSocketFrameSource(FrameSource):
     - transport failures reconnect with capped exponential backoff + jitter
       (never on decode failures — reconnecting on a bad frame replays the
       same bad frame forever);
+    - only a normal closure (WebSocket close code 1000) ends the stream, and
+      so the follow. A producer that closes as going away (1001, which is
+      what a server shutting down or restarting sends) or with no code is
+      reconnected to like any lost connection, as the Rust source does. A
+      builder who wants another rule gives ``follow`` a source of its own;
     - reconnects resume from the last :meth:`advance`'d cursor, not the
       construction-time one;
     - an inactivity timeout catches alive-but-silent servers that WS pings
@@ -298,8 +303,19 @@ class WebSocketFrameSource(FrameSource):
                     attempt = 0  # a delivered frame proves the link is live
                     if isinstance(message, bytes):
                         yield message
-            except ws_exc.ConnectionClosedOK:
-                return  # clean shutdown from the producer
+            except ws_exc.ConnectionClosedOK as e:
+                # only a normal closure (1000) says the producer is done. One
+                # that is going away (1001: shutting down, restarting) or
+                # that closes with no code comes back, and a follower should
+                # be there when it does. The websockets library calls all
+                # three "OK"; they are told apart here
+                if self._closed or (e.rcvd is not None and e.rcvd.code == 1000):
+                    return
+                log.warning(
+                    "peerapp: %s closed its firehose without saying it is done (%s); reconnecting",
+                    self.url,
+                    e,
+                )
             except TimeoutError:
                 log.warning(
                     "peerapp: no frame from %s in %.0fs; reconnecting (alive-but-"
