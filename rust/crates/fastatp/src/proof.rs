@@ -31,6 +31,7 @@ use thiserror::Error;
 
 pub use fastatp_core::repo::{ProofError, VerifiedRecord};
 
+use crate::crypto::{AcceptedAlgorithms, Algorithm};
 use crate::resolver::{signing_keys, KeysError, ResolveError, Resolver};
 
 /// What the caller requires of a proof beyond its being sound.
@@ -38,6 +39,7 @@ use crate::resolver::{signing_keys, KeysError, ResolveError, Resolver};
 pub struct Expect<'a> {
     signer: Option<&'a str>,
     path: Option<&'a str>,
+    accepted: Option<&'a AcceptedAlgorithms>,
 }
 
 impl<'a> Expect<'a> {
@@ -57,6 +59,14 @@ impl<'a> Expect<'a> {
     /// carry exactly one record.
     pub fn path(mut self, path: &'a str) -> Self {
         self.path = Some(path);
+        self
+    }
+
+    /// The record-signing algorithms to accept, in place of the default,
+    /// which is what atproto verifies (ADR 0009). A proof signed with any
+    /// other is refused without its signature being looked at.
+    pub fn accepting(mut self, algorithms: &'a AcceptedAlgorithms) -> Self {
+        self.accepted = Some(algorithms);
         self
     }
 }
@@ -84,15 +94,19 @@ pub enum VerifyError {
     /// is for another DID, or names no usable signing key.
     #[error("{0}")]
     BadDocument(String),
-}
-
-impl From<KeysError> for VerifyError {
-    fn from(error: KeysError) -> Self {
-        match error {
-            KeysError::Unresolved(error) => VerifyError::Unresolved(error),
-            KeysError::BadDocument(reason) => VerifyError::BadDocument(reason),
-        }
-    }
+    /// The signer signs its records with an algorithm the caller has not
+    /// chosen to accept ([`Expect::accepting`]), so no signature was
+    /// looked at.
+    #[error(
+        "{signer}: signs its records with {}, which this peer has not chosen to accept",
+        .algorithm.name()
+    )]
+    AlgorithmNotAccepted {
+        /// The DID the proof's commit names.
+        signer: String,
+        /// The algorithm of its signing key.
+        algorithm: Algorithm,
+    },
 }
 
 /// Verify a record proof and read its record.
@@ -119,8 +133,19 @@ pub async fn verify<R: Resolver + ?Sized>(
             });
         }
     }
-    let keys = signing_keys(resolver, signer).await?;
-    if !keys.iter().any(|key| opened.commit.verify(key)) {
+    let default = AcceptedAlgorithms::default();
+    let accepted = expect.accepted.unwrap_or(&default);
+    let keys = signing_keys(resolver, signer, accepted)
+        .await
+        .map_err(|error| match error {
+            KeysError::Unresolved(error) => VerifyError::Unresolved(error),
+            KeysError::BadDocument(reason) => VerifyError::BadDocument(reason),
+            KeysError::NotAccepted(algorithm) => VerifyError::AlgorithmNotAccepted {
+                signer: signer.to_owned(),
+                algorithm,
+            },
+        })?;
+    if !keys.iter().any(|key| opened.commit.verify_any(key)) {
         return Err(ProofError::SignatureInvalid.into());
     }
     Ok(opened.record(expect.path)?)

@@ -12,9 +12,11 @@
 //!   verify-proof <proof_path> <did_or_multikey> [collection/rkey]
 //!       Verify a proof slice; print the verified record as JSON. Exit 1 on
 //!       any refusal.
-//!   verify-resolved <proof_path> <document.json> <expected_signer|-> [collection/rkey]
+//!   verify-resolved <proof_path> <document.json> <expected_signer|-> [collection/rkey|-] [accepted,algorithms]
 //!       Verify a proof as an application does, on the `fastatp` crate:
-//!       against a resolver that knows the one DID document given.
+//!       against a resolver that knows the one DID document given. The
+//!       last argument names the record-signing algorithms to accept;
+//!       without it, what atproto verifies.
 //!   import-car <car_path> <did_or_multikey>
 //!       Load a full repo CAR (commit signature verified); print a summary.
 //!   any-did-key <algorithm> <secret_hex>
@@ -154,7 +156,7 @@ fn verify(args: &[String]) -> Result<(), String> {
     };
     let proof = std::fs::read(proof_path).map_err(|e| e.to_string())?;
     let key = parse_key(key_spec)?;
-    let verified = verify_proof(&proof, &key, path).map_err(|e| format!("refused: {e}"))?;
+    let verified = verify_proof(&proof, &key.into(), path).map_err(|e| format!("refused: {e}"))?;
     let report = serde_json::json!({
         "did": verified.did,
         "rev": verified.rev,
@@ -181,17 +183,28 @@ impl fastatp::resolver::Resolver for OneDocument {
 }
 
 fn verify_resolved(args: &[String]) -> Result<(), String> {
-    let (proof_path, document_path, signer, path) = match args {
-        [proof, document, signer] => (proof, document, signer, None),
-        [proof, document, signer, path] => (proof, document, signer, Some(path.as_str())),
+    let (proof_path, document_path, signer, path, accept) = match args {
+        [proof, document, signer] => (proof, document, signer, None, None),
+        [proof, document, signer, path] => (proof, document, signer, Some(path.as_str()), None),
+        [proof, document, signer, path, accept] => {
+            (proof, document, signer, Some(path.as_str()), Some(accept))
+        }
         _ => {
             return Err(
                 "verify-resolved <proof_path> <document.json> <expected_signer|-> \
-                 [collection/rkey]"
+                 [collection/rkey|-] [accepted,algorithms]"
                     .into(),
             )
         }
     };
+    let path = path.filter(|path| *path != "-");
+    // the algorithms this verifier accepts; atproto's when none are named
+    let accepted = accept
+        .map(|names| {
+            let names: Vec<&str> = names.split(',').collect();
+            fastatp::crypto::AcceptedAlgorithms::parse(&names).map_err(|e| e.to_string())
+        })
+        .transpose()?;
     let proof = std::fs::read(proof_path).map_err(|e| e.to_string())?;
     let raw = std::fs::read_to_string(document_path).map_err(|e| e.to_string())?;
     let document: serde_json::Value =
@@ -203,6 +216,9 @@ fn verify_resolved(args: &[String]) -> Result<(), String> {
     }
     if let Some(path) = path {
         expect = expect.path(path);
+    }
+    if let Some(accepted) = &accepted {
+        expect = expect.accepting(accepted);
     }
     let verified = pollster::block_on(fastatp::proof::verify(&proof, &resolver, expect))
         .map_err(|e| format!("refused: {e}"))?;
@@ -229,7 +245,7 @@ fn import_car(args: &[String]) -> Result<(), String> {
         &data,
         throwaway,
         Box::new(fastatp_core::tid::TidClock::random()),
-        Some(&key),
+        Some(&key.into()),
     )
     .map_err(|e| format!("refused: {e}"))?;
     let report = serde_json::json!({

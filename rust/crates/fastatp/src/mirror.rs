@@ -43,7 +43,7 @@ pub use fastatp_core::sync::NewRecord;
 
 use crate::cid::Cid;
 use crate::commit::Commit;
-use crate::crypto::{Algorithm, PublicKey};
+use crate::crypto::{AcceptedAlgorithms, Algorithm};
 use crate::dagcbor::{self, DagCborError, Value};
 use crate::policy::{DeprecatedKey, DeprecatedKeyHandler, Refusal, Seen};
 use crate::resolver::{signing_keys, KeysError, ResolveError, Resolver};
@@ -84,6 +84,18 @@ pub enum MirrorError {
         /// The type of the key that signed.
         algorithm: Algorithm,
     },
+    /// The producer signs with an algorithm this mirror was not told to
+    /// accept ([`RepoMirror::accepting`]), so no signature was looked at.
+    #[error(
+        "{did}: signs its records with {}, which this peer has not chosen to accept",
+        .algorithm.name()
+    )]
+    AlgorithmNotAccepted {
+        /// The producer.
+        did: String,
+        /// The algorithm of its signing key.
+        algorithm: Algorithm,
+    },
     /// No document could be had for the producer, so the event was not
     /// checked at all. The cause may pass, and the same event may verify
     /// a moment later.
@@ -109,7 +121,9 @@ impl MirrorError {
             MirrorError::WrongDid { .. } | MirrorError::BadSignature(_) => Refusal::BadSignature,
             MirrorError::DeprecatedKey { .. } => Refusal::DeprecatedKey,
             MirrorError::Unresolved(_) => Refusal::Unresolved,
-            MirrorError::Frame(_) | MirrorError::BadDocument { .. } => Refusal::BadEvent,
+            MirrorError::Frame(_)
+            | MirrorError::BadDocument { .. }
+            | MirrorError::AlgorithmNotAccepted { .. } => Refusal::BadEvent,
         }
     }
 }
@@ -124,6 +138,7 @@ pub struct RepoMirror {
     seq: Option<i64>,
     resync_target: Option<Commit>,
     on_deprecated_key: Option<Arc<dyn DeprecatedKeyHandler>>,
+    accepted: AcceptedAlgorithms,
 }
 
 impl std::fmt::Debug for RepoMirror {
@@ -151,7 +166,16 @@ impl RepoMirror {
             seq: None,
             resync_target: None,
             on_deprecated_key: None,
+            accepted: AcceptedAlgorithms::default(),
         }
+    }
+
+    /// The record-signing algorithms this mirror accepts, in place of the
+    /// default, which is what atproto verifies (ADR 0009). A commit signed
+    /// with any other is refused without its signature being looked at.
+    pub fn accepting(mut self, algorithms: AcceptedAlgorithms) -> Self {
+        self.accepted = algorithms;
+        self
     }
 
     /// Ask `handler` when a commit verifies under a key whose type is
@@ -335,19 +359,23 @@ impl RepoMirror {
         }
         // resolved for every commit: the resolver has the cache, and a
         // key pinned here would outlive its rotation
-        let keys = signing_keys(self.resolver.as_ref(), &self.did)
+        let keys = signing_keys(self.resolver.as_ref(), &self.did, &self.accepted)
             .await
             .map_err(|error| match error {
+                KeysError::NotAccepted(algorithm) => MirrorError::AlgorithmNotAccepted {
+                    did: self.did.clone(),
+                    algorithm,
+                },
                 KeysError::Unresolved(error) => MirrorError::Unresolved(error),
                 KeysError::BadDocument(reason) => MirrorError::BadDocument {
                     did: self.did.clone(),
                     reason,
                 },
             })?;
-        let Some(key) = keys.iter().find(|key| commit.verify(key)) else {
+        let Some(key) = keys.iter().find(|key| commit.verify_any(key)) else {
             return Err(MirrorError::BadSignature(self.did.clone()));
         };
-        let algorithm = algorithm_of(key);
+        let algorithm = key.algorithm();
         self.key_proved(algorithm, algorithm.deprecated_successor())
             .await
     }
@@ -385,10 +413,6 @@ impl RepoMirror {
             algorithm,
         })
     }
-}
-
-fn algorithm_of(key: &PublicKey) -> Algorithm {
-    Algorithm::Ecdsa(key.curve())
 }
 
 #[cfg(test)]

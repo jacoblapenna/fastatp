@@ -20,7 +20,7 @@ use thiserror::Error;
 use crate::car::{self, CarError};
 use crate::cid::Cid;
 use crate::commit::{Commit, CommitError};
-use crate::crypto::{PublicKey, Signer};
+use crate::crypto::{AnyPublicKey, Signer};
 use crate::dagcbor::{self, Value};
 use crate::mst::{self, BlockStore, MemoryBlockStore, MstError};
 use crate::tid;
@@ -283,7 +283,7 @@ impl<S: Signer> Repo<S> {
         data: &[u8],
         signer: S,
         mut clock: Box<dyn RevClock>,
-        verify_key: Option<&PublicKey>,
+        verify_key: Option<&AnyPublicKey>,
     ) -> Result<Self, RepoError> {
         let (commit, entries, blocks) = read_car(data, verify_key)?;
         // the next commit must sort after the restored head, whatever the
@@ -549,7 +549,7 @@ impl<S: Signer> Repo<S> {
     pub fn import_car(
         &mut self,
         data: &[u8],
-        verify_key: Option<&PublicKey>,
+        verify_key: Option<&AnyPublicKey>,
     ) -> Result<(), RepoError> {
         let (commit, entries, blocks) = read_car(data, verify_key)?;
         if commit.did != self.did {
@@ -623,7 +623,7 @@ fn validate_nsid_shape(nsid: &str) -> Result<(), RepoError> {
 #[allow(clippy::type_complexity)]
 pub fn read_car(
     data: &[u8],
-    verify_key: Option<&PublicKey>,
+    verify_key: Option<&AnyPublicKey>,
 ) -> Result<(Commit, BTreeMap<String, Cid>, Vec<(Cid, Vec<u8>)>), RepoError> {
     let (roots, blocks) = car::decode_car(data)?;
     if roots.len() != 1 {
@@ -638,7 +638,7 @@ pub fn read_car(
         .ok_or_else(|| RepoError::Invalid("repo CAR is missing its commit block".into()))?;
     let commit = Commit::from_dag_cbor(&commit_block)?;
     if let Some(key) = verify_key {
-        if !commit.verify(key) {
+        if !commit.verify_any(key) {
             return Err(RepoError::Invalid(
                 "commit signature does not verify".into(),
             ));
@@ -771,11 +771,11 @@ impl Proof {
 /// of the core — the caller supplies the key it resolved and trusts.
 pub fn verify_proof(
     proof: &[u8],
-    public_key: &PublicKey,
+    public_key: &AnyPublicKey,
     path: Option<&str>,
 ) -> Result<VerifiedRecord, ProofError> {
     let proof = Proof::open(proof)?;
-    if !proof.commit.verify(public_key) {
+    if !proof.commit.verify_any(public_key) {
         return Err(ProofError::SignatureInvalid);
     }
     proof.record(path)

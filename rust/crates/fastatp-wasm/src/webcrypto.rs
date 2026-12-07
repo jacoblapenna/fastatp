@@ -12,7 +12,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{CryptoKey, EcKeyGenParams, EcdsaParams};
 
 use fastatp_core::crypto::{
-    encode_multikey, normalize_low_s, verify_signature, CryptoError, Curve, PublicKey, Signer,
+    encode_multikey, normalize_low_s, verify_signature, Algorithm, CryptoError, Curve, PublicKey,
+    Signer,
 };
 
 /// `globalThis.crypto` — deliberately not `window()`-based so the same bundle
@@ -154,11 +155,12 @@ impl Signer for WebCryptoSigner {
     fn sign(
         &self,
         message: &[u8],
-    ) -> impl core::future::Future<Output = Result<[u8; 64], CryptoError>> + '_ {
+    ) -> impl core::future::Future<Output = Result<Vec<u8>, CryptoError>> + '_ {
         let message = message.to_vec();
         async move {
             self.sign_webcrypto(&message)
                 .await
+                .map(|signature| signature.to_vec())
                 .map_err(|e| CryptoError::SigningFailed(format!("{e:?}")))
         }
     }
@@ -167,7 +169,7 @@ impl Signer for WebCryptoSigner {
         self.multikey.clone()
     }
 
-    fn curve(&self) -> Curve {
-        WEBCRYPTO_CURVE
+    fn algorithm(&self) -> Algorithm {
+        WEBCRYPTO_CURVE.into()
     }
 }

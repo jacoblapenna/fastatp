@@ -497,3 +497,128 @@ async fn an_app_and_its_futures_cross_threads() {
     send(&bob.unfollow("did:key:nobody"));
     send(&bob.close());
 }
+
+// --- the builder's choice of signing algorithm (ADR 0009) ---------------------
+
+/// The documents of this test's `did:web` peers, by DID.
+#[derive(Clone, Default)]
+struct Documents(Arc<Mutex<std::collections::HashMap<String, Value>>>);
+
+impl fastatp::resolver::Resolver for Documents {
+    fn resolve<'a>(
+        &'a self,
+        did: &'a str,
+    ) -> BoxFuture<'a, Result<Value, fastatp::resolver::ResolveError>> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .get(did)
+                .cloned()
+                .ok_or_else(|| fastatp::resolver::ResolveError::NoResolver(did.to_owned()))
+        })
+    }
+}
+
+/// A peer server whose every record is signed with a post-quantum pen,
+/// and its document published where the test's peers resolve.
+async fn post_quantum_server(domain: &str, documents: &Documents) -> PeerServer {
+    use fastatp::crypto::POST_QUANTUM_SIGNING_ALGORITHM;
+
+    let pen = Pen::generate(POST_QUANTUM_SIGNING_ALGORITHM);
+    let did = format!("did:web:{domain}");
+    let document = Value::map(vec![
+        ("id", Value::from(did.as_str())),
+        (
+            "verificationMethod",
+            Value::Array(vec![Value::map(vec![
+                ("id", Value::from(format!("{did}#atproto").as_str())),
+                ("type", Value::from("Multikey")),
+                ("controller", Value::from(did.as_str())),
+                ("publicKeyMultibase", Value::from(pen.multikey().as_str())),
+            ])]),
+        ),
+    ]);
+    documents.0.lock().unwrap().insert(did.clone(), document);
+    let repo = Repo::create(did, pen, Storage::memory_with_blobs())
+        .await
+        .unwrap();
+    PeerServer::new(repo)
+}
+
+#[tokio::test]
+async fn two_post_quantum_apps_follow_each_other_and_a_default_app_refuses_them() {
+    use fastatp::crypto::{AcceptedAlgorithms, POST_QUANTUM_SIGNING_ALGORITHM};
+    use fastatp_core::crypto::MLDSA87_SIGNATURE_LEN;
+
+    let documents = Documents::default();
+    let accepting = || AcceptedAlgorithms::atproto().and(POST_QUANTUM_SIGNING_ALGORITHM);
+    let alice = PeerApp::builder(
+        post_quantum_server("alice.example", &documents).await,
+        documents.clone(),
+    )
+    .accepting(accepting())
+    .build();
+    let bob = PeerApp::builder(
+        post_quantum_server("bob.example", &documents).await,
+        documents.clone(),
+    )
+    .accepting(accepting())
+    .build();
+
+    let replies = bob.clone();
+    bob.on(NOTE, move |mail| {
+        let replies = replies.clone();
+        async move {
+            let thanks = Value::map(vec![
+                ("$type", Value::from(THANKS)),
+                ("to", Value::from(mail.issuer_did.as_str())),
+            ]);
+            replies.emit(THANKS, &mail.rkey, thanks).await?;
+            Ok(())
+        }
+    });
+    let mut thanked = collect(&alice, THANKS);
+
+    // a peer that chose nothing follows alice too, and is told why it
+    // hears nothing
+    let carol = PeerApp::new(server().await, documents.clone());
+    let mut heard = collect(&carol, NOTE);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let record = told.clone();
+    carol.on_refusal(Refusal::BadEvent, move |refused: &Refused<'_>| {
+        record.lock().unwrap().push(refused.error.to_string());
+        Next::Ignore
+    });
+
+    bob.follow(&alice.did(), Local::of(&alice)).await.unwrap();
+    alice.follow(&bob.did(), Local::of(&bob)).await.unwrap();
+    carol.follow(&alice.did(), Local::of(&alice)).await.unwrap();
+
+    alice.emit(NOTE, "first", note("hello")).await.unwrap();
+    let mail = next(&mut thanked).await;
+    assert_eq!(mail.issuer_did, bob.did());
+    assert_eq!(mail.rkey, "first");
+
+    // every commit either peer wrote carries its post-quantum signature
+    for app in [&alice, &bob] {
+        let held = app.server().primary();
+        let held = held.repo().await;
+        assert_eq!(held.commit().sig.len(), MLDSA87_SIGNATURE_LEN);
+    }
+
+    until("the default peer to refuse", || {
+        !told.lock().unwrap().is_empty()
+    })
+    .await;
+    let said = told.lock().unwrap()[0].clone();
+    assert!(
+        said.contains("mldsa-87") && said.contains("not chosen to accept"),
+        "{said}"
+    );
+    assert!(quiet(&mut heard).await);
+
+    alice.close().await;
+    bob.close().await;
+    carol.close().await;
+}

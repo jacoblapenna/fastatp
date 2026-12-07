@@ -58,6 +58,7 @@ use tokio::sync::{mpsc, Notify, Semaphore};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use crate::cid::Cid;
+use crate::crypto::AcceptedAlgorithms;
 use crate::dagcbor::Value;
 use crate::mirror::{MirrorError, RepoMirror};
 use crate::pen::BoxFuture;
@@ -143,9 +144,19 @@ pub struct PeerAppBuilder {
     queue_size: usize,
     dedupe: bool,
     dedupe_limit: usize,
+    accepted: AcceptedAlgorithms,
 }
 
 impl PeerAppBuilder {
+    /// The record-signing algorithms this peer accepts from the peers it
+    /// follows, in place of the default, which is what atproto verifies
+    /// (ADR 0009). A peer whose own pen is post-quantum still accepts only
+    /// what it is told to here.
+    pub fn accepting(mut self, algorithms: AcceptedAlgorithms) -> Self {
+        self.accepted = algorithms;
+        self
+    }
+
     /// The most handler calls running at once, across every peer
     /// followed; 32 unless set. Handlers registered with
     /// [`PeerApp::on_ordered`] run one at a time per producer besides.
@@ -191,6 +202,7 @@ impl PeerAppBuilder {
                 permits: Arc::new(Semaphore::new(self.max_concurrency)),
                 queue_size: self.queue_size,
                 dedupe: self.dedupe,
+                accepted: self.accepted,
                 next_follow: AtomicU64::new(0),
             }),
         }
@@ -208,6 +220,7 @@ struct Inner {
     permits: Arc<Semaphore>,
     queue_size: usize,
     dedupe: bool,
+    accepted: AcceptedAlgorithms,
     next_follow: AtomicU64,
 }
 
@@ -318,6 +331,7 @@ impl PeerApp {
             queue_size: 256,
             dedupe: true,
             dedupe_limit: 100_000,
+            accepted: AcceptedAlgorithms::default(),
         }
     }
 
@@ -472,6 +486,7 @@ impl PeerApp {
         source.open().await?;
 
         let mirror = RepoMirror::new(producer_did, self.inner.resolver.clone())
+            .accepting(self.inner.accepted.clone())
             // asked through the app at that moment, so a handler
             // registered after the follow began still counts
             .on_deprecated_key(AskApp(Arc::downgrade(&self.inner)));

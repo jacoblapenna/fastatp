@@ -36,6 +36,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if domain != "-" {
             builder = builder.domain(domain);
         }
+        // the algorithm of a pen minted here, when the test chooses one
+        if let Ok(name) = std::env::var("FASTATP_CROSS_ALGORITHM") {
+            let algorithm = fastatp::crypto::Algorithm::parse(&name).map_err(|e| e.to_string())?;
+            builder = builder.algorithm(algorithm);
+        }
         let mut identity = builder.bootstrap().await.map_err(|e| e.to_string())?;
         let minted_rotation_key = identity
             .take_rotation_private_key()
@@ -132,7 +137,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "rev": repo.rev(),
             "seq": repo.seq(),
             "commit": repo.commit_cid().to_string(),
-            "head_verifies": repo.commit().verify(&identity.pen().public_key()),
+            "head_verifies": repo.commit().verify_any(&identity.pen().any_public_key()),
+            "algorithm": identity.pen().algorithm().name(),
+            "signature_bytes": repo.commit().sig.len(),
             "records": records,
             "blobs": blobs,
             "pages": chain.map(|chain| chain.pages.len()),

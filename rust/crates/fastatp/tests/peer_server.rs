@@ -188,7 +188,7 @@ fn the_sync_routes_serve_the_primary_repo() {
             Some("application/vnd.ipld.car")
         );
         let key = repo.pen().unwrap().public_key();
-        let proved = verify_proof(&proof.body, &key, None).unwrap();
+        let proved = verify_proof(&proof.body, &key.clone().into(), None).unwrap();
         assert_eq!(
             (proved.did.as_str(), proved.rkey.as_str()),
             (did.as_str(), "one")

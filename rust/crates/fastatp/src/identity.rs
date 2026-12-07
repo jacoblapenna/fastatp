@@ -72,7 +72,7 @@ use fastatp_core::continuity::{
     ContinuityError,
 };
 use fastatp_core::crypto::{
-    decode_any_did_key, AnyPrivateKey, CryptoError, Curve, PrivateKey, ROTATION_ALGORITHM,
+    decode_any_did_key, Algorithm, AnyPrivateKey, CryptoError, Curve, ROTATION_ALGORITHM,
     SIGNING_ALGORITHM,
 };
 use fastatp_core::dagcbor::Value;
@@ -102,6 +102,14 @@ pub enum IdentityError {
          ephemeral_ok(true) for tests only."
     )]
     DurabilityRequired(String),
+    /// A pen whose `did:key` would be longer than a DID may be was given,
+    /// or asked for, with no domain to make a `did:web` of.
+    #[error(
+        "a {} pen needs a did:web identity: a did:key of its public key is longer than a DID \
+         may be. Give the builder a domain.",
+        .0.name()
+    )]
+    DomainRequired(Algorithm),
     /// Adoption found an identity already in the state directory.
     #[error(
         "state_dir {0} already holds an identity; refusing to clobber. Adoption is a one-time \
@@ -274,12 +282,14 @@ fn meta_str<'a>(meta: &'a Meta, key: &str) -> Option<&'a str> {
     meta.get(key).and_then(serde_json::Value::as_str)
 }
 
-fn new_meta(kind: &str, did: &str, domain: Option<&str>, curve: Curve) -> Meta {
+fn new_meta(kind: &str, did: &str, domain: Option<&str>, algorithm: Algorithm) -> Meta {
     let mut meta = Meta::new();
     meta.insert("kind".into(), kind.into());
     meta.insert("did".into(), did.into());
     meta.insert("domain".into(), domain.into());
-    meta.insert("curve".into(), curve.name().into());
+    // the field is named for the day every pen was on a curve; it holds
+    // the pen's algorithm, whatever that is
+    meta.insert("curve".into(), algorithm.name().into());
     meta
 }
 
@@ -287,7 +297,7 @@ fn new_meta(kind: &str, did: &str, domain: Option<&str>, curve: Curve) -> Meta {
 /// hardware pen as its public key alone (the application brings the pen
 /// back on the next load). `meta` is updated and written.
 fn write_pen(sdir: &Path, pen: &Pen, meta: &mut Meta) -> Result<(), IdentityError> {
-    let key = pen.software_key();
+    let key = pen.software_any_key();
     let kind = if key.is_some() {
         "software"
     } else {
@@ -295,8 +305,8 @@ fn write_pen(sdir: &Path, pen: &Pen, meta: &mut Meta) -> Result<(), IdentityErro
     };
     meta.insert("pen".into(), kind.into());
     meta.insert("public_key".into(), pen.multikey().into());
-    // a rotation may move to a key on another curve
-    meta.insert("curve".into(), pen.curve().name().into());
+    // a rotation may move to a key of another algorithm
+    meta.insert("curve".into(), pen.algorithm().name().into());
     if let Some(key) = key {
         write_secret(&sdir.join(SIGNING_KEY), key.secret_bytes().as_slice())?;
     }
@@ -363,7 +373,7 @@ pub struct IdentityBuilder {
     ephemeral_ok: bool,
     next_rotation_keys: Option<Vec<String>>,
     persist_rotation_key: bool,
-    curve: Option<Curve>,
+    algorithm: Option<Algorithm>,
     pen: Option<Pen>,
     storage: Option<Storage>,
 }
@@ -411,7 +421,21 @@ impl IdentityBuilder {
 
     /// The curve of a pen minted here. A pen that is given decides its own.
     pub fn curve(mut self, curve: Curve) -> Self {
-        self.curve = Some(curve);
+        self.algorithm = Some(curve.into());
+        self
+    }
+
+    /// The algorithm of a pen minted here, among those the core implements
+    /// (ADR 0009): a curve, as [`IdentityBuilder::curve`] sets, or
+    /// [`POST_QUANTUM_SIGNING_ALGORITHM`](crate::crypto::POST_QUANTUM_SIGNING_ALGORITHM).
+    /// A pen that is given decides its own.
+    ///
+    /// The default is what atproto verifies. A post-quantum pen signs a
+    /// repo atproto does not read, and that only peers which chose to
+    /// accept its algorithm will. It needs a `did:web` identity, so a
+    /// domain: its `did:key` is longer than a DID may be.
+    pub fn algorithm(mut self, algorithm: impl Into<Algorithm>) -> Self {
+        self.algorithm = Some(algorithm.into());
         self
     }
 
@@ -485,7 +509,7 @@ impl IdentityBuilder {
     }
 
     fn mint_pen(&self) -> Pen {
-        Pen::generate(self.curve.unwrap_or(SIGNING_ALGORITHM))
+        Pen::generate(self.algorithm.unwrap_or(SIGNING_ALGORITHM.into()))
     }
 
     async fn bootstrap_did_key(self) -> Result<Identity, IdentityError> {
@@ -496,6 +520,9 @@ impl IdentityBuilder {
             }
         }
         let pen = self.pen.clone().unwrap_or_else(|| self.mint_pen());
+        if !matches!(pen.algorithm(), Algorithm::Ecdsa(_)) {
+            return Err(IdentityError::DomainRequired(pen.algorithm()));
+        }
         let did = pen.did_key();
         let storage = storage_for(sdir.as_deref(), self.storage)?;
         let repo = match &sdir {
@@ -514,7 +541,7 @@ impl IdentityBuilder {
                     write_pen(
                         sdir,
                         &pen,
-                        &mut new_meta("did:key", &did, None, pen.curve()),
+                        &mut new_meta("did:key", &did, None, pen.algorithm()),
                     )
                 });
             if let Err(error) = written {
@@ -578,7 +605,7 @@ impl IdentityBuilder {
                 write_pen(
                     sdir,
                     &pen,
-                    &mut new_meta("did:web", &did, Some(domain), pen.curve()),
+                    &mut new_meta("did:web", &did, Some(domain), pen.algorithm()),
                 )
             };
             if let Err(error) = write() {
@@ -651,7 +678,7 @@ async fn load(
         remove_if_there(&sdir.join(SIGNING_KEY))?;
         pen
     } else if let Some(pen) = given {
-        if pen.software_key().is_some() || head_key.as_deref() != Some(&pen.multikey()) {
+        if pen.software_any_key().is_some() || head_key.as_deref() != Some(&pen.multikey()) {
             return Err(IdentityError::SoftwarePen(did));
         }
         // a rotation onto this hardware pen was interrupted after the chain
@@ -682,7 +709,7 @@ async fn load(
             None => own_name.as_deref().into_iter().collect(),
         };
         let raw = fs::read(sdir.join(SIGNING_KEY))?;
-        let Some(key) = PrivateKey::from_secret_bytes_matching(&raw, &names) else {
+        let Some(key) = AnyPrivateKey::from_secret_bytes_matching(&raw, &names) else {
             let named = match &head_key {
                 Some(_) => "the chain's head, or the page before it,".to_owned(),
                 None => "the DID".to_owned(),
@@ -874,7 +901,7 @@ impl Identity {
         // prove the new pen before anything changes: a hardware pen that is
         // unavailable, or signs with a key other than the one it reports,
         // fails here, with the chain, the state_dir and the head untouched
-        new_pen.sign(b"fastatp: rotation probe").await?;
+        new_pen.sign_commit(b"fastatp: rotation probe").await?;
         if next_rotation_keys.is_empty() {
             return Err(IdentityError::NoRotationKeys);
         }
@@ -935,15 +962,13 @@ impl Identity {
         data: &[u8],
         verify: bool,
     ) -> Result<(), IdentityError> {
-        let key = self.pen.public_key();
+        if !verify {
+            self.repo.import_car(data, Import::default()).await?;
+            return Ok(());
+        }
+        let key = self.pen.any_public_key();
         self.repo
-            .import_car(
-                data,
-                Import {
-                    verify_key: verify.then_some(&key),
-                    ..Import::default()
-                },
-            )
+            .import_car_signed_by(data, &key, Import::default())
             .await?;
         Ok(())
     }

@@ -20,8 +20,8 @@ use zeroize::{Zeroize, Zeroizing};
 use fastatp_core::challenge::{challenge_message, is_valid_did_syntax};
 use fastatp_core::continuity::{build_document, rotation_key_hash, Chain};
 use fastatp_core::crypto::{
-    decode_did_key, decode_multikey, encode_any_did_key, AnyPrivateKey, PublicKey, Signer as _,
-    ROTATION_ALGORITHM,
+    decode_did_key, decode_multikey, encode_any_did_key, AnyPrivateKey, AnyPublicKey, PublicKey,
+    Signer as _, ROTATION_ALGORITHM,
 };
 use fastatp_core::mst::MemoryBlockStore;
 use fastatp_core::repo::{ExternalClock, Repo};
@@ -393,7 +393,11 @@ impl BrowserPeer {
         key_pair: JsValue,
         verify: Option<String>,
     ) -> Result<BrowserPeer, JsError> {
-        let verify_key = verify.as_deref().map(parse_public_key).transpose()?;
+        let verify_key = verify
+            .as_deref()
+            .map(parse_public_key)
+            .transpose()?
+            .map(AnyPublicKey::from);
         let (signer, pen_did) = checked_pen(&key_pair).await?;
         let repo = Repo::from_car(
             &car,
@@ -521,7 +525,7 @@ pub fn verify_proof(
     did_key_or_multikey: &str,
     path: Option<String>,
 ) -> Result<String, JsError> {
-    let key = parse_public_key(did_key_or_multikey)?;
+    let key = AnyPublicKey::from(parse_public_key(did_key_or_multikey)?);
     let verified = fastatp_core::repo::verify_proof(proof, &key, path.as_deref())
         .map_err(|e| js_error("refused", e))?;
     let report = serde_json::json!({

@@ -14,6 +14,7 @@
 //! async-capable, and [`normalize_low_s`] is exposed on its own because
 //! WebCrypto's raw P1363 output is not low-S guaranteed.
 
+use core::fmt;
 use core::future::Future;
 
 use k256::ecdsa::signature::hazmat::PrehashVerifier;
@@ -88,8 +89,9 @@ impl Curve {
 
 /// Any algorithm a key can use: an ECDSA curve, or ML-DSA-87 (FIPS 204).
 ///
-/// Signing keys are always ECDSA, because atproto verifies them; rotation
-/// keys may be either, because the continuity chain is FastATP's own.
+/// A signing key is ECDSA unless its builder chose otherwise (ADR 0009),
+/// because atproto verifies those; rotation keys may be either, because the
+/// continuity chain is FastATP's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Algorithm {
@@ -121,15 +123,22 @@ impl Algorithm {
     }
 }
 
+impl From<Curve> for Algorithm {
+    fn from(curve: Curve) -> Self {
+        Self::Ecdsa(curve)
+    }
+}
+
 // --- the algorithm seam ------------------------------------------------------
 //
 // Every algorithm FastATP signs with is chosen here and nowhere else (ADR 0004,
 // mirrored from `fastatp/crypto.py`). Outside this module only the browser's
 // WebCrypto key names a curve: P-256, the one atproto curve WebCrypto offers.
 
-/// The algorithm of a peer's signing key: the key that signs every commit and
-/// sits in did.json as `#atproto`. atproto accepts only k256 and p256, so this
-/// follows atproto, never FastATP's own choice.
+/// The default algorithm of a peer's signing key: the key that signs every
+/// commit and sits in did.json as `#atproto`. atproto accepts only k256 and
+/// p256, so the default follows atproto, never FastATP's own choice. A builder
+/// may choose [`POST_QUANTUM_SIGNING_ALGORITHM`] in its place.
 // Replace here when atproto moves to post-quantum signing.
 pub const SIGNING_ALGORITHM: Curve = Curve::K256;
 
@@ -138,6 +147,107 @@ pub const SIGNING_ALGORITHM: Curve = Curve::K256;
 /// FastATP's choice; the browser mints its paper root with it.
 // Replace here to change the rotation-key algorithm.
 pub const ROTATION_ALGORITHM: Algorithm = Algorithm::MlDsa87;
+
+/// The post-quantum algorithm a builder may choose for a peer's signing key
+/// in place of [`SIGNING_ALGORITHM`] (ADR 0009). A repo signed with it is not
+/// on atproto, and only peers that chose to accept it verify its records.
+// Replace here to change the post-quantum record-signing algorithm.
+pub const POST_QUANTUM_SIGNING_ALGORITHM: Algorithm = Algorithm::MlDsa87;
+
+/// The record-signing algorithms atproto verifies: what a peer accepts
+/// unless its builder says otherwise.
+// Replace here when atproto moves to post-quantum signing.
+const ATPROTO_SIGNING_ALGORITHMS: &[Algorithm] =
+    &[Algorithm::Ecdsa(Curve::K256), Algorithm::Ecdsa(Curve::P256)];
+
+/// The FIPS 204 context an ML-DSA signing key signs a commit under. The
+/// rotation key signs under its own (`fastatp/continuity`), so a signature
+/// made in one role is never one in the other.
+pub const COMMIT_CONTEXT: &[u8] = b"fastatp/commit";
+
+/// The context a commit signature of `algorithm` is made and verified under:
+/// [`COMMIT_CONTEXT`], or none for ECDSA, which has no context.
+pub fn commit_context(algorithm: Algorithm) -> &'static [u8] {
+    match algorithm {
+        Algorithm::Ecdsa(_) => b"",
+        Algorithm::MlDsa87 => COMMIT_CONTEXT,
+    }
+}
+
+/// The record-signing algorithms a peer accepts (ADR 0009, decision 4).
+///
+/// A key of an algorithm outside the set is never tried, so a signature made
+/// with one is refused however sound it is. The default is what atproto
+/// verifies. It is a setting of the peer that verifies, fixed when the peer
+/// is built: nothing widens it for one record.
+///
+/// ```
+/// use fastatp_core::crypto::{
+///     AcceptedAlgorithms, POST_QUANTUM_SIGNING_ALGORITHM, SIGNING_ALGORITHM,
+/// };
+///
+/// let default = AcceptedAlgorithms::default();
+/// assert!(default.accepts(SIGNING_ALGORITHM.into()));
+/// assert!(!default.accepts(POST_QUANTUM_SIGNING_ALGORITHM));
+///
+/// let both = AcceptedAlgorithms::atproto().and(POST_QUANTUM_SIGNING_ALGORITHM);
+/// assert!(both.accepts(POST_QUANTUM_SIGNING_ALGORITHM));
+///
+/// let only = AcceptedAlgorithms::only([POST_QUANTUM_SIGNING_ALGORITHM]);
+/// assert!(!only.accepts(SIGNING_ALGORITHM.into()));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedAlgorithms(Vec<Algorithm>);
+
+impl AcceptedAlgorithms {
+    /// The algorithms atproto verifies, and no others: the default.
+    pub fn atproto() -> Self {
+        Self(ATPROTO_SIGNING_ALGORITHMS.to_vec())
+    }
+
+    /// These algorithms and no others. An empty set accepts nothing.
+    pub fn only(algorithms: impl IntoIterator<Item = Algorithm>) -> Self {
+        let mut set = Self(Vec::new());
+        for algorithm in algorithms {
+            set = set.and(algorithm);
+        }
+        set
+    }
+
+    /// This set, and `algorithm` too.
+    pub fn and(mut self, algorithm: Algorithm) -> Self {
+        if !self.0.contains(&algorithm) {
+            self.0.push(algorithm);
+        }
+        self
+    }
+
+    /// The set named by `names` ("k256", "p256", "mldsa-87"), as a binding
+    /// passes it.
+    pub fn parse<S: AsRef<str>>(names: &[S]) -> Result<Self, CryptoError> {
+        let mut set = Self(Vec::new());
+        for name in names {
+            set = set.and(Algorithm::parse(name.as_ref())?);
+        }
+        Ok(set)
+    }
+
+    /// Whether a signature made with `algorithm` may be accepted.
+    pub fn accepts(&self, algorithm: Algorithm) -> bool {
+        self.0.contains(&algorithm)
+    }
+
+    /// The accepted algorithms, in the order they were named.
+    pub fn algorithms(&self) -> &[Algorithm] {
+        &self.0
+    }
+}
+
+impl Default for AcceptedAlgorithms {
+    fn default() -> Self {
+        Self::atproto()
+    }
+}
 
 /// Algorithms on their way out, each paired with the one that replaces it.
 /// Nothing is refused. Rust has no warning channel, so a caller that loads or
@@ -329,9 +439,12 @@ pub fn decode_did_key(did_key: &str) -> Result<PublicKey, CryptoError> {
 
 // --- keys of any algorithm ----------------------------------------------------
 //
-// Rotation keys may be ECDSA or ML-DSA-87 (mirrors the same section of
-// `fastatp/crypto.py`). The ECDSA-only functions above stay what signing keys
-// go through, so a post-quantum key never stands in for one atproto verifies.
+// Rotation keys may be ECDSA or ML-DSA-87, and so may a signing key whose
+// builder chose a post-quantum pen (ADR 0009; mirrors the same section of
+// `fastatp/crypto.py`). The ECDSA-only functions above stay what atproto's
+// keys go through: a post-quantum key never passes for one of them, and
+// whether a peer accepts one at all is its own setting
+// ([`AcceptedAlgorithms`]).
 
 use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa87};
 
@@ -382,12 +495,40 @@ impl AnyPublicKey {
     }
 }
 
+impl From<PublicKey> for AnyPublicKey {
+    fn from(key: PublicKey) -> Self {
+        Self::Ecdsa(key)
+    }
+}
+
+impl AnyPublicKey {
+    /// Verify a commit's signature over `message`: under the commit context
+    /// for an algorithm that has one, and compact low-S for ECDSA.
+    pub fn verify_commit(&self, message: &[u8], signature: &[u8]) -> bool {
+        verify_any(self, message, signature, commit_context(self.algorithm()))
+    }
+}
+
 /// A private key of any algorithm FastATP knows. Both kinds wipe themselves
 /// when dropped.
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum AnyPrivateKey {
     Ecdsa(PrivateKey),
     MlDsa87(Box<ml_dsa::SigningKey<MlDsa87>>),
+}
+
+impl From<PrivateKey> for AnyPrivateKey {
+    fn from(key: PrivateKey) -> Self {
+        Self::Ecdsa(key)
+    }
+}
+
+impl fmt::Debug for AnyPrivateKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // never the key: only what kind it is
+        write!(f, "AnyPrivateKey({})", self.algorithm().name())
+    }
 }
 
 impl AnyPrivateKey {
@@ -404,6 +545,28 @@ impl AnyPrivateKey {
                 )))
             }
         }
+    }
+
+    /// Load the 32 bytes a private key is kept as, as the key one of
+    /// `multikeys` names, of whichever algorithm that is; `None` when it is
+    /// none of them. The any-algorithm form of
+    /// [`PrivateKey::from_secret_bytes_matching`].
+    pub fn from_secret_bytes_matching(data: &[u8], multikeys: &[&str]) -> Option<Self> {
+        if let Some(key) = PrivateKey::from_secret_bytes_matching(data, multikeys) {
+            return Some(Self::Ecdsa(key));
+        }
+        // an ML-DSA key is derived only when a name could be one: deriving
+        // it costs far more than comparing lengths
+        let named = multikeys.iter().any(|multikey| {
+            decode_any_multikey(multikey).is_ok_and(|key| key.algorithm() == Algorithm::MlDsa87)
+        });
+        if !named {
+            return None;
+        }
+        let key = Self::from_secret_bytes(data, Algorithm::MlDsa87).ok()?;
+        multikeys
+            .contains(&encode_any_multikey(&key.public_key()).as_str())
+            .then_some(key)
     }
 
     /// Generate a new private key of any algorithm from OS randomness
@@ -679,43 +842,49 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 /// (RPITIT rather than a boxed future: signers are used generically, not as
 /// `dyn Signer`; the wasm bindings wrap their own concrete signer type.)
 pub trait Signer {
-    /// Sign `message`, returning a low-S compact 64-byte R||S signature.
-    fn sign(&self, message: &[u8]) -> impl Future<Output = Result<[u8; 64], CryptoError>> + '_;
+    /// Sign a commit's bytes. An ECDSA signer returns a low-S compact
+    /// 64-byte R||S signature; an ML-DSA one signs under
+    /// [`COMMIT_CONTEXT`] (ADR 0009).
+    fn sign(&self, message: &[u8]) -> impl Future<Output = Result<Vec<u8>, CryptoError>> + '_;
 
     /// The Multikey of the verifying half (what a DID document carries).
     fn public_multikey(&self) -> String;
 
-    /// The signer's curve.
-    fn curve(&self) -> Curve;
+    /// The signer's algorithm.
+    fn algorithm(&self) -> Algorithm;
 }
 
 /// An in-memory signer for native peers and tests.
 #[derive(Debug, Clone)]
 pub struct SoftwareSigner {
-    key: PrivateKey,
+    key: AnyPrivateKey,
 }
 
 impl SoftwareSigner {
-    pub fn new(key: PrivateKey) -> Self {
-        Self { key }
+    pub fn new(key: impl Into<AnyPrivateKey>) -> Self {
+        Self { key: key.into() }
     }
 
-    pub fn public_key(&self) -> PublicKey {
+    pub fn public_key(&self) -> AnyPublicKey {
         self.key.public_key()
     }
 }
 
 impl Signer for SoftwareSigner {
-    fn sign(&self, message: &[u8]) -> impl Future<Output = Result<[u8; 64], CryptoError>> + '_ {
-        core::future::ready(Ok(sign_message(&self.key, message)))
+    fn sign(&self, message: &[u8]) -> impl Future<Output = Result<Vec<u8>, CryptoError>> + '_ {
+        core::future::ready(sign_any(
+            &self.key,
+            message,
+            commit_context(self.key.algorithm()),
+        ))
     }
 
     fn public_multikey(&self) -> String {
-        encode_multikey(&self.key.public_key())
+        encode_any_multikey(&self.key.public_key())
     }
 
-    fn curve(&self) -> Curve {
-        self.key.curve()
+    fn algorithm(&self) -> Algorithm {
+        self.key.algorithm()
     }
 }
 

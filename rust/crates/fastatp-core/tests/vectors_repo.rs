@@ -674,7 +674,8 @@ fn prove_verify_round_trip_and_negatives() {
         assert_eq!(by_path.record_cid, verified.record_cid);
 
         // wrong key refuses
-        let wrong = PrivateKey::generate(Curve::K256).public_key();
+        let wrong: fastatp_core::crypto::AnyPublicKey =
+            PrivateKey::generate(Curve::K256).public_key().into();
         assert!(matches!(
             verify_proof(&proof, &wrong, None),
             Err(ProofError::SignatureInvalid)
@@ -763,8 +764,8 @@ fn empty_witness_proof_is_distinguished_from_ambiguity() {
     use fastatp_core::repo::{verify_proof, ProofError, Repo};
 
     let key = PrivateKey::generate(Curve::K256);
-    let public = key.public_key();
-    let did = fastatp_core::crypto::encode_did_key(&public);
+    let public: fastatp_core::crypto::AnyPublicKey = key.public_key().into();
+    let did = fastatp_core::crypto::encode_any_did_key(&public);
     let mut repo = pollster::block_on(Repo::new(&did, SoftwareSigner::new(key))).unwrap();
     let record = fastatp_core::dagcbor::Value::map(vec![(
         "$type",
