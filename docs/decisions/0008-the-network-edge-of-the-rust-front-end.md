@@ -68,7 +68,41 @@ TLS for `http` is rustls with its default provider, which needs a C
 compiler to build. That is a transport dependency of an optional feature, not a FastATP primitive: nothing
 FastATP signs or verifies goes through it.
 
-### 4. No hostname is shipped
+### 4. A firehose is a stream of frames, and what runs is plain tokio
+
+The peer server follows the same split. What it answers (which paths are
+routes, which parameters each needs, how a list is paged, the firehose
+frame bodies and the words of every refusal) is in the core
+(`fastatp_core::serve`, and the frame bodies in `sync`), and Python's
+`PeerServer` asks it. In the crate, `PeerServer::handle` answers a
+request, and `PeerServer::subscribe` answers with a `Subscription`: the
+frames to send, one at a time, from `next()`. Neither calls a runtime, so
+a firehose can be carried over anything that moves bytes, and is tested
+with no socket.
+
+A cursor is a repo's seq: one counter per repo, kept in its head store, so
+it survives a restart and only ever grows. It can skip numbers a follower
+never sees (a writer in another process took them), so a follower resumes
+after the last seq it saw and does not expect the next to be one more. The
+backfill a cursor replays from is kept in memory by the serving process
+and is gone when it stops. A cursor older than what is kept is not
+replayed: the subscriber is told (`OutdatedCursor`), sent the head as a
+`#sync`, and fetches the whole repo from the checkpoint route.
+
+A subscriber's queue is bounded. One that reads too slowly is dropped,
+not waited for: it gets what it was already given, then a
+`ConsumerTooSlow` error frame, and reconnects with its cursor.
+
+Where something has to run (a WebSocket per subscriber now; timers and
+background tasks for following later), the code is written on tokio
+directly, behind the default-on feature that already means tokio (`axum`
+for serving, `http` for fetching). There is no runtime-neutral layer for
+spawning or sleeping and no feature named for the runtime: an ordinary
+peer is a tokio application, and a builder on another transport keeps
+the deciding part and writes its own loop, which it would have to do
+anyway.
+
+### 5. No hostname is shipped
 
 `PlcResolver::new` takes the directory to ask. There is no default
 directory, no default shelf and no module-level resolver in the crate:
@@ -84,7 +118,9 @@ which service to ask is the operator's to say (the anti-registry rule).
 - Concurrent resolutions of one DID are not coalesced in Rust as they are
   in Python: without a runtime there is no task to share. Each fetches,
   and the cache holds the answer for the next.
-- Not decided here: the peer server, which is yet to be built. The
-  intent is the same shape (it answers requests and hands out a stream of
-  frames, and a feature carries them over a WebSocket), to be recorded
-  when it is.
+- `PeerServer`, `Subscription`, `RepoHandle`, `Hosting`, `CallerResolver`
+  and `ResolvedCaller` join the names under the grow-only promise.
+- A Rust peer server names no caller until it is given a
+  `CallerResolver`, so its gated repos refuse everyone: the doorman fails
+  closed. The resolver that names a caller by its WireGuard tunnel
+  address comes with the private channel.

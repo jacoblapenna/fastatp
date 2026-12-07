@@ -12,8 +12,8 @@ authors.workspace = true
 fastatp-core = { path = "../fastatp-core" }
 fastatp = { path = "../fastatp", features = ["axum", "http"] }
 # the runtime and the listener are the application's: here, the test tool's
-tokio = { version = "1", features = ["rt-multi-thread", "net"] }
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-std", "io-util"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "ws"] }
 serde_json = "1"
 pollster = "1.0"
 data-encoding = "2"

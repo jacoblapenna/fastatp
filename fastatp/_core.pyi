@@ -300,6 +300,76 @@ def frame_encode(t: str, body: Mapping[str, Any]) -> bytes:
 def frame_encode_error(error: str, message: str | None = None) -> bytes:
     """A firehose error frame; an empty or absent ``message`` is left out."""
 
+def frame_commit_body(
+    did: str,
+    seq: int,
+    commit: Any,
+    rev: str,
+    since: str | None,
+    blocks: bytes,
+    ops: Sequence[Mapping[str, Any]],
+    time: str,
+    prev_data: Any | None,
+) -> dict[str, Any]:
+    """A ``#commit`` frame body."""
+
+def frame_sync_body(did: str, seq: int, rev: str, car: bytes, time: str) -> dict[str, Any]:
+    """A ``#sync`` frame body."""
+
+def frame_account_body(
+    did: str, seq: int, time: str, active: bool, status: str | None
+) -> dict[str, Any]:
+    """An ``#account`` frame body."""
+
+def frame_identity_body(did: str, seq: int, time: str, handle: str | None) -> dict[str, Any]:
+    """An ``#identity`` frame body."""
+
+def frame_outdated_cursor() -> bytes:
+    """The ``#info`` frame sent before a checkpoint to a cursor older than
+    what the host kept."""
+
+def serve_constants() -> dict[str, str]:
+    """The paths, media types and headers of the sync routes, by name."""
+
+def serve_require(given: Sequence[tuple[str, bool]]) -> tuple[int, str, str] | None:
+    """The refusal for a route whose named parameters were not all given."""
+
+def serve_limit(param: str | None) -> int | tuple[int, str, str]:
+    """How many entries a list answers with, or the refusal for a ``limit``
+    that is not a whole number."""
+
+def serve_cursor(param: str | None) -> int | tuple[int, str, str] | None:
+    """The cursor a subscriber asked to resume after, or the refusal for one
+    that is not a whole number."""
+
+def serve_refusal(
+    kind: str, first: str | None = None, second: str | None = None
+) -> tuple[int, str, str]:
+    """A refusal the server's own code found, as status, error name and
+    message."""
+
+def serve_future_cursor(cursor: int, seq: int) -> tuple[int, str, str]:
+    """The refusal for a cursor ahead of the stream."""
+
+def serve_page_after(
+    entries: Sequence[str], cursor: str | None, limit: int
+) -> tuple[list[str], str | None]:
+    """One page of a sorted list, and the cursor when more follow."""
+
+def serve_blobs_since(blobs: Sequence[tuple[str, str | None]], since: str | None) -> list[str]:
+    """The CIDs ``listBlobs`` answers with for ``since``."""
+
+def serve_list_repos_body(
+    repos: Sequence[tuple[str, str, str]], cursor: str | None
+) -> dict[str, Any]:
+    """The body of a ``listRepos`` answer."""
+
+def serve_latest_commit_body(cid: str, rev: str) -> dict[str, Any]:
+    """The body of a ``getLatestCommit`` answer."""
+
+def serve_list_blobs_body(cids: Sequence[str], cursor: str | None) -> dict[str, Any]:
+    """The body of a ``listBlobs`` answer."""
+
 def frame_decode(data: bytes | bytearray | memoryview) -> tuple[dict[str, Any], dict[str, Any]]:
     """The header and body of an event frame. FirehoseErrorFrame for an
     error frame, RepoError for anything else that is not an op 1 event."""

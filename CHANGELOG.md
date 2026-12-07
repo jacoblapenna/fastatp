@@ -44,6 +44,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
     chains and can run a shelf intake. It answers a `Request` with a
     `Response`; the `axum` feature turns it into an `axum::Router`
     (ADR 0008).
+  - `fastatp::server::PeerServer` hosts repos and serves them over the
+    `com.atproto.sync` routes and a firehose, as Python's `PeerServer`
+    does: many repos routed by DID, each with its own seq and backfill
+    window, cursor resume, the checkpoint fallback, the doorman
+    (capability records, owner pull for a frozen repo) and repos hosted
+    for a time. `handle` answers a request and `subscribe` hands out a
+    `Subscription` of frames; the `axum` feature carries the firehose
+    over a WebSocket (`PeerServer::router`). A gated repo needs a
+    `CallerResolver` to name its callers; without one it refuses
+    everyone.
   - `http` and `axum` are on by default, like `sqlite`, so
     `cargo add fastatp` gives a peer that stores, resolves and serves.
     Building the defaults needs a C compiler (SQLite and the TLS
@@ -63,6 +73,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
   cached, whether a continuity twin backs a document, and what a shelf
   takes in. Results, exceptions and messages are unchanged, apart from
   the three entries under Fixed.
+- What a peer server answers moved into the Rust core, and Python's
+  `PeerServer` asks it (ADR 0008): the sync routes, the parameters each
+  needs, how a list is paged, the firehose frame bodies and the words of
+  every refusal. Routes, bodies, status codes and messages are unchanged.
+  One edge is stricter: a `limit` or `cursor` written the way only Python
+  reads a number (`1_000`) is refused as not an integer.
 - The Rust crates' minimum supported Rust version is 1.89, up from 1.88:
   the SQLite binding behind `Storage::sqlite` needs it. The Python API
   and the published wheels are unchanged; building the Python package

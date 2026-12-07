@@ -14,7 +14,9 @@
 //!
 //! Scope: canonical DAG-CBOR, CIDv1, TID, MST with record-proof paths, signed
 //! commit v3, CARv1, a present-state repo, keys and signatures, did:web
-//! continuity chains and did:plc audit logs. It is socket-free and
+//! continuity chains and did:plc audit logs, and what a resolver, a shelf, a
+//! doorman and a peer server decide (where to fetch, who is admitted, which
+//! routes are answered and how a refusal reads). It is socket-free and
 //! target-agnostic (native and wasm32). Signing goes through the
 //! [`crypto::Signer`] trait: a software signer natively; WebCrypto in the
 //! browser bindings, so a pen never exists
@@ -34,6 +36,7 @@ pub mod plc;
 pub mod policy;
 pub mod repo;
 pub mod resolve;
+pub mod serve;
 pub mod shelf;
 pub mod sync;
 pub mod syntax;

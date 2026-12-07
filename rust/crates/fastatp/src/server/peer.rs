@@ -1,0 +1,1415 @@
+//! The peer server: hosts repos, and serves them over the
+//! `com.atproto.sync` routes and a firehose.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fastatp_core::authz::{self, Grant};
+use fastatp_core::cid::Cid;
+use fastatp_core::crypto::decode_did_key;
+use fastatp_core::dagcbor::{DagCborError, Value};
+use fastatp_core::doorman::{self, Caller, CatchUp, OwnerClaim, Standing};
+use fastatp_core::serve::{self, Listing, Refusal, SyncRoute};
+use fastatp_core::sync::{self, CommitFrame};
+use thiserror::Error;
+
+use super::{Method, Request, Response};
+use crate::json;
+use crate::repo::{CommitEvent, Repo, RepoError, WriteOp};
+use crate::BoxFuture;
+
+/// The collection a repo keeps its capability records in.
+pub const CAPABILITY_COLLECTION: &str = "dev.fastatp.auth.capability";
+/// The action a capability must grant for its subject to read the repo.
+pub const ACTION_SUBSCRIBE: &str = "subscribe";
+
+const DEFAULT_BACKFILL: usize = 512;
+
+/// Why a peer server could not do what it was asked.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum PeerServerError {
+    /// The repo failed: its storage, its pen, or the write itself.
+    #[error(transparent)]
+    Repo(#[from] RepoError),
+    /// A frame could not be encoded.
+    #[error("could not encode a firehose frame: {0}")]
+    Frame(#[from] DagCborError),
+    /// A repo for this DID is already hosted.
+    #[error("already hosting a repo for {0:?}")]
+    AlreadyHosting(String),
+    /// Owner pull was asked for a repo this host holds the pen of.
+    #[error(
+        "owner pull for {0:?} needs a frozen repo (one opened with no pen): a host serving a \
+         repo to its own pen never holds that pen"
+    )]
+    OwnerPullNeedsFrozen(String),
+    /// The primary repo is the peer's own and stays hosted.
+    #[error("cannot unregister the primary repo")]
+    PrimaryStays,
+}
+
+/// Who is asking, and what proved it.
+///
+/// The proof is the scope of the evidence. A caller that signed a
+/// challenge with the key its `did:key` names is proved by
+/// [`signature`](ResolvedCaller::signature). One whose identity was
+/// established by records in a repo (a tunnel bound by a capability there,
+/// or a delegation chain rooted there) is proved
+/// [`by that repo`](ResolvedCaller::by_repo). The capability rule needs
+/// only the DID. The owner rule needs the proof to be a signature or to
+/// come from the repo being read, because any hosted repo's records can
+/// name any DID, and a record in another repo must never make someone the
+/// owner of this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCaller {
+    did: String,
+    proof: Option<String>,
+}
+
+impl ResolvedCaller {
+    /// A DID with no stated proof: good for the capability rule, never for
+    /// owner pull.
+    pub fn unscoped(did: impl Into<String>) -> Self {
+        ResolvedCaller {
+            did: did.into(),
+            proof: None,
+        }
+    }
+
+    /// A `did:key` that signed a challenge with the key it names.
+    pub fn signature(did: impl Into<String>) -> Self {
+        ResolvedCaller {
+            did: did.into(),
+            proof: Some("signature".to_owned()),
+        }
+    }
+
+    /// A DID established by records in the repo of `repo_did`.
+    pub fn by_repo(did: impl Into<String>, repo_did: &str) -> Self {
+        ResolvedCaller {
+            did: did.into(),
+            proof: Some(format!("repo:{repo_did}")),
+        }
+    }
+
+    /// The caller's DID.
+    pub fn did(&self) -> &str {
+        &self.did
+    }
+}
+
+/// The doorman's identity seam: maps a request to the caller it comes
+/// from, or `None` when it cannot be tied to one.
+///
+/// A gated repo is read only by a caller this names. A server with no
+/// resolver names nobody, so its gated repos refuse everyone: the doorman
+/// fails closed. The resolver says who is asking. Whether that caller may
+/// read is never its call: that is read from the repo's own records.
+pub trait CallerResolver: Send + Sync {
+    /// Who this request comes from.
+    fn resolve<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Option<ResolvedCaller>>;
+}
+
+type OwnerRule = Arc<dyn Fn(&Repo) -> Option<String> + Send + Sync>;
+
+#[derive(Clone)]
+enum OwnerPull {
+    Off,
+    HeadCommit,
+    Rule(OwnerRule),
+}
+
+/// How a repo is hosted: who may read it, and for how long.
+///
+/// [`Hosting::gated`] is the default shape: the doorman admits a reader
+/// only when the repo's own records hold a live capability for it.
+/// [`Hosting::public`] opens reads to anyone.
+#[derive(Clone)]
+pub struct Hosting {
+    public: bool,
+    owner: OwnerPull,
+    backfill_window: Option<usize>,
+    expires_at: Option<SystemTime>,
+}
+
+impl fmt::Debug for Hosting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hosting")
+            .field("public", &self.public)
+            .field("owner_pull", &!matches!(self.owner, OwnerPull::Off))
+            .field("backfill_window", &self.backfill_window)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+impl Hosting {
+    /// Readable only by callers the doorman admits.
+    pub fn gated() -> Self {
+        Hosting {
+            public: false,
+            owner: OwnerPull::Off,
+            backfill_window: None,
+            expires_at: None,
+        }
+    }
+
+    /// Readable by anyone.
+    pub fn public() -> Self {
+        Hosting {
+            public: true,
+            ..Hosting::gated()
+        }
+    }
+
+    /// Let the pen that writes a gated repo, and the identity itself
+    /// through a delegated device, read it back with no capability record:
+    /// a host serving a repo to its own pen is that peer reaching its own
+    /// storage, not a subscriber.
+    ///
+    /// The caller is the owner when it is a `did:key` whose key verifies
+    /// the head commit. That admits a rotated-out pen until the new one
+    /// pushes; use [`owner_rule`](Hosting::owner_rule) when the host knows
+    /// the current pen. The repo must be frozen (opened with no pen): a
+    /// host holding the pen of a repo it serves to that pen is the custody
+    /// shape FastATP forbids.
+    pub fn owner_pull(mut self) -> Self {
+        self.owner = OwnerPull::HeadCommit;
+        self
+    }
+
+    /// Owner pull, with the host's own answer to "which pen writes this
+    /// repo right now" (a `did:key`), for a host that knows better than
+    /// the head commit: from the identity's chain head, say, which names a
+    /// freshly rotated pen before it has signed anything.
+    pub fn owner_rule(
+        mut self,
+        rule: impl Fn(&Repo) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.owner = OwnerPull::Rule(Arc::new(rule));
+        self
+    }
+
+    /// How many frames to keep for subscribers that resume with a cursor.
+    /// The server's own window when not set.
+    pub fn backfill_window(mut self, frames: usize) -> Self {
+        self.backfill_window = Some(frames);
+        self
+    }
+
+    /// Retire the repo this long from now.
+    pub fn ttl(mut self, ttl: Duration) -> Self {
+        self.expires_at = SystemTime::now().checked_add(ttl);
+        self
+    }
+
+    /// Retire the repo at this time. Past it the repo is not routed
+    /// (`RepoNotFound`) and its subscribers are cut.
+    pub fn expires_at(mut self, at: SystemTime) -> Self {
+        self.expires_at = Some(at);
+        self
+    }
+}
+
+type Frame = (u64, Arc<[u8]>);
+
+/// One repo's firehose: the frames kept for resuming subscribers, and the
+/// subscribers listening now.
+#[derive(Default)]
+struct Stream {
+    backfill: VecDeque<Frame>,
+    subscribers: Vec<(u64, async_channel::Sender<Frame>)>,
+    next_id: u64,
+}
+
+/// One hosted repo with its own seq, backfill and subscribers.
+///
+/// Each repo carries its own position: a repo that is retired must not
+/// tear its numbers out of a sequence other followers still read, so
+/// nothing here is shared between repos.
+struct Host {
+    did: String,
+    repo: async_lock::RwLock<Repo>,
+    public: bool,
+    owner: OwnerPull,
+    expires_at: Option<SystemTime>,
+    window: usize,
+    stream: Mutex<Stream>,
+    announced: async_lock::Mutex<bool>,
+}
+
+impl Host {
+    fn new(repo: Repo, hosting: Hosting, window: usize) -> Host {
+        Host {
+            did: repo.did().to_owned(),
+            repo: async_lock::RwLock::new(repo),
+            public: hosting.public,
+            owner: hosting.owner,
+            expires_at: hosting.expires_at,
+            window: hosting.backfill_window.unwrap_or(window),
+            stream: Mutex::new(Stream::default()),
+            announced: async_lock::Mutex::new(false),
+        }
+    }
+
+    fn stream(&self) -> MutexGuard<'_, Stream> {
+        self.stream
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn is_expired(&self, now: SystemTime) -> bool {
+        self.expires_at.is_some_and(|at| at <= now)
+    }
+
+    /// Keep a frame whose seq is already durable, in seq order, and hand
+    /// it to every subscriber. A subscriber whose queue is full is
+    /// dropped: it reads what it was already given and is then told it
+    /// fell behind.
+    fn emit_frame(&self, seq: u64, frame: Vec<u8>) {
+        let frame: Arc<[u8]> = frame.into();
+        let mut stream = self.stream();
+        let at = stream.backfill.partition_point(|(kept, _)| *kept <= seq);
+        stream.backfill.insert(at, (seq, frame.clone()));
+        while stream.backfill.len() > self.window {
+            stream.backfill.pop_front();
+        }
+        stream.subscribers.retain(|(_, queue)| {
+            let kept = queue.try_send((seq, frame.clone())).is_ok();
+            if !kept {
+                queue.close();
+            }
+            kept
+        });
+    }
+
+    /// A host announces the account before its commits: relays ignore
+    /// commit and sync events for accounts they do not know to be active.
+    /// Once per hosting; every emit and every write makes sure it happened
+    /// first, and it counts as done only when both frames have landed.
+    async fn announce(&self) -> Result<(), PeerServerError> {
+        let mut announced = self.announced.lock().await;
+        if *announced {
+            return Ok(());
+        }
+        let mut repo = self.repo.write().await;
+        self.identity_frame(&mut repo, None).await?;
+        self.account_frame(&mut repo, true, None).await?;
+        *announced = true;
+        Ok(())
+    }
+
+    fn emit_commit(&self, event: &CommitEvent) -> Result<(), PeerServerError> {
+        let ops = event
+            .ops
+            .iter()
+            .map(|op| sync::op_value(op.action, &op.path, op.cid.as_ref(), op.prev.as_ref()))
+            .collect();
+        let body = sync::commit_frame_body(CommitFrame {
+            did: &self.did,
+            seq: event.seq as i64,
+            commit: &event.commit_cid,
+            rev: &event.rev,
+            since: event.since.as_deref(),
+            blocks: &event.blocks_car(),
+            ops,
+            time: &now_iso(),
+            prev_data: event.prev_data.as_ref(),
+        });
+        self.emit_frame(event.seq, sync::encode_frame("#commit", &body)?);
+        Ok(())
+    }
+
+    async fn account_frame(
+        &self,
+        repo: &mut Repo,
+        active: bool,
+        status: Option<&str>,
+    ) -> Result<(), PeerServerError> {
+        let seq = repo.advance_seq().await?;
+        let body = sync::account_frame_body(&self.did, seq as i64, &now_iso(), active, status);
+        self.emit_frame(seq, sync::encode_frame("#account", &body)?);
+        Ok(())
+    }
+
+    async fn identity_frame(
+        &self,
+        repo: &mut Repo,
+        handle: Option<&str>,
+    ) -> Result<(), PeerServerError> {
+        let seq = repo.advance_seq().await?;
+        let body = sync::identity_frame_body(&self.did, seq as i64, &now_iso(), handle);
+        self.emit_frame(seq, sync::encode_frame("#identity", &body)?);
+        Ok(())
+    }
+
+    /// A `#sync` frame of the current head at `seq`. Per the spec it
+    /// carries the commit block only; a consumer that needs the contents
+    /// fetches the checkpoint.
+    fn sync_frame(&self, repo: &Repo, seq: u64) -> Result<Vec<u8>, PeerServerError> {
+        let car = repo.commit_car()?;
+        let body = sync::sync_frame_body(&self.did, seq as i64, repo.rev(), &car, &now_iso());
+        Ok(sync::encode_frame("#sync", &body)?)
+    }
+
+    /// Cut every subscriber. Each reads what it was already given, and is
+    /// then told to reconnect.
+    fn close_subscribers(&self) {
+        for (_, queue) in self.stream().subscribers.drain(..) {
+            queue.close();
+        }
+    }
+
+    /// Tell subscribers the account is no longer hosted here, then cut
+    /// them. They are cut whatever becomes of the frame.
+    async fn retire(&self) {
+        let told = async {
+            self.announce().await?;
+            let mut repo = self.repo.write().await;
+            self.account_frame(&mut repo, false, Some("deactivated"))
+                .await
+        };
+        if let Err(error) = told.await {
+            log::warn!(
+                target: "fastatp::server",
+                "could not announce that {} is no longer hosted: {error}", self.did
+            );
+        }
+        self.close_subscribers();
+    }
+}
+
+struct Inner {
+    primary: Arc<Host>,
+    hosts: RwLock<HashMap<String, Arc<Host>>>,
+    backfill_window: usize,
+    resolver: Option<Arc<dyn CallerResolver>>,
+}
+
+impl Inner {
+    fn host(&self, did: &str) -> Option<Arc<Host>> {
+        self.hosts
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(did)
+            .cloned()
+    }
+
+    fn remove(&self, did: &str) -> Option<Arc<Host>> {
+        self.hosts
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(did)
+    }
+
+    /// Stop routing to this very host. Answers whether it was still the
+    /// one hosted: a repo registered again under the same DID since it was
+    /// looked up is another host, and stays.
+    fn remove_host(&self, host: &Arc<Host>) -> bool {
+        let mut hosts = self
+            .hosts
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let same = hosts
+            .get(&host.did)
+            .is_some_and(|hosted| Arc::ptr_eq(hosted, host));
+        if same {
+            hosts.remove(&host.did);
+        }
+        same
+    }
+
+    fn dids(&self) -> Vec<String> {
+        let mut dids: Vec<String> = self
+            .hosts
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        dids.sort();
+        dids
+    }
+
+    async fn unregister(&self, did: &str) -> Result<(), PeerServerError> {
+        if did == self.primary.did {
+            return Err(PeerServerError::PrimaryStays);
+        }
+        if let Some(host) = self.remove(did) {
+            host.retire().await;
+        }
+        Ok(())
+    }
+}
+
+/// Builds a [`PeerServer`].
+pub struct PeerServerBuilder {
+    repo: Repo,
+    backfill_window: usize,
+    resolver: Option<Arc<dyn CallerResolver>>,
+}
+
+impl PeerServerBuilder {
+    /// How many frames each repo keeps for subscribers that resume with a
+    /// cursor (512 when not set). The window is yours to size.
+    pub fn backfill_window(mut self, frames: usize) -> Self {
+        self.backfill_window = frames;
+        self
+    }
+
+    /// The doorman's identity seam for gated repos. Without one, a gated
+    /// repo refuses everyone.
+    pub fn caller_resolver(mut self, resolver: impl CallerResolver + 'static) -> Self {
+        self.resolver = Some(Arc::new(resolver));
+        self
+    }
+
+    /// The server.
+    pub fn build(self) -> PeerServer {
+        let primary = Arc::new(Host::new(
+            self.repo,
+            Hosting::public(),
+            self.backfill_window,
+        ));
+        let hosts = HashMap::from([(primary.did.clone(), primary.clone())]);
+        PeerServer {
+            inner: Arc::new(Inner {
+                primary,
+                hosts: RwLock::new(hosts),
+                backfill_window: self.backfill_window,
+                resolver: self.resolver,
+            }),
+        }
+    }
+}
+
+/// Hosts a peer's repos and answers the sync routes and the firehose.
+///
+/// Writes go through the server ([`primary`](PeerServer::primary) and the
+/// handle [`register`](PeerServer::register) returns), so every commit is
+/// announced to subscribers in commit order under the seq its head swap
+/// assigned.
+///
+/// One server hosts many repos, routed by DID: `getRepo?did=X` and
+/// `subscribeRepos?did=X` select one, and with no `did` the primary repo
+/// answers. Each repo carries its own seq, cursor and backfill window.
+///
+/// A subscriber resumes with `?cursor=<seq>`: the events after it are
+/// replayed from the backfill window. A cursor older than the window gets
+/// an `OutdatedCursor` info frame and a `#sync` checkpoint to resume from;
+/// one ahead of the stream gets a `FutureCursor` error.
+///
+/// The server opens no socket: [`handle`](PeerServer::handle) answers a
+/// request and [`subscribe`](PeerServer::subscribe) hands out a stream of
+/// frames. The `axum` feature carries both for you.
+///
+/// ```
+/// use fastatp::dagcbor::Value;
+/// use fastatp::identity::Identity;
+/// use fastatp::repo::Repo;
+/// use fastatp::server::{PeerServer, Request};
+///
+/// # pollster::block_on(async {
+/// let alice = Identity::builder().bootstrap().await?;
+/// let repo = Repo::open(alice.did(), Some(alice.pen().clone()), alice.storage().clone()).await?;
+/// let server = PeerServer::new(repo);
+///
+/// let mut feed = server.subscribe(&Request::get("/")).await;
+/// let note = Value::map(vec![("text", Value::from("hello"))]);
+/// server.primary().put_record("com.example.note", "first", note).await?;
+///
+/// // a subscriber with no cursor hears what is committed from now on
+/// let frame = feed.next().await.expect("the stream is open");
+/// # assert!(!frame.is_empty());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// # }).unwrap();
+/// ```
+#[derive(Clone)]
+pub struct PeerServer {
+    inner: Arc<Inner>,
+}
+
+impl PeerServer {
+    /// A server whose primary repo is `repo`, read by anyone: the peer's
+    /// own repo is its public firehose.
+    pub fn new(repo: Repo) -> PeerServer {
+        PeerServer::builder(repo).build()
+    }
+
+    /// A builder, for a server with its own backfill window or a doorman.
+    pub fn builder(repo: Repo) -> PeerServerBuilder {
+        PeerServerBuilder {
+            repo,
+            backfill_window: DEFAULT_BACKFILL,
+            resolver: None,
+        }
+    }
+
+    /// The handle to the primary repo.
+    pub fn primary(&self) -> RepoHandle {
+        RepoHandle {
+            inner: self.inner.clone(),
+            host: self.inner.primary.clone(),
+        }
+    }
+
+    /// Announce the primary repo's account on its firehose now. It is
+    /// announced on the first write or subscriber otherwise.
+    pub async fn announce(&self) -> Result<(), PeerServerError> {
+        self.inner.primary.announce().await
+    }
+
+    /// Host `repo`, routed by its DID, and return its handle.
+    ///
+    /// Writes go only through the returned handle. There is no write that
+    /// names a repo by a DID string: a confused or swapped string could
+    /// put a record in the wrong repo, signed under the wrong identity or
+    /// shown to the wrong subscribers.
+    pub async fn register(
+        &self,
+        repo: Repo,
+        hosting: Hosting,
+    ) -> Result<RepoHandle, PeerServerError> {
+        if !matches!(hosting.owner, OwnerPull::Off) && !repo.frozen() {
+            return Err(PeerServerError::OwnerPullNeedsFrozen(repo.did().to_owned()));
+        }
+        let host = Arc::new(Host::new(repo, hosting, self.inner.backfill_window));
+        {
+            let mut hosts = self
+                .inner
+                .hosts
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if hosts.contains_key(&host.did) {
+                return Err(PeerServerError::AlreadyHosting(host.did.clone()));
+            }
+            hosts.insert(host.did.clone(), host.clone());
+        }
+        // a repo that could not be announced is not hosted: nothing is
+        // left behind to block registering it again
+        if let Err(error) = host.announce().await {
+            self.inner.remove_host(&host);
+            return Err(error);
+        }
+        Ok(RepoHandle {
+            inner: self.inner.clone(),
+            host,
+        })
+    }
+
+    /// Stop hosting `did`'s repo and cut its subscribers. A DID that is
+    /// not hosted is nothing to do; the primary repo cannot be removed.
+    pub async fn unregister(&self, did: &str) -> Result<(), PeerServerError> {
+        self.inner.unregister(did).await
+    }
+
+    /// Retire every repo whose time has passed, and answer with their
+    /// DIDs. An expired repo is already not routed; this reclaims one
+    /// that nobody has asked for since.
+    pub async fn reap_expired(&self) -> Vec<String> {
+        let now = SystemTime::now();
+        let mut reaped = Vec::new();
+        for did in self.inner.dids() {
+            let expired = self.inner.host(&did).filter(|host| host.is_expired(now));
+            if let Some(host) = expired {
+                if self.inner.remove_host(&host) {
+                    host.retire().await;
+                    reaped.push(did);
+                }
+            }
+        }
+        reaped
+    }
+
+    /// The DIDs of the repos hosted now, sorted.
+    pub fn hosts(&self) -> Vec<String> {
+        self.inner.dids()
+    }
+
+    /// The host for `did` (the primary for none), unless its time has
+    /// passed: an expired repo is retired here, on the next request for it.
+    async fn resolve_host(&self, did: Option<&str>) -> Option<Arc<Host>> {
+        let host = match did {
+            None => self.inner.primary.clone(),
+            Some(did) => self.inner.host(did)?,
+        };
+        if host.is_expired(SystemTime::now()) {
+            if self.inner.remove_host(&host) {
+                host.retire().await;
+            }
+            return None;
+        }
+        Some(host)
+    }
+
+    async fn resolve_caller(&self, request: &Request) -> Option<ResolvedCaller> {
+        match &self.inner.resolver {
+            Some(resolver) => resolver.resolve(request).await,
+            None => None,
+        }
+    }
+
+    /// The doorman's answer for a read of `host` by `caller`. A public
+    /// repo is open. A gated one admits its owner when the host chose
+    /// owner pull, and otherwise only a caller with a live `subscribe`
+    /// capability in that repo's own records. Every other case is refused.
+    async fn admits(&self, caller: Option<&ResolvedCaller>, host: &Host) -> bool {
+        if host.public {
+            return true;
+        }
+        let repo = host.repo.read().await;
+        let owner = caller.is_some_and(|caller| is_owner(caller, host, &repo));
+        let granted = match caller {
+            Some(caller) if !owner => granted_actions(&repo, &caller.did),
+            _ => None,
+        };
+        let actions: Option<Vec<&str>> = granted
+            .as_ref()
+            .map(|actions| actions.iter().map(String::as_str).collect());
+        let standing = caller.map(|_| Standing {
+            owner,
+            granted: actions.as_deref(),
+        });
+        doorman::admit(false, standing, ACTION_SUBSCRIBE).admits()
+    }
+
+    /// The host a read of `did` may go ahead against. `None` is both "not
+    /// hosted here" and "hosted, gated, and this caller is refused".
+    ///
+    /// For a gated or an absent DID the caller is resolved first, so the
+    /// two run the same checks and answer alike: a gated repo's existence
+    /// is never told to a stranger, and a single-use proof presented for a
+    /// DID this server does not host is still spent.
+    async fn open_read(&self, request: &Request, did: Option<&str>) -> Option<Arc<Host>> {
+        let host = self.resolve_host(did).await;
+        if host.as_ref().is_some_and(|host| host.public) {
+            return host;
+        }
+        let caller = self.resolve_caller(request).await;
+        let host = host?;
+        self.admits(caller.as_ref(), &host).await.then_some(host)
+    }
+
+    /// Answer one request for a sync route.
+    pub async fn handle(&self, request: Request) -> Response {
+        if request.method != Method::Get {
+            return Response::error(405, "MethodNotAllowed", "only GET is answered");
+        }
+        let answer = match serve::sync_route(&request.path) {
+            Some(SyncRoute::GetRepo) => self.get_repo(&request).await,
+            Some(SyncRoute::ListRepos) => self.list_repos(&request).await,
+            Some(SyncRoute::GetLatestCommit) => self.get_latest_commit(&request).await,
+            Some(SyncRoute::GetRecord) => self.get_record(&request).await,
+            Some(SyncRoute::GetBlob) => self.get_blob(&request).await,
+            Some(SyncRoute::ListBlobs) => self.list_blobs(&request).await,
+            Some(SyncRoute::Subscribe) => {
+                return Response::error(
+                    400,
+                    "InvalidRequest",
+                    "the firehose is a WebSocket: subscribe to it",
+                )
+            }
+            None => return Response::error(404, "not_found", "nothing is served at this path"),
+        };
+        match answer {
+            Ok(response) => response,
+            Err(Answer::Refused(refused)) => {
+                Response::error(refused.status(), refused.name(), &refused.to_string())
+            }
+            Err(Answer::Failed(error)) => {
+                log::error!(target: "fastatp::server", "the peer server's repo failed: {error}");
+                Response::error(503, "Unavailable", "the server could not use its storage")
+            }
+        }
+    }
+
+    async fn readable(&self, request: &Request) -> Result<Arc<Host>, Answer> {
+        let did = request.param("did");
+        self.open_read(request, did)
+            .await
+            .ok_or_else(|| Refusal::RepoNotFound(did.map(str::to_owned)).into())
+    }
+
+    async fn get_repo(&self, request: &Request) -> Result<Response, Answer> {
+        let host = self.readable(request).await?;
+        let repo = host.repo.read().await;
+        let mut response = Response::new(200)
+            .with_header("content-type", serve::CAR_MEDIA_TYPE)
+            .with_header(serve::SEQ_HEADER, repo.seq().to_string())
+            .with_header(serve::REV_HEADER, repo.rev());
+        response.body = repo.export_car()?;
+        Ok(response)
+    }
+
+    /// The doorman applies to each repo: a caller sees the public repos
+    /// and any gated repo it is admitted to.
+    async fn list_repos(&self, request: &Request) -> Result<Response, Answer> {
+        let limit = serve::limit(request.param("limit"))?;
+        let cursor = request.param("cursor");
+        // resolved once for the whole list: a proof may be single-use, and
+        // resolving it for each repo would spend it on the first
+        let caller = self.resolve_caller(request).await;
+        let mut visible = HashMap::new();
+        let mut dids = Vec::new();
+        for did in self.inner.dids() {
+            if cursor.is_some_and(|cursor| did.as_str() <= cursor) {
+                continue;
+            }
+            let Some(host) = self.resolve_host(Some(&did)).await else {
+                continue;
+            };
+            if !self.admits(caller.as_ref(), &host).await {
+                continue;
+            }
+            let repo = host.repo.read().await;
+            let listing = Listing {
+                did: did.clone(),
+                head: repo.commit_cid().to_string(),
+                rev: repo.rev().to_owned(),
+            };
+            visible.insert(did.clone(), listing);
+            dids.push(did);
+        }
+        let (page, next) = serve::page_after(dids, cursor, limit);
+        let listed = page.iter().filter_map(|did| visible.remove(did)).collect();
+        Ok(json_answer(&serve::list_repos_body(listed, next)))
+    }
+
+    async fn get_latest_commit(&self, request: &Request) -> Result<Response, Answer> {
+        serve::require(&[("did", request.param("did").is_some())])?;
+        let host = self.readable(request).await?;
+        let repo = host.repo.read().await;
+        Ok(json_answer(&serve::latest_commit_body(
+            &repo.commit_cid().to_string(),
+            repo.rev(),
+        )))
+    }
+
+    /// A record with the proof that it is in the repo: the commit, the
+    /// path through the tree and the record, as a CAR.
+    async fn get_record(&self, request: &Request) -> Result<Response, Answer> {
+        let (collection, rkey) = (request.param("collection"), request.param("rkey"));
+        serve::require(&[
+            ("did", request.param("did").is_some()),
+            ("collection", collection.is_some()),
+            ("rkey", rkey.is_some()),
+        ])?;
+        let (collection, rkey) = (collection.unwrap_or_default(), rkey.unwrap_or_default());
+        let host = self.readable(request).await?;
+        let repo = host.repo.read().await;
+        let missing = || Refusal::RecordNotFound {
+            collection: collection.to_owned(),
+            rkey: rkey.to_owned(),
+        };
+        if repo.get_record(collection, rkey)?.is_none() {
+            return Err(missing().into());
+        }
+        let mut response = Response::new(200).with_header("content-type", serve::CAR_MEDIA_TYPE);
+        response.body = repo.prove(collection, rkey)?;
+        Ok(response)
+    }
+
+    async fn get_blob(&self, request: &Request) -> Result<Response, Answer> {
+        let asked = request.param("cid");
+        serve::require(&[
+            ("did", request.param("did").is_some()),
+            ("cid", asked.is_some()),
+        ])?;
+        let asked = asked.unwrap_or_default();
+        let host = self.readable(request).await?;
+        let cid = Cid::parse(asked).map_err(|_| Refusal::BadCid)?;
+        let repo = host.repo.read().await;
+        let missing = || Refusal::BlobNotFound(asked.to_owned());
+        let data = match repo.get_blob(&cid) {
+            Ok(Some(data)) => data,
+            // a repo with no blob store holds no blob
+            Ok(None) | Err(RepoError::NoBlobStore) => return Err(missing().into()),
+            Err(error) => return Err(error.into()),
+        };
+        let media = repo
+            .blob_info(&cid)?
+            .and_then(|info| info.mime_type)
+            .filter(|media| !media.is_empty())
+            .unwrap_or_else(|| serve::BLOB_MEDIA_TYPE.to_owned());
+        let mut response = Response::new(200).with_header("content-type", media);
+        response.body = data;
+        Ok(response)
+    }
+
+    async fn list_blobs(&self, request: &Request) -> Result<Response, Answer> {
+        serve::require(&[("did", request.param("did").is_some())])?;
+        let host = self.readable(request).await?;
+        let limit = serve::limit(request.param("limit"))?;
+        let repo = host.repo.read().await;
+        let blobs = match repo.list_blobs() {
+            Ok(blobs) => blobs,
+            Err(RepoError::NoBlobStore) => Vec::new(),
+            Err(error) => return Err(error.into()),
+        };
+        let mut blobs: Vec<(String, Option<String>)> = blobs
+            .into_iter()
+            .map(|blob| (blob.cid.to_string(), blob.rev))
+            .collect();
+        blobs.sort();
+        let cids = serve::blobs_since(blobs, request.param("since"));
+        let (page, next) = serve::page_after(cids, request.param("cursor"), limit);
+        Ok(json_answer(&serve::list_blobs_body(page, next)))
+    }
+
+    /// Subscribe to a hosted repo's firehose.
+    ///
+    /// The request names the repo (`did`, the primary when absent) and
+    /// where to resume (`cursor`). The answer is always a stream of
+    /// frames to send as they come. A subscriber that is refused gets a
+    /// stream holding one error frame; the refusal for a repo that is not
+    /// hosted and for one this caller may not read is the same frame.
+    pub async fn subscribe(&self, request: &Request) -> Subscription {
+        let did = request.param("did");
+        let Some(host) = self.open_read(request, did).await else {
+            return Subscription::refused(&Refusal::RepoNotFound(did.map(str::to_owned)));
+        };
+        let cursor = match serve::cursor(request.param("cursor")) {
+            Ok(cursor) => cursor,
+            Err(refused) => return Subscription::refused(&refused),
+        };
+        match open_stream(host, cursor).await {
+            Ok(subscription) => subscription,
+            Err(error) => {
+                log::error!(target: "fastatp::server", "could not open a firehose: {error}");
+                Subscription::ended()
+            }
+        }
+    }
+}
+
+/// Start a subscriber's stream: what it missed, then the live tail.
+async fn open_stream(
+    host: Arc<Host>,
+    cursor: Option<i64>,
+) -> Result<Subscription, PeerServerError> {
+    // a subscriber is the first thing some hosts hear
+    host.announce().await?;
+    let (opening, last_sent, id, queue) = {
+        // A writer holds the repo to commit and to emit, so while this
+        // holds it for reading the seq stands still: the frames read from
+        // the backfill and the queue joined below meet with no gap.
+        let repo = host.repo.read().await;
+        let seq = repo.seq() as i64;
+        let oldest = host.stream().backfill.front().map(|(seq, _)| *seq as i64);
+        let mut opening = VecDeque::new();
+        let last_sent = match doorman::catch_up(cursor, seq, oldest) {
+            CatchUp::Live => seq,
+            CatchUp::Future => {
+                let cursor = cursor.unwrap_or(seq);
+                return Ok(Subscription::refused(&Refusal::FutureCursor {
+                    cursor,
+                    seq,
+                }));
+            }
+            CatchUp::Checkpoint => {
+                let (name, message) = serve::OUTDATED_CURSOR;
+                opening.push_back(sync::encode_info_frame(name, message)?);
+                opening.push_back(host.sync_frame(&repo, seq as u64)?);
+                seq
+            }
+            CatchUp::Replay => {
+                let after = cursor.unwrap_or(seq);
+                let mut last = after;
+                for (seq, frame) in &host.stream().backfill {
+                    if *seq as i64 > after {
+                        opening.push_back(frame.to_vec());
+                        last = *seq as i64;
+                    }
+                }
+                last
+            }
+        };
+        let (sender, queue) = async_channel::bounded(host.window.max(8));
+        let mut stream = host.stream();
+        let id = stream.next_id;
+        stream.next_id += 1;
+        stream.subscribers.push((id, sender));
+        (opening, last_sent, id, queue)
+    };
+    Ok(Subscription {
+        opening,
+        last_sent,
+        live: Some(Live { host, id, queue }),
+    })
+}
+
+/// What a route answers when it does not answer with the thing asked for.
+enum Answer {
+    Refused(Refusal),
+    Failed(RepoError),
+}
+
+impl From<Refusal> for Answer {
+    fn from(refused: Refusal) -> Self {
+        Answer::Refused(refused)
+    }
+}
+
+impl From<RepoError> for Answer {
+    fn from(error: RepoError) -> Self {
+        Answer::Failed(error)
+    }
+}
+
+fn json_answer(body: &Value) -> Response {
+    Response::json(200, &json::from_value(body))
+}
+
+/// Is `caller` the owner of `host`'s repo: the pen that writes it, or the
+/// identity itself? What its proof is worth is the core's rule; whether a
+/// pen is the one that writes this repo is checked here.
+fn is_owner(caller: &ResolvedCaller, host: &Host, repo: &Repo) -> bool {
+    if matches!(host.owner, OwnerPull::Off) {
+        return false;
+    }
+    let asking = Caller {
+        did: &caller.did,
+        proof: caller.proof.as_deref(),
+    };
+    match doorman::owner_claim(asking, &host.did) {
+        OwnerClaim::Identity => true,
+        OwnerClaim::Stranger => false,
+        OwnerClaim::Pen => match &host.owner {
+            OwnerPull::Off => false,
+            OwnerPull::Rule(rule) => rule(repo).as_deref() == Some(caller.did.as_str()),
+            // not a key at all is not an owner, and not an error
+            OwnerPull::HeadCommit => {
+                decode_did_key(&caller.did).is_ok_and(|key| repo.commit().verify(&key))
+            }
+        },
+    }
+}
+
+/// The actions `did`'s live capability in `repo` grants, if it holds one.
+/// Presence is authorization and absence is revocation, so this is read
+/// from the repo each time it is asked. A record that is not a capability
+/// grants nobody.
+fn granted_actions(repo: &Repo, did: &str) -> Option<Vec<String>> {
+    let records: Vec<(String, Value)> = repo
+        .list_records(CAPABILITY_COLLECTION)
+        .into_iter()
+        .filter_map(|(rkey, _)| {
+            let record = repo.get_record(CAPABILITY_COLLECTION, &rkey).ok()??;
+            // a record that says it is something else is not a capability,
+            // whatever collection it sits in
+            let typed = match record.get("$type") {
+                None => true,
+                Some(named) => named.as_str() == Some(CAPABILITY_COLLECTION),
+            };
+            let well_formed = typed
+                && record.get("subject").and_then(Value::as_str).is_some()
+                && record.get("actions").and_then(Value::as_array).is_some();
+            well_formed.then_some((rkey, record))
+        })
+        .collect();
+    let grants: Vec<Grant<'_>> = records
+        .iter()
+        .map(|(rkey, record)| Grant {
+            rkey,
+            subject: record
+                .get("subject")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            issuer: None,
+            expires_at: record.get("expires_at").and_then(Value::as_str),
+        })
+        .collect();
+    let live = authz::newest_live(&grants, now_micros(), None);
+    let (_, record) = live
+        .into_iter()
+        .map(|at| &records[at])
+        .find(|(_, record)| record.get("subject").and_then(Value::as_str) == Some(did))?;
+    let actions = record.get("actions").and_then(Value::as_array)?;
+    Some(
+        actions
+            .iter()
+            .filter_map(|action| action.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+struct Live {
+    host: Arc<Host>,
+    id: u64,
+    queue: async_channel::Receiver<Frame>,
+}
+
+/// One subscriber's stream of firehose frames.
+///
+/// Send each frame [`next`](Subscription::next) gives as one binary
+/// WebSocket message (or over whatever carries your firehose). When it
+/// gives `None` the stream is over: close the connection. Dropping the
+/// subscription unsubscribes.
+///
+/// A subscriber that reads too slowly is dropped by the server, not held
+/// for: it gets the frames it was already given, then a `ConsumerTooSlow`
+/// error frame, and reconnects with its cursor.
+pub struct Subscription {
+    opening: VecDeque<Vec<u8>>,
+    last_sent: i64,
+    live: Option<Live>,
+}
+
+impl fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Subscription")
+            .field("last_sent", &self.last_sent)
+            .field("live", &self.live.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Subscription {
+    fn ended() -> Subscription {
+        Subscription {
+            opening: VecDeque::new(),
+            last_sent: 0,
+            live: None,
+        }
+    }
+
+    fn refused(refusal: &Refusal) -> Subscription {
+        let mut subscription = Subscription::ended();
+        subscription.opening.extend(error_frame(refusal));
+        subscription
+    }
+
+    /// The next frame to send, or `None` when the stream is over.
+    ///
+    /// This waits for the next event. It may be dropped while waiting (in
+    /// a `select!`, say) without losing a frame.
+    pub async fn next(&mut self) -> Option<Vec<u8>> {
+        if let Some(frame) = self.opening.pop_front() {
+            return Some(frame);
+        }
+        loop {
+            let live = self.live.as_ref()?;
+            match live.queue.recv().await {
+                // already sent while catching up
+                Ok((seq, _)) if seq as i64 <= self.last_sent => continue,
+                Ok((seq, frame)) => {
+                    self.last_sent = seq as i64;
+                    return Some(frame.to_vec());
+                }
+                // the server dropped this subscriber: it fell behind, or
+                // the repo is no longer hosted
+                Err(_) => {
+                    self.live = None;
+                    return error_frame(&Refusal::ConsumerTooSlow);
+                }
+            }
+        }
+    }
+
+    /// The seq of the last event handed out, or where the stream started.
+    pub fn last_seq(&self) -> i64 {
+        self.last_sent
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(live) = self.live.take() {
+            live.host
+                .stream()
+                .subscribers
+                .retain(|(id, _)| *id != live.id);
+        }
+    }
+}
+
+fn error_frame(refusal: &Refusal) -> Option<Vec<u8>> {
+    sync::encode_error_frame(refusal.name(), Some(&refusal.to_string())).ok()
+}
+
+/// A hosted repo, held for reading.
+pub struct RepoRead<'a>(async_lock::RwLockReadGuard<'a, Repo>);
+
+impl Deref for RepoRead<'_> {
+    type Target = Repo;
+
+    fn deref(&self) -> &Repo {
+        &self.0
+    }
+}
+
+/// A hosted repo, held for writing. Nothing written through this is
+/// announced: it is for what a handle does not offer, such as
+/// [`Repo::import_car`], followed by [`RepoHandle::emit_sync`].
+pub struct RepoWrite<'a>(async_lock::RwLockWriteGuard<'a, Repo>);
+
+impl Deref for RepoWrite<'_> {
+    type Target = Repo;
+
+    fn deref(&self) -> &Repo {
+        &self.0
+    }
+}
+
+impl DerefMut for RepoWrite<'_> {
+    fn deref_mut(&mut self) -> &mut Repo {
+        &mut self.0
+    }
+}
+
+/// The handle to one hosted repo: its writes and its announcements.
+///
+/// This is the only way to write to a hosted repo, and a handle cannot be
+/// mistaken for another repo's.
+#[derive(Clone)]
+pub struct RepoHandle {
+    inner: Arc<Inner>,
+    host: Arc<Host>,
+}
+
+impl fmt::Debug for RepoHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RepoHandle")
+            .field("did", &self.host.did)
+            .field("public", &self.host.public)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RepoHandle {
+    /// The repo's DID.
+    pub fn did(&self) -> &str {
+        &self.host.did
+    }
+
+    /// Whether anyone may read the repo.
+    pub fn public(&self) -> bool {
+        self.host.public
+    }
+
+    /// When the repo is retired, if it is hosted for a time.
+    pub fn expires_at(&self) -> Option<SystemTime> {
+        self.host.expires_at
+    }
+
+    /// The repo, to read. Writers wait while this is held.
+    pub async fn repo(&self) -> RepoRead<'_> {
+        RepoRead(self.host.repo.read().await)
+    }
+
+    /// The repo, to change without announcing. See [`RepoWrite`].
+    pub async fn repo_mut(&self) -> RepoWrite<'_> {
+        RepoWrite(self.host.repo.write().await)
+    }
+
+    /// The repo's last firehose seq.
+    pub async fn seq(&self) -> u64 {
+        self.host.repo.read().await.seq()
+    }
+
+    async fn write(&self, writes: Vec<WriteOp>) -> Result<Option<CommitEvent>, PeerServerError> {
+        // before the commit takes its seq
+        self.host.announce().await?;
+        let mut repo = self.host.repo.write().await;
+        let event = repo.apply_writes(writes).await?;
+        // `None` is a write another process already made, byte for byte:
+        // its own frame announced it
+        if let Some(event) = &event {
+            self.host.emit_commit(event)?;
+        }
+        Ok(event)
+    }
+
+    /// Write a record and announce the commit: a create when the path is
+    /// free, an update when it holds one.
+    pub async fn put_record(
+        &self,
+        collection: &str,
+        rkey: &str,
+        record: Value,
+    ) -> Result<Option<CommitEvent>, PeerServerError> {
+        self.host.announce().await?;
+        let mut repo = self.host.repo.write().await;
+        let event = repo.put_record(collection, rkey, record).await?;
+        if let Some(event) = &event {
+            self.host.emit_commit(event)?;
+        }
+        Ok(event)
+    }
+
+    /// Delete a record and announce the commit.
+    pub async fn delete_record(
+        &self,
+        collection: &str,
+        rkey: &str,
+    ) -> Result<Option<CommitEvent>, PeerServerError> {
+        self.write(vec![WriteOp::delete(collection, rkey)]).await
+    }
+
+    /// Commit `writes` as one signed change and announce it.
+    pub async fn apply_writes(
+        &self,
+        writes: Vec<WriteOp>,
+    ) -> Result<Option<CommitEvent>, PeerServerError> {
+        self.write(writes).await
+    }
+
+    /// Announce the repo's hosting status again (`#account`).
+    pub async fn emit_account(
+        &self,
+        active: bool,
+        status: Option<&str>,
+    ) -> Result<(), PeerServerError> {
+        self.host.announce().await?;
+        let mut repo = self.host.repo.write().await;
+        self.host.account_frame(&mut repo, active, status).await
+    }
+
+    /// Prod subscribers to refresh what they hold about this DID
+    /// (`#identity`).
+    pub async fn emit_identity(&self, handle: Option<&str>) -> Result<(), PeerServerError> {
+        self.host.announce().await?;
+        let mut repo = self.host.repo.write().await;
+        self.host.identity_frame(&mut repo, handle).await
+    }
+
+    /// Announce the current head (`#sync`): what a host does after a push
+    /// landed through [`Repo::import_car`], which commits nothing and so
+    /// announces nothing.
+    pub async fn emit_sync(&self) -> Result<(), PeerServerError> {
+        self.host.announce().await?;
+        let mut repo = self.host.repo.write().await;
+        let seq = repo.advance_seq().await?;
+        let frame = self.host.sync_frame(&repo, seq)?;
+        self.host.emit_frame(seq, frame);
+        Ok(())
+    }
+
+    /// Stop hosting this repo and cut its subscribers.
+    pub async fn unregister(&self) -> Result<(), PeerServerError> {
+        self.inner.unregister(&self.host.did).await
+    }
+}
+
+fn now_micros() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_micros().min(i64::MAX as u128) as i64)
+}
+
+/// The time now as atproto writes one: UTC, to the microsecond, with `Z`.
+fn now_iso() -> String {
+    iso(now_micros())
+}
+
+fn iso(micros: i64) -> String {
+    let (seconds, fraction) = (micros.div_euclid(1_000_000), micros.rem_euclid(1_000_000));
+    let (days, second_of_day) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // days since 1970-01-01 to a civil date (Howard Hinnant's algorithm)
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{fraction:06}Z",
+        second_of_day / 3_600,
+        second_of_day % 3_600 / 60,
+        second_of_day % 60,
+    )
+}
+
+#[cfg(feature = "axum")]
+impl PeerServer {
+    /// This server as an `axum::Router`: serve it, or nest it in your own
+    /// application. The firehose path is a WebSocket, and every other path
+    /// goes to [`handle`](PeerServer::handle).
+    ///
+    /// A doorman that names callers by address needs the application to
+    /// serve with connect info
+    /// (`into_make_service_with_connect_info::<SocketAddr>()`); without it
+    /// a request carries no address.
+    pub fn router(self) -> axum::Router {
+        use axum::extract::ws::WebSocketUpgrade;
+        use axum::extract::Request as Incoming;
+        use axum::http::{Extensions, Uri};
+
+        let firehose = {
+            let server = self.clone();
+            move |upgrade: WebSocketUpgrade, uri: Uri, extensions: Extensions| {
+                let server = server.clone();
+                async move {
+                    let request = super::carry::head(Method::Get, &uri, &extensions);
+                    upgrade.on_upgrade(move |socket| carry_firehose(server, request, socket))
+                }
+            }
+        };
+        axum::Router::new()
+            .route(serve::FIREHOSE_PATH, axum::routing::get(firehose))
+            .fallback(move |incoming: Incoming| {
+                let server = self.clone();
+                async move {
+                    match super::carry::request(incoming).await {
+                        Ok(request) => super::carry::response(server.handle(request).await),
+                        Err(refused) => refused,
+                    }
+                }
+            })
+    }
+}
+
+/// Send a subscriber its frames until the stream ends or it goes away.
+#[cfg(feature = "axum")]
+async fn carry_firehose(
+    server: PeerServer,
+    request: Request,
+    mut socket: axum::extract::ws::WebSocket,
+) {
+    use axum::extract::ws::Message;
+
+    let mut subscription = server.subscribe(&request).await;
+    loop {
+        tokio::select! {
+            frame = subscription.next() => match frame {
+                Some(frame) => {
+                    if socket.send(Message::Binary(frame.into())).await.is_err() {
+                        return;
+                    }
+                }
+                None => break,
+            },
+            // a subscriber only listens: anything but a close is ignored
+            incoming = socket.recv() => match incoming {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+    let _ = socket.send(Message::Close(None)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::iso;
+
+    #[test]
+    fn a_time_is_written_in_utc_to_the_microsecond() {
+        assert_eq!(iso(0), "1970-01-01T00:00:00.000000Z");
+        assert_eq!(iso(951_782_400_000_000), "2000-02-29T00:00:00.000000Z");
+        assert_eq!(iso(1_796_599_567_133_460), "2026-12-06T23:26:07.133460Z");
+        assert_eq!(iso(4_102_444_799_999_999), "2099-12-31T23:59:59.999999Z");
+    }
+}

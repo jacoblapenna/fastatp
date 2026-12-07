@@ -28,10 +28,12 @@ sqlite = ["dep:rusqlite"]
 # with its own client implements that one method and leaves this out.
 # reqwest runs on tokio.
 http = ["dep:reqwest"]
-# `axum` turns a server into an `axum::Router` (`DidServer::router`). A
-# server answers a `Request` with a `Response` whatever carries them, so
-# an application on another HTTP stack leaves this out.
-axum = ["dep:axum"]
+# `axum` turns a server into an `axum::Router` (`DidServer::router`,
+# `PeerServer::router`), the firehose included, as a WebSocket. A server
+# answers a `Request` with a `Response` and hands out a stream of frames
+# whatever carries them, so an application on another HTTP stack leaves
+# this out. axum runs on tokio, and the firehose uses it directly.
+axum = ["dep:axum", "dep:tokio"]
 
 [dependencies]
 # Exact pin: the two crates are released together under one version, and
@@ -43,7 +45,9 @@ data-encoding = "2"
 log = "0.4"
 rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 async-lock = "3"
-axum = { version = "0.8", default-features = false, optional = true }
+async-channel = "2"
+axum = { version = "0.8", default-features = false, features = ["ws"], optional = true }
+tokio = { version = "1", default-features = false, features = ["macros"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
 
 [dev-dependencies]

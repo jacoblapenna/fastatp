@@ -11,11 +11,23 @@
 //!
 //! - [`DidServer`]: serves DID documents and continuity chains, and can
 //!   run a neutral identity shelf.
+//! - [`PeerServer`]: hosts repos and serves them over the sync routes and
+//!   a firehose. Its firehose is a [`Subscription`]: a stream of frames to
+//!   send, which the `axum` feature carries over a WebSocket.
 
 mod did;
+mod peer;
 
 pub use did::{DidServer, DidSource, Documents, ShelfStore};
+pub use fastatp_core::serve::{
+    Refusal, FIREHOSE_PATH, GET_BLOB_PATH, GET_LATEST_COMMIT_PATH, GET_RECORD_PATH, GET_REPO_PATH,
+    LIST_BLOBS_PATH, LIST_REPOS_PATH,
+};
 pub use fastatp_core::shelf::{ShelfRefusal, SHELF_INTAKE_PATH};
+pub use peer::{
+    CallerResolver, Hosting, PeerServer, PeerServerBuilder, PeerServerError, RepoHandle, RepoRead,
+    RepoWrite, ResolvedCaller, Subscription, ACTION_SUBSCRIBE, CAPABILITY_COLLECTION,
+};
 
 /// The HTTP methods a FastATP server answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +53,9 @@ pub struct Request {
     pub query: Vec<(String, String)>,
     /// The body.
     pub body: Vec<u8>,
+    /// The address the request came from, when the carrier knows it. A
+    /// doorman that names callers by their tunnel address reads this.
+    pub remote: Option<std::net::IpAddr>,
 }
 
 impl Request {
@@ -51,6 +66,7 @@ impl Request {
             path: path.into(),
             query: Vec::new(),
             body: Vec::new(),
+            remote: None,
         }
     }
 
@@ -73,6 +89,12 @@ impl Request {
     /// Add a query parameter.
     pub fn with_query(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.query.push((name.into(), value.into()));
+        self
+    }
+
+    /// Set the address the request came from.
+    pub fn with_remote(mut self, remote: std::net::IpAddr) -> Self {
+        self.remote = Some(remote);
         self
     }
 
@@ -159,8 +181,7 @@ pub(crate) mod carry {
             axum::http::Method::POST => Method::Post,
             _ => Method::Other,
         };
-        let path = percent_decode(incoming.uri().path());
-        let query = incoming.uri().query().map(parse_query).unwrap_or_default();
+        let head = head(method, incoming.uri(), incoming.extensions());
         let body = axum::body::to_bytes(incoming.into_body(), MAX_BODY)
             .await
             .map_err(|_| {
@@ -170,9 +191,24 @@ pub(crate) mod carry {
                     "the body is too large",
                 ))
             })?;
-        let mut request = Request::new(method, path).with_body(body.to_vec());
-        request.query = query;
-        Ok(request)
+        Ok(head.with_body(body.to_vec()))
+    }
+
+    /// A request without its body: the path, the query, and the address
+    /// it came from when the application serves with connect info.
+    pub fn head(
+        method: Method,
+        uri: &axum::http::Uri,
+        extensions: &axum::http::Extensions,
+    ) -> Request {
+        let mut request = Request::new(method, percent_decode(uri.path()));
+        request.query = uri.query().map(parse_query).unwrap_or_default();
+        request.remote = extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            // an IPv4 caller on a dual-stack listener arrives as an
+            // IPv4-mapped IPv6 address: it is named as the IPv4 it is
+            .map(|connected| connected.0.ip().to_canonical());
+        request
     }
 
     pub fn response(answer: Response) -> axum::response::Response {
@@ -219,5 +255,37 @@ pub(crate) mod carry {
                 (decode(name), decode(value))
             })
             .collect()
+    }
+}
+
+#[cfg(all(test, feature = "axum"))]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::{carry, Method};
+
+    #[test]
+    fn a_request_carries_the_address_it_came_from_when_the_carrier_knows_it() {
+        let uri: axum::http::Uri = "/xrpc/x?did=did%3Aweb%3Aa.example&n=1+2".parse().unwrap();
+        let unknown = carry::head(Method::Get, &uri, &axum::http::Extensions::new());
+        assert_eq!(unknown.remote, None);
+        assert_eq!(unknown.path, "/xrpc/x");
+        assert_eq!(unknown.param("did"), Some("did:web:a.example"));
+        assert_eq!(unknown.param("n"), Some("1 2"));
+
+        let came_from = |address: &str| {
+            let mut extensions = axum::http::Extensions::new();
+            let address: SocketAddr = address.parse().unwrap();
+            extensions.insert(axum::extract::ConnectInfo(address));
+            carry::head(Method::Get, &uri, &extensions).remote
+        };
+        let v4 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
+        assert_eq!(came_from("10.0.0.7:4000"), Some(v4));
+        // the same caller through a dual-stack listener
+        assert_eq!(came_from("[::ffff:10.0.0.7]:4000"), Some(v4));
+        assert_eq!(
+            came_from("[fd5a:7a7f:9c3e::1]:4000"),
+            Some("fd5a:7a7f:9c3e::1".parse().unwrap())
+        );
     }
 }
