@@ -214,7 +214,10 @@ async def test_a_normal_close_ends_the_stream():
 
 
 async def test_a_close_with_no_code_is_reconnected_to():
-    """No close code at all is not a statement that the producer is done."""
+    """A close frame that carries no code (the library reads it as 1005)
+    is not a statement that the producer is done. A connection that ends
+    with no close frame at all is an error to the library, and was always
+    reconnected to."""
     from websockets import exceptions as ws_exc
     from websockets.frames import Close
 
@@ -237,7 +240,7 @@ async def test_a_close_with_no_code_is_reconnected_to():
         # the second connection is closed as done, which ends the stream
         src._ws = _WS(Close(1000, ""))
 
-    src._ws = _WS(None)
+    src._ws = _WS(Close(1005, ""))
     src._connect = reconnect  # type: ignore[method-assign]
     frames = [frame async for frame in src]
     assert frames == [] and waits == 1
