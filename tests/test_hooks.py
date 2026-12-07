@@ -215,6 +215,76 @@ async def test_with_no_handler_a_gap_recovers_as_it_always_did():
     assert _followed_to_the_end(app)
 
 
+async def _handled(app: PeerApp, source: _Scripted, expected: int) -> list[str]:
+    """Follow to the end and answer with the rkeys the note handler was
+    given, in the order it was given them."""
+
+    class Note(Lexicon):
+        nsid = NSID
+        text: str
+
+    handled: list[str] = []
+
+    @app.on(Note, ordered=True)
+    async def note(record, envelope):
+        assert envelope.issuer_did == DID and record.text.startswith("note ")
+        handled.append(envelope.rkey)
+
+    try:
+        await _run(app, source)
+        for _ in range(200):
+            if len(handled) >= expected:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)  # anything delivered twice would land here
+    finally:
+        await app.aclose()
+    return handled
+
+
+@pytest.mark.parametrize("dedupe", [True, False])
+async def test_what_a_recovery_learned_reaches_the_handler_once(dedupe):
+    """The record in the gap and the one whose commit was refused arrive
+    by the fetched repo, in path order. The one already delivered is not
+    delivered again, and that is not the dedupe's doing."""
+    key, frames, checkpoint = await _gapped()
+    app = await _app(key)
+    app._dedupe = dedupe
+    assert await _handled(app, _Scripted(frames, checkpoint), 3) == ["a", "b", "c"]
+
+
+async def test_a_gap_that_is_ignored_delivers_nothing_it_did_not_verify():
+    key, frames, checkpoint = await _gapped()
+    app = await _app(key)
+
+    @app.on_refusal("commit-gap")
+    async def ignore(refusal):
+        return "ignore"
+
+    assert await _handled(app, _Scripted(frames, checkpoint), 1) == ["a"]
+
+
+async def test_a_recovery_asked_for_again_delivers_what_it_learned():
+    """The first fetch fails, the builder says to try once more, and what
+    the second brings reaches the handler."""
+    key, frames, checkpoint = await _gapped()
+
+    class _FailsOnce(_Scripted):
+        async def checkpoint(self, did: str) -> bytes | None:
+            self.checkpoint_calls += 1
+            if self.checkpoint_calls == 1:
+                raise OSError("the producer's host did not answer")
+            return self.checkpoint_car
+
+    app = await _app(key)
+
+    @app.on_refusal("recovery-failed")
+    async def again(refusal):
+        return "recover"
+
+    assert await _handled(app, _FailsOnce(frames, checkpoint), 3) == ["a", "b", "c"]
+
+
 async def test_a_handler_decides_what_a_gap_leads_to():
     key, frames, checkpoint = await _gapped()
     seen: list[hooks.Refusal] = []
