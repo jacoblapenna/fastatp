@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::continuity::{
     doc_signing_multikey, Chain, ContinuityError, DID_CONTEXT, MULTIKEY_CONTEXT,
 };
-use crate::crypto::decode_multikey;
+use crate::crypto::{decode_legacy_2019_key, decode_multikey, encode_did_key, PublicKey};
 use crate::dagcbor::Value;
 
 /// Hosts a `did:web` reaches over plain HTTP, so local development works.
@@ -84,6 +84,12 @@ pub enum ResolveError {
          (swapped keys without a valid chain extension — fail closed)"
     )]
     KeyNotAtHead(String),
+    /// The document names no key that may sign a record.
+    #[error(
+        "{0}: document has no usable signing key (no decodable verification methods, or all \
+         are rotation keys)"
+    )]
+    NoSigningKey(String),
     /// The chain itself does not verify.
     #[error(transparent)]
     Chain(#[from] ContinuityError),
@@ -429,6 +435,65 @@ pub fn check_twin(
         return Err(ResolveError::KeyNotAtHead(did.to_owned()));
     }
     Ok(())
+}
+
+/// The keys of a document that may have signed a record, in the order to
+/// try them.
+///
+/// A commit carries no hint of which key signed it. The method whose id
+/// ends `#atproto` (the atproto signing-key convention) comes first, and
+/// the other verification methods follow in the document's order, so a
+/// document with several still verifies. A method that cannot be decoded
+/// is passed over: it must not hide the usable ones. A key the document
+/// lists under `rotationKeys` is never a candidate, however it is written:
+/// rotation keys manage the identity itself and never sign records.
+pub fn signing_key_candidates(document: &Value) -> Result<Vec<PublicKey>, ResolveError> {
+    let text =
+        |value: &Value, name: &str| value.get(name).and_then(Value::as_str).map(str::to_owned);
+    let rotation: Vec<&str> = document
+        .get("rotationKeys")
+        .and_then(Value::as_array)
+        .map(|keys| keys.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let methods = document
+        .get("verificationMethod")
+        .and_then(Value::as_array)
+        .unwrap_or_default();
+    let is_atproto = |method: &&Value| {
+        text(method, "id").is_some_and(|id| {
+            id.split_once('#')
+                .map_or(id.as_str(), |(_, fragment)| fragment)
+                == "atproto"
+        })
+    };
+    let ordered = methods
+        .iter()
+        .filter(is_atproto)
+        .chain(methods.iter().filter(|method| !is_atproto(method)));
+    let mut keys = Vec::new();
+    for method in ordered {
+        let Some(multibase) = text(method, "publicKeyMultibase") else {
+            continue;
+        };
+        let kind = text(method, "type").unwrap_or_else(|| "Multikey".to_owned());
+        let decoded = match decode_legacy_2019_key(&kind, &multibase) {
+            Some(key) => key,
+            None => decode_multikey(&multibase),
+        };
+        let Ok(key) = decoded else {
+            continue;
+        };
+        // compared as the key's canonical did:key, never as written
+        if rotation.contains(&encode_did_key(&key).as_str()) {
+            continue;
+        }
+        keys.push(key);
+    }
+    if keys.is_empty() {
+        let did = text(document, "id").unwrap_or_default();
+        return Err(ResolveError::NoSigningKey(did));
+    }
+    Ok(keys)
 }
 
 #[cfg(test)]
