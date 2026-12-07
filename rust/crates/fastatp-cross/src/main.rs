@@ -24,7 +24,7 @@
 //!       Sign with a key of any algorithm; print the signature as hex.
 //!   verify-any <did_key> <context> <message_hex> <signature_hex>
 //!       Exit 1 unless the signature verifies under that key and context.
-//!   serve-did, resolve, serve-peer
+//!   serve-did, resolve, serve-peer, follow
 //!       A Rust peer's DID server, resolvers and peer server on real
 //!       sockets (see `net.rs`).
 //!   peer <state_dir> <domain|-> <action> ...
@@ -62,10 +62,11 @@ fn main() -> ExitCode {
         Some("serve-did") => net::serve_did(&args[1..]),
         Some("resolve") => net::resolve(&args[1..]),
         Some("serve-peer") => net::serve_peer(&args[1..]),
+        Some("follow") => net::follow(&args[1..]),
         _ => Err(
             "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
                   verify-resolved|verify-chain|any-did-key|sign-any|verify-any|peer|\
-                  serve-did|resolve|serve-peer> ..."
+                  serve-did|resolve|serve-peer|follow> ..."
                 .into(),
         ),
     };
