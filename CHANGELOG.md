@@ -54,6 +54,21 @@ To upgrade safely within one minor line, pin with `~=`, for example
     over a WebSocket (`PeerServer::router`). A gated repo needs a
     `CallerResolver` to name its callers; without one it refuses
     everyone.
+  - `fastatp::mirror::RepoMirror` is a verified copy of one peer's repo,
+    as Python's `RepoMirror` is. It is fed firehose frames and a
+    checkpoint and holds what they prove: the records, the last signed
+    commit, the seq to resume from, and the commit to fetch when a
+    `#sync` names a state it does not hold. It opens no socket. A
+    refused event leaves it unchanged, and `MirrorError::refusal()`
+    names the kind (`fastatp::policy::Refusal`).
+  - `fastatp::proof::verify` checks a record proof against a `Resolver`:
+    the signer's document is resolved, the commit must verify under one
+    of its signing keys (never a rotation key), and `Expect` says which
+    signer and which record the caller requires.
+  - `fastatp::policy`: the names a builder's handlers go by (`Refusal`,
+    `Next`, `Seen`), and `DeprecatedKeyHandler`, which a mirror asks
+    after a commit verified under a key whose type is deprecated. It can
+    only refuse.
   - `http` and `axum` are on by default, like `sqlite`, so
     `cargo add fastatp` gives a peer that stores, resolves and serves.
     Building the defaults needs a C compiler (SQLite and the TLS
@@ -79,6 +94,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
   every refusal. Routes, bodies, status codes and messages are unchanged.
   One edge is stricter: a `limit` or `cursor` written the way only Python
   reads a number (`1_000`) is refused as not an integer.
+- Which keys of a DID document may have signed a record moved into the
+  Rust core, and Python's `signing_key_candidates` asks it: the
+  `#atproto` method first, the others in order, a key listed under
+  `rotationKeys` never. The answer is unchanged.
 - The Rust crates' minimum supported Rust version is 1.89, up from 1.88:
   the SQLite binding behind `Storage::sqlite` needs it. The Python API
   and the published wheels are unchanged; building the Python package

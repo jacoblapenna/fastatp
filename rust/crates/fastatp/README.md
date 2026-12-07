@@ -18,9 +18,12 @@ wrap a resolver in `ContinuityResolver` to have a `did:web`'s continuity
 chain checked), and a DID server serves a peer's documents and chain. A
 peer server hosts repos and serves them over the `com.atproto.sync`
 routes and a firehose, with the doorman deciding who reads a gated one.
-Under those sit the atproto wire format: CIDs, TIDs, canonical DAG-CBOR
-and CAR files, checked against the atproto interop vectors. Following
-other peers arrives release by release.
+A mirror keeps a verified copy of another peer's repo from the frames
+and checkpoints it is fed, and a record proof is checked against a
+resolver by whoever holds it. Under those sit the atproto wire format:
+CIDs, TIDs, canonical DAG-CBOR and CAR files, checked against the
+atproto interop vectors. A peer that follows others over the network on
+its own arrives release by release.
 
 ```rust
 use fastatp::dagcbor::Value;
