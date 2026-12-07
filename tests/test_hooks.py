@@ -146,7 +146,7 @@ def test_the_kinds_answers_and_places_are_the_cores():
     assert hooks.FOLLOW_ENDINGS == ("closed", "failed")
     assert hooks.READ_REFUSALS == ("no-identity", "not-admitted")
     assert hooks.ANSWERS == ("recover", "unfollow", "ignore")
-    assert hooks.KEY_PLACES == ("knock", "commit", "push")
+    assert hooks.KEY_PLACES == ("knock", "commit", "pushed-proof")
     # nothing unfollows unless a builder says so, and nothing accepts
     assert "unfollow" not in hooks.REFUSALS.values()
     assert not {"accept", "admit", "apply"} & set(hooks.ANSWERS)
@@ -962,7 +962,7 @@ async def test_a_deprecated_key_on_a_pushed_proof_is_admitted_and_logged(
         with caplog.at_level(logging.WARNING, logger="fastatp.hooks"):
             assert await app._ingest_pushed_proof(proof) is True
         await _heard(heard, 1)
-        assert f"{did} uses a {signing_type_deprecated} key, seen at a push" in caplog.text
+        assert f"{did} uses a {signing_type_deprecated} key, seen at a pushed proof" in caplog.text
     finally:
         await app.aclose()
 
@@ -990,7 +990,7 @@ async def test_a_builder_can_refuse_a_deprecated_key_at_the_push_intake(signing_
         assert seen == []
         assert asked_policy == [did]
 
-        @app.on_deprecated_key("push")
+        @app.on_deprecated_key("pushed-proof")
         async def refuse(key):
             seen.append(key)
             return False
@@ -1001,7 +1001,9 @@ async def test_a_builder_can_refuse_a_deprecated_key_at_the_push_intake(signing_
             answer = await client.post(PUSH_INTAKE_PATH, content=proof)
         assert (answer.status_code, answer.json()) == (403, {"error": "rejected"})
         (key,) = seen
-        assert key == hooks.DeprecatedKey("push", did, signing_type_deprecated, "the-next-one")
+        assert key == hooks.DeprecatedKey(
+            "pushed-proof", did, signing_type_deprecated, "the-next-one"
+        )
         assert asked_policy == [did]  # not asked again
         await asyncio.sleep(0.05)
         assert heard == [did]  # the refused record reached no handler
@@ -1013,7 +1015,7 @@ async def test_a_current_key_on_a_pushed_proof_never_reaches_the_key_handler():
     _did, proof = await _pushed_proof()
     app, heard = await _intake()
     asked: list[hooks.DeprecatedKey] = []
-    app.on_deprecated_key("push")(lambda key: asked.append(key) or False)
+    app.on_deprecated_key("pushed-proof")(lambda key: asked.append(key) or False)
     try:
         assert await app._ingest_pushed_proof(proof) is True
         await _heard(heard, 1)

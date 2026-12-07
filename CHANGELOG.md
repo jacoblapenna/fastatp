@@ -167,14 +167,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
     the handler for the kind its exception had, such as `"bad-event"`.
     That handler is still asked, until one is registered for
     `"recovery-failed"`.
-  - `on_deprecated_key("push")` on `PeerApp`: asked when a proof pushed
-    to the intake verified under a key of a deprecated type, before the
+  - `on_deprecated_key("pushed-proof")` on `PeerApp`: asked when a proof
+    pushed to the intake verified under a key of a deprecated type, before the
     push policy is asked. Admitted by default, as before; a handler can
     refuse, and the sender is answered as when the policy rejects (403).
     Every sighting is logged. `Peer.verify_detailed` now also says which
     type of key the proof verified under (`VerifiedRecord.algorithm`).
     The Rust `PeerApp` takes in no pushed proofs, so it has nowhere to
-    ask; `Seen::Push` is in the shared vocabulary.
+    ask; `Seen::PushedProof` is in the shared vocabulary.
   - `PeerApp.on_follow_ended`: told when a follow ends without being
     asked to, because the producer closed its firehose or the source
     failed for good.

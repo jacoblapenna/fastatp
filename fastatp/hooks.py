@@ -94,7 +94,7 @@ REFUSALS: dict[str, str] = dict(_core.policy_refusals())
 ANSWERS: tuple[str, ...] = tuple(_core.policy_answers())
 
 #: Where a key of a deprecated type can be seen: ``"knock"``, ``"commit"``
-#: and ``"push"``.
+#: and ``"pushed-proof"``.
 KEY_PLACES: tuple[str, ...] = tuple(_core.policy_key_places())
 
 #: How a follow ends without the builder asking: ``"closed"`` (the producer
@@ -305,7 +305,7 @@ def report_deprecated_key(seen: DeprecatedKey) -> None:
         "on_deprecated_key handler refuses it.",
         seen.did,
         seen.algorithm,
-        seen.where,
+        seen.where.replace("-", " "),
         seen.algorithm,
         seen.successor,
     )

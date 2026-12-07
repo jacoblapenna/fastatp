@@ -568,7 +568,7 @@ class PeerApp:
             async def decide(seen):
                 return seen.did in TRUSTED  # True admits, False refuses
 
-            @app.on_deprecated_key("push")
+            @app.on_deprecated_key("pushed-proof")
             async def at_the_intake(seen):
                 return False
 
@@ -580,7 +580,7 @@ class PeerApp:
           yet applied. A refused commit is not applied and becomes a
           ``"deprecated-key"`` refusal (see :meth:`on_refusal`), which by
           default drops the event and keeps following.
-        - ``"push"``: a proof pushed to this app's intake
+        - ``"pushed-proof"``: a proof pushed to this app's intake
           (:meth:`enable_push_intake`) has verified, and the push policy
           has not yet been asked. A refused proof is answered as one the
           policy rejected (403) and its record reaches no handler.
@@ -589,7 +589,7 @@ class PeerApp:
         not asked about a pushed proof. For a browser pen's knock, register
         on the :class:`~fastatp.server.browser_gate.BrowserGate`.
         """
-        hooks.check_name(where, ("commit", "push"), "a place a PeerApp sees a key")
+        hooks.check_name(where, ("commit", "pushed-proof"), "a place a PeerApp sees a key")
 
         def decorator(handler: hooks.DeprecatedKeyHandler) -> hooks.DeprecatedKeyHandler:
             self._deprecated_key_handlers[where] = handler
@@ -957,7 +957,7 @@ class PeerApp:
         # let the builder refuse it (ADR 0010)
         successor = _crypto._successor(verified.algorithm) if verified.algorithm else None
         if verified.algorithm is not None and successor is not None:
-            seen = hooks.DeprecatedKey("push", issuer, verified.algorithm, successor)
+            seen = hooks.DeprecatedKey("pushed-proof", issuer, verified.algorithm, successor)
             hooks.report_deprecated_key(seen)
             if not await self._ask_deprecated_key(seen):
                 return False

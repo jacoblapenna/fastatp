@@ -161,17 +161,17 @@ pub enum Seen {
     /// A followed peer's commit that verified.
     Commit,
     /// A proof pushed to a peer's intake, whose commit verified.
-    Push,
+    PushedProof,
 }
 
 impl Seen {
-    pub const ALL: &'static [Seen] = &[Seen::Knock, Seen::Commit, Seen::Push];
+    pub const ALL: &'static [Seen] = &[Seen::Knock, Seen::Commit, Seen::PushedProof];
 
     pub fn name(self) -> &'static str {
         match self {
             Seen::Knock => "knock",
             Seen::Commit => "commit",
-            Seen::Push => "push",
+            Seen::PushedProof => "pushed-proof",
         }
     }
 

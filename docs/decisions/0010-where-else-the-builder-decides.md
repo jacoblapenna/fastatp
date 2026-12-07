@@ -167,11 +167,13 @@ follows cannot refuse the same key at its own intake. The audit first
 set this aside as covered by the push policy. It is not, and with no
 hook the case was simply unsupported.
 
-**The hook.** A new place for `on_deprecated_key`, `"push"`, registered
-on `PeerApp`. The handler is asked once a pushed proof has verified and
-before the push policy is asked. Refusing answers the sender as a
-rejection by policy does (403), and the record reaches no handler. Every
-sighting is logged, as at the other places (ADR 0006, decision 5). The
+**The hook.** A new place for `on_deprecated_key`, `"pushed-proof"`,
+registered on `PeerApp`. It is named for what was pushed, since a proof
+is not the only thing a peer takes in by push: a shelf takes in chains.
+The handler is asked once a pushed proof has verified and before the
+push policy is asked. Refusing answers the sender as a rejection by
+policy does (403), and the record reaches no handler. Every sighting is
+logged, as at the other places (ADR 0006, decision 5). The
 handler for `"commit"` is not asked about a pushed proof: each place has
 its own. The Rust `PeerApp` takes in no pushed proofs yet, so it has
 nowhere to ask: the place is in the shared vocabulary, and registering
