@@ -97,7 +97,7 @@ Where something has to run (a WebSocket per subscriber; a follower's
 WebSocket, its timeout and its wait before reconnecting; background
 tasks for following later), the code is written on tokio
 directly, behind the default-on feature that already means tokio (`axum`
-for serving, `http` for fetching). There is no runtime-neutral layer for
+for serving, `http` for fetching and following). There is no runtime-neutral layer for
 spawning or sleeping and no feature named for the runtime: an ordinary
 peer is a tokio application, and a builder on another transport keeps
 the deciding part and writes its own loop, which it would have to do

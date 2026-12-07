@@ -66,9 +66,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
     from, and with the `http` feature `WebSocketSource`, which reads a
     firehose over a WebSocket as Python's `WebSocketFrameSource` does:
     it reconnects with a capped, doubling wait from the cursor it was
-    last told, treats a connected producer that sends nothing as gone,
-    holds frames to the sync spec's 5 MB, and fetches a checkpoint from
-    `getRepo` on the same host. One difference: only a normal closure
+    last told, treats a connected producer that sends no event as gone,
+    holds frames to the sync spec's 5 MB unless told otherwise, and
+    fetches a checkpoint from `getRepo` on the same host, with the seq
+    that answer names so a follower resumes after it
+    (`RepoMirror::resume_from`). A frame over the limit is an error the
+    follower recovers from with a checkpoint, not a silent reconnect. One difference: only a normal closure
     ends the stream. A producer that says it is going away is
     reconnected to, where Python's source stops. The `http` feature
     gains `tokio-tungstenite` for it, the version axum's WebSocket is

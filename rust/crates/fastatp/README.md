@@ -104,7 +104,8 @@ say), keep none of them:
 cargo add fastatp --no-default-features
 ```
 
-With `http` off, implement `Fetch` over the client you have. With `axum`
+With `http` off, implement `Fetch` over the client you have, and
+`FrameSource` over whatever brings a follower its frames. With `axum`
 off, pass each request to a server's `handle`, and send a subscriber the
 frames `PeerServer::subscribe` gives. With `sqlite` off,
 implement the storage traits. With all three off, the crate has no C

@@ -38,9 +38,46 @@ pub enum SourceError {
         /// What went wrong.
         reason: String,
     },
+    /// The producer sent a frame larger than this source takes in. The
+    /// frame was not read, so the follower has a gap: fetch a checkpoint
+    /// and [`advance`](FrameSource::advance) past it, or the same frame
+    /// comes again.
+    #[error("a frame over {limit} bytes was refused")]
+    FrameTooLarge {
+        /// The most bytes a frame may have.
+        limit: usize,
+    },
     /// The source failed in a way that reading on will not mend.
     #[error("{0}")]
     Failed(String),
+}
+
+/// A producer's whole repo, as fetched.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Checkpoint {
+    /// The repo as a CAR: what a `getRepo` route answers with.
+    pub car: Vec<u8>,
+    /// The seq of the last event the repo already holds, when whoever
+    /// served it said. It is not signed: it says where to resume, and a
+    /// wrong one costs a gap and another checkpoint, never a record.
+    pub seq: Option<i64>,
+}
+
+impl Checkpoint {
+    /// A checkpoint whose place in the stream is not known.
+    pub fn new(car: impl Into<Vec<u8>>) -> Self {
+        Checkpoint {
+            car: car.into(),
+            seq: None,
+        }
+    }
+
+    /// Say which event the repo is current to.
+    pub fn at(mut self, seq: i64) -> Self {
+        self.seq = Some(seq);
+        self
+    }
 }
 
 /// One producer's firehose, a frame at a time.
@@ -66,13 +103,14 @@ pub trait FrameSource: Send {
         let _ = cursor;
     }
 
-    /// The producer's whole repo as a CAR (what its `getRepo` route
-    /// answers with), for a follower that fell behind. None when this
-    /// source has no way to fetch one.
+    /// The producer's whole repo, for a follower that fell behind. None
+    /// when this source has no way to fetch one. The follower verifies
+    /// it (`RepoMirror::load_checkpoint`) and only then resumes from its
+    /// seq.
     fn checkpoint<'a>(
         &'a mut self,
         did: &'a str,
-    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, SourceError>> {
+    ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
         let _ = did;
         Box::pin(async { Ok(None) })
     }
@@ -87,7 +125,6 @@ pub use websocket::WebSocketSource;
 
 #[cfg(feature = "http")]
 mod websocket {
-    use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use futures_util::StreamExt;
@@ -97,9 +134,12 @@ mod websocket {
     use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStream};
 
-    use super::{FrameSource, SourceError};
+    use fastatp_core::serve::SEQ_HEADER;
+    use tokio::time::Instant;
+    use tokio_tungstenite::tungstenite::error::{CapacityError, Error as SocketError};
+
+    use super::{Checkpoint, FrameSource, SourceError};
     use crate::pen::BoxFuture;
-    use crate::resolver::{Fetch, HttpFetch};
 
     /// The sync spec's ceiling on one frame.
     const MAX_FRAME: usize = 5 * 1024 * 1024;
@@ -119,13 +159,15 @@ mod websocket {
     /// - It reconnects from the cursor last given to
     ///   [`advance`](FrameSource::advance), never from the one it was
     ///   built with.
-    /// - A producer that stays connected and sends nothing for
+    /// - A producer that stays connected and sends no event for
     ///   [`recv_timeout`](Self::recv_timeout) is treated as gone. A
-    ///   WebSocket ping cannot see that: the connection is healthy and
-    ///   the producer has just stopped.
-    /// - A frame over [`max_frame`](Self::max_frame) ends the connection
-    ///   and the source carries on past it; the gap that leaves is the
-    ///   mirror's to see and a checkpoint's to close.
+    ///   WebSocket ping cannot see that, and does not count as one: the
+    ///   connection is healthy and the producer has just stopped.
+    /// - A frame over [`max_frame`](Self::max_frame) is not read:
+    ///   [`next`](FrameSource::next) answers with
+    ///   [`SourceError::FrameTooLarge`]. Reconnecting from the same
+    ///   cursor would bring the same frame, so the follower fetches a
+    ///   checkpoint and advances past it.
     ///
     /// A producer that closes the stream as finished (a normal closure)
     /// ends it: [`next`](FrameSource::next) answers with none. One that
@@ -139,10 +181,12 @@ mod websocket {
         max_checkpoint: usize,
         recv_timeout: Option<Duration>,
         max_backoff: Duration,
-        fetch: Option<Arc<dyn Fetch>>,
+        client: Option<reqwest::Client>,
         socket: Option<Socket>,
         closed: bool,
         attempt: u32,
+        /// When the last event arrived, or the connection opened.
+        heard: Instant,
     }
 
     impl std::fmt::Debug for WebSocketSource {
@@ -158,17 +202,21 @@ mod websocket {
     impl WebSocketSource {
         /// A source for the firehose at `url`, starting at its live tail.
         pub fn new(url: impl Into<String>) -> Self {
+            // a cursor written into the address would be sent on every
+            // reconnect beside the current one: it is the start cursor
+            let (url, cursor) = without_cursor(&url.into());
             WebSocketSource {
-                url: url.into(),
-                cursor: None,
+                url,
+                cursor,
                 max_frame: MAX_FRAME,
                 max_checkpoint: MAX_CHECKPOINT,
                 recv_timeout: Some(Duration::from_secs(300)),
                 max_backoff: Duration::from_secs(64),
-                fetch: None,
+                client: None,
                 socket: None,
                 closed: false,
                 attempt: 0,
+                heard: Instant::now(),
             }
         }
 
@@ -186,9 +234,7 @@ mod websocket {
             self
         }
 
-        /// The largest checkpoint taken in, 64 MB unless set. It has no
-        /// say over a client given with [`fetch`](Self::fetch), which
-        /// keeps its own limit.
+        /// The largest checkpoint taken in, 64 MB unless set.
         pub fn max_checkpoint(mut self, bytes: usize) -> Self {
             self.max_checkpoint = bytes;
             self
@@ -205,13 +251,6 @@ mod websocket {
         /// The longest wait between two attempts to reconnect.
         pub fn max_backoff(mut self, wait: Duration) -> Self {
             self.max_backoff = wait;
-            self
-        }
-
-        /// The HTTP client a checkpoint is fetched with, in place of the
-        /// built-in one.
-        pub fn fetch(mut self, fetch: impl Fetch + 'static) -> Self {
-            self.fetch = Some(Arc::new(fetch));
             self
         }
 
@@ -241,11 +280,12 @@ mod websocket {
                     reason: error.to_string(),
                 })?;
             self.socket = Some(socket);
+            self.heard = Instant::now();
             Ok(())
         }
 
-        /// How long to wait before the next attempt: doubling, capped,
-        /// and never quite the same twice so that followers of one
+        /// How long to wait before the next attempt: doubling, never
+        /// more than the cap, and never quite the same twice so that followers of one
         /// producer do not all come back at once.
         fn backoff(&mut self) -> Duration {
             let doubled = Duration::from_secs(1u64 << self.attempt.min(16));
@@ -254,7 +294,7 @@ mod websocket {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |now| now.subsec_nanos());
-            doubled.min(self.max_backoff) + Duration::from_millis(u64::from(nanos % 500))
+            (doubled + Duration::from_millis(u64::from(nanos % 500))).min(self.max_backoff)
         }
 
         /// One read off the open socket: a frame, the end of the stream,
@@ -265,12 +305,16 @@ mod websocket {
             };
             let message = match self.recv_timeout {
                 None => socket.next().await,
-                Some(limit) => match tokio::time::timeout(limit, socket.next()).await {
-                    Ok(message) => message,
-                    Err(_) => {
-                        return Read::Lost(format!("no frame in {}s", limit.as_secs()));
+                // measured from the last event, so pings in between do
+                // not keep a silent producer
+                Some(limit) => {
+                    match tokio::time::timeout_at(self.heard + limit, socket.next()).await {
+                        Ok(message) => message,
+                        Err(_) => {
+                            return Read::Lost(format!("no frame in {}s", limit.as_secs()));
+                        }
                     }
-                },
+                }
             };
             match message {
                 Some(Ok(Message::Binary(frame))) => Read::Frame(frame.to_vec()),
@@ -289,6 +333,9 @@ mod websocket {
                 }
                 // text, pings and pongs carry no event
                 Some(Ok(_)) => Read::Other,
+                Some(Err(SocketError::Capacity(CapacityError::MessageTooLong { .. }))) => {
+                    Read::TooLarge
+                }
                 Some(Err(error)) => Read::Lost(error.to_string()),
                 None => Read::Lost("the connection ended".to_owned()),
             }
@@ -299,7 +346,32 @@ mod websocket {
         Frame(Vec<u8>),
         Other,
         Ended,
+        TooLarge,
         Lost(String),
+    }
+
+    /// The address without any `cursor` parameter, and the cursor it
+    /// carried.
+    fn without_cursor(url: &str) -> (String, Option<i64>) {
+        let Some((path, query)) = url.split_once('?') else {
+            return (url.to_owned(), None);
+        };
+        let mut cursor = None;
+        let kept: Vec<&str> = query
+            .split('&')
+            .filter(|pair| match pair.strip_prefix("cursor=") {
+                Some(value) => {
+                    cursor = value.parse().ok().or(cursor);
+                    false
+                }
+                None => !pair.is_empty() && *pair != "cursor",
+            })
+            .collect();
+        if kept.is_empty() {
+            (path.to_owned(), cursor)
+        } else {
+            (format!("{path}?{}", kept.join("&")), cursor)
+        }
     }
 
     /// The `getRepo` address on the host that serves the firehose at
@@ -355,7 +427,16 @@ mod websocket {
                         Read::Frame(frame) => {
                             // a delivered frame proves the link is live
                             self.attempt = 0;
+                            self.heard = Instant::now();
                             return Ok(Some(frame));
+                        }
+                        Read::TooLarge => {
+                            // the connection is spent; the next call
+                            // reconnects from wherever the cursor is then
+                            self.socket = None;
+                            return Err(SourceError::FrameTooLarge {
+                                limit: self.max_frame,
+                            });
                         }
                         Read::Other => {}
                         Read::Ended => {
@@ -379,7 +460,7 @@ mod websocket {
         fn checkpoint<'a>(
             &'a mut self,
             did: &'a str,
-        ) -> BoxFuture<'a, Result<Option<Vec<u8>>, SourceError>> {
+        ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
             Box::pin(async move {
                 let Some(url) = checkpoint_url(&self.url, did) else {
                     return Ok(None);
@@ -388,25 +469,48 @@ mod websocket {
                     url: url.clone(),
                     reason,
                 };
-                let fetch = match &self.fetch {
-                    Some(fetch) => fetch.clone(),
+                let client = match &self.client {
+                    Some(client) => client.clone(),
                     None => {
-                        let built = HttpFetch::with_timeout(Duration::from_secs(60))
-                            .map_err(|error| failed(error.to_string()))?
-                            .max_body(self.max_checkpoint);
-                        let built: Arc<dyn Fetch> = Arc::new(built);
-                        self.fetch = Some(built.clone());
+                        // no redirects: the checkpoint comes from the
+                        // host the builder named, or not at all
+                        let built = reqwest::Client::builder()
+                            .redirect(reqwest::redirect::Policy::none())
+                            .timeout(Duration::from_secs(60))
+                            .build()
+                            .map_err(|error| failed(error.to_string()))?;
+                        self.client = Some(built.clone());
                         built
                     }
                 };
-                let answer = fetch
+                let mut answer = client
                     .get(&url)
+                    .send()
                     .await
                     .map_err(|error| failed(error.to_string()))?;
-                if answer.status != 200 {
-                    return Err(failed(format!("status {}", answer.status)));
+                if answer.status().as_u16() != 200 {
+                    return Err(failed(format!("status {}", answer.status().as_u16())));
                 }
-                Ok(Some(answer.body))
+                let seq = answer
+                    .headers()
+                    .get(SEQ_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse().ok());
+                let mut car = Vec::new();
+                while let Some(chunk) = answer
+                    .chunk()
+                    .await
+                    .map_err(|error| failed(error.to_string()))?
+                {
+                    if car.len() + chunk.len() > self.max_checkpoint {
+                        return Err(failed(format!(
+                            "the repo is longer than {} bytes",
+                            self.max_checkpoint
+                        )));
+                    }
+                    car.extend_from_slice(&chunk);
+                }
+                Ok(Some(Checkpoint { car, seq }))
             })
         }
 
@@ -455,14 +559,31 @@ mod websocket {
                 source.full_url(),
                 "ws://a.example/subscribeRepos?x=1&cursor=3"
             );
+            // a cursor in the address is where to start, and is not sent
+            // again once the source has been told a later one
+            let mut source = WebSocketSource::new("ws://a.example/subscribeRepos?cursor=2&x=1");
+            assert_eq!(source.cursor(), Some(2));
+            assert_eq!(
+                source.full_url(),
+                "ws://a.example/subscribeRepos?x=1&cursor=2"
+            );
+            source.advance(9);
+            assert_eq!(
+                source.full_url(),
+                "ws://a.example/subscribeRepos?x=1&cursor=9"
+            );
+            let source = WebSocketSource::new("ws://a.example/subscribeRepos?cursor=5");
+            assert_eq!(source.full_url(), "ws://a.example/subscribeRepos?cursor=5");
         }
 
         #[test]
-        fn the_wait_doubles_and_stops_at_its_cap() {
+        fn the_wait_doubles_and_never_passes_its_cap() {
             let mut source = WebSocketSource::new("ws://a.example/subscribeRepos")
                 .max_backoff(Duration::from_secs(4));
-            let waits: Vec<u64> = (0..5).map(|_| source.backoff().as_secs()).collect();
-            assert_eq!(waits, [1, 2, 4, 4, 4]);
+            let waits: Vec<Duration> = (0..5).map(|_| source.backoff()).collect();
+            let seconds: Vec<u64> = waits.iter().map(Duration::as_secs).collect();
+            assert_eq!(seconds, [1, 2, 4, 4, 4]);
+            assert!(waits.iter().all(|wait| *wait <= Duration::from_secs(4)));
         }
     }
 }

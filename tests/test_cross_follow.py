@@ -82,12 +82,20 @@ class Follower:
 async def follower_of(cross_bin, tmp_path):  # noqa: F811
     started: list = []
 
-    async def start(port: int, document: dict, until: str, cursor: int | None = None) -> Follower:
+    async def start(
+        port: int,
+        document: dict,
+        until: str,
+        cursor: int | None = None,
+        max_frame: int | None = None,
+    ) -> Follower:
         doc_path = tmp_path / "did.json"
         doc_path.write_text(json.dumps(document))
         args = [f"ws://127.0.0.1:{port}{FIREHOSE_PATH}", DID, str(doc_path), until]
-        if cursor is not None:
-            args.append(str(cursor))
+        if cursor is not None or max_frame is not None:
+            args.append("-" if cursor is None else str(cursor))
+        if max_frame is not None:
+            args.append(str(max_frame))
         process = await asyncio.create_subprocess_exec(
             str(cross_bin),
             "follow",
@@ -122,6 +130,8 @@ async def test_a_rust_mirror_follows_a_python_firehose_through_a_restart(followe
         follower = await follower_of(port, document, "last", cursor=1)
         recovered = await follower.until("recovered")
         assert recovered["recovered"] == server.repo.rev
+        # the answer said which event the repo is current to
+        assert recovered["seq"] == server.seq
 
         # live: a commit arrives and is verified against what was fetched
         await server.put_record(NOTE, "live", _note("live"))
@@ -149,6 +159,38 @@ async def test_a_rust_mirror_follows_a_python_firehose_through_a_restart(followe
     assert [said for said in after if "recovered" in said or "refused" in said] == []
     replayed = [said for said in after if "records" in said and said["seq"] > reached]
     assert [said["records"] for said in replayed] == [[f"{NOTE}/while-away"], [f"{NOTE}/last"]]
+
+
+async def test_a_frame_too_large_to_take_in_is_closed_by_a_checkpoint(follower_of):
+    key = generate_keypair("k256")
+    document = build_did_document(DID, key.public_key()).to_json_dict()
+    server = await PeerServer.create(Peer(did=DID, signing_key=key))
+    port = _free_port()
+    uv, task = await _serve(server, port)
+    try:
+        follower = await follower_of(port, document, "last", max_frame=4000)
+        await server.put_record(NOTE, "small", _note("small"))
+        await follower.until_record(f"{NOTE}/small")
+
+        # a commit the follower will not read: it says so, fetches the
+        # repo, and resumes after it instead of asking for the frame again
+        await server.put_record(NOTE, "big", _note("x" * 8000))
+        refused = await follower.until("refused")
+        assert refused["refused"] == "too-large"
+        recovered = await follower.until("recovered")
+        assert (recovered["recovered"], recovered["seq"]) == (server.repo.rev, server.seq)
+
+        await server.put_record(NOTE, "last", _note("last"))
+        done = await follower.until("done")
+        assert await follower.end() == 0
+    finally:
+        await _stop(uv, task)
+
+    assert done["rev"] == server.repo.rev
+    assert f"{NOTE}/big" in done["entries"]
+    # one refusal and one checkpoint: the big frame did not come again
+    assert sum("refused" in said for said in follower.lines) == 1
+    assert sum("recovered" in said for said in follower.lines) == 1
 
 
 async def test_a_rust_mirror_refuses_a_python_firehose_signed_by_another_key(follower_of):

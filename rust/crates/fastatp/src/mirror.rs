@@ -179,9 +179,16 @@ impl RepoMirror {
 
     /// The sequence number of the last event taken in: the cursor to
     /// resume the firehose from. A checkpoint carries none, so it leaves
-    /// this where it was.
+    /// this where it was: see [`resume_from`](Self::resume_from).
     pub fn seq(&self) -> Option<i64> {
         self.seq
+    }
+
+    /// Say that what is held is current to the event with this seq, as
+    /// whoever served a checkpoint may know (a `getRepo` answer says so
+    /// in a header). The next resume starts after it.
+    pub fn resume_from(&mut self, seq: i64) {
+        self.seq = Some(seq);
     }
 
     /// Set when a `#sync` announced a state this mirror does not hold.

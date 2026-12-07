@@ -19,7 +19,7 @@
 //!         delete <rkey>        delete one
 //!         blob <text>          store a blob (also answers `cid`)
 
-//!   follow <firehose_url> <did> <document.json|-> <until_rkey> [cursor]
+//!   follow <firehose_url> <did> <document.json|-> <until_rkey> [cursor|-] [max_frame]
 //!       Follow a firehose with a Rust mirror, over a WebSocket, until a
 //!       note with that rkey is held. One JSON line when subscribed
 //!       (`listening`), one per frame taken in (`seq`, `records`) or
@@ -38,7 +38,7 @@ use fastatp::policy::Next;
 use fastatp::repo::Repo;
 use fastatp::resolver::{ContinuityResolver, HttpFetch, KeyResolver, Resolver, WebResolver};
 use fastatp::server::{DidServer, Documents, PeerServer, RepoHandle};
-use fastatp::source::{FrameSource, WebSocketSource};
+use fastatp::source::{FrameSource, SourceError, WebSocketSource};
 use fastatp_core::sync::FrameError;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -109,7 +109,8 @@ pub fn resolve(args: &[String]) -> Result<(), String> {
     })
 }
 
-/// A resolver that knows one document.
+/// A resolver that knows one document, read once: the test that drives
+/// this rotates no key.
 struct OneDocument(Option<Value>);
 
 impl Resolver for OneDocument {
@@ -131,27 +132,45 @@ async fn recover(
     mirror: &mut RepoMirror,
     did: &str,
 ) -> Result<(), String> {
-    let car = source.checkpoint(did).await.map_err(|e| e.to_string())?;
-    let car = car.ok_or("this firehose has no checkpoint to fetch")?;
+    let fetched = source.checkpoint(did).await.map_err(|e| e.to_string())?;
+    let fetched = fetched.ok_or("this firehose has no checkpoint to fetch")?;
     mirror
-        .load_checkpoint(&car)
+        .load_checkpoint(&fetched.car)
         .await
         .map_err(|e| e.to_string())?;
-    println!("{}", serde_json::json!({"recovered": mirror.rev()}));
+    // verified, so resume after it: a reconnect must not replay what the
+    // checkpoint already holds
+    if let Some(seq) = fetched.seq {
+        mirror.resume_from(seq);
+        source.advance(seq);
+    }
+    println!(
+        "{}",
+        serde_json::json!({"recovered": mirror.rev(), "seq": fetched.seq})
+    );
     Ok(())
 }
 
 pub fn follow(args: &[String]) -> Result<(), String> {
-    let (url, did, document, until, cursor) = match args {
-        [url, did, document, until] => (url, did, document, until, None),
-        [url, did, document, until, cursor] => (url, did, document, until, Some(cursor)),
-        _ => {
-            return Err(
-                "follow <firehose_url> <did> <document.json|-> <until_rkey> [cursor]".into(),
-            )
-        }
+    let usage = "follow <firehose_url> <did> <document.json|-> <until_rkey> [cursor|-] [max_frame]";
+    let [url, did, document, until, rest @ ..] = args else {
+        return Err(usage.into());
+    };
+    let number = |text: &String| text.parse::<i64>().map_err(|_| usage.to_owned());
+    let (cursor, max_frame) = match rest {
+        [] => (None, None),
+        [cursor] => (Some(cursor), None),
+        [cursor, max_frame] => (Some(cursor), Some(number(max_frame)?)),
+        _ => return Err(usage.into()),
+    };
+    let cursor = match cursor {
+        Some(cursor) if cursor != "-" => Some(number(cursor)?),
+        _ => None,
     };
     let document = match document.as_str() {
+        "-" if !did.starts_with("did:key:") => {
+            return Err("only a did:key needs no document".into());
+        }
         "-" => None,
         path => {
             let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -166,15 +185,24 @@ pub fn follow(args: &[String]) -> Result<(), String> {
             .recv_timeout(Some(std::time::Duration::from_secs(20)))
             .max_backoff(std::time::Duration::from_secs(1));
         if let Some(cursor) = cursor {
-            let cursor = cursor.parse().map_err(|_| "cursor must be a number")?;
             source = source.start_cursor(cursor);
+        }
+        if let Some(bytes) = max_frame {
+            source = source.max_frame(bytes as usize);
         }
         source.open().await.map_err(|e| e.to_string())?;
         println!("{}", serde_json::json!({"listening": true}));
 
         while !mirror.entries().contains_key(&wanted) {
-            let Some(frame) = source.next().await.map_err(|e| e.to_string())? else {
-                return Err("the producer ended the stream".to_owned());
+            let frame = match source.next().await {
+                Ok(Some(frame)) => frame,
+                Ok(None) => return Err("the producer ended the stream".to_owned()),
+                Err(SourceError::FrameTooLarge { .. }) => {
+                    println!("{}", serde_json::json!({"refused": "too-large"}));
+                    recover(&mut source, &mut mirror, did).await?;
+                    continue;
+                }
+                Err(error) => return Err(error.to_string()),
             };
             match mirror.handle_frame(&frame).await {
                 Ok(records) => {
