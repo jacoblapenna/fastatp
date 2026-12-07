@@ -1,0 +1,127 @@
+//! Checking a record proof: signed mail, verified by whoever holds it.
+//!
+//! A proof ([`Repo::prove`](crate::repo::Repo::prove)) is a record, the
+//! path through its repo's tree, and the signed commit at the top. To
+//! check one is to resolve the DID the commit names, verify the commit's
+//! signature under one of that document's signing keys, and follow the
+//! tree down to the record. Nothing is asked of the peer that made it.
+//!
+//! ```
+//! use fastatp::dagcbor::Value;
+//! use fastatp::identity::Identity;
+//! use fastatp::proof::{self, Expect};
+//! use fastatp::resolver::KeyResolver;
+//!
+//! # pollster::block_on(async {
+//! let mut alice = Identity::builder().bootstrap().await?;
+//! let note = Value::map(vec![("text", Value::from("hello"))]);
+//! alice.repo_mut().put_record("com.example.note", "first", note).await?;
+//! let mail = alice.repo().prove("com.example.note", "first")?;
+//!
+//! // anyone, anywhere, later: alice is not asked
+//! let expect = Expect::any().signer(alice.did());
+//! let read = proof::verify(&mail, &KeyResolver, expect).await?;
+//! assert_eq!(read.rkey, "first");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! # }).unwrap();
+//! ```
+
+use fastatp_core::repo::Proof;
+use thiserror::Error;
+
+pub use fastatp_core::repo::{ProofError, VerifiedRecord};
+
+use crate::resolver::{signing_keys, KeysError, ResolveError, Resolver};
+
+/// What the caller requires of a proof beyond its being sound.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Expect<'a> {
+    signer: Option<&'a str>,
+    path: Option<&'a str>,
+}
+
+impl<'a> Expect<'a> {
+    /// Any signer, and the one record the proof carries.
+    pub fn any() -> Self {
+        Self::default()
+    }
+
+    /// The DID that must have signed. Without it a sound proof from any
+    /// DID verifies, and the caller reads who signed from the answer.
+    pub fn signer(mut self, did: &'a str) -> Self {
+        self.signer = Some(did);
+        self
+    }
+
+    /// The record to read, as `collection/rkey`. Without it the proof must
+    /// carry exactly one record.
+    pub fn path(mut self, path: &'a str) -> Self {
+        self.path = Some(path);
+        self
+    }
+}
+
+/// Why a proof was refused.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum VerifyError {
+    /// The proof itself: malformed, a signature that does not verify, or
+    /// no such record under the signed root.
+    #[error(transparent)]
+    Proof(#[from] ProofError),
+    /// The proof is sound or not, but it is not from who was expected.
+    #[error("expected signer {expected:?}, proof signed by {signer:?}")]
+    SignerMismatch {
+        /// The DID the caller asked for.
+        expected: String,
+        /// The DID the proof's commit names.
+        signer: String,
+    },
+    /// No document could be had for the signer, so nothing was checked.
+    #[error(transparent)]
+    Unresolved(ResolveError),
+    /// The signer's document is not one to check a signature against: it
+    /// is for another DID, or names no usable signing key.
+    #[error("{0}")]
+    BadDocument(String),
+}
+
+impl From<KeysError> for VerifyError {
+    fn from(error: KeysError) -> Self {
+        match error {
+            KeysError::Unresolved(error) => VerifyError::Unresolved(error),
+            KeysError::BadDocument(reason) => VerifyError::BadDocument(reason),
+        }
+    }
+}
+
+/// Verify a record proof and read its record.
+///
+/// The commit names its signer; `resolver` finds that DID's document (a
+/// `did:key` is read from its own name), and the signature must verify
+/// under one of the document's signing keys. A rotation key is never one
+/// of them. The answer names the signer, so a caller that passed no
+/// expected signer decides what that DID may say.
+pub async fn verify<R: Resolver + ?Sized>(
+    proof: &[u8],
+    resolver: &R,
+    expect: Expect<'_>,
+) -> Result<VerifiedRecord, VerifyError> {
+    // the proof is opened far enough to name its commit; nothing in it is
+    // trusted until that commit's signature verifies
+    let opened = Proof::open(proof)?;
+    let signer = opened.commit.did.as_str();
+    if let Some(expected) = expect.signer {
+        if signer != expected {
+            return Err(VerifyError::SignerMismatch {
+                expected: expected.to_owned(),
+                signer: signer.to_owned(),
+            });
+        }
+    }
+    let keys = signing_keys(resolver, signer).await?;
+    if !keys.iter().any(|key| opened.commit.verify(key)) {
+        return Err(ProofError::SignatureInvalid.into());
+    }
+    Ok(opened.record(expect.path)?)
+}

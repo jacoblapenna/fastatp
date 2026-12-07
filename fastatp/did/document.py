@@ -11,7 +11,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from fastatp.crypto import PublicKey, decode_multikey, encode_did_key, encode_multikey
+from fastatp import _core
+from fastatp.crypto import PublicKey, decode_multikey, encode_multikey
 from fastatp.exceptions import CryptoError, DIDDocumentInvalid
 from fastatp.lex.types import base58btc_decode, validate_did
 
@@ -184,27 +185,9 @@ def signing_key_candidates(doc: DIDDocument) -> list[PublicKey]:
     still verify. Keys listed in ``rotationKeys`` are excluded — rotation
     keys manage the identity itself and must never sign records.
     """
-    methods = sorted(
-        doc.verification_method,
-        key=lambda m: m.id.split("#", 1)[-1] != "atproto",
-    )
-    keys = []
-    for method in methods:
-        try:
-            key = method.public_key()
-        except CryptoError:
-            # an unsupported or malformed method must not mask usable ones
-            continue
-        # compare by CANONICAL did:key of the decoded key, not by string:
-        # a rotation key exposed through a legacy 2019 method (uncompressed,
-        # unprefixed encoding) must still be excluded — rotation keys manage
-        # the identity and must never sign records
-        if encode_did_key(key) in doc.rotation_keys:
-            continue
-        keys.append(key)
-    if not keys:
-        raise DIDDocumentInvalid(
-            f"{doc.id}: document has no usable signing key "
-            "(no decodable verification methods, or all are rotation keys)"
-        )
-    return keys
+    # which methods count, and in what order, is the core's rule, so a
+    # Rust peer tries the same keys
+    return [
+        decode_multikey(multikey)
+        for multikey in _core.resolve_signing_key_candidates(doc.to_json_dict())
+    ]

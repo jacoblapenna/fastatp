@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from fastatp import Peer, crypto
-from fastatp.exceptions import FastATPError
+from fastatp.exceptions import FastATPError, SignatureInvalid
 from fastatp.lexicon import Lexicon
 from fastatp.repo.repo import Repo
 
@@ -159,3 +159,90 @@ async def test_python_repo_car_imports_into_rust(cross_bin, tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# --- a proof checked as an application does: through a resolver -----------------
+
+
+async def _web_proof(tmp_path, *, rotation: bool = False) -> tuple[Path, Path, str]:
+    """A proof from a did:web repo, and its DID document on disk. With
+    ``rotation``, the key that signed is listed as a rotation key and
+    another key signs for the document."""
+    from fastatp.did.document import build_did_document
+
+    did = "did:web:alice.example"
+    key = crypto.generate_keypair("k256")
+    repo = await Repo.create(did, key)
+    await repo.put_record(CrossNote.nsid, "note-1", CrossNote(text="from python", n=11))
+    proof_path = tmp_path / "web-proof.car"
+    proof_path.write_bytes(repo.prove(CrossNote.nsid, "note-1"))
+
+    if rotation:
+        other = crypto.generate_keypair("k256")
+        doc = build_did_document(
+            did,
+            other.public_key(),
+            rotation_keys=[crypto.encode_did_key(key.public_key())],
+        ).to_json_dict()
+        # the signer is still in the document, as a method of its own
+        doc["verificationMethod"].append(
+            {
+                "id": f"{did}#cold",
+                "type": "Multikey",
+                "controller": did,
+                "publicKeyMultibase": crypto.encode_multikey(key.public_key()),
+            }
+        )
+    else:
+        doc = build_did_document(did, key.public_key()).to_json_dict()
+    doc_path = tmp_path / "did.json"
+    doc_path.write_text(json.dumps(doc))
+    return proof_path, doc_path, did
+
+
+async def test_python_proof_verifies_in_rust_through_a_resolver(cross_bin, tmp_path):
+    proof_path, doc_path, did = await _web_proof(tmp_path)
+
+    result = _run(cross_bin, "verify-resolved", str(proof_path), str(doc_path), did)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["did"] == did
+    assert report["collection"] == CrossNote.nsid and report["rkey"] == "note-1"
+    assert report["record"] == {"$type": CrossNote.nsid, "text": "from python", "n": 11}
+
+    # with no signer expected, the answer still names who signed
+    result = _run(cross_bin, "verify-resolved", str(proof_path), str(doc_path), "-")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["did"] == did
+
+
+async def test_rust_refuses_a_tampered_proof_a_wrong_signer_and_a_rotation_key(cross_bin, tmp_path):
+    proof_path, doc_path, did = await _web_proof(tmp_path)
+
+    bent = bytearray(proof_path.read_bytes())
+    bent[-1] ^= 0x01
+    bent_path = tmp_path / "bent.car"
+    bent_path.write_bytes(bytes(bent))
+    result = _run(cross_bin, "verify-resolved", str(bent_path), str(doc_path), did)
+    assert result.returncode != 0 and "refused" in result.stderr
+
+    result = _run(
+        cross_bin, "verify-resolved", str(proof_path), str(doc_path), "did:web:bob.example"
+    )
+    assert result.returncode != 0 and "expected signer" in result.stderr
+
+    # the key that signed is in the document, but as a rotation key: Rust
+    # and Python refuse it alike
+    proof_path, doc_path, did = await _web_proof(tmp_path, rotation=True)
+    result = _run(cross_bin, "verify-resolved", str(proof_path), str(doc_path), did)
+    assert result.returncode != 0 and "signature does not verify" in result.stderr
+
+    from fastatp.did.document import DIDDocument
+
+    doc = DIDDocument.from_json_dict(json.loads(doc_path.read_text()))
+
+    async def resolver(_did: str) -> DIDDocument:
+        return doc
+
+    with pytest.raises(SignatureInvalid):
+        await Peer(resolver=resolver).verify(proof_path.read_bytes())

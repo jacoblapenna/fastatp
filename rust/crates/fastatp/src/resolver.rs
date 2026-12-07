@@ -125,6 +125,37 @@ pub fn signing_key(document: &Value) -> Result<PublicKey, ResolveError> {
     decode_multikey(&multikey).map_err(|error| bad(&error))
 }
 
+/// Why a DID's signing keys could not be had.
+pub(crate) enum KeysError {
+    Unresolved(ResolveError),
+    BadDocument(String),
+}
+
+/// The keys that may have signed a record or a commit for `did`, in the
+/// order to try them. A `did:key` is read from its own name; anything else
+/// is asked of `resolver`, and the document that comes back must be for
+/// the DID that was asked.
+pub(crate) async fn signing_keys<R: Resolver + ?Sized>(
+    resolver: &R,
+    did: &str,
+) -> Result<Vec<PublicKey>, KeysError> {
+    let document = if did.starts_with("did:key:") {
+        KeyResolver.resolve(did).await
+    } else {
+        resolver.resolve(did).await
+    }
+    .map_err(KeysError::Unresolved)?;
+    let id = document.get("id").and_then(Value::as_str);
+    if id != Some(did) {
+        return Err(KeysError::BadDocument(format!(
+            "resolved document id {:?} does not match {did:?}",
+            id.unwrap_or_default()
+        )));
+    }
+    resolve::signing_key_candidates(&document)
+        .map_err(|error| KeysError::BadDocument(error.to_string()))
+}
+
 /// From a DID to its document.
 ///
 /// Implement it over whatever knows your peers' documents. A resolver is

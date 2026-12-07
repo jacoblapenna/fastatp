@@ -22,6 +22,11 @@
 //!   serves them over the sync routes and a firehose. A server answers
 //!   requests and opens no socket; the `axum` feature (on by default)
 //!   makes it a router, the firehose a WebSocket.
+//! - [`mirror`]: a verified copy of another peer's repo, kept from the
+//!   firehose frames and checkpoints it is fed.
+//! - [`proof`]: checking a record proof against a resolver: signed mail,
+//!   verified by whoever holds it.
+//! - [`policy`]: the decisions a builder can take over, by name.
 //! - [`storage`]: where a repo is kept. SQLite is built in (the `sqlite`
 //!   feature, on by default), memory is for tests, and three small traits
 //!   put it in your own database.
@@ -30,7 +35,8 @@
 //! - the atproto wire format: [`cid`], [`tid`], [`dagcbor`], [`car`], and
 //!   [`json`] for records as JSON.
 //!
-//! Following other peers arrives release by release. Within a minor
+//! A peer that follows others over the network on its own arrives
+//! release by release. Within a minor
 //! version this crate's API only grows.
 //!
 //! A peer written in Rust and one written in Python keep the same files:
@@ -65,7 +71,10 @@ pub use fastatp_core::{car, cid, dagcbor, tid};
 
 pub mod identity;
 pub mod json;
+pub mod mirror;
 mod pen;
+pub mod policy;
+pub mod proof;
 pub mod repo;
 pub mod resolver;
 pub mod server;

@@ -1,8 +1,9 @@
 //! Cross-implementation bridge: a tiny CLI pytest drives so the
 //! Rust and Python implementations verify each other's bytes.
 //!
-//! Identities are `did:key` throughout — both sides short-circuit resolution
-//! for it, so the bridge needs no DID document plumbing.
+//! Identities are `did:key` wherever a command takes a key: both sides
+//! short-circuit resolution for it. `verify-resolved` is the one command
+//! that is handed a DID document.
 //!
 //! Subcommands:
 //!   make-proof <out_dir> <curve> <collection> <rkey> <record_json>
@@ -11,6 +12,9 @@
 //!   verify-proof <proof_path> <did_or_multikey> [collection/rkey]
 //!       Verify a proof slice; print the verified record as JSON. Exit 1 on
 //!       any refusal.
+//!   verify-resolved <proof_path> <document.json> <expected_signer|-> [collection/rkey]
+//!       Verify a proof as an application does, on the `fastatp` crate:
+//!       against a resolver that knows the one DID document given.
 //!   import-car <car_path> <did_or_multikey>
 //!       Load a full repo CAR (commit signature verified); print a summary.
 //!   any-did-key <algorithm> <secret_hex>
@@ -47,6 +51,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("make-proof") => make_proof(&args[1..]),
         Some("verify-proof") => verify(&args[1..]),
+        Some("verify-resolved") => verify_resolved(&args[1..]),
         Some("import-car") => import_car(&args[1..]),
         Some("make-genesis") => make_genesis(&args[1..]),
         Some("verify-chain") => verify_chain(&args[1..]),
@@ -59,8 +64,8 @@ fn main() -> ExitCode {
         Some("serve-peer") => net::serve_peer(&args[1..]),
         _ => Err(
             "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
-                  verify-chain|any-did-key|sign-any|verify-any|peer|serve-did|resolve|\
-                  serve-peer> ..."
+                  verify-resolved|verify-chain|any-did-key|sign-any|verify-any|peer|\
+                  serve-did|resolve|serve-peer> ..."
                 .into(),
         ),
     };
@@ -142,6 +147,57 @@ fn verify(args: &[String]) -> Result<(), String> {
     let proof = std::fs::read(proof_path).map_err(|e| e.to_string())?;
     let key = parse_key(key_spec)?;
     let verified = verify_proof(&proof, &key, path).map_err(|e| format!("refused: {e}"))?;
+    let report = serde_json::json!({
+        "did": verified.did,
+        "rev": verified.rev,
+        "collection": verified.collection,
+        "rkey": verified.rkey,
+        "record_cid": verified.record_cid.to_string(),
+        "record": value_to_json(&verified.record)?,
+    });
+    println!("{report}");
+    Ok(())
+}
+
+/// A resolver that knows one document and answers with it whatever is
+/// asked: whether it is the signer's is for the verifier to check.
+struct OneDocument(Value);
+
+impl fastatp::resolver::Resolver for OneDocument {
+    fn resolve<'a>(
+        &'a self,
+        _did: &'a str,
+    ) -> fastatp::BoxFuture<'a, Result<Value, fastatp::resolver::ResolveError>> {
+        Box::pin(async move { Ok(self.0.clone()) })
+    }
+}
+
+fn verify_resolved(args: &[String]) -> Result<(), String> {
+    let (proof_path, document_path, signer, path) = match args {
+        [proof, document, signer] => (proof, document, signer, None),
+        [proof, document, signer, path] => (proof, document, signer, Some(path.as_str())),
+        _ => {
+            return Err(
+                "verify-resolved <proof_path> <document.json> <expected_signer|-> \
+                 [collection/rkey]"
+                    .into(),
+            )
+        }
+    };
+    let proof = std::fs::read(proof_path).map_err(|e| e.to_string())?;
+    let raw = std::fs::read_to_string(document_path).map_err(|e| e.to_string())?;
+    let document: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("not JSON: {e}"))?;
+    let resolver = OneDocument(json_to_value(&document)?);
+    let mut expect = fastatp::proof::Expect::any();
+    if signer != "-" {
+        expect = expect.signer(signer);
+    }
+    if let Some(path) = path {
+        expect = expect.path(path);
+    }
+    let verified = pollster::block_on(fastatp::proof::verify(&proof, &resolver, expect))
+        .map_err(|e| format!("refused: {e}"))?;
     let report = serde_json::json!({
         "did": verified.did,
         "rev": verified.rev,
