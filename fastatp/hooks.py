@@ -118,51 +118,54 @@ def answers_for(kind: str) -> tuple[str, ...]:
 class Refusal:
     """A followed peer's event the library refused."""
 
-    #: One of :data:`REFUSALS`.
     kind: str
-    #: The producer being followed.
+    """The kind of refusal, one of those :meth:`PeerApp.on_refusal` lists
+    (``"commit-gap"``, ``"recovery-failed"`` and the rest)."""
     did: str
-    #: The exception the library raised for it.
+    """The producer being followed."""
     error: Exception
+    """The exception the library raised for it."""
 
 
 @dataclass(frozen=True)
 class DeprecatedKey:
     """A key of a deprecated type, seen after it proved itself."""
 
-    #: One of :data:`KEY_PLACES`.
     where: str
-    #: Whose key: the pen that knocked, the producer that signed, or the
-    #: issuer of the pushed proof.
+    """Where it was seen: ``"knock"``, ``"commit"`` or ``"pushed-proof"``."""
     did: str
-    #: The key's type, as :func:`fastatp.crypto.algorithm_of` names it.
+    """Whose key: the pen that knocked, the producer that signed, or the
+    issuer of the pushed proof."""
     algorithm: str
-    #: The type the library suggests rotating onto.
+    """The key's type, as :func:`fastatp.crypto.algorithm_of` names it."""
     successor: str
+    """The type the library suggests rotating onto."""
 
 
 @dataclass(frozen=True)
 class FollowEnded:
     """A follow that ended without the builder asking it to."""
 
-    #: The producer that was being followed.
     did: str
-    #: One of :data:`FOLLOW_ENDINGS`.
+    """The producer that was being followed."""
     cause: str
-    #: What the source failed with, when ``cause`` is ``"failed"``.
+    """How it ended: ``"closed"`` (the producer closed its firehose) or
+    ``"failed"`` (the source failed in a way it does not retry)."""
     error: Exception | None = None
+    """What the source failed with, when ``cause`` is ``"failed"``."""
 
 
 @dataclass(frozen=True)
 class RefusedRead:
     """A read of a gated repo that the doorman refused."""
 
-    #: The repo that was asked for.
     repo: str
-    #: Who asked, when the connection could be tied to someone.
+    """The repo that was asked for."""
     caller: str | None
-    #: One of :data:`READ_REFUSALS`.
+    """Who asked, when the connection could be tied to someone."""
     reason: str
+    """Why: ``"no-identity"`` (the connection could not be tied to anyone)
+    or ``"not-admitted"`` (the repo grants the caller nothing for reading)."""
 
 
 #: Answers with one of :data:`ANSWERS`. May be a plain function or a
