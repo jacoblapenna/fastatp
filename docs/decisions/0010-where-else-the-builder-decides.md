@@ -39,8 +39,10 @@ registered, nothing changes. The vocabulary goes in `fastatp-core`'s
 They are of two sorts, and the rules differ:
 
 - **A and B ask.** They are new kinds for `on_refusal` and follow ADR
-  0006 as its other kinds do: the kind is named at registration, an
-  unknown name raises there, the answers are a closed set, and a handler
+  0006 as its other kinds do: the kind is named at registration (a name
+  in Python, where an unknown one raises there; a value of the `Refusal`
+  enum in Rust, where there is no unknown one to give), the answers are
+  a closed set, and a handler
   that raises or answers something else is logged and treated as the
   kind's default.
 - **C, D and E tell.** Each is a notification: the handler is given what
@@ -114,10 +116,14 @@ dropped with a logged line. The follower's copy of the repo still holds
 it; the handler never runs for it.
 
 **Why a hook.** The queue size is a setting, but which records were shed
-is knowable only from the log. A builder whose handler must see every
-record (a ledger, a job queue) needs to be told. The envelope it is
-given holds the record itself, verified, so the handler has in hand what
-the queue shed and can keep it or act on it there.
+is knowable only from the log. A builder who cannot afford to lose one
+unnoticed (a ledger, a job queue) needs to be told. The envelope the
+handler is given holds the record itself, verified, so what the queue
+shed is in hand to keep or act on there.
+
+It reports a loss and promises nothing more. It does not make delivery
+at-least-once: a record seen before is still skipped when `dedupe` is on,
+and a handler that raises for a dropped record is logged like any other.
 
 **The hook.** `PeerApp.on_dropped`, a notification given the envelope
 that was shed. The handler runs outside the queue that was full. Whether
@@ -159,9 +165,9 @@ maintainer declined them on 2026-12-06.
   key of a deprecated type raises only the Python warning. Declined, and
   the path is left without a hook on purpose. The push policy function
   does not cover it: it is given the issuer, the record type and the
-  proof's size, not the key. A builder who must refuse such keys on
-  pushed records checks the issuer's DID document in the record's
-  handler, which is given the issuer.
+  proof's size, not the key. Neither is the record's handler, so a
+  builder cannot today refuse a pushed proof for the type of key that
+  signed it. That is unsupported, knowingly, until someone needs it.
 - **The producer announced a change to itself.** An `#identity` frame
   makes the follower drop its cached DID document and an `#account` frame
   is ignored. Declined: both are advisory, and the next commit is
