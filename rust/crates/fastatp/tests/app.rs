@@ -10,7 +10,7 @@ use std::time::Duration;
 use fastatp::app::{AppError, Envelope, PeerApp};
 use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
-use fastatp::policy::{DeprecatedKey, Next, Refusal, Refused, Seen};
+use fastatp::policy::{DeprecatedKey, Ended, FollowEnded, Next, Refusal, Refused, Seen};
 use fastatp::repo::Repo;
 use fastatp::resolver::KeyResolver;
 use fastatp::server::{
@@ -499,6 +499,385 @@ async fn an_app_and_its_futures_cross_threads() {
 }
 
 // --- the builder's choice of signing algorithm (ADR 0009) ---------------------
+
+// --- the hooks the audit added (ADR 0010) ---------------------------------
+
+/// What a [`Faulty`] source does before it reads the firehose.
+enum Step {
+    /// The producer's own error frame.
+    ProducerError(&'static str),
+    /// A frame too large to take in.
+    TooLarge,
+    /// The producer closes its firehose.
+    Close,
+    /// The source fails for good.
+    Fail,
+}
+
+/// A [`Local`] source that plays `steps` first, and whose checkpoint
+/// fetch can be made to fail.
+struct Faulty {
+    local: Local,
+    steps: std::collections::VecDeque<Step>,
+    /// How many checkpoint fetches fail before one works.
+    failing: Arc<AtomicUsize>,
+    /// No checkpoint can be fetched at all.
+    unfetchable: bool,
+    /// The checkpoint fetched is another producer's.
+    forged: Option<PeerServer>,
+}
+
+impl Faulty {
+    fn of(app: &PeerApp, steps: Vec<Step>) -> Self {
+        Faulty {
+            local: Local::of(app),
+            steps: steps.into(),
+            failing: Arc::default(),
+            unfetchable: false,
+            forged: None,
+        }
+    }
+}
+
+impl FrameSource for Faulty {
+    fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
+        self.local.open()
+    }
+
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
+        match self.steps.pop_front() {
+            Some(Step::ProducerError(name)) => {
+                let frame = fastatp_core::sync::encode_error_frame(name, Some("evicted")).unwrap();
+                Box::pin(async move { Ok(Some(frame)) })
+            }
+            Some(Step::TooLarge) => {
+                Box::pin(async { Err(SourceError::FrameTooLarge { limit: 1024 }) })
+            }
+            Some(Step::Close) => Box::pin(async { Ok(None) }),
+            Some(Step::Fail) => {
+                Box::pin(async { Err(SourceError::Failed("the line is cut".to_owned())) })
+            }
+            None => self.local.next(),
+        }
+    }
+
+    fn advance(&mut self, cursor: i64) {
+        self.local.advance(cursor);
+    }
+
+    fn checkpoint<'a>(
+        &'a mut self,
+        did: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
+        Box::pin(async move {
+            if self.unfetchable {
+                self.local.checkpoints.fetch_add(1, Ordering::SeqCst);
+                return Ok(None);
+            }
+            let left = self.failing.load(Ordering::SeqCst);
+            if left > 0 {
+                self.failing.store(left - 1, Ordering::SeqCst);
+                self.local.checkpoints.fetch_add(1, Ordering::SeqCst);
+                return Err(SourceError::Failed("the shelf is down".to_owned()));
+            }
+            if let Some(other) = &self.forged {
+                self.local.checkpoints.fetch_add(1, Ordering::SeqCst);
+                let request = Request::get(GET_REPO_PATH);
+                return Ok(Some(Checkpoint::new(other.handle(request).await.body)));
+            }
+            self.local.checkpoint(did).await
+        })
+    }
+
+    fn close(&mut self) -> BoxFuture<'_, ()> {
+        self.local.close()
+    }
+}
+
+/// The kind, the error as text, and the producer's own error name.
+type Told = Arc<Mutex<Vec<(Refusal, String, Option<String>)>>>;
+
+/// A refusal handler that notes what it was told and answers `next`.
+fn answering(told: &Told, next: Next) -> impl Fn(&Refused<'_>) -> Next + Send + Sync + 'static {
+    let told = told.clone();
+    move |refused: &Refused<'_>| {
+        told.lock().unwrap().push((
+            refused.kind,
+            refused.error.to_string(),
+            refused
+                .error
+                .producer_error()
+                .map(|(name, _message)| name.to_owned()),
+        ));
+        next
+    }
+}
+
+#[tokio::test]
+async fn a_producers_error_recovers_unless_the_builder_lets_go() {
+    // no handler: the producer's whole repo is fetched, as it always was,
+    // for its error frame and for a frame too large to read
+    let (alice, bob) = (app().await, app().await);
+    alice.emit(NOTE, "a", note("a")).await.unwrap();
+    let mut notes = collect(&bob, NOTE);
+    let source = Faulty::of(
+        &alice,
+        vec![Step::ProducerError("ConsumerTooSlow"), Step::TooLarge],
+    );
+    let checkpoints = source.local.checkpoints.clone();
+    bob.follow(&alice.did(), source).await.unwrap();
+    until("two checkpoints", || {
+        checkpoints.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    assert_eq!(next(&mut notes).await.rkey, "a");
+    assert_eq!(bob.following(), [alice.did()]);
+    bob.close().await;
+
+    // a handler is told which error it was, and can let go
+    let bob = app().await;
+    let told = Told::default();
+    bob.on_refusal(Refusal::ProducerError, answering(&told, Next::Unfollow));
+    // a handler for another kind is not asked about it
+    bob.on_refusal(Refusal::BadEvent, |_: &Refused<'_>| -> Next {
+        panic!("asked about another kind")
+    });
+    let source = Faulty::of(&alice, vec![Step::ProducerError("ConsumerTooSlow")]);
+    let (checkpoints, closed) = (
+        source.local.checkpoints.clone(),
+        source.local.closed.clone(),
+    );
+    bob.follow(&alice.did(), source).await.unwrap();
+    until("bob to unfollow", || closed.load(Ordering::SeqCst) == 1).await;
+    assert!(bob.following().is_empty());
+    assert_eq!(checkpoints.load(Ordering::SeqCst), 0);
+    let told = told.lock().unwrap().clone();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].0, Refusal::ProducerError);
+    assert_eq!(told[0].2.as_deref(), Some("ConsumerTooSlow"));
+    bob.close().await;
+
+    // it cannot be ignored: there is no event to drop, so the default is
+    // done
+    let bob = app().await;
+    bob.on_refusal(Refusal::ProducerError, |_: &Refused<'_>| Next::Ignore);
+    let source = Faulty::of(&alice, vec![Step::TooLarge]);
+    let checkpoints = source.local.checkpoints.clone();
+    bob.follow(&alice.did(), source).await.unwrap();
+    until("a checkpoint", || checkpoints.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(bob.following(), [alice.did()]);
+    bob.close().await;
+}
+
+#[tokio::test]
+async fn a_recovery_that_fails_is_ignored_unless_the_builder_says() {
+    let alice = app().await;
+    alice.emit(NOTE, "a", note("a")).await.unwrap();
+
+    // no handler: the copy stays as it was and the follow goes on
+    let bob = app().await;
+    let mut notes = collect(&bob, NOTE);
+    let source = Faulty::of(&alice, vec![Step::ProducerError("FutureCursor")]);
+    source.failing.store(1, Ordering::SeqCst);
+    let checkpoints = source.local.checkpoints.clone();
+    bob.follow(&alice.did(), source).await.unwrap();
+    until("a checkpoint", || checkpoints.load(Ordering::SeqCst) == 1).await;
+    alice.emit(NOTE, "b", note("b")).await.unwrap();
+    let mut heard = vec![next(&mut notes).await.rkey];
+    if heard[0] != "b" {
+        heard.push(next(&mut notes).await.rkey);
+    }
+    assert!(heard.contains(&"b".to_owned()));
+    assert_eq!(bob.following(), [alice.did()]);
+    bob.close().await;
+
+    // a handler hears why, and Recover tries once more
+    let bob = app().await;
+    let mut notes = collect(&bob, NOTE);
+    let told = Told::default();
+    bob.on_refusal(Refusal::RecoveryFailed, answering(&told, Next::Recover));
+    let source = Faulty::of(&alice, vec![Step::ProducerError("FutureCursor")]);
+    source.failing.store(2, Ordering::SeqCst);
+    let checkpoints = source.local.checkpoints.clone();
+    bob.follow(&alice.did(), source).await.unwrap();
+    until("the third fetch", || {
+        checkpoints.load(Ordering::SeqCst) == 3
+    })
+    .await;
+    // what the third fetch brought reaches the handler
+    let mut adopted = [next(&mut notes).await.rkey, next(&mut notes).await.rkey];
+    adopted.sort();
+    assert_eq!(adopted, ["a", "b"]);
+    let heard = told.lock().unwrap().clone();
+    assert_eq!(heard.len(), 2);
+    for (kind, why, _) in &heard {
+        assert_eq!(*kind, Refusal::RecoveryFailed);
+        assert!(why.contains("the shelf is down"), "{why}");
+    }
+    bob.close().await;
+
+    // and Unfollow lets go of the producer
+    let bob = app().await;
+    bob.on_refusal(Refusal::RecoveryFailed, |_: &Refused<'_>| Next::Unfollow);
+    let source = Faulty::of(&alice, vec![Step::ProducerError("FutureCursor")]);
+    source.failing.store(1, Ordering::SeqCst);
+    let closed = source.local.closed.clone();
+    bob.follow(&alice.did(), source).await.unwrap();
+    until("bob to unfollow", || closed.load(Ordering::SeqCst) == 1).await;
+    assert!(bob.following().is_empty());
+    bob.close().await;
+}
+
+#[tokio::test]
+async fn a_recovery_fails_when_nothing_can_be_fetched_or_it_does_not_verify() {
+    let alice = app().await;
+    alice.emit(NOTE, "a", note("a")).await.unwrap();
+
+    // a frame source with no way to fetch
+    let bob = app().await;
+    let told = Told::default();
+    bob.on_refusal(Refusal::RecoveryFailed, answering(&told, Next::Ignore));
+    let mut source = Faulty::of(&alice, vec![Step::ProducerError("FutureCursor")]);
+    source.unfetchable = true;
+    bob.follow(&alice.did(), source).await.unwrap();
+    until("bob to be told", || told.lock().unwrap().len() == 1).await;
+    assert!(told.lock().unwrap()[0].1.contains("no way to fetch"));
+    assert_eq!(bob.following(), [alice.did()]);
+    bob.close().await;
+
+    // a fetched repo that is somebody else's: refused, nothing adopted
+    let (bob, mallory) = (app().await, app().await);
+    mallory.emit(NOTE, "forged", note("forged")).await.unwrap();
+    let mut notes = collect(&bob, NOTE);
+    let told = Told::default();
+    bob.on_refusal(Refusal::RecoveryFailed, answering(&told, Next::Ignore));
+    let mut source = Faulty::of(&alice, vec![Step::ProducerError("FutureCursor")]);
+    source.forged = Some(mallory.server().clone());
+    bob.follow(&alice.did(), source).await.unwrap();
+    until("bob to be told", || told.lock().unwrap().len() == 1).await;
+    assert_eq!(told.lock().unwrap()[0].0, Refusal::RecoveryFailed);
+    // nothing of the forged repo is adopted or reaches a handler
+    assert!(quiet(&mut notes).await);
+    assert_eq!(bob.following(), [alice.did()]);
+    bob.close().await;
+}
+
+#[tokio::test]
+async fn the_builder_is_told_when_a_follow_ends_and_can_follow_again() {
+    let (alice, bob) = (app().await, app().await);
+    alice.emit(NOTE, "a", note("a")).await.unwrap();
+    let mut notes = collect(&bob, NOTE);
+
+    type Endings = Arc<Mutex<Vec<(String, Ended, Option<String>)>>>;
+    let endings = Endings::default();
+    let told = endings.clone();
+    bob.on_follow_ended(move |ended: &FollowEnded<'_>| {
+        told.lock().unwrap().push((
+            ended.did.to_owned(),
+            ended.cause,
+            ended.error.map(ToString::to_string),
+        ));
+    });
+
+    // the producer closes its firehose
+    let source = Faulty::of(&alice, vec![Step::Close]);
+    let closed = source.local.closed.clone();
+    bob.follow(&alice.did(), source).await.unwrap();
+    until("the ending to be told", || {
+        endings.lock().unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(closed.load(Ordering::SeqCst), 1);
+    // the app let go of it, so the producer can be followed again
+    assert!(bob.following().is_empty());
+    bob.follow(&alice.did(), Faulty::of(&alice, Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(bob.following(), [alice.did()]);
+    alice.emit(NOTE, "b", note("b")).await.unwrap();
+    while next(&mut notes).await.rkey != "b" {}
+
+    // an ending the builder chose is not news
+    bob.unfollow(&alice.did()).await;
+    assert_eq!(endings.lock().unwrap().len(), 1);
+
+    // the source fails for good
+    bob.follow(&alice.did(), Faulty::of(&alice, vec![Step::Fail]))
+        .await
+        .unwrap();
+    until("the failure to be told", || {
+        endings.lock().unwrap().len() == 2
+    })
+    .await;
+    let endings = endings.lock().unwrap().clone();
+    assert_eq!(endings[0], (alice.did(), Ended::Closed, None));
+    assert_eq!(endings[1].1, Ended::Failed);
+    assert!(endings[1].2.as_ref().unwrap().contains("the line is cut"));
+    assert!(bob.following().is_empty());
+
+    // a handler that panics changes nothing
+    bob.on_follow_ended(|_: &FollowEnded<'_>| panic!("the builder's bug"));
+    let source = Faulty::of(&alice, vec![Step::Close]);
+    let closed = source.local.closed.clone();
+    bob.follow(&alice.did(), source).await.unwrap();
+    until("the follow to end", || closed.load(Ordering::SeqCst) == 1).await;
+    until("bob to let go", || bob.following().is_empty()).await;
+    bob.close().await;
+}
+
+#[tokio::test]
+async fn the_builder_is_told_of_a_record_the_queue_shed() {
+    let alice = app().await;
+    let bob = PeerApp::builder(server().await, KeyResolver)
+        .queue_size(1)
+        .max_concurrency(1)
+        .build();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let handled = Arc::new(Mutex::new(Vec::new()));
+    let (wait, done) = (release.clone(), handled.clone());
+    bob.on_ordered(NOTE, move |mail| {
+        let (wait, done) = (wait.clone(), done.clone());
+        async move {
+            wait.notified().await;
+            done.lock().unwrap().push(mail.rkey);
+            Ok(())
+        }
+    });
+    let shed = Arc::new(Mutex::new(Vec::<Envelope>::new()));
+    let told = shed.clone();
+    bob.on_dropped(move |dropped: &Envelope| told.lock().unwrap().push(dropped.clone()));
+
+    bob.follow(&alice.did(), Local::of(&alice)).await.unwrap();
+    for rkey in ["a", "b", "c", "d"] {
+        alice.emit(NOTE, rkey, note(rkey)).await.unwrap();
+    }
+    until("a record to be shed", || !shed.lock().unwrap().is_empty()).await;
+    for dropped in shed.lock().unwrap().iter() {
+        // the record itself, verified, with who signed it
+        assert_eq!(dropped.issuer_did, alice.did());
+        assert_eq!(dropped.collection, NOTE);
+        assert_eq!(dropped.record_type(), Some(NOTE));
+    }
+    // every note was either handled or reported, never lost unsaid
+    for _ in 0..500 {
+        release.notify_one();
+        let seen = handled.lock().unwrap().len() + shed.lock().unwrap().len();
+        if seen == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut all = handled.lock().unwrap().clone();
+    all.extend(
+        shed.lock()
+            .unwrap()
+            .iter()
+            .map(|dropped| dropped.rkey.clone()),
+    );
+    all.sort();
+    assert_eq!(all, ["a", "b", "c", "d"]);
+    bob.close().await;
+}
 
 /// The documents of this test's `did:web` peers, by DID.
 #[derive(Clone, Default)]

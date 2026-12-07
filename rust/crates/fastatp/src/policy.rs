@@ -11,11 +11,19 @@
 //! every answer leaves the event refused. Nothing here accepts what
 //! failed a check.
 
-pub use fastatp_core::policy::{Next, Refusal, Seen};
+//!
+//! Some handlers are asked and answer ([`RefusalHandler`],
+//! [`DeprecatedKeyHandler`]). Others are only told
+//! ([`FollowEndedHandler`], `DroppedHandler`, [`RefusedReadHandler`]):
+//! they answer nothing, and one that panics is logged with nothing else
+//! changed.
+
+pub use fastatp_core::policy::{Ended, Next, Refusal, Seen, Unadmitted};
 
 use crate::crypto::Algorithm;
 use crate::mirror::MirrorError;
 use crate::pen::BoxFuture;
+use crate::source::SourceError;
 
 /// A followed peer's event that was refused, as a handler is told of it.
 #[derive(Debug, Clone, Copy)]
@@ -33,9 +41,10 @@ pub struct Refused<'a> {
 ///
 /// Every answer leaves the event refused: [`Next::Ignore`] drops it,
 /// [`Next::Recover`] fetches the producer's whole repo and verifies that
-/// instead, [`Next::Unfollow`] stops following. A function from the
-/// refusal to a [`Next`] is a handler; implement the trait when the
-/// answer has to be awaited.
+/// instead, [`Next::Unfollow`] stops following. A kind takes the answers
+/// [`Refusal::answers`] lists, and any other is treated as its default.
+/// A function from the refusal to a [`Next`] is a handler; implement the
+/// trait when the answer has to be awaited.
 pub trait RefusalHandler: Send + Sync {
     /// What happens next.
     fn decide<'a>(&'a self, refused: &'a Refused<'a>) -> BoxFuture<'a, Next>;
@@ -81,5 +90,89 @@ where
     fn admit<'a>(&'a self, key: &'a DeprecatedKey) -> BoxFuture<'a, bool> {
         let answer = self(key);
         Box::pin(async move { answer })
+    }
+}
+
+/// A follow that ended without the builder asking it to.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct FollowEnded<'a> {
+    /// The producer that was being followed.
+    pub did: &'a str,
+    /// How it ended.
+    pub cause: Ended,
+    /// What the source failed with, when the cause is [`Ended::Failed`].
+    pub error: Option<&'a SourceError>,
+}
+
+/// Told that a follow ended without the builder asking it to.
+///
+/// A function from the ending is a handler; implement the trait when
+/// there is something to await, such as following the producer again.
+pub trait FollowEndedHandler: Send + Sync {
+    /// The follow is over, and the app has let go of it.
+    fn ended<'a>(&'a self, ended: &'a FollowEnded<'a>) -> BoxFuture<'a, ()>;
+}
+
+impl<F> FollowEndedHandler for F
+where
+    F: for<'r> Fn(&'r FollowEnded<'r>) + Send + Sync,
+{
+    fn ended<'a>(&'a self, ended: &'a FollowEnded<'a>) -> BoxFuture<'a, ()> {
+        self(ended);
+        Box::pin(async {})
+    }
+}
+
+/// Told of a verified record that was dropped before its handler ran,
+/// because the handler queue was full.
+///
+/// A function from the envelope is a handler; implement the trait when
+/// there is something to await.
+#[cfg(feature = "http")]
+pub trait DroppedHandler: Send + Sync {
+    /// The record was shed. The envelope holds it, verified.
+    fn dropped<'a>(&'a self, envelope: &'a crate::app::Envelope) -> BoxFuture<'a, ()>;
+}
+
+#[cfg(feature = "http")]
+impl<F> DroppedHandler for F
+where
+    F: Fn(&crate::app::Envelope) + Send + Sync,
+{
+    fn dropped<'a>(&'a self, envelope: &'a crate::app::Envelope) -> BoxFuture<'a, ()> {
+        self(envelope);
+        Box::pin(async {})
+    }
+}
+
+/// A read of a gated repo that the doorman refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RefusedRead {
+    /// The repo that was asked for.
+    pub repo: String,
+    /// Who asked, when the request could be tied to someone.
+    pub caller: Option<String>,
+    /// Why it was refused.
+    pub why: Unadmitted,
+}
+
+/// Told that the doorman refused a read of a gated repo.
+///
+/// It is called before the refusal is sent, so it does not wait for
+/// anything: a handler that has work to do hands the read to a channel
+/// or a task and returns.
+pub trait RefusedReadHandler: Send + Sync {
+    /// The read was refused, and stays refused.
+    fn refused(&self, read: &RefusedRead);
+}
+
+impl<F> RefusedReadHandler for F
+where
+    F: Fn(&RefusedRead) + Send + Sync,
+{
+    fn refused(&self, read: &RefusedRead) {
+        self(read);
     }
 }

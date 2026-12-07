@@ -110,9 +110,43 @@ pub enum MirrorError {
         /// What is wrong with its document.
         reason: String,
     },
+    /// The producer sent a frame larger than the frame source takes in,
+    /// so it was not read. A `PeerApp` reports it;
+    /// a mirror fed by hand never sees one.
+    #[error("{did}: sent a frame over {limit} bytes, which was not read")]
+    FrameTooLarge {
+        /// The producer.
+        did: String,
+        /// The most bytes a frame may have.
+        limit: usize,
+    },
+    /// The producer's whole repo was wanted and could not be fetched: the
+    /// frame source failed to fetch it, or has no way to. A
+    /// `PeerApp` reports it; a mirror fed by hand
+    /// never sees one.
+    #[error("{did}: its repo could not be fetched: {reason}")]
+    NotFetched {
+        /// The producer.
+        did: String,
+        /// What went wrong.
+        reason: String,
+    },
 }
 
 impl MirrorError {
+    /// The name and message of the producer's error frame, when this is
+    /// one: `("ConsumerTooSlow", "...")`, `("FutureCursor", "...")`. A
+    /// part the producer left out is empty. None for any other refusal.
+    pub fn producer_error(&self) -> Option<(&str, &str)> {
+        match self {
+            MirrorError::Frame(FrameError::ErrorFrame { error, message }) => Some((
+                error.as_ref().and_then(Value::as_str).unwrap_or_default(),
+                message.as_ref().and_then(Value::as_str).unwrap_or_default(),
+            )),
+            _ => None,
+        }
+    }
+
     /// The kind of refusal this is, by the name a builder's handler is
     /// registered for.
     pub fn refusal(&self) -> Refusal {
@@ -121,6 +155,9 @@ impl MirrorError {
             MirrorError::WrongDid { .. } | MirrorError::BadSignature(_) => Refusal::BadSignature,
             MirrorError::DeprecatedKey { .. } => Refusal::DeprecatedKey,
             MirrorError::Unresolved(_) => Refusal::Unresolved,
+            MirrorError::Frame(FrameError::ErrorFrame { .. })
+            | MirrorError::FrameTooLarge { .. } => Refusal::ProducerError,
+            MirrorError::NotFetched { .. } => Refusal::RecoveryFailed,
             MirrorError::Frame(_)
             | MirrorError::BadDocument { .. }
             | MirrorError::AlgorithmNotAccepted { .. } => Refusal::BadEvent,
