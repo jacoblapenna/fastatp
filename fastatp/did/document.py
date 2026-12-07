@@ -7,12 +7,19 @@ callers store and serve them.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from fastatp import _core
-from fastatp.crypto import PublicKey, decode_multikey, encode_multikey
+from fastatp.crypto import (
+    AnyPublicKey,
+    PublicKey,
+    accepted_algorithms,
+    decode_any_multikey,
+    encode_any_multikey,
+)
 from fastatp.exceptions import CryptoError, DIDDocumentInvalid
 from fastatp.lex.types import base58btc_decode, validate_did
 
@@ -51,11 +58,14 @@ class VerificationMethod(BaseModel):
     controller: str
     public_key_multibase: str = Field(alias="publicKeyMultibase")
 
-    def public_key(self) -> PublicKey:
+    def public_key(self) -> AnyPublicKey:
         legacy_curve = _LEGACY_2019_CURVES.get(self.type)
         if legacy_curve is not None:
             return _decode_legacy_2019(self.public_key_multibase, legacy_curve)
-        return decode_multikey(self.public_key_multibase)
+        # FASTATP-CONFLICT: atproto's signing key is k256 or p256. A builder
+        # may have chosen another algorithm the core implements (ADR 0009),
+        # so the key is read as whatever its multicodec says it is.
+        return decode_any_multikey(self.public_key_multibase)
 
 
 class Service(BaseModel):
@@ -127,7 +137,7 @@ class DIDDocument(BaseModel):
 
 def build_did_document(
     did: str,
-    signing_key: PublicKey,
+    signing_key: AnyPublicKey,
     *,
     fragment: str = "atproto",
     also_known_as: list[str] | None = None,
@@ -161,7 +171,7 @@ def build_did_document(
             VerificationMethod(
                 id=f"{did}#{fragment}",
                 controller=did,
-                public_key_multibase=encode_multikey(signing_key),
+                public_key_multibase=encode_any_multikey(signing_key),
             )
         ],
         rotation_keys=list(rotation_keys or []),
@@ -177,17 +187,26 @@ def canonical_document_bytes(doc: DIDDocument) -> bytes:
     return dagcbor.encode(datamodel.from_json(doc.to_json_dict()))
 
 
-def signing_key_candidates(doc: DIDDocument) -> list[PublicKey]:
+def signing_key_candidates(
+    doc: DIDDocument, accept: Iterable[str] | None = None
+) -> list[AnyPublicKey]:
     """Candidate record-signing keys for a document, in preference order.
 
     The ``#atproto``-fragment method (the atproto signing-key convention)
     comes first; other verification methods follow so multi-method documents
     still verify. Keys listed in ``rotationKeys`` are excluded — rotation
     keys manage the identity itself and must never sign records.
+
+    ``accept`` names the record-signing algorithms the caller accepts
+    (:func:`fastatp.crypto.accepted_algorithms`; what atproto verifies when
+    it is None). A key of any other is never a candidate, and a document
+    that offers no other raises :class:`AlgorithmNotAccepted`, which names
+    the algorithm (ADR 0009).
     """
     # which methods count, and in what order, is the core's rule, so a
     # Rust peer tries the same keys
+    accepted = list(accepted_algorithms(accept))
     return [
-        decode_multikey(multikey)
-        for multikey in _core.resolve_signing_key_candidates(doc.to_json_dict())
+        decode_any_multikey(multikey)
+        for multikey in _core.resolve_signing_key_candidates(doc.to_json_dict(), accepted)
     ]

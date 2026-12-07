@@ -44,26 +44,27 @@ from __future__ import annotations
 import json
 import os
 import warnings
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastatp.cid import CID
 from fastatp.crypto import (
+    ATPROTO_SIGNING_ALGORITHMS,
     ROTATION_ALGORITHM,
     SIGNING_ALGORITHM,
     AnyPrivateKey,
-    PrivateKey,
     Signer,
     algorithm_of,
     as_signer,
-    curve_name,
     decode_any_did_key,
+    encode_any_did_key,
+    encode_any_multikey,
     encode_did_key,
-    encode_multikey,
     generate_key,
     generate_keypair,
-    load_private_key_bytes,
+    load_key,
     private_key_bytes,
     sign_with,
 )
@@ -95,8 +96,10 @@ _CHAIN = "chain.json"
 _HEAD = "repo_head"  # pre-0.3 head file, folded into the head store on first load
 
 
-def _key_bytes(key: PrivateKey) -> bytes:
-    return key.private_numbers().private_value.to_bytes(32, "big")
+def _mint_pen(algorithm: str | None) -> AnyPrivateKey:
+    """A new pen of the algorithm asked for, or of the default, which is
+    atproto's and is read where it is named."""
+    return generate_key(algorithm) if algorithm is not None else generate_keypair()
 
 
 def _rotation_hashes(keys: list[str]) -> list[str]:
@@ -129,25 +132,26 @@ def _rotation_hashes(keys: list[str]) -> list[str]:
     return hashes
 
 
-def _software_key(pen: PrivateKey | Signer) -> PrivateKey | None:
+def _software_key(pen: AnyPrivateKey | Signer) -> AnyPrivateKey | None:
     """The private key when the pen is one; None when it is a signer whose
     bytes this process never sees."""
-    return pen if isinstance(pen, PrivateKey) else None
+    return pen if isinstance(pen, AnyPrivateKey) else None
 
 
-def _write_pen(sdir: Path, pen: PrivateKey | Signer, meta: dict[str, Any]) -> None:
+def _write_pen(sdir: Path, pen: AnyPrivateKey | Signer, meta: dict[str, Any]) -> None:
     """Persist the pen the only way it can be: a software key as bytes, a
     hardware pen as its public key alone (the app brings the signer back on
     the next load). ``meta`` is updated in place and written."""
     key = _software_key(pen)
     meta["pen"] = "software" if key is not None else "external"
     public = as_signer(pen).public_key
-    meta["public_key"] = encode_multikey(public)
-    # the pen decides the curve: a rotation may move to a key of another one,
-    # and the bytes in signing.key are read back by this name
-    meta["curve"] = curve_name(public.curve)
+    meta["public_key"] = encode_any_multikey(public)
+    # the pen decides the algorithm: a rotation may move to a key of another
+    # one, and the bytes in signing.key are read back by this name. The
+    # field is named for the day every pen was on a curve
+    meta["curve"] = algorithm_of(public)
     if key is not None:
-        _write_secret(sdir / _SIGNING_KEY, _key_bytes(key))
+        _write_secret(sdir / _SIGNING_KEY, private_key_bytes(key))
     (sdir / _META).write_text(json.dumps(meta))  # the marker is durable before...
     if key is None:
         (sdir / _SIGNING_KEY).unlink(missing_ok=True)  # ...the old software pen goes
@@ -194,7 +198,7 @@ class Identity:
     storage: Storage
     repo: Repo
     #: the software private key, when the pen is one; None for a hardware pen
-    signing_key: PrivateKey | None = None
+    signing_key: AnyPrivateKey | None = None
     domain: str | None = None
     chain: ContinuityChain | None = None
     state_dir: Path | None = None
@@ -211,16 +215,37 @@ class Identity:
 
     # --- peers / servers ------------------------------------------------------
 
-    def peer(self, *, resolver: Any = None, authorize: Any = None) -> Peer:
+    def peer(
+        self,
+        *,
+        resolver: Any = None,
+        authorize: Any = None,
+        accept_algorithms: Iterable[str] | None = None,
+    ) -> Peer:
         from fastatp.peer import Peer
 
-        return Peer(self.did, self.signer, resolver=resolver, authorize=authorize)
+        return Peer(
+            self.did,
+            self.signer,
+            resolver=resolver,
+            authorize=authorize,
+            accept_algorithms=accept_algorithms,
+        )
 
-    def create_server(self, *, resolver: Any = None, **kwargs: Any) -> PeerServer:
-        """A PeerServer hosting this identity's durable repo."""
+    def create_server(
+        self,
+        *,
+        resolver: Any = None,
+        accept_algorithms: Iterable[str] | None = None,
+        **kwargs: Any,
+    ) -> PeerServer:
+        """A PeerServer hosting this identity's durable repo.
+        ``accept_algorithms`` is its peer's (:class:`fastatp.peer.Peer`), and
+        so a :class:`PeerApp`'s built on it."""
         from fastatp.server.peer_server import PeerServer
 
-        return PeerServer(self.peer(resolver=resolver), repo=self.repo, **kwargs)
+        peer = self.peer(resolver=resolver, accept_algorithms=accept_algorithms)
+        return PeerServer(peer, repo=self.repo, **kwargs)
 
     # --- served documents (for DIDServer / the continuity resolver) -----------
 
@@ -238,7 +263,7 @@ class Identity:
 
     async def rotate(
         self,
-        new_signing_key: PrivateKey | Signer,
+        new_signing_key: AnyPrivateKey | Signer,
         rotation_private_key: AnyPrivateKey,
         *,
         next_rotation_keys: list[str],
@@ -297,7 +322,7 @@ class Identity:
         self.rotation_private_key = None
         self.signing_key = _software_key(new_signing_key)
         self.signer = new_signer
-        self.curve = curve_name(new_signer.public_key.curve)
+        self.curve = algorithm_of(new_signer.public_key)
         self.repo.signer = new_signer
         await self.repo.recommit()  # re-sign the head under the new key (persists new head)
 
@@ -321,7 +346,7 @@ class Identity:
     async def adopt_web(
         cls,
         domain: str,
-        signing_key: PrivateKey | Signer,
+        signing_key: AnyPrivateKey | Signer,
         state_dir: str | Path,
         *,
         next_rotation_keys: list[str] | None = None,
@@ -361,7 +386,7 @@ class Identity:
             sdir,
             next_rotation_keys,
             persist_rotation_key,
-            curve_name(as_signer(signing_key).public_key.curve),
+            algorithm_of(as_signer(signing_key).public_key),
             signing_key=signing_key,
             storage=storage,
         )
@@ -378,6 +403,7 @@ class Identity:
         curve: str | None = None,
         signer: Signer | None = None,
         storage: Storage | None = None,
+        algorithm: str | None = None,
     ) -> Identity:
         """Stand up a durable peer: mint on the first call, load on every
         later one. ``signer`` puts the pen in hardware: it is used in place of
@@ -385,8 +411,22 @@ class Identity:
         on every load (its public key is checked against the recorded one).
         ``storage`` puts the repo in the builder's own database and must be
         passed again on every load too; without it the repo lives in the
-        ``state_dir``'s sqlite."""
+        ``state_dir``'s sqlite.
+
+        ``algorithm`` chooses the algorithm of a minted pen among those the
+        library implements (ADR 0009): a curve, which ``curve`` also sets, or
+        :data:`fastatp.crypto.POST_QUANTUM_SIGNING_ALGORITHM`. The default
+        is what atproto verifies. A post-quantum pen signs a repo atproto
+        does not read, and that only peers which chose to accept its
+        algorithm will; it needs a ``domain``, because its ``did:key`` is
+        longer than a DID may be. A pen that is given decides its own."""
         sdir = Path(state_dir) if state_dir is not None else None
+        if algorithm is not None:
+            if curve is not None and curve != algorithm:
+                raise IdentityError(
+                    f"curve={curve!r} and algorithm={algorithm!r} disagree; pass one of them"
+                )
+            curve = algorithm
 
         if domain is None:
             return await cls._bootstrap_did_key(sdir, curve, signer, storage)
@@ -431,10 +471,15 @@ class Identity:
     ) -> Identity:
         if sdir is not None and (sdir / _META).exists():
             return await cls._load(sdir, signer, storage)
-        pen: PrivateKey | Signer = signer if signer is not None else generate_keypair(curve)
+        pen: AnyPrivateKey | Signer = signer if signer is not None else _mint_pen(curve)
         signing = as_signer(pen)
-        curve = curve_name(signing.public_key.curve)
-        did = encode_did_key(signing.public_key)
+        curve = algorithm_of(signing.public_key)
+        if curve not in ATPROTO_SIGNING_ALGORITHMS:
+            raise IdentityError(
+                f"a {curve} pen needs a did:web identity: a did:key of its public key is "
+                "longer than a DID may be. Pass domain=."
+            )
+        did = encode_did_key(signing.public_key)  # type: ignore[arg-type]
         kept = _storage_for(sdir, storage)
         if sdir is None:
             # no state_dir means no marker file: the storage itself says
@@ -474,14 +519,12 @@ class Identity:
         persist_rotation_key: bool,
         curve: str | None,
         *,
-        signing_key: PrivateKey | Signer | None = None,  # imported or hardware; else minted
+        signing_key: AnyPrivateKey | Signer | None = None,  # imported or hardware; else minted
         storage: Storage | None = None,
     ) -> Identity:
-        pen: PrivateKey | Signer = (
-            signing_key if signing_key is not None else generate_keypair(curve)
-        )
+        pen: AnyPrivateKey | Signer = signing_key if signing_key is not None else _mint_pen(curve)
         signing = as_signer(pen)
-        curve = curve_name(signing.public_key.curve)  # the pen decides, whatever curve= said
+        curve = algorithm_of(signing.public_key)  # the pen decides, whatever curve= said
         rotation_private: AnyPrivateKey | None = None
         if next_rotation_keys is not None:
             if not next_rotation_keys:
@@ -549,23 +592,23 @@ class Identity:
             chain = ContinuityChain.from_json(json.loads((sdir / _CHAIN).read_text()))
             chain.verify()  # fail closed on a corrupt/tampered persisted chain
         head_key = (
-            encode_multikey(chain.head.get_verification_method().public_key())
+            encode_any_multikey(chain.head.get_verification_method().public_key())
             if chain is not None
             else None
         )
 
         signing: Signer
-        signing_key: PrivateKey | None
+        signing_key: AnyPrivateKey | None
         if meta.get("pen") == "external":
             if signer is None:
                 raise IdentityError(
                     f"{did}'s pen is in hardware (recorded public key {recorded}); its "
                     "state_dir holds no key. Pass signer= with the pen's Signer to load it."
                 )
-            if encode_multikey(signer.public_key) != recorded:
+            if encode_any_multikey(signer.public_key) != recorded:
                 raise IdentityError(
                     f"the signer passed for {did} is not its pen: it holds "
-                    f"{encode_multikey(signer.public_key)}, the identity recorded {recorded}"
+                    f"{encode_any_multikey(signer.public_key)}, the identity recorded {recorded}"
                 )
             # a rotation onto hardware writes the marker before unlinking the
             # old software key; a crash between the two leaves that key here
@@ -574,7 +617,7 @@ class Identity:
         elif (
             signer is not None
             and head_key is not None
-            and head_key == encode_multikey(signer.public_key)
+            and head_key == encode_any_multikey(signer.public_key)
         ):
             # a rotation onto this hardware pen was interrupted after the chain
             # named it and before the pen was recorded: the pen is in hand, so
@@ -588,30 +631,30 @@ class Identity:
                     "apply. To move the pen into hardware, rotate() onto the signer."
                 )
             raw = (sdir / _SIGNING_KEY).read_bytes()
-            signing_key = load_private_key_bytes(raw, curve)
+            signing_key = load_key(raw, curve)
             signing = as_signer(signing_key)
-            if chain is not None and head_key != encode_multikey(signing.public_key):
+            if chain is not None and head_key != encode_any_multikey(signing.public_key):
                 # a rotation onto a key of another curve writes the key, then
                 # its curve; a crash between the two leaves bytes the recorded
                 # curve misreads. The chain's head says which curve they are on
-                head_curve = curve_name(chain.head.get_verification_method().public_key().curve)
+                head_curve = algorithm_of(chain.head.get_verification_method().public_key())
                 if head_curve != curve:
-                    named = load_private_key_bytes(raw, head_curve)
-                    if encode_multikey(as_signer(named).public_key) == head_key:
+                    named = load_key(raw, head_curve)
+                    if encode_any_multikey(as_signer(named).public_key) == head_key:
                         signing_key, signing, curve = named, as_signer(named), head_curve
                         _write_pen(sdir, signing_key, meta)  # finish the record
                         # that rotation spent the rotation key, and stopped
                         # before removing a persisted one
                         (sdir / _ROTATION_KEY).unlink(missing_ok=True)
 
-        if chain is not None and head_key != encode_multikey(signing.public_key):
+        if chain is not None and head_key != encode_any_multikey(signing.public_key):
             # the chain was extended but the pen it names was never persisted:
             # a rotation interrupted between its two writes. The page was never
             # served (the pen that would sign under it was lost with the
             # crash), so drop it and carry on with the pen the box holds.
-            pen_key = encode_multikey(signing.public_key)
+            pen_key = encode_any_multikey(signing.public_key)
             previous = (
-                encode_multikey(chain.pages[-2].document.get_verification_method().public_key())
+                encode_any_multikey(chain.pages[-2].document.get_verification_method().public_key())
                 if len(chain.pages) > 1
                 else None
             )
@@ -629,12 +672,12 @@ class Identity:
                 stacklevel=2,
             )
 
-        if chain is None and encode_did_key(signing.public_key) != did:
+        if chain is None and encode_any_did_key(signing.public_key) != did:
             # a did:key's name is its key: a key file that is not that key
             # (damaged, or replaced) would sign what the name cannot verify
             raise IdentityError(
                 f"{did}'s state_dir is inconsistent: the pen it holds is "
-                f"{encode_multikey(signing.public_key)}, which is not the key the DID names"
+                f"{encode_any_multikey(signing.public_key)}, which is not the key the DID names"
             )
 
         kept = _storage_for(sdir, storage)

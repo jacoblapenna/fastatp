@@ -341,3 +341,42 @@ def test_both_languages_keep_the_same_state_directory(rust, tmp_path):
         assert key.stat().st_size == 32
         if os.name == "posix":
             assert key.stat().st_mode & 0o777 == 0o600, side
+
+
+# --- a post-quantum pen, chosen by the builder (ADR 0009) -----------------------
+
+
+async def test_a_post_quantum_identity_goes_back_and_forth(cross_bin, tmp_path):
+    pq = crypto.POST_QUANTUM_SIGNING_ALGORITHM
+
+    def rust_peer(*action: str) -> dict:
+        result = subprocess.run(
+            [str(cross_bin), "peer", str(tmp_path), DOMAIN, *action],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            # the algorithm is asked for at the mint and read from the state after
+            env=dict(os.environ, FASTATP_CROSS_ALGORITHM=pq),
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    minted = rust_peer("put", NOTE, "first", '{"text": "from rust"}')
+    assert minted["algorithm"] == pq and minted["signature_bytes"] == 4627
+    assert minted["head_verifies"] is True
+
+    # Python loads the Rust peer's post-quantum pen without being told
+    identity = await python(tmp_path)
+    assert crypto.algorithm_of(identity.signer.public_key) == pq
+    assert crypto.encode_any_multikey(identity.signer.public_key) == minted["pen"]
+    assert identity.repo.commit.verify(identity.signer.public_key)
+    identity.chain.verify()
+    await identity.repo.put_record(NOTE, "second", {"text": "from python"})
+    assert len(identity.repo.commit.sig) == 4627
+    done(identity)
+
+    # and Rust carries on from what Python wrote, under the same pen
+    shown = rust_peer("show")
+    assert shown["pen"] == minted["pen"]
+    assert shown["head_verifies"] is True and shown["signature_bytes"] == 4627
+    assert set(shown["records"]) >= {f"{NOTE}/first", f"{NOTE}/second"}

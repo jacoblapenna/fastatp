@@ -49,7 +49,6 @@ from fastatp import _core
 from fastatp.crypto import (
     AnyPrivateKey,
     AnyPublicKey,
-    PublicKey,
     _public_bytes,
     decode_any_did_key,
     encode_any_did_key,
@@ -115,7 +114,7 @@ def _twin_did(domain: str, slug: str) -> str:
 
 def build_genesis(
     domain: str,
-    signing_key: PublicKey,
+    signing_key: AnyPublicKey,
     next_rotation_key_hashes: list[str],
     *,
     bind_pretty: bool = True,
@@ -152,7 +151,7 @@ def build_genesis(
     return twin, genesis
 
 
-def build_pretty(domain: str, signing_key: PublicKey, twin_did: str) -> DIDDocument:
+def build_pretty(domain: str, signing_key: AnyPublicKey, twin_did: str) -> DIDDocument:
     """The pretty ``did:web:<domain>`` document: same signing key, ``alsoKnownAs
     -> twin``. Its keys MUST match the chain head (the resolver enforces)."""
     return build_did_document(
@@ -225,7 +224,7 @@ class ContinuityChain:
     def create(
         cls,
         domain: str,
-        signing_key: PublicKey,
+        signing_key: AnyPublicKey,
         next_rotation_key_hashes: list[str],
         *,
         bind_pretty: bool = True,

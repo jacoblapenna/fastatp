@@ -246,3 +246,43 @@ async def test_rust_refuses_a_tampered_proof_a_wrong_signer_and_a_rotation_key(c
 
     with pytest.raises(SignatureInvalid):
         await Peer(resolver=resolver).verify(proof_path.read_bytes())
+
+
+# --- a post-quantum signing key, chosen by the builder (ADR 0009) ---------------
+
+
+async def test_rust_reads_a_python_post_quantum_proof_only_when_it_accepts_the_algorithm(
+    cross_bin, tmp_path
+):
+    from fastatp.did.document import build_did_document
+
+    did = "did:web:alice.example"
+    key = crypto.generate_key(crypto.POST_QUANTUM_SIGNING_ALGORITHM)
+    repo = await Repo.create(did, key)
+    await repo.put_record(CrossNote.nsid, "note-1", CrossNote(text="from python", n=11))
+    assert len(repo.commit.sig) == 4627
+    proof_path = tmp_path / "pq-proof.car"
+    proof_path.write_bytes(repo.prove(CrossNote.nsid, "note-1"))
+    doc_path = tmp_path / "did.json"
+    doc_path.write_text(json.dumps(build_did_document(did, key.public_key()).to_json_dict()))
+    args = (cross_bin, "verify-resolved", str(proof_path), str(doc_path), did)
+
+    # a default Rust peer refuses, and says why
+    result = _run(*args)
+    assert result.returncode != 0
+    assert "mldsa-87" in result.stderr and "not chosen to accept" in result.stderr
+
+    # one that chose to accept the algorithm reads the record
+    result = _run(*args, "-", "k256,p256,mldsa-87")
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["did"] == did
+    assert report["record"] == {"$type": CrossNote.nsid, "text": "from python", "n": 11}
+
+    # and a bent proof is still refused by it
+    bent = bytearray(proof_path.read_bytes())
+    bent[-1] ^= 0x01
+    bent_path = tmp_path / "bent.car"
+    bent_path.write_bytes(bytes(bent))
+    result = _run(cross_bin, "verify-resolved", str(bent_path), str(doc_path), did, "-", "mldsa-87")
+    assert result.returncode != 0

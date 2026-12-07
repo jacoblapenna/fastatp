@@ -33,6 +33,7 @@ import_exception!(fastatp.exceptions, RepoError);
 import_exception!(fastatp.exceptions, CryptoError);
 import_exception!(fastatp.exceptions, DIDDocumentInvalid);
 import_exception!(fastatp.exceptions, DIDNotFound);
+import_exception!(fastatp.exceptions, AlgorithmNotAccepted);
 import_exception!(fastatp.exceptions, CommitGap);
 import_exception!(fastatp.exceptions, MalformedTree);
 import_exception!(fastatp.exceptions, SignatureInvalid);
@@ -160,6 +161,11 @@ fn resolve_error(error: ResolveError) -> PyErr {
     let missing = error.is_not_found();
     let message = match error {
         ResolveError::Chain(inner) => return continuity_error(inner),
+        // its own exception, carrying the algorithm: a peer that has not
+        // chosen to accept it is told which one it would have to choose
+        ResolveError::AlgorithmNotAccepted { algorithm, .. } => {
+            return AlgorithmNotAccepted::new_err((error.to_string(), algorithm.name()));
+        }
         ResolveError::NotDidWeb(did) => format!("not a did:web: {}", repr(&did)),
         ResolveError::EmptyHost(did) => format!("did:web has empty host: {}", repr(&did)),
         ResolveError::NotDidKey(did) => format!("not a did:key: {}", repr(&did)),

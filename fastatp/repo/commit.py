@@ -17,7 +17,14 @@ from typing import Any
 
 from fastatp import _core, dagcbor
 from fastatp.cid import CID
-from fastatp.crypto import PrivateKey, PublicKey, Signer, as_signer, sign_with, verify_signature
+from fastatp.crypto import (
+    AnyPrivateKey,
+    AnyPublicKey,
+    Signer,
+    as_signer,
+    sign_with,
+    verify_commit_signature,
+)
 from fastatp.lex.types import validate_did, validate_tid
 
 COMMIT_VERSION = 3
@@ -50,12 +57,12 @@ class Commit:
     def cid(self) -> CID:
         return CID.for_dag_cbor(self.to_dag_cbor())
 
-    def verify(self, public_key: PublicKey) -> bool:
-        return verify_signature(public_key, dagcbor.encode(self.unsigned_map()), self.sig)
+    def verify(self, public_key: AnyPublicKey) -> bool:
+        return verify_commit_signature(public_key, dagcbor.encode(self.unsigned_map()), self.sig)
 
     @classmethod
     async def create(
-        cls, did: str, data: CID, rev: str, signing_key: PrivateKey | Signer
+        cls, did: str, data: CID, rev: str, signing_key: AnyPrivateKey | Signer
     ) -> Commit:
         """Sign a commit through the signer seam.
 
