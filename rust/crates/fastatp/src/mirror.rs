@@ -178,7 +178,8 @@ impl RepoMirror {
     }
 
     /// The sequence number of the last event taken in: the cursor to
-    /// resume the firehose from.
+    /// resume the firehose from. A checkpoint carries none, so it leaves
+    /// this where it was.
     pub fn seq(&self) -> Option<i64> {
         self.seq
     }
@@ -216,7 +217,28 @@ impl RepoMirror {
             Some("#sync") => self.apply_sync(&body).await.map(|()| Vec::new()),
             // #account, #identity, #info and kinds yet to come change no
             // records
-            _ => Ok(Vec::new()),
+            kind => {
+                self.note(kind, &body);
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    /// An event that carries no commit. One about this mirror's DID moves
+    /// the resume cursor past itself, and an `#identity` has the resolver
+    /// forget the producer's document: its keys may have changed, and a
+    /// cached one would go on checking signatures against the old key.
+    /// Such a frame is not signed, and the most a forged one can do is
+    /// cause one more resolution.
+    fn note(&mut self, kind: Option<&str>, body: &Value) {
+        if body.get("did").and_then(Value::as_str) != Some(self.did.as_str()) {
+            return;
+        }
+        if kind == Some("#identity") {
+            self.resolver.invalidate(&self.did);
+        }
+        if let Some(seq) = body.get("seq").and_then(Value::as_integer) {
+            self.seq = Some(seq);
         }
     }
 

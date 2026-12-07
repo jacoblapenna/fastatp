@@ -1,8 +1,9 @@
 //! Cross-implementation bridge: a tiny CLI pytest drives so the
 //! Rust and Python implementations verify each other's bytes.
 //!
-//! Identities are `did:key` throughout — both sides short-circuit resolution
-//! for it, so the bridge needs no DID document plumbing.
+//! Identities are `did:key` wherever a command takes a key: both sides
+//! short-circuit resolution for it. `verify-resolved` is the one command
+//! that is handed a DID document.
 //!
 //! Subcommands:
 //!   make-proof <out_dir> <curve> <collection> <rkey> <record_json>

@@ -57,16 +57,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
   - `fastatp::mirror::RepoMirror` is a verified copy of one peer's repo,
     as Python's `RepoMirror` is. It is fed firehose frames and a
     checkpoint and holds what they prove: the records, the last signed
-    commit, the seq to resume from, and the commit to fetch when a
-    `#sync` names a state it does not hold. It opens no socket. A
+    commit, the seq to resume from, and the commit a `#sync` named when
+    it holds another state (fetch the repo and load it as a checkpoint). It opens no socket. A
     refused event leaves it unchanged, and `MirrorError::refusal()`
     names the kind (`fastatp::policy::Refusal`).
   - `fastatp::proof::verify` checks a record proof against a `Resolver`:
     the signer's document is resolved, the commit must verify under one
     of its signing keys (never a rotation key), and `Expect` says which
     signer and which record the caller requires.
-  - `fastatp::policy`: the names a builder's handlers go by (`Refusal`,
-    `Next`, `Seen`), and `DeprecatedKeyHandler`, which a mirror asks
+  - `fastatp::policy`: the shared policy vocabulary (`Refusal`, `Next`,
+    `Seen`), and `DeprecatedKeyHandler`, which a mirror asks
     after a commit verified under a key whose type is deprecated. It can
     only refuse.
   - `http` and `axum` are on by default, like `sqlite`, so

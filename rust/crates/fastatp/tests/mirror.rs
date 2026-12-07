@@ -60,11 +60,14 @@ fn document(did: &str, signing: &Pen, rotation: &[&Pen]) -> Value {
 /// A resolver that answers with whatever document the test last set, or
 /// with a fetch that failed when it set none.
 #[derive(Clone, Default)]
-struct Directory(Arc<Mutex<Option<Value>>>);
+struct Directory(Arc<Mutex<Option<Value>>>, Arc<Mutex<Vec<String>>>);
 
 impl Directory {
     fn of(document: Value) -> Self {
-        Directory(Arc::new(Mutex::new(Some(document))))
+        Directory(Arc::new(Mutex::new(Some(document))), Arc::default())
+    }
+    fn forgotten(&self) -> Vec<String> {
+        self.1.lock().unwrap().clone()
     }
     fn set(&self, document: Option<Value>) {
         *self.0.lock().unwrap() = document;
@@ -80,6 +83,9 @@ impl Resolver for Directory {
                 reason: "nobody home".to_owned(),
             })
         })
+    }
+    fn invalidate(&self, did: &str) {
+        self.1.lock().unwrap().push(did.to_owned());
     }
 }
 
@@ -321,6 +327,48 @@ fn a_commit_is_checked_against_the_document_resolved_now() {
         directory.set(Some(document(ALICE, &pen, &[])));
         assert_eq!(mirror.handle_frame(&frame).await.unwrap().len(), 1);
         assert_caught_up(&mirror, &server).await;
+    });
+}
+
+#[test]
+fn an_identity_event_has_the_resolver_forget_and_moves_the_cursor() {
+    run(async {
+        let (server, pen) = served(ALICE).await;
+        let primary = server.primary();
+        let directory = Directory::of(document(ALICE, &pen, &[]));
+        let mut mirror = RepoMirror::new(ALICE, directory.clone());
+        primary.put_record(NOTE, "a", note("a")).await.unwrap();
+        let mut feed = server.subscribe(&Request::get(FIREHOSE_PATH)).await;
+        mirror
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+        // a checkpoint carries no seq
+        assert_eq!(mirror.seq(), None);
+
+        primary.emit_identity(None).await.unwrap();
+        let identity = feed.next().await.unwrap();
+        assert!(directory.forgotten().is_empty());
+        assert!(mirror.handle_frame(&identity).await.unwrap().is_empty());
+        assert_eq!(directory.forgotten(), [ALICE]);
+        assert_eq!(mirror.seq(), Some(feed.last_seq()));
+
+        // an event about somebody else is not this mirror's business
+        let (_header, body) = decode_frame(&identity).unwrap();
+        let Value::Map(mut fields) = body else {
+            panic!("an identity body is a map")
+        };
+        for (name, value) in fields.iter_mut() {
+            match name.as_str() {
+                "did" => *value = Value::from("did:web:bob.example"),
+                "seq" => *value = Value::Integer(999),
+                _ => {}
+            }
+        }
+        let foreign = encode_frame("#identity", &Value::Map(fields)).unwrap();
+        mirror.handle_frame(&foreign).await.unwrap();
+        assert_eq!(directory.forgotten(), [ALICE]);
+        assert_eq!(mirror.seq(), Some(feed.last_seq()));
     });
 }
 

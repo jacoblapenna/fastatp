@@ -90,6 +90,10 @@ pub enum ResolveError {
          are rotation keys)"
     )]
     NoSigningKey(String),
+    /// A document whose `rotationKeys` is not a list of strings, so which
+    /// of its keys must never sign a record cannot be told.
+    #[error("{0}: document's rotationKeys is not a list of strings")]
+    BadRotationKeys(String),
     /// The chain itself does not verify.
     #[error(transparent)]
     Chain(#[from] ContinuityError),
@@ -450,11 +454,17 @@ pub fn check_twin(
 pub fn signing_key_candidates(document: &Value) -> Result<Vec<PublicKey>, ResolveError> {
     let text =
         |value: &Value, name: &str| value.get(name).and_then(Value::as_str).map(str::to_owned);
-    let rotation: Vec<&str> = document
-        .get("rotationKeys")
-        .and_then(Value::as_array)
-        .map(|keys| keys.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+    // a list this cannot read is not an empty list: passing over it
+    // would let a rotation key through as a signing key
+    let unreadable = || ResolveError::BadRotationKeys(text(document, "id").unwrap_or_default());
+    let rotation: Vec<&str> = match document.get("rotationKeys") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(keys)) => keys
+            .iter()
+            .map(|key| key.as_str().ok_or_else(unreadable))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(unreadable()),
+    };
     let methods = document
         .get("verificationMethod")
         .and_then(Value::as_array)
