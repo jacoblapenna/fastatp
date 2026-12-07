@@ -55,7 +55,7 @@ uv run python website/build.py --serve   # and serves it on :8000
 - The `fastatp` crate's reference is rustdoc's own, carried whole to
   `/api/rust/` from `rust/target/doc`, and the Python reference's first
   page points at it. Build it with
-  `RUSTDOCFLAGS='-D warnings' cargo doc -p fastatp --no-deps` in `rust/`.
+  `RUSTDOCFLAGS='-D warnings' cargo doc --locked -p fastatp --no-deps` in `rust/`.
   Without that build the site is made with the Python reference alone;
   `--require-rust-reference`, which the deploy passes, fails the build
   instead.
