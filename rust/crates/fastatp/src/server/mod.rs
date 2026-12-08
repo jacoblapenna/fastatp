@@ -14,8 +14,11 @@
 //! - [`PeerServer`]: hosts repos and serves them over the sync routes and
 //!   a firehose. Its firehose is a [`Subscription`]: a stream of frames to
 //!   send, which the `axum` feature carries over a WebSocket.
+//! - [`BrowserGate`]: how a peer server learns which browser is asking,
+//!   by a signed, single-use challenge and never a login.
 
 mod did;
+mod gate;
 mod peer;
 
 pub use did::{DidServer, DidSource, Documents, ShelfStore};
@@ -24,6 +27,10 @@ pub use fastatp_core::serve::{
     LIST_BLOBS_PATH, LIST_REPOS_PATH, REV_HEADER, SEQ_HEADER,
 };
 pub use fastatp_core::shelf::{ShelfRefusal, SHELF_INTAKE_PATH};
+pub use gate::{
+    challenge_message, BrowserGate, ChallengeError, GateError, CHALLENGE_LABEL, CHALLENGE_PATH,
+    MAX_NONCE_LEN,
+};
 pub(crate) use peer::{now_iso, now_micros};
 pub use peer::{
     CallerResolver, Hosting, PeerServer, PeerServerBuilder, PeerServerError, RepoHandle, RepoRead,
