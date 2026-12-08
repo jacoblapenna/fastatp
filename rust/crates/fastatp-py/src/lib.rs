@@ -132,6 +132,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     module.add_function(wrap_pyfunction!(wireguard::wireguard_build_uri, module)?)?;
     module.add_function(wrap_pyfunction!(wireguard::wireguard_parse_uri, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        wireguard::wireguard_check_endpoint,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(authz::authz_is_expired, module)?)?;
     module.add_function(wrap_pyfunction!(authz::authz_rkey_minted, module)?)?;
     module.add_function(wrap_pyfunction!(authz::authz_newest_live, module)?)?;

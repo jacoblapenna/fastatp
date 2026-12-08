@@ -70,6 +70,38 @@ pub fn allowed_ips(key: &str) -> Result<String, WireGuardError> {
     Ok(format!("{}/128", overlay_address(key)?))
 }
 
+/// 32 random bytes written as a key: the public key of an interface that
+/// shakes no hands, such as one held in memory for a test. Nothing holds
+/// its private half, because it has none.
+#[cfg(feature = "rand")]
+pub fn stand_in_key() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the OS gives randomness");
+    BASE64.encode(&bytes)
+}
+
+/// A `host:port` fit to hand to WireGuard as the address a peer is sent
+/// to. It comes out of a record somebody else signed, so anything that is
+/// not a host and a port is refused: a name, or an address (an IPv6 one
+/// in brackets), and a port from 1 to 65535.
+pub fn check_endpoint(endpoint: &str) -> Result<&str, WireGuardError> {
+    let refused = || {
+        fail(format!(
+            "not a WireGuard endpoint (host:port): {endpoint:?}"
+        ))
+    };
+    let Some((host, port)) = endpoint.rsplit_once(':') else {
+        return refused();
+    };
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte);
+    let numbered = !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit());
+    let in_range = numbered && matches!(port.parse::<u32>(), Ok(1..=65535));
+    if host.is_empty() || !host.bytes().all(plain) || !in_range {
+        return refused();
+    }
+    Ok(endpoint)
+}
+
 /// A `wg://[host]?pubkey=..` URI: a peer's static public key and, when it
 /// has one, the host it can be reached at. The overlay address is not
 /// carried; it is derived from the key.
@@ -185,6 +217,30 @@ mod tests {
         // another key, another address
         let other = "IB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgE=";
         assert_ne!(overlay_address(other).unwrap(), address);
+    }
+
+    #[test]
+    fn an_endpoint_is_a_host_and_a_port_and_nothing_else() {
+        for good in ["host.example:51820", "10.0.0.1:1", "[fd00::1]:65535"] {
+            assert_eq!(check_endpoint(good), Ok(good));
+        }
+        for junk in [
+            "",
+            "host.example",
+            "host.example:",
+            "host.example:0",
+            "host.example:65536",
+            "host.example:999999",
+            ":51820",
+            "a b:1",
+            "-x:1 y",
+            "host.example:+80",
+            "h\u{f6}st.example:1",
+        ] {
+            assert!(check_endpoint(junk).is_err(), "{junk:?}");
+        }
+        let (one, other) = (stand_in_key(), stand_in_key());
+        assert!(key_bytes(&one).is_ok() && one != other);
     }
 
     #[test]

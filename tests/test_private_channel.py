@@ -92,13 +92,56 @@ async def test_channel_admits_only_its_issuer(serve_app):
                 decode_frame(await asyncio.wait_for(cast("Awaitable[bytes]", ws2.recv()), 5.0))
 
 
-async def test_channel_repr_never_leaks_wg_private_key():
-    app, _server, _key = await _tool_app()
+async def test_a_channel_is_reached_through_its_hosts_interface_key():
+    """ADR 0012: a channel has a signing key and no WireGuard key. What its
+    attestation points at is the key the host's interface really holds."""
+    from fastatp.authz import MemoryWireGuardInterface
+    from fastatp.exceptions import EnforcementError
+
+    key = crypto.generate_keypair("k256")
+    server = await PeerServer.create(Peer(did=TOOL_DID, signing_key=key))
+    _priv, host_wg = generate_wireguard_keypair()
+    interface = MemoryWireGuardInterface(public_key=host_wg)
+    app = PeerApp(server, wg_interface=interface)
     issuer_did, issuer_wg = _issuer()
+
     channel = await _open(app, issuer_did, issuer_wg)
-    text = repr(channel)
-    assert channel.wg_private_key not in text  # the secret is suppressed
-    assert channel.wg_public_key in text  # the public coordinates are fine
+    assert channel.wg_public_key == host_wg == app.wg_public_key()
+    assert channel.tunnel_ip == overlay_address(host_wg)
+    # nothing private is made, kept or shown
+    assert channel.wg_private_key == ""
+    assert "wg_private_key" not in repr(channel)
+    # the issuer is on the interface, and the host's own key is not a peer
+    assert set(interface.peers()) == {issuer_wg}
+
+    # an app told its key says that one, whatever its interface says
+    _priv, told = generate_wireguard_keypair()
+    assert PeerApp(server, wg_interface=interface, wg_public_key=told).wg_public_key() == told
+
+    # an interface that cannot say its key, and an app that was not told:
+    # no channel, and nothing was made on the way to finding out
+    class Silent:
+        def __init__(self) -> None:
+            self.held: dict[str, str] = {}
+
+        def peers(self) -> dict[str, str]:
+            return dict(self.held)
+
+        def add_peer(self, public_key: str, allowed_ips: str) -> None:
+            self.held[public_key] = allowed_ips
+
+        def remove_peer(self, public_key: str) -> None:
+            self.held.pop(public_key, None)
+
+    silent = Silent()
+    hosted = set(server.hosts())
+    with pytest.raises(EnforcementError, match="pass wg_public_key to PeerApp"):
+        await _open(PeerApp(server, wg_interface=silent), issuer_did, issuer_wg)
+    assert set(server.hosts()) == hosted
+    assert silent.held == {}
+    # told the key, the same interface serves
+    spoken = PeerApp(server, wg_interface=silent, wg_public_key=host_wg)
+    assert (await _open(spoken, issuer_did, issuer_wg)).wg_public_key == host_wg
 
 
 async def test_did_key_issuer_requires_coordinates():

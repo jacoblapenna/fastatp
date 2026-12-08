@@ -656,6 +656,7 @@ async def test_a_followed_attestation_survives_a_reconcile_and_a_failed_one_leav
     from fastatp import Peer, PeerApp, PeerServer, crypto
     from fastatp.authz import MemoryWireGuardInterface, WireGuardReconciler
     from fastatp.authz.attestation import build_attestation
+    from fastatp.authz.wireguard import overlay_address
 
     key = crypto.generate_keypair("k256")
     server = await PeerServer.create(
@@ -673,10 +674,55 @@ async def test_a_followed_attestation_survives_a_reconcile_and_a_failed_one_leav
         expires_at="2099-01-01T00:00:00.000Z",
     )
 
-    # no host and no URL: refused before the interface is touched
-    with pytest.raises(ValueError, match="no endpoint host"):
+    # no URL: the host is dialled at the address its key derives, inside
+    # the tunnel, and the channel is asked for by its DID (ADR 0012)
+    dialled: list[str | None] = []
+    follow = app.follow
+
+    async def not_really(did, *, source=None, firehose_url=None, start_cursor=0):
+        dialled.append(firehose_url)
+        raise OSError("unreachable")
+
+    app.follow = not_really  # type: ignore[method-assign]
+    with pytest.raises(OSError):
         await app.follow_attested(pointer)
-    assert interface.peers() == {}
+    app.follow = follow  # type: ignore[method-assign]
+    address = overlay_address(wg_key)
+    assert dialled == [f"ws://[{address}]/xrpc/com.atproto.sync.subscribeRepos?did={channel_did}"]
+    assert interface.peers() == {} and interface.endpoints() == {}
+
+    # an attestation that says where to send is where a new peer is sent,
+    # and a peer that was here already keeps the address it had
+    located = build_attestation(
+        context_id="request-2",
+        ephemeral_did=channel_did,
+        wg_public_key=wg_key,
+        expires_at="2099-01-01T00:00:00.000Z",
+        host="host.example:51820",
+    )
+
+    class Open:
+        async def open(self) -> None: ...
+        async def __aiter__(self):
+            await asyncio.Event().wait()
+            yield b""
+
+        def advance(self, cursor: int) -> None: ...
+        async def checkpoint(self, did: str):
+            return None
+
+        async def close(self) -> None: ...
+
+    await app.follow_attested(located, source=Open())
+    assert interface.endpoints() == {wg_key: "host.example:51820"}
+    await app.unfollow(channel_did)
+    assert interface.peers() == {} and interface.endpoints() == {}
+    interface.add_peer(wg_key, "fd5a::9/128")
+    interface.set_endpoint(wg_key, "known.example:51820")
+    await app.follow_attested(located, source=Open())
+    assert interface.endpoints() == {wg_key: "known.example:51820"}
+    await app.unfollow(channel_did)
+    interface.remove_peer(wg_key)
 
     class Unreachable:
         async def open(self) -> None:

@@ -40,12 +40,11 @@ from fastatp.authz.capability import ACTION_SUBSCRIBE
 from fastatp.authz.reconciler import WireGuardReconciler
 from fastatp.authz.wireguard import (
     MemoryWireGuardInterface,
-    generate_wireguard_keypair,
     overlay_address,
 )
 from fastatp.cid import CID
 from fastatp.crypto import accepted_algorithms, encode_did_key, generate_keypair
-from fastatp.exceptions import FastATPError, RepoError
+from fastatp.exceptions import EnforcementError, FastATPError, RepoError
 from fastatp.lexicon import Lexicon, parse_record
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo
 from fastatp.repo.sync import RepoMirror, decode_frame
@@ -126,18 +125,23 @@ class Envelope:
 class PrivateChannel:
     """A live ephemeral private-response repo.
 
-    A fresh ``did:key`` + repo + WG identity, hosted gated with a TTL, admitting
-    exactly one counterpart by public key. The reply is written into it and a
-    signed :class:`Attestation` points at it; when the TTL passes the host makes
-    it unroutable and cuts subscribers (producer-authoritative lifetime, ADR
+    A fresh ``did:key`` + repo, hosted gated with a TTL, admitting exactly one
+    counterpart by public key. The reply is written into it and a signed
+    :class:`Attestation` points at it; when the TTL passes the host makes it
+    unroutable and cuts subscribers (producer-authoritative lifetime, ADR
     0015). Writes go only through this handle — never ``emit(did=...)``.
+
+    The channel has a signing key and no WireGuard key of its own (ADR
+    0012): it is reached through its host's interface, under the host's key,
+    and told apart from the host's other repos by its DID.
     """
 
     handle: RepoHandle
     ephemeral_did: str
+    # the key of the interface the channel is reached through: its host's
     wg_public_key: str
-    # repr=False: never let the channel's WG private key leak into a log,
-    # traceback, or str(channel) (a service opens one of these per request)
+    # Always empty, and removed in 0.5.0. A channel used to be given a
+    # WireGuard key of its own that no interface held (ADR 0012).
     wg_private_key: str = field(repr=False)
     endpoint_host: str | None
     expires_at: str
@@ -149,8 +153,8 @@ class PrivateChannel:
 
     @property
     def tunnel_ip(self) -> str:
-        """The channel's overlay address: derived from its WG key, never
-        allocated. The host answers on it by adding it to its interface."""
+        """The overlay address the channel is reached at: its host's, derived
+        from the host interface's key, never allocated."""
         return overlay_address(self.wg_public_key)
 
     async def put_record(
@@ -396,6 +400,7 @@ class PeerApp:
         dedupe_limit: int = 100_000,
         wg_interface: Any = None,
         channel_endpoint: str | None = None,
+        wg_public_key: str | None = None,
         accept_algorithms: Iterable[str] | None = None,
     ) -> None:
         self.server = server
@@ -414,6 +419,7 @@ class PeerApp:
             reconciler.interface if reconciler else MemoryWireGuardInterface()
         )
         self._channel_endpoint = channel_endpoint
+        self._wg_public_key = wg_public_key
         # discovery cache: shipped Attestations seen inbound, by context_id (0015),
         # LRU-bounded so a firehose of attestations can't grow it without bound
         self._attestations: OrderedDict[str, list[tuple[str, Attestation]]] = OrderedDict()
@@ -730,6 +736,25 @@ class PeerApp:
 
     # --- private-response channels -----------------------------------------------
 
+    def wg_public_key(self) -> str:
+        """The public key of this app's WireGuard interface: the one key
+        every private channel it opens is reached through (ADR 0012).
+
+        It is what the app was given as ``wg_public_key``, or else what its
+        interface says. Raises :class:`EnforcementError` when neither is so.
+        """
+        if self._wg_public_key is not None:
+            return self._wg_public_key
+        says = getattr(self._wg_interface, "public_key", None)
+        if says is None:
+            raise EnforcementError(
+                "a private channel is reached through this peer's WireGuard interface, "
+                f"and {type(self._wg_interface).__name__} cannot say its public key: "
+                "pass wg_public_key to PeerApp"
+            )
+        key: str = says()
+        return key
+
     async def open_private_channel(
         self,
         issuer_did: str,
@@ -740,15 +765,21 @@ class PeerApp:
     ) -> PrivateChannel:
         """Spin an ephemeral ``did:key`` reply repo that admits only ``issuer_did``.
 
-        Mints a fresh signing key + WG keypair + in-memory repo, registers it
-        gated with ``ttl``, and admits the issuer **by public key**
-        into the *channel* repo so the doorman lets exactly that one peer read
-        it. The channel's overlay address is derived from its fresh WG key
-        (what the attestation points at); ``issuer_wg_public_key`` is the
-        documentless requester's key (from its want ad / self-attestation),
-        whose address is derived the same way. A ``did:web`` issuer is
-        admitted by resolving its document instead (omit the key).
+        Mints a fresh signing key + in-memory repo, registers it gated with
+        ``ttl``, and admits the issuer **by public key** into the *channel*
+        repo so the doorman lets exactly that one peer read it. The channel
+        is reached through this host's own WireGuard interface (ADR 0012):
+        what the attestation points at is that interface's key, and the
+        channel is told apart by its DID. ``issuer_wg_public_key`` is the
+        documentless requester's key (from its want ad / self-attestation).
+        A ``did:web`` issuer is admitted by resolving its document instead
+        (omit the key).
+
+        Raises :class:`EnforcementError`, before anything is made, when the
+        app does not know its interface's public key: pass ``wg_public_key``
+        to :class:`PeerApp`, or use an interface that can say it.
         """
+        wg_public = self.wg_public_key()
         signing_key = generate_keypair()
         ephemeral_did = encode_did_key(signing_key.public_key())
         repo = await Repo.create(ephemeral_did, signing_key)
@@ -766,13 +797,12 @@ class PeerApp:
         else:
             await recon.grant(issuer_did, actions=(ACTION_SUBSCRIBE,))  # resolve the doc
 
-        wg_private, wg_public = generate_wireguard_keypair()
         expires_at = _iso(datetime.now(UTC) + timedelta(seconds=ttl))
         channel = PrivateChannel(
             handle=handle,
             ephemeral_did=ephemeral_did,
             wg_public_key=wg_public,
-            wg_private_key=wg_private,
+            wg_private_key="",
             endpoint_host=endpoint_host,
             expires_at=expires_at,
             issuer_did=issuer_did,
@@ -866,9 +896,12 @@ class PeerApp:
     ) -> str:
         """Reach the channel an :class:`Attestation` points at, and follow it.
 
-        Adds the channel as a WireGuard peer **by public key** (from the
-        attestation) so it is reachable, then subscribes to its
-        ephemeral firehose (routed by ``?did=``). The attestation was already
+        Adds the channel's host as a WireGuard peer **by public key** (from
+        the attestation) so it is reachable, sets where that peer is sent to
+        when the attestation says and the peer is new here, then subscribes
+        to the channel's firehose at the host's overlay address (routed by
+        ``?did=``). ``firehose_url`` is for a host that serves somewhere
+        else than port 80 of that address. The attestation was already
         verified against the poster's DID when it was received; here we only
         refuse an expired one (consumer-advisory TTL). Returns the
         ephemeral DID now being followed.
@@ -889,11 +922,9 @@ class PeerApp:
         if source is None:
             url = firehose_url
             if url is None:
-                if not info.endpoint:
-                    raise ValueError(
-                        "attestation has no endpoint host; pass firehose_url to reach the channel"
-                    )
-                url = f"ws://{info.endpoint}{FIREHOSE_PATH}"
+                # the host's address inside the tunnel, which its key derives:
+                # the attestation's endpoint is where WireGuard sends, not HTTP
+                url = f"ws://[{info.tunnel_ip}]{FIREHOSE_PATH}"
             sep = "&" if "?" in url else "?"
             firehose_url = f"{url}{sep}did={attestation.ephemeral_did}"
 
@@ -904,6 +935,16 @@ class PeerApp:
         # what the interface held for this key before, if anything
         before = self._wg_interface.peers().get(info.public_key)
         self._wg_interface.add_peer(info.public_key, info.allowed_ips)  # reachability
+        # this side sends the first packet, so it needs somewhere to send it.
+        # Only for a peer this call added: one that was here keeps the
+        # address it had, whatever a record says about its key
+        set_endpoint = getattr(self._wg_interface, "set_endpoint", None)
+        if before is None and info.endpoint and set_endpoint is not None:
+            try:
+                set_endpoint(info.public_key, info.endpoint)
+            except BaseException:
+                self._wg_interface.remove_peer(info.public_key)
+                raise
         # no capability in this app's repo explains the channel's peer, so a
         # reconcile would take it off again: it is kept while the follow lasts
         pinned = self.reconciler is not None and (
