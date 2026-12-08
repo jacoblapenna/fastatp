@@ -52,9 +52,32 @@ To upgrade safely within one minor line, pin with `~=`, for example
     gated peer server, and the two routes a builder adds to take a
     signup and a pushed checkpoint.
   - `Response::with_body` sets a response's body.
-- The Rust `PeerApp` calls a peer and takes pushed proofs. The call is
-  the public one: a private call (`private=True` in Python) is not in
-  Rust yet.
+- Private channels on the Rust `PeerApp`, as Python has them
+  (ADR 0012). A Rust peer and a Python peer answer each other privately
+  over a real WireGuard tunnel, and a test runs that both ways.
+  - `PeerApp::open_private_channel` opens a channel for one counterpart:
+    a gated `did:key` repo of its own on the app's server, behind the
+    WireGuard interface the app already has, with the counterpart's key
+    let in. `app::Channel` says how (`issuer_key`, `endpoint`, `ttl`) and
+    `app::PrivateChannel` is the open channel (`put_record`,
+    `attestation`, `close`).
+  - `PeerApp::reply_private` answers a request in a channel only its
+    sender reads, and attests to where the channel is (`app::Reply`).
+    `PeerApp::call_private` and `call_private_url` are the other side:
+    say how the caller is reached, wait for the peer's attestation, and
+    take the reply from the channel it points at and nowhere else
+    (`app::PrivateCall`).
+  - `PeerAppBuilder::channel_endpoint` is where the app's channels say
+    WireGuard is sent to.
+  - `authz::WireGuardInterface` has `public_key`, the interface's own
+    key, and `set_endpoint`, where a peer is sent to. `WgTool` asks and
+    tells `wg`; `MemoryWireGuard::with_public_key` and `endpoints` are
+    for tests.
+- `PeerApp(wg_public_key=...)` and `PeerApp.wg_public_key()` (Python):
+  the key the app's interface is reached by, for a setup where the
+  interface cannot be asked. `WgToolInterface` and
+  `MemoryWireGuardInterface` have `public_key()` and `set_endpoint()`.
+- The Rust `PeerApp` calls a peer and takes pushed proofs.
   - `PeerApp::call` writes a request record in the app's repo and waits
     for the record of the peer's that answers it: the first of the reply
     type (`Call::reply`) whose `context_id` is the request's. Nothing is
@@ -137,6 +160,23 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A private channel is reached through its host's WireGuard interface
+  (ADR 0012). `PeerApp.open_private_channel` (Python, and so
+  `reply_private`) made a new WireGuard key for every channel and put
+  its public half in the attestation. No interface held that key, so on
+  a real tunnel the requester added a peer nobody answers as and never
+  reached the channel. It worked only on the in-memory test interface,
+  and for a builder who wrote the attestation by hand, as the tutorials
+  do. The attestation now carries the key of the interface the app runs
+  on, read from the interface or given as `PeerApp(wg_public_key=...)`,
+  and opening a channel with neither is refused. `PrivateChannel.wg_private_key`
+  is now empty; the field stays until a breaking release removes it.
+- `PeerApp.follow_attested` reaches the channel it follows. With no
+  `firehose_url` it asked the attestation's endpoint, which is where
+  WireGuard's UDP goes, for HTTP. It asks the overlay address the
+  attested key derives, on port 80, and tells the interface to send that
+  peer's WireGuard to the endpoint, when the attestation names one and
+  the peer is new to the interface.
 - `PeerApp.call` (Python) is answered only by the peer that was called.
   A record of the reply's type with the request's `context_id` from any
   other peer the app followed was returned as the reply. For a private

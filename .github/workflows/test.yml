@@ -400,6 +400,7 @@ jobs:
           uv run --no-sync pytest -v -s
           --junitxml="$RUNNER_TEMP/junit/wireguard-rootless.xml"
           tests/test_wireguard_rootless_netns.py
+          tests/test_wireguard_channel_netns.py
       - name: Root WireGuard enforcement (root netns, real Noise handshake)
         # passwordless sudo on the runner; the test skips without root, so the
         # check above it (sudo -n) makes a missing privilege fail, not skip.

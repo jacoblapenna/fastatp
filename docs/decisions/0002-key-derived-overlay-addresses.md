@@ -57,7 +57,9 @@ Consequences in the code:
   and #19 have nothing left to lie about. The scoped-proof rule from 0001
   stays as defence in depth.
 - Private channels derive their address from the channel's own fresh key;
-  the per-channel allocator is gone.
+  the per-channel allocator is gone. (Replaced by ADR 0012: a channel has
+  no WireGuard key of its own, since no interface would hold it. It is
+  reached at the address its host's interface key derives.)
 - The prefix is a protocol constant like a port number, not a registry: it
   names no service. A builder who changes it gets an isolated network whose
   peers can never talk to peers at large, which is what a VPN-like
