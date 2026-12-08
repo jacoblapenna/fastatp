@@ -47,8 +47,9 @@
 //! `max_length` (UTF-8 bytes for a string, items for an array, bytes for
 //! [`Bytes`]), `min_graphemes` and `max_graphemes`, `known_values(...)`,
 //! `minimum` and `maximum`, `max_size` and `accept(...)` for a blob, and
-//! `rename = "..."` for its name on the wire. A doc comment is the
-//! field's, or the type's, description.
+//! `rename = "..."` for its name on the wire. A doc comment on a field is
+//! its description, and one on a record type is the record's. A limit on a
+//! field it does not apply to (a `maximum` on a `String`) does not compile.
 //!
 //! A record of a lexicon nobody derived is checked with a [`Catalog`] of
 //! lexicon documents, from their JSON alone.
@@ -84,6 +85,7 @@
 //! }
 //! ```
 
+use std::any::TypeId;
 use std::collections::BTreeMap;
 
 use fastatp_core::cid::Cid;
@@ -150,6 +152,11 @@ pub trait Lexicon: LexiconField {
     note = "a field is a String, i64, bool, Vec<T>, Bytes, Cid, Blob, Value, or a type deriving Lexicon, LexiconObject or LexiconUnion; the atproto data model has no floats and no typed maps"
 )]
 pub trait LexiconField: Sized {
+    /// What the lexicon calls a field of this type: `"string"`,
+    /// `"integer"`, `"array"`, `"ref"` and so on. It is how a limit that
+    /// does not apply to a field is refused when the program is compiled.
+    const TYPE: &'static str;
+
     /// The schema of a field of this type, in the document being built.
     fn schema(doc: &mut DocBuilder) -> Value;
 
@@ -180,20 +187,36 @@ pub struct Blob {
 /// and the documents of the lexicons it refers to.
 #[derive(Debug, Default)]
 pub struct DocBuilder {
-    defs: Vec<(String, Option<Value>)>,
+    defs: Vec<(String, TypeId, Option<Value>)>,
     docs: BTreeMap<&'static str, Option<Value>>,
 }
 
 impl DocBuilder {
-    /// Define `name` locally, once, and give the ref to it. `build` is not
-    /// run for a name already defined or being defined, so a type that
-    /// holds itself ends.
-    pub fn define(&mut self, name: &str, build: impl FnOnce(&mut DocBuilder) -> Value) -> Value {
-        if !self.defs.iter().any(|(defined, _)| defined == name) {
-            self.defs.push((name.to_owned(), None));
-            let def = build(self);
-            let slot = self.defs.iter_mut().find(|(defined, _)| defined == name);
-            slot.expect("reserved above").1 = Some(def);
+    /// Define the object type `T` locally as `name`, once, and give the
+    /// ref to it. `build` is not run for a type already defined or being
+    /// defined, so a type that holds itself ends.
+    ///
+    /// Two types under one name in one document is a mistake in the
+    /// types, and panics: the second would be checked as the first.
+    pub fn define<T: 'static>(
+        &mut self,
+        name: &str,
+        build: impl FnOnce(&mut DocBuilder) -> Value,
+    ) -> Value {
+        let this = TypeId::of::<T>();
+        match self.defs.iter().find(|(defined, _, _)| defined == name) {
+            Some((_, other, _)) if *other != this => panic!(
+                "two object types are both named {name:?} in one lexicon document ({} is one): \
+                 give one of them #[lexicon(name = \"...\")]",
+                std::any::type_name::<T>()
+            ),
+            Some(_) => {}
+            None => {
+                self.defs.push((name.to_owned(), this, None));
+                let def = build(self);
+                let slot = self.defs.iter_mut().find(|(defined, _, _)| defined == name);
+                slot.expect("reserved above").2 = Some(def);
+            }
         }
         map([("type", "ref".into()), ("ref", format!("#{name}").into())])
     }
@@ -229,6 +252,7 @@ fn wrong<T>(want: &str) -> Result<T, LexiconError> {
 }
 
 impl LexiconField for String {
+    const TYPE: &'static str = "string";
     fn schema(_: &mut DocBuilder) -> Value {
         map([("type", "string".into())])
     }
@@ -244,6 +268,7 @@ impl LexiconField for String {
 }
 
 impl LexiconField for i64 {
+    const TYPE: &'static str = "integer";
     fn schema(_: &mut DocBuilder) -> Value {
         map([("type", "integer".into())])
     }
@@ -256,6 +281,7 @@ impl LexiconField for i64 {
 }
 
 impl LexiconField for bool {
+    const TYPE: &'static str = "boolean";
     fn schema(_: &mut DocBuilder) -> Value {
         map([("type", "boolean".into())])
     }
@@ -271,6 +297,7 @@ impl LexiconField for bool {
 }
 
 impl<T: LexiconField> LexiconField for Vec<T> {
+    const TYPE: &'static str = "array";
     fn schema(doc: &mut DocBuilder) -> Value {
         map([("type", "array".into()), ("items", T::schema(doc))])
     }
@@ -286,6 +313,7 @@ impl<T: LexiconField> LexiconField for Vec<T> {
 }
 
 impl LexiconField for Bytes {
+    const TYPE: &'static str = "bytes";
     fn schema(_: &mut DocBuilder) -> Value {
         map([("type", "bytes".into())])
     }
@@ -301,6 +329,7 @@ impl LexiconField for Bytes {
 }
 
 impl LexiconField for Cid {
+    const TYPE: &'static str = "cid-link";
     fn schema(_: &mut DocBuilder) -> Value {
         map([("type", "cid-link".into())])
     }
@@ -314,6 +343,7 @@ impl LexiconField for Cid {
 
 /// Unknown data: any object the lexicon does not describe.
 impl LexiconField for Value {
+    const TYPE: &'static str = "unknown";
     fn schema(_: &mut DocBuilder) -> Value {
         map([("type", "unknown".into())])
     }
@@ -326,6 +356,7 @@ impl LexiconField for Value {
 }
 
 impl LexiconField for Blob {
+    const TYPE: &'static str = "blob";
     fn schema(_: &mut DocBuilder) -> Value {
         map([("type", "blob".into())])
     }
@@ -363,6 +394,52 @@ impl LexiconField for Blob {
 pub mod __private {
     use super::*;
     pub use std::sync::OnceLock;
+
+    const fn same(a: &str, b: &str) -> bool {
+        let (a, b) = (a.as_bytes(), b.as_bytes());
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < a.len() {
+            if a[i] != b[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// Whether the limit `key` means anything on a field the lexicon
+    /// calls `field`. Evaluated when the program is compiled, where a
+    /// panic is a compile error at the derive.
+    pub const fn limit_applies(key: &str, field: &str) {
+        let string = same(field, "string");
+        let fits = if same(key, "minLength") || same(key, "maxLength") {
+            string || same(field, "bytes") || same(field, "array")
+        } else if same(key, "minimum") || same(key, "maximum") {
+            same(field, "integer")
+        } else if same(key, "maxSize") || same(key, "accept") {
+            same(field, "blob")
+        } else {
+            // format, minGraphemes, maxGraphemes, knownValues
+            string
+        };
+        assert!(
+            fits,
+            "a #[lexicon(...)] limit is on a field it does not apply to: lengths are for a \
+             String, Bytes or Vec; minimum and maximum for an i64; max_size and accept for a \
+             Blob; format, graphemes and known_values for a String"
+        );
+    }
+
+    /// Two members of a union must be different record types.
+    pub const fn distinct_members(a: &str, b: &str) {
+        assert!(
+            !same(a, b),
+            "two variants of a union hold the same record type"
+        );
+    }
 
     /// A constraint a field's `#[lexicon(...)]` names.
     pub enum Limit {
@@ -439,7 +516,7 @@ pub mod __private {
             main.push(("description".to_owned(), description.into()));
         }
         let mut defs = vec![("main".to_owned(), Value::Map(main))];
-        for (name, def) in std::mem::take(&mut doc.defs) {
+        for (name, _, def) in std::mem::take(&mut doc.defs) {
             defs.push((name, def.expect("every reserved definition is built")));
         }
         map([
@@ -547,3 +624,78 @@ pub mod __private {
         })
     }
 }
+
+/// Mistakes in a derived type that are refused when the program is
+/// compiled. Each block must fail to compile.
+///
+/// A limit on a field it does not apply to:
+///
+/// ```compile_fail
+/// use fastatp::lexicon::Lexicon;
+///
+/// #[derive(Lexicon)]
+/// #[lexicon(nsid = "com.example.note")]
+/// struct Note {
+///     #[lexicon(maximum = 10)]
+///     text: String,
+/// }
+/// ```
+///
+/// Two fields under one name on the wire:
+///
+/// ```compile_fail
+/// use fastatp::lexicon::Lexicon;
+///
+/// #[derive(Lexicon)]
+/// #[lexicon(nsid = "com.example.note")]
+/// struct Note {
+///     text: String,
+///     #[lexicon(rename = "text")]
+///     body: String,
+/// }
+/// ```
+///
+/// One record type twice in a union:
+///
+/// ```compile_fail
+/// use fastatp::lexicon::{Lexicon, LexiconUnion};
+///
+/// #[derive(Lexicon)]
+/// #[lexicon(nsid = "com.example.note")]
+/// struct Note {
+///     text: String,
+/// }
+///
+/// #[derive(LexiconUnion)]
+/// #[lexicon(closed)]
+/// enum Item {
+///     Note(Note),
+///     Again(Note),
+/// }
+/// ```
+///
+/// An object named `main`, which is the record's own definition:
+///
+/// ```compile_fail
+/// use fastatp::lexicon::LexiconObject;
+///
+/// #[derive(LexiconObject)]
+/// #[lexicon(name = "main")]
+/// struct Place {
+///     name: String,
+/// }
+/// ```
+///
+/// A word that means nothing to the derive it is on:
+///
+/// ```compile_fail
+/// use fastatp::lexicon::Lexicon;
+///
+/// #[derive(Lexicon)]
+/// #[lexicon(nsid = "com.example.note", closed)]
+/// struct Note {
+///     text: String,
+/// }
+/// ```
+#[cfg(all(doctest, feature = "derive"))]
+struct RefusedWhenCompiled;

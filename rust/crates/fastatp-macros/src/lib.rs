@@ -70,20 +70,24 @@ struct OnType {
     closed: bool,
 }
 
-fn on_type(attrs: &[Attribute]) -> syn::Result<OnType> {
+/// Read a type's `#[lexicon(...)]`, which may say only the words in
+/// `allowed`: a word that means nothing to this derive is a mistake, not
+/// something to pass over.
+fn on_type(attrs: &[Attribute], allowed: &[&str]) -> syn::Result<OnType> {
     let mut found = OnType::default();
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("lexicon")) {
         attr.parse_nested_meta(|meta| {
+            if !allowed.iter().any(|word| meta.path.is_ident(word)) {
+                return Err(meta.error(format!("expected {}", allowed.join(" or "))));
+            }
             if meta.path.is_ident("nsid") {
                 found.nsid = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("key") {
                 found.key = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("name") {
                 found.name = Some(meta.value()?.parse()?);
-            } else if meta.path.is_ident("closed") {
-                found.closed = true;
             } else {
-                return Err(meta.error("expected nsid, key, name or closed"));
+                found.closed = true;
             }
             Ok(())
         })?;
@@ -113,6 +117,8 @@ struct Field {
     optional: bool,
     description: String,
     limits: Vec<Tokens>,
+    /// The lexicon's word for each limit, to check it applies to `ty`.
+    limit_keys: Vec<&'static str>,
 }
 
 /// `T` when the type is written `Option<T>`.
@@ -149,6 +155,7 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
         let ident = field.ident.clone().expect("a named field");
         let mut name = ident.to_string().trim_start_matches("r#").to_owned();
         let mut limits = Vec::new();
+        let mut limit_keys = Vec::new();
         for attr in field.attrs.iter().filter(|a| a.path().is_ident("lexicon")) {
             attr.parse_nested_meta(|meta| {
                 let word = meta.path.get_ident().map(ToString::to_string);
@@ -157,10 +164,12 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
                     name = meta.value()?.parse::<LitStr>()?.value();
                 } else if word == "format" {
                     let format: LitStr = meta.value()?.parse()?;
+                    limit_keys.push("format");
                     limits
                         .push(quote!(::fastatp::lexicon::__private::Limit::Str("format", #format)));
                 } else if let Some((_, key)) = INTEGER_LIMITS.iter().find(|(w, _)| *w == word) {
                     let n: syn::Expr = meta.value()?.parse()?;
+                    limit_keys.push(*key);
                     limits.push(quote!(::fastatp::lexicon::__private::Limit::Int(#key, #n)));
                 } else if let Some((_, key)) = LIST_LIMITS.iter().find(|(w, _)| *w == word) {
                     let list;
@@ -168,6 +177,7 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
                     let values =
                         list.parse_terminated(|item| item.parse::<LitStr>(), syn::Token![,])?;
                     let values = values.iter();
+                    limit_keys.push(*key);
                     limits.push(
                         quote!(::fastatp::lexicon::__private::Limit::Strs(#key, &[#(#values),*])),
                     );
@@ -184,6 +194,12 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
             Some(inner) => (inner.clone(), true),
             None => (field.ty.clone(), false),
         };
+        if found.iter().any(|other: &Field| other.name == name) {
+            return Err(Error::new(
+                field.span(),
+                format!("two fields are both named {name:?} on the wire"),
+            ));
+        }
         found.push(Field {
             ident,
             name,
@@ -191,6 +207,7 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
             optional,
             description: description(&field.attrs),
             limits,
+            limit_keys,
         });
     }
     Ok(found)
@@ -213,6 +230,23 @@ fn specs(fields: &[Field]) -> Tokens {
         }
     });
     quote!(&[#(#specs),*])
+}
+
+/// Each limit against the kind of field it is on, checked when the
+/// program is compiled.
+fn limit_checks(fields: &[Field]) -> Tokens {
+    let checks = fields.iter().flat_map(|field| {
+        let ty = &field.ty;
+        field.limit_keys.iter().map(move |key| {
+            quote! {
+                const _: () = ::fastatp::lexicon::__private::limit_applies(
+                    #key,
+                    <#ty as ::fastatp::lexicon::LexiconField>::TYPE,
+                );
+            }
+        })
+    });
+    quote!(#(#checks)*)
 }
 
 /// A struct into and out of an object value.
@@ -248,7 +282,7 @@ fn moves(fields: &[Field], type_name: Tokens) -> Tokens {
 }
 
 fn record(input: &DeriveInput) -> syn::Result<Tokens> {
-    let on = on_type(&input.attrs)?;
+    let on = on_type(&input.attrs, &["nsid", "key"])?;
     let Some(nsid) = on.nsid else {
         return Err(Error::new(
             input.ident.span(),
@@ -260,8 +294,11 @@ fn record(input: &DeriveInput) -> syn::Result<Tokens> {
     let fields = fields(input)?;
     let (ident, specs, description) = (&input.ident, specs(&fields), description(&input.attrs));
     let moves = moves(&fields, quote!(::core::option::Option::Some(#nsid)));
+    let checks = limit_checks(&fields);
     Ok(quote! {
+        #checks
         impl ::fastatp::lexicon::LexiconField for #ident {
+            const TYPE: &'static str = "ref";
             fn schema(doc: &mut ::fastatp::lexicon::DocBuilder) -> ::fastatp::dagcbor::Value {
                 doc.refer::<Self>()
             }
@@ -282,11 +319,17 @@ fn record(input: &DeriveInput) -> syn::Result<Tokens> {
 }
 
 fn object(input: &DeriveInput) -> syn::Result<Tokens> {
-    let on = on_type(&input.attrs)?;
-    if let Some(nsid) = on.nsid {
+    if let Some(nsid) = on_type(&input.attrs, &["nsid", "name"])?.nsid {
         return Err(Error::new(
             nsid.span(),
             "an object has no NSID of its own; for a record type, derive Lexicon",
+        ));
+    }
+    let on = on_type(&input.attrs, &["name"])?;
+    if let Some(name) = on.name.as_ref().filter(|name| name.value() == "main") {
+        return Err(Error::new(
+            name.span(),
+            "`main` is the record's own definition: an object needs another name",
         ));
     }
     // the definition's name: the type's, with a small first letter
@@ -302,10 +345,13 @@ fn object(input: &DeriveInput) -> syn::Result<Tokens> {
     let fields = fields(input)?;
     let (ident, specs) = (&input.ident, specs(&fields));
     let moves = moves(&fields, quote!(::core::option::Option::None));
+    let checks = limit_checks(&fields);
     Ok(quote! {
+        #checks
         impl ::fastatp::lexicon::LexiconField for #ident {
+            const TYPE: &'static str = "ref";
             fn schema(doc: &mut ::fastatp::lexicon::DocBuilder) -> ::fastatp::dagcbor::Value {
-                doc.define(#name, |doc| ::fastatp::lexicon::__private::object(#specs, doc))
+                doc.define::<Self>(#name, |doc| ::fastatp::lexicon::__private::object(#specs, doc))
             }
             #moves
         }
@@ -313,7 +359,7 @@ fn object(input: &DeriveInput) -> syn::Result<Tokens> {
 }
 
 fn union(input: &DeriveInput) -> syn::Result<Tokens> {
-    let on = on_type(&input.attrs)?;
+    let on = on_type(&input.attrs, &["closed"])?;
     let Data::Enum(data) = &input.data else {
         return Err(Error::new(input.ident.span(), "a union is an enum"));
     };
@@ -383,8 +429,22 @@ fn union(input: &DeriveInput) -> syn::Result<Tokens> {
             }
         }
     });
+    // no record type twice: the second variant could never be read back
+    let mut distinct = Vec::new();
+    for (i, (_, a)) in members.iter().enumerate() {
+        for (_, b) in &members[i + 1..] {
+            distinct.push(quote! {
+                const _: () = ::fastatp::lexicon::__private::distinct_members(
+                    <#a as ::fastatp::lexicon::Lexicon>::NSID,
+                    <#b as ::fastatp::lexicon::Lexicon>::NSID,
+                );
+            });
+        }
+    }
     Ok(quote! {
+        #(#distinct)*
         impl ::fastatp::lexicon::LexiconField for #ident {
+            const TYPE: &'static str = "union";
             fn schema(doc: &mut ::fastatp::lexicon::DocBuilder) -> ::fastatp::dagcbor::Value {
                 let refs = ::std::vec![#(<#types as ::fastatp::lexicon::LexiconField>::schema(doc)),*];
                 ::fastatp::lexicon::__private::union(refs, #closed)

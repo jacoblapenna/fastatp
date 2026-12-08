@@ -219,9 +219,11 @@ fn spec_of(kind: &str) -> Option<Spec> {
     })
 }
 
+// A token is a definition, named by a ref: it is not a field's type, and
+// the atproto reference refuses a document that makes it one.
 const FIELD_TYPES: &[&str] = &[
     "boolean", "integer", "string", "bytes", "cid-link", "unknown", "blob", "array", "object",
-    "ref", "union", "token",
+    "ref", "union",
 ];
 const PARAM_TYPES: &[&str] = &["boolean", "integer", "string", "unknown", "array"];
 const BODY_TYPES: &[&str] = &["object", "ref", "union"];
@@ -727,7 +729,6 @@ impl Catalog {
                 }
                 Ok(())
             }
-            "token" => fail(path, "a token is named by a ref, not held as a field"),
             other => fail(path, format!("no data is valid for a {other:?}")),
         }
     }

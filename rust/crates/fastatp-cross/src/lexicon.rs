@@ -1,5 +1,7 @@
 //! The lexicon commands: the same record types `tests/test_cross_lexicon.py`
-//! writes in Pydantic, written with the derives.
+//! writes in Pydantic, written with the derives. One field differs on
+//! purpose: `about` is a union here and a ref to the one record type in
+//! Python, so the test compares the two documents apart from it.
 //!
 //! - `lexicon doc <reading|sensor>` prints the type's lexicon document.
 //! - `lexicon check <records.json>` reads a JSON list of records and prints

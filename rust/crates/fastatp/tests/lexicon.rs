@@ -223,3 +223,60 @@ fn a_catalog_checks_a_record_from_a_document_alone() {
         ))
         .is_err());
 }
+
+mod one {
+    use fastatp::lexicon::LexiconObject;
+
+    #[derive(LexiconObject)]
+    pub struct Place {
+        pub name: String,
+    }
+}
+
+mod two {
+    use fastatp::lexicon::LexiconObject;
+
+    #[derive(LexiconObject)]
+    pub struct Place {
+        pub floor: i64,
+    }
+}
+
+#[derive(Lexicon)]
+#[lexicon(nsid = "com.example.test.trip")]
+struct Trip {
+    from: one::Place,
+    to: two::Place,
+}
+
+#[test]
+#[should_panic(expected = "both named \"place\"")]
+fn two_object_types_under_one_name_are_a_mistake_in_the_types() {
+    // the second would be checked as the first
+    Trip::lexicon_doc();
+}
+
+#[derive(LexiconObject)]
+struct Stop {
+    name: String,
+}
+
+#[derive(Lexicon)]
+#[lexicon(nsid = "com.example.test.route")]
+struct Route {
+    first: Stop,
+    last: Stop,
+    #[lexicon(max_length = 8)]
+    between: Vec<Stop>,
+}
+
+#[test]
+fn one_object_type_in_several_fields_is_defined_once() {
+    let doc = Route::lexicon_json();
+    let defs = doc["defs"].as_object().unwrap();
+    assert_eq!(defs.keys().collect::<Vec<_>>(), ["main", "stop"]);
+    assert_eq!(
+        defs["main"]["record"]["properties"]["between"]["maxLength"],
+        8
+    );
+}

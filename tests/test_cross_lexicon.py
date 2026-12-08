@@ -211,7 +211,8 @@ def test_python_and_rust_give_the_same_answer_on_every_record(cross_bin, tmp_pat
 
 
 def test_a_rust_record_reads_back_the_same_in_python(cross_bin, tmp_path):
-    record = _record(RECORDS[1][1])
+    (change,) = [change for name, change, _ in RECORDS if name == "every field"]
+    record = _record(change)
     path = tmp_path / "records.json"
     path.write_text(json.dumps([record]))
     (back,) = _rust(cross_bin, "check", str(path))
@@ -226,8 +227,12 @@ def test_pydantic_generated_from_the_rust_document_agrees_too(cross_bin, tmp_pat
     catalog = LexiconCatalog()
     catalog.add(_rust(cross_bin, "doc", "sensor"))
     catalog.add(_rust(cross_bin, "doc", "reading"))
-    model = catalog.model_for("com.example.telemetry.reading")
+    from fastatp import lexicon
+
+    # the catalog registers its models over ours: put the registry back whole
+    before = dict(lexicon._REGISTRY)
     try:
+        model = catalog.model_for("com.example.telemetry.reading")
         for name, change, valid in RECORDS:
             try:
                 model.from_json_dict(_record(change))
@@ -236,8 +241,5 @@ def test_pydantic_generated_from_the_rust_document_agrees_too(cross_bin, tmp_pat
                 took = False
             assert took == valid, name
     finally:
-        # the catalog registered its models under these NSIDs: put ours back
-        from fastatp import lexicon
-
-        lexicon._REGISTRY[Sensor.nsid] = Sensor
-        lexicon._REGISTRY[Reading.nsid] = Reading
+        lexicon._REGISTRY.clear()
+        lexicon._REGISTRY.update(before)

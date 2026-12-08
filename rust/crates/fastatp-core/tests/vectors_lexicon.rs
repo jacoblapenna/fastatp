@@ -30,7 +30,12 @@ fn value(json: &serde_json::Value) -> Value {
                     let mut spec = data_encoding::BASE64_NOPAD.specification();
                     spec.check_trailing_bits = false;
                     let loose = spec.encoding().unwrap();
-                    if let Ok(raw) = loose.decode(bytes.trim_end_matches('=').as_bytes()) {
+                    // padding is optional, but when written it is the
+                    // padding the length calls for and no more
+                    let bare = bytes.trim_end_matches('=');
+                    let padding = bytes.len() - bare.len();
+                    let padded_right = padding == 0 || (padding <= 2 && bytes.len() % 4 == 0);
+                    if let (true, Ok(raw)) = (padded_right, loose.decode(bare.as_bytes())) {
                         return Value::Bytes(raw);
                     }
                 }
@@ -98,6 +103,26 @@ fn invalid_record_data_is_refused() {
         .map(|case| case["name"].to_string())
         .collect();
     assert!(accepted.is_empty(), "accepted: {accepted:?}");
+}
+
+#[test]
+fn a_token_is_named_by_a_ref_never_written_as_a_field() {
+    // the reference's lexicon schema lists no token among the types of an
+    // object's property or an array's items
+    let doc = |field: serde_json::Value| {
+        value(&serde_json::json!({
+            "lexicon": 1,
+            "id": "com.example.thing",
+            "defs": {
+                "main": {"type": "object", "properties": {"kind": field}},
+                "blue": {"type": "token"}
+            }
+        }))
+    };
+    assert!(check_doc(&doc(serde_json::json!({"type": "token"}))).is_err());
+    let array = serde_json::json!({"type": "array", "items": {"type": "token"}});
+    assert!(check_doc(&doc(array)).is_err());
+    assert!(check_doc(&doc(serde_json::json!({"type": "ref", "ref": "#blue"}))).is_ok());
 }
 
 #[test]

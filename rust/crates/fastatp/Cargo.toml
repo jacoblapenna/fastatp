@@ -21,7 +21,8 @@ homepage.workspace = true
 default = ["sqlite", "http", "axum", "derive"]
 # `derive` is `#[derive(Lexicon)]` and its two companions
 # (`fastatp::lexicon`): a struct that is a record type. It compiles the
-# macro crate and the parser macros are written with. Leave it out to
+# macro crate and what a macro is written with (syn, quote and
+# proc-macro2), which run only while the program is compiled. Leave it out to
 # check records with a `lexicon::Catalog` of documents alone.
 derive = ["dep:fastatp-macros"]
 # `sqlite` is the built-in durable storage (`Storage::sqlite`), the same

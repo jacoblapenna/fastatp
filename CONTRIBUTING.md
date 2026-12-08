@@ -167,8 +167,8 @@ by the same release tag, after PyPI, with trusted publishing and no stored
 token. The other crates are never published.
 
 `fastatp-macros` holds the derive macros (ADR 0011). Rust requires them
-to be a crate of their own; `fastatp` re-exports them, and nobody depends
-on it directly. It has no API of its own to promise: what a derive accepts
+to be a crate of their own; `fastatp` re-exports them, so an application
+need not name it: `fastatp` is its one direct dependant. It has no API of its own to promise: what a derive accepts
 is part of `fastatp`'s interface.
 
 `fastatp` is the interface, and the rules above cover it as they cover the
