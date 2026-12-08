@@ -234,9 +234,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `decode_ecdsa_multikey` and `decode_ecdsa_did_key` (new) refuse every
   key but an ECDSA one on atproto's two curves.
 - **`decode_multikey` and `decode_did_key` no longer refuse a
-  post-quantum key.** This is the one change in this release that can
-  alter what existing code does, and it is made in a patch release on
-  purpose (ADR 0009): the names are three days old, and leaving them
+  post-quantum key.** Unlike the writers above, which only stopped
+  refusing, this can change what code that already works does, and it
+  is made in a patch release on purpose (ADR 0009): the names are three days old, and leaving them
   would have meant one name with opposite meanings in Python and Rust.
   Given an ML-DSA-87 Multikey or `did:key` they raised `CryptoError`
   and now return the key. Code that relied on that refusal to be sure
