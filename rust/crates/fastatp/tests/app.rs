@@ -1024,3 +1024,94 @@ async fn two_post_quantum_apps_follow_each_other_and_a_default_app_refuses_them(
     bob.close().await;
     carol.close().await;
 }
+
+#[cfg(feature = "derive")]
+mod typed {
+    use super::*;
+    use fastatp::lexicon::{Catalog, Lexicon};
+
+    /// A short note.
+    #[derive(Lexicon, Debug, PartialEq)]
+    #[lexicon(nsid = "com.example.note")]
+    struct Note {
+        #[lexicon(max_graphemes = 5)]
+        text: String,
+    }
+
+    #[derive(Lexicon)]
+    #[lexicon(nsid = "com.example.thanks")]
+    struct Thanks {
+        to: String,
+    }
+
+    const SCHEMA: &str = "com.atproto.lexicon.schema";
+
+    #[tokio::test]
+    async fn a_typed_handler_gets_the_type_and_never_a_record_its_lexicon_refuses() {
+        let (alice, bob) = (app().await, app().await);
+        let (sent, mut received) = mpsc::unbounded_channel();
+        bob.on_record(move |note: Note, mail: Envelope| {
+            let sent = sent.clone();
+            async move {
+                sent.send((note, mail))?;
+                Ok(())
+            }
+        });
+        bob.follow(&alice.did(), Local::of(&alice)).await.unwrap();
+
+        // each verifies: alice signed all three. Only the last is a note.
+        alice
+            .emit(NOTE, "long", note("far too long"))
+            .await
+            .unwrap();
+        let not_text = Value::map(vec![("$type", Value::from(NOTE)), ("text", Value::from(7))]);
+        alice.emit(NOTE, "number", not_text).await.unwrap();
+        alice.emit(NOTE, "good", note("hello")).await.unwrap();
+
+        let (note, mail) = tokio::time::timeout(Duration::from_secs(10), received.recv())
+            .await
+            .expect("a note within ten seconds")
+            .unwrap();
+        assert_eq!(
+            note,
+            Note {
+                text: "hello".into()
+            }
+        );
+        assert_eq!(
+            (mail.issuer_did, mail.rkey),
+            (alice.did(), "good".to_owned())
+        );
+        let more = tokio::time::timeout(Duration::from_millis(200), received.recv()).await;
+        assert!(more.is_err(), "the refused records reached the handler");
+
+        alice.close().await;
+        bob.close().await;
+    }
+
+    #[tokio::test]
+    async fn only_an_advertised_lexicon_is_published_under_its_nsid() {
+        let app = app().await;
+        app.on_record(|_: Note, _| async { Ok(()) });
+        app.on_record(|_: Thanks, _| async { Ok(()) });
+        assert!(app.publish_schemas().await.unwrap().is_empty());
+
+        app.advertise::<Note>();
+        let published = app.publish_schemas().await.unwrap();
+        assert_eq!(published, [Note::lexicon_doc()]);
+
+        // publishing again replaces the record: one schema, not two
+        app.publish_schemas().await.unwrap();
+        let held = app.server().primary();
+        let held = held.repo().await;
+        assert_eq!(held.record_count(Some(SCHEMA)), 1);
+        let record = held.get_record(SCHEMA, Note::NSID).unwrap().unwrap();
+        assert_eq!(record.get("$type").and_then(Value::as_str), Some(SCHEMA));
+
+        // what is in the repo is a lexicon a reader can check records with
+        let mut catalog = Catalog::new();
+        catalog.add(record).unwrap();
+        assert!(catalog.validate_record(&note("hello")).is_ok());
+        assert!(catalog.validate_record(&note("far too long")).is_err());
+    }
+}

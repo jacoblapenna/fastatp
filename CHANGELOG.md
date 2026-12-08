@@ -36,6 +36,29 @@ To upgrade safely within one minor line, pin with `~=`, for example
     re-exports: depend on `fastatp` alone.
   - The same lexicon written in Pydantic and with the derive exports the
     same document, and a test holds that.
+- The Rust `PeerApp` handles typed records and publishes its lexicons,
+  as the Python one does.
+  - `on_record` (and `on_record_ordered`) registers a handler for a
+    record type by the type itself: the handler gets the struct beside
+    the envelope, and a record that verified but that the type's lexicon
+    refuses never reaches it. `on`, by a `$type` string, is unchanged.
+  - `advertise::<L>()` chooses a lexicon to publish and
+    `publish_schemas()` writes each chosen document into the app's repo.
+
+### Fixed
+
+- `PeerApp.publish_schemas` (Python) writes a lexicon as atproto
+  publishes one: a `com.atproto.lexicon.schema` record whose key is the
+  lexicon's NSID and which carries its `$type`. It wrote each under a
+  new TID with no `$type`, so nothing that resolves a lexicon by its
+  NSID could find it, and publishing twice left two records. Publishing
+  again now replaces the record. Records published under a TID by an
+  earlier version stay in the repo until deleted.
+- A lexicon document with a field the lexicon language does not name is
+  accepted, and the field passed over, as the atproto reference does.
+  `LexiconCatalog.add` refused such a document, which meant it refused a
+  lexicon read from the record it was published as, since that carries a
+  `$type`. A field the language does name is held to it as before.
 
 ## [0.4.5] - 2026-12-07
 
