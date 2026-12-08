@@ -699,15 +699,18 @@ class PeerApp:
     async def publish_schemas(self) -> list[dict[str, Any]]:
         """Publish a schema record for every ``advertise=True`` handler — and
         only those (per-lexicon opt-in, never publish-everything). Returns the
-        emitted ``lexicon: 1`` docs so they can also be posted to a board."""
-        from fastatp.tid import generate_tid
+        emitted ``lexicon: 1`` docs so they can also be posted to a board.
 
+        Each is written as atproto publishes a lexicon: a
+        ``com.atproto.lexicon.schema`` record whose key is the lexicon's
+        NSID, so publishing again replaces it."""
         published = []
-        for reg in self._registrations.values():
+        for nsid, reg in self._registrations.items():
             if not reg.advertise:
                 continue
             doc = reg.lexicon_cls.to_lexicon_json()
-            await self.emit("com.atproto.lexicon.schema", generate_tid(), doc)
+            record = {**doc, "$type": "com.atproto.lexicon.schema"}
+            await self.emit("com.atproto.lexicon.schema", nsid, record)
             published.append(doc)
         return published
 

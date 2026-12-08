@@ -278,9 +278,9 @@ async def handle_public(...): ...
 @tool_app.on(InternalReindex)                       # advertise defaults False -> NOT published
 async def handle_private(...): ...
 
-published = tool_app.publish_schemas()
-# Writes a schema record (com.atproto.lexicon.schema-shaped) into this peer's
-# repo for every advertise=True handler — and ONLY those. A tool routinely
+published = await tool_app.publish_schemas()
+# Writes a com.atproto.lexicon.schema record, keyed by the lexicon's NSID,
+# into this peer's repo for every advertise=True handler — and ONLY those. A tool routinely
 # supports lexicons it does NOT want to advertise (internal/admin/privileged),
 # so publication is per-lexicon opt-in, never "publish everything I handle".
 # Returns the schema docs so you can also post them to a bulletin board.
