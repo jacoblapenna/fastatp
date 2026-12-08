@@ -34,6 +34,14 @@ pub enum Refusal {
     /// The commit's signature does not verify under the producer's current
     /// keys, or the commit is for another DID.
     BadSignature,
+    /// The producer's DID document offers no signing key of an algorithm
+    /// this peer has chosen to accept, so the signature was never looked
+    /// at. Every commit from that producer is refused the same way until
+    /// this peer's builder accepts the algorithm or the producer rotates
+    /// to one it accepts (ADR 0009). A document that offers an accepted
+    /// key beside another is checked against the accepted one, and a
+    /// commit that fails there is a [`Refusal::BadSignature`].
+    AlgorithmNotAccepted,
     /// The commit verified under a key whose type is deprecated, and the
     /// builder's own handler refused it.
     DeprecatedKey,
@@ -65,6 +73,7 @@ impl Refusal {
         Refusal::CommitGap,
         Refusal::MalformedTree,
         Refusal::BadSignature,
+        Refusal::AlgorithmNotAccepted,
         Refusal::DeprecatedKey,
         Refusal::Unresolved,
         Refusal::BadEvent,
@@ -77,6 +86,7 @@ impl Refusal {
             Refusal::CommitGap => "commit-gap",
             Refusal::MalformedTree => "malformed-tree",
             Refusal::BadSignature => "bad-signature",
+            Refusal::AlgorithmNotAccepted => "algorithm-not-accepted",
             Refusal::DeprecatedKey => "deprecated-key",
             Refusal::Unresolved => "unresolved",
             Refusal::BadEvent => "bad-event",

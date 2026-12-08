@@ -460,6 +460,14 @@ class PeerApp:
           Ignore.
         - ``"bad-signature"``: the commit does not verify under the
           producer's current keys. Ignore.
+        - ``"algorithm-not-accepted"``: the producer's DID document
+          offers no signing key of an algorithm this app has chosen to
+          accept (``accept_algorithms``), so its signature was never
+          looked at.
+          Every commit from it is refused the same way until that
+          changes; ``refusal.error`` is the
+          :class:`~fastatp.exceptions.AlgorithmNotAccepted`, which names
+          the algorithm. Ignore.
         - ``"deprecated-key"``: this app's own ``on_deprecated_key``
           handler refused the key that signed the commit. Ignore.
         - ``"unresolved"``: no DID document could be had for the producer,
