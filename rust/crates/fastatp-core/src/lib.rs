@@ -31,6 +31,7 @@ pub mod continuity;
 pub mod crypto;
 pub mod dagcbor;
 pub mod doorman;
+pub mod lexicon;
 pub mod mst;
 pub mod plc;
 pub mod policy;
