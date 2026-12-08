@@ -222,8 +222,11 @@ theorem the_bill_splits (Q : ι → ℝ) :
     power r A Q = Q ⬝ᵥ alone r A Q + interference r A Q := by
 ```
 
-But finding that split needs every well's flow. And the table `A` itself has
-to be learned from history, which one well's history can't do. Halve the
+A well that already knows its own two numbers, `r i` and `A i i`, can work
+out from its own gauge how much extra lift its neighbors are adding in total.
+It can't say which neighbor, or what happens when anybody's flow changes. And
+the table `A` has to be learned from history, which one well's history can't
+do. Halve the
 coupling, double the neighbor's flow at every moment, and well `i` records
 the same flow and the same lift, forever:
 
@@ -296,7 +299,8 @@ def Settled (f : ι → ℝ → ℝ) (Q : ι → ℝ) : Prop := ∀ i, Q i = f i
 ```
 
 It can't settle in two different places, however many wells there are and
-whatever their pumps:
+whatever their pump curves, as long as every pumping plan costs some drawdown
+(the line named `posDef`):
 
 ```lean
 theorem only_one_home {f : ι → ℝ → ℝ} (curves : ∀ i, Antitone (f i))
@@ -383,6 +387,7 @@ cd nolabels
 lake env lean NoLabels.lean
 ```
 
-No output means every proof was accepted. Names in Mathlib drift between
+It prints some linter warnings about unused arguments and no errors, which
+means every proof was accepted. Names in Mathlib drift between
 versions, so a newer one may need a proof repaired. Repair the proof, never
 the claim.
