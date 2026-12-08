@@ -28,6 +28,9 @@ def _bind(port: int) -> socket.socket:
 def held_port() -> int:
     """A free loopback port, bound and kept until ``held`` hands it over."""
     sock = _bind(0)
+    # listening, not only bound: Linux lets a second socket that also set
+    # SO_REUSEADDR bind a port that is bound and not yet listened on
+    sock.listen()
     port: int = sock.getsockname()[1]
     _HELD[port] = sock
     return port
