@@ -910,9 +910,10 @@ impl Reconciler {
 
     /// Take `key` off the interface if nothing explains it any more: for
     /// a peer that was there for a reason of the app's own, which is over.
+    /// The caller holds the repo's authz lock, and made this reconciler
+    /// under it, so its pins are the ones that hold now.
     #[cfg(feature = "http")]
     pub(crate) async fn forget(&self, key: &str) -> Result<(), AuthzError> {
-        let _one_at_a_time = self.writer.authz_lock().await;
         self.release(Some(key)).await
     }
 

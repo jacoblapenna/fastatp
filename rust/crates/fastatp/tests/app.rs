@@ -1288,6 +1288,20 @@ mod admission {
         let there = interface.peers().unwrap();
         assert_eq!(there.keys().collect::<Vec<_>>(), [KEY, PINNED]);
 
+        // following it again, by whatever key, opens nothing and so
+        // changes nothing
+        let other = Attestation::new(
+            "request-1",
+            channel.did(),
+            STRAY,
+            "2099-01-01T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
+        bob.follow_attested(&other, Unreachable).await.unwrap();
+        let there = interface.peers().unwrap();
+        assert_eq!(there.keys().collect::<Vec<_>>(), [KEY, PINNED]);
+
         // the peer is there for the follow, and goes when it ends
         bob.unfollow(&channel.did()).await;
         let there = interface.peers().unwrap();

@@ -414,8 +414,10 @@ class PeerApp:
         self._registrations: dict[str, _Registration] = {}
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
         # the attested peers being followed, by the DID followed: the key,
-        # whether this app pinned it, and whether this app added it
-        self._attested: dict[str, tuple[str, bool, bool]] = {}
+        # and whether this app added it to the interface
+        self._attested: dict[str, tuple[str, bool]] = {}
+        # the keys this app pinned on its reconciler for those follows
+        self._attested_pins: set[str] = set()
         self._refusal_handlers: dict[str, hooks.RefusalHandler] = {}
         self._deprecated_key_handlers: dict[str, hooks.DeprecatedKeyHandler] = {}
         self._follow_ended_handler: hooks.FollowEndedHandler | None = None
@@ -886,6 +888,10 @@ class PeerApp:
             sep = "&" if "?" in url else "?"
             firehose_url = f"{url}{sep}did={attestation.ephemeral_did}"
 
+        # already followed: nothing opens, so nothing changes
+        if attestation.ephemeral_did in self._followed:
+            return attestation.ephemeral_did
+
         # what the interface held for this key before, if anything
         before = self._wg_interface.peers().get(info.public_key)
         self._wg_interface.add_peer(info.public_key, info.allowed_ips)  # reachability
@@ -896,9 +902,9 @@ class PeerApp:
         )
         if pinned:
             self.reconciler.pinned_pubkeys.add(info.public_key)
-        tracked = attestation.ephemeral_did not in self._attested
-        if tracked:
-            self._attested[attestation.ephemeral_did] = (info.public_key, pinned, before is None)
+            self._attested_pins.add(info.public_key)
+        was = self._attested.get(attestation.ephemeral_did)
+        self._attested[attestation.ephemeral_did] = (info.public_key, before is None)
         try:
             await self.follow(
                 attestation.ephemeral_did,
@@ -908,10 +914,13 @@ class PeerApp:
             )
         except BaseException:
             # a follow that did not open leaves the interface as it was
-            if tracked:
+            if was is None:
                 del self._attested[attestation.ephemeral_did]
+            else:
+                self._attested[attestation.ephemeral_did] = was
             if pinned:
                 self.reconciler.pinned_pubkeys.discard(info.public_key)
+                self._attested_pins.discard(info.public_key)
             if before is None:
                 self._wg_interface.remove_peer(info.public_key)
             else:
@@ -1096,14 +1105,15 @@ class PeerApp:
         held = self._attested.pop(producer_did, None)
         if held is None:
             return
-        key, pinned, added = held
+        key, added = held
         if any(other[0] == key for other in self._attested.values()):
             return  # another follow is still on the same peer
         if self.reconciler is None:
             if added:
                 self._wg_interface.remove_peer(key)
             return
-        if pinned:
+        if key in self._attested_pins:
+            self._attested_pins.discard(key)
             self.reconciler.pinned_pubkeys.discard(key)
         await self.reconciler._forget_peer(key)
 

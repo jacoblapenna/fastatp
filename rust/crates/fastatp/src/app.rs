@@ -345,6 +345,11 @@ impl Inner {
 
     /// The follow of `did` is over: if it was an attested peer's, its key
     /// comes off the interface, unless something else still explains it.
+    ///
+    /// The caller holds the primary repo's authz lock, and took the
+    /// follow off the books under it: a grant, a revoke, a reconcile and
+    /// another attested follow each see the follow there with its peer,
+    /// or gone with it.
     async fn let_go_attested(&self, did: &str) {
         let Some(key) = lock(&self.attested).remove(did) else {
             return;
@@ -901,20 +906,33 @@ impl PeerApp {
         source: impl FrameSource + 'static,
     ) -> Result<String, AppError> {
         let did = &attestation.ephemeral_did;
-        // what the interface held for this key before, if anything
+        let writer = self.inner.server.primary();
+        // what the interface held for this key before, if anything, and
+        // the peer this DID was followed by before, if any
         let mut before = None;
-        if let Some(interface) = &self.inner.wireguard {
-            let allowed_ips = peer.allowed_ips().map_err(AuthzError::from)?;
-            before = interface.peers()?.remove(&peer.public_key);
-            interface.add_peer(&peer.public_key, &allowed_ips)?;
+        let was;
+        {
+            let _one_at_a_time = writer.authz_lock().await;
+            // already followed: nothing opens, so nothing changes
+            if lock(&self.inner.followed).live.contains_key(did) {
+                return Ok(did.clone());
+            }
+            if let Some(interface) = &self.inner.wireguard {
+                let allowed_ips = peer.allowed_ips().map_err(AuthzError::from)?;
+                before = interface.peers()?.remove(&peer.public_key);
+                interface.add_peer(&peer.public_key, &allowed_ips)?;
+            }
+            // kept through a reconcile: no capability here explains it
+            was = lock(&self.inner.attested).insert(did.clone(), peer.public_key.clone());
         }
-        // kept through a reconcile: no capability here explains it
-        let tracked = lock(&self.inner.attested)
-            .insert(did.clone(), peer.public_key.clone())
-            .is_none();
         if let Err(error) = self.follow(did, source).await {
-            if tracked {
-                lock(&self.inner.attested).remove(did);
+            let _one_at_a_time = writer.authz_lock().await;
+            {
+                let mut attested = lock(&self.inner.attested);
+                match was {
+                    Some(key) => attested.insert(did.clone(), key),
+                    None => attested.remove(did),
+                };
             }
             if let Some(interface) = &self.inner.wireguard {
                 let undone = match &before {
@@ -1024,12 +1042,18 @@ impl PeerApp {
     /// waiting for a handler are still handled.
     pub async fn unfollow(&self, producer_did: &str) {
         let follow = {
-            let mut followed = lock(&self.inner.followed);
-            let follow = followed.live.remove(producer_did);
-            if let Some(follow) = &follow {
-                followed.draining.retain(|worker| !worker.is_finished());
-                followed.draining.push(follow.worker.clone());
-            }
+            let writer = self.inner.server.primary();
+            let _one_at_a_time = writer.authz_lock().await;
+            let follow = {
+                let mut followed = lock(&self.inner.followed);
+                let follow = followed.live.remove(producer_did);
+                if let Some(follow) = &follow {
+                    followed.draining.retain(|worker| !worker.is_finished());
+                    followed.draining.push(follow.worker.clone());
+                }
+                follow
+            };
+            self.inner.let_go_attested(producer_did).await;
             follow
         };
         if let Some(follow) = follow {
@@ -1050,12 +1074,20 @@ impl PeerApp {
     /// it is: what serves it is the application's to stop.
     pub async fn close(&self) {
         let (follows, draining) = {
-            let mut followed = lock(&self.inner.followed);
-            followed.closed = true;
-            let follows: Vec<Follow> = followed.live.drain().map(|(_, follow)| follow).collect();
-            (follows, std::mem::take(&mut followed.draining))
+            let writer = self.inner.server.primary();
+            let _one_at_a_time = writer.authz_lock().await;
+            let (follows, draining) = {
+                let mut followed = lock(&self.inner.followed);
+                followed.closed = true;
+                let follows: Vec<(String, Follow)> = followed.live.drain().collect();
+                (follows, std::mem::take(&mut followed.draining))
+            };
+            for (did, _) in &follows {
+                self.inner.let_go_attested(did).await;
+            }
+            (follows, draining)
         };
-        for follow in follows {
+        for (_, follow) in follows {
             follow.stop.notify_one();
             let _ = follow.ingest.await;
             follow.worker.abort();
@@ -1128,7 +1160,7 @@ impl Following {
                 }
                 Ok(None) => {
                     log::warn!("{} ended its firehose; no longer following", self.did);
-                    if self.forget() {
+                    if self.forget().await {
                         ended = Some((Ended::Closed, None));
                     }
                     break;
@@ -1146,7 +1178,7 @@ impl Following {
                 }
                 Err(error) => {
                     log::warn!("following {} ended: {error}", self.did);
-                    if self.forget() {
+                    if self.forget().await {
                         ended = Some((Ended::Failed, Some(error)));
                     }
                     break;
@@ -1154,13 +1186,6 @@ impl Following {
             }
         }
         self.source.close().await;
-        if let Some(app) = self.app.upgrade() {
-            // over, and not followed again since: an attested peer goes
-            let over = !lock(&app.followed).live.contains_key(&self.did);
-            if over {
-                app.let_go_attested(&self.did).await;
-            }
-        }
         if let Some((cause, error)) = ended {
             self.tell_ended(cause, error.as_ref()).await;
         }
@@ -1169,23 +1194,32 @@ impl Following {
     /// Take the follow off the app's books, if it is still this one.
     /// False when it was already off them: the app was closed or dropped,
     /// or the builder unfollowed first.
-    fn forget(&self) -> bool {
+    async fn forget(&mut self) -> bool {
         let Some(app) = self.app.upgrade() else {
             return false;
         };
-        let mut followed = lock(&app.followed);
-        if followed
-            .live
-            .get(&self.did)
-            .is_some_and(|f| f.id == self.id)
-        {
-            if let Some(follow) = followed.live.remove(&self.did) {
-                followed.draining.retain(|worker| !worker.is_finished());
-                followed.draining.push(follow.worker);
-                return true;
+        let writer = app.server.primary();
+        let _one_at_a_time = writer.authz_lock().await;
+        let forgotten = {
+            let mut followed = lock(&app.followed);
+            let mine = followed
+                .live
+                .get(&self.did)
+                .is_some_and(|f| f.id == self.id);
+            match followed.live.remove(&self.did).filter(|_| mine) {
+                Some(follow) => {
+                    followed.draining.retain(|worker| !worker.is_finished());
+                    followed.draining.push(follow.worker);
+                    true
+                }
+                None => false,
             }
+        };
+        if forgotten {
+            // an attested peer was there for this follow, which is over
+            app.let_go_attested(&self.did).await;
         }
-        false
+        forgotten
     }
 
     /// Tell the builder the follow ended. The app has let go of it, so
@@ -1402,7 +1436,7 @@ impl Following {
                 None => return false,
             },
             Next::Unfollow => {
-                self.forget();
+                self.forget().await;
                 return false;
             }
             // dropped: the copy held is as it was before the event
@@ -1439,7 +1473,7 @@ impl Following {
             match next {
                 Next::Recover => {}
                 Next::Unfollow => {
-                    self.forget();
+                    self.forget().await;
                     return None;
                 }
                 _ => return Some(Vec::new()),

@@ -660,6 +660,16 @@ async def test_a_followed_attestation_survives_a_reconcile_and_a_failed_one_leav
     assert wg_key in interface.peers()
     await app.reconciler.reconcile()
     assert wg_key in interface.peers()
+    # following it again, by whatever key, opens nothing and so changes nothing
+    other_key = base64.b64encode(bytes(range(2, 34))).decode()
+    again = build_attestation(
+        context_id="request-1",
+        ephemeral_did=channel_did,
+        wg_public_key=other_key,
+        expires_at="2099-01-01T00:00:00.000Z",
+    )
+    await app.follow_attested(again, source=Unreachable())
+    assert set(interface.peers()) == {wg_key}
     # the peer is there for the follow, and goes when it ends
     await app.unfollow(channel_did)
     assert interface.peers() == {}
