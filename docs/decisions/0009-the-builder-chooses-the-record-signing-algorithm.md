@@ -194,6 +194,20 @@ does not want to live in that window now has a way out of it.
   release that first carries them (2026-12-07), which breaks nobody. A
   caller who needs an ECDSA key asks the key for one and is answered
   with none when it is not, never with a panic.
+- In Python, `decode_multikey` and `decode_did_key` read a key of any
+  algorithm from 0.4.5, as the same names do in the `fastatp` crate. They
+  were released in 0.4.0 refusing every key but an ECDSA one, so this
+  changes what a released name does, in a patch release, which the
+  changelog's own rule says a patch never does. The maintainer decided it
+  (2026-12-07), having heard the case for keeping the names strict and
+  deprecated until a 0.5.0: the names were three days old, the library
+  had no known users, and the alternative left one name meaning opposite
+  things in the two languages for as long as 0.4 lasts. What keeps it
+  safe is that the refusal did not go away, it got a name:
+  `decode_ecdsa_multikey` and `decode_ecdsa_did_key` refuse what the
+  earlier functions refused, every place in the library that decision 5
+  keeps on ECDSA reads through them, and a test holds that. The
+  `any_`-prefixed names stay as deprecated aliases.
 - The algorithm seam test still holds: outside the seam, code asks for
   "the post-quantum signing algorithm" or "the algorithms atproto
   accepts" by those names.

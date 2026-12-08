@@ -5,7 +5,7 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
+use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::mirror::{MirrorError, RepoMirror};
 use fastatp::policy::Refusal;
@@ -31,8 +31,8 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 }
 
 /// A DID document naming `signing` as the `#atproto` key.
-fn document(did: &str, signing: &Pen, rotation: &[&Pen]) -> Value {
-    let method = |fragment: &str, pen: &Pen| {
+fn document(did: &str, signing: &Signer, rotation: &[&Signer]) -> Value {
+    let method = |fragment: &str, pen: &Signer| {
         Value::map(vec![
             ("id", Value::from(format!("{did}#{fragment}"))),
             ("type", Value::from("Multikey")),
@@ -90,8 +90,8 @@ impl Resolver for Directory {
 }
 
 /// A served repo for `did`, and the pen that signs it.
-async fn served(did: &str) -> (PeerServer, Pen) {
-    let pen = Pen::generate(SIGNING_ALGORITHM);
+async fn served(did: &str) -> (PeerServer, Signer) {
+    let pen = Signer::generate(SIGNING_ALGORITHM);
     let repo = Repo::create(did, pen.clone(), Storage::memory_with_blobs())
         .await
         .unwrap();
@@ -100,7 +100,7 @@ async fn served(did: &str) -> (PeerServer, Pen) {
 
 /// A served `did:key` repo and its DID.
 async fn served_key() -> (PeerServer, String) {
-    let pen = Pen::generate(SIGNING_ALGORITHM);
+    let pen = Signer::generate(SIGNING_ALGORITHM);
     let did = pen.did_key();
     let repo = Repo::create(&did, pen, Storage::memory_with_blobs())
         .await
@@ -299,7 +299,7 @@ fn a_commit_is_checked_against_the_document_resolved_now() {
         assert_eq!(refused.refusal(), Refusal::Unresolved);
 
         // the key was rotated away: the same bytes no longer verify
-        let stranger = Pen::generate(SIGNING_ALGORITHM);
+        let stranger = Signer::generate(SIGNING_ALGORITHM);
         directory.set(Some(document(ALICE, &stranger, &[])));
         let refused = mirror.handle_frame(&frame).await.unwrap_err();
         assert!(matches!(refused, MirrorError::BadSignature(_)));

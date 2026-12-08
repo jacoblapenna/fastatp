@@ -16,7 +16,7 @@
 
 use thiserror::Error;
 
-use crate::pen::BoxFuture;
+use crate::signer::BoxFuture;
 
 /// Why a source could not do what was asked.
 #[derive(Debug, Error)]
@@ -139,7 +139,7 @@ mod websocket {
     use tokio_tungstenite::tungstenite::error::{CapacityError, Error as SocketError};
 
     use super::{Checkpoint, FrameSource, SourceError};
-    use crate::pen::BoxFuture;
+    use crate::signer::BoxFuture;
 
     /// The sync spec's ceiling on one frame.
     const MAX_FRAME: usize = 5 * 1024 * 1024;

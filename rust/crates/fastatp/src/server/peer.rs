@@ -175,7 +175,7 @@ impl Hosting {
     /// The caller is the owner when it is a `did:key` whose key verifies
     /// the head commit. That admits a rotated-out pen until the new one
     /// pushes; use [`owner_rule`](Hosting::owner_rule) when the host knows
-    /// the current pen. The repo must be frozen (opened with no pen): a
+    /// the current signer. The repo must be frozen (opened with no signer): a
     /// host holding the pen of a repo it serves to that pen is the custody
     /// shape FastATP forbids.
     pub fn owner_pull(mut self) -> Self {
@@ -518,7 +518,7 @@ impl PeerServerBuilder {
 ///
 /// # pollster::block_on(async {
 /// let alice = Identity::builder().bootstrap().await?;
-/// let repo = Repo::open(alice.did(), Some(alice.pen().clone()), alice.storage().clone()).await?;
+/// let repo = Repo::open(alice.did(), Some(alice.signer().clone()), alice.storage().clone()).await?;
 /// let server = PeerServer::new(repo);
 ///
 /// let mut feed = server.subscribe(&Request::get("/")).await;

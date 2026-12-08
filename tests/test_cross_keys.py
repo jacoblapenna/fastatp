@@ -53,7 +53,7 @@ def test_the_same_seed_gives_the_same_did_key(cross_bin, algorithm):
     key = crypto.load_key(SEED, algorithm)
     result = _run(cross_bin, "any-did-key", algorithm, SEED.hex())
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == crypto.encode_any_did_key(key.public_key())
+    assert result.stdout.strip() == crypto.encode_did_key(key.public_key())
 
 
 @pytest.mark.parametrize("algorithm", ALGORITHMS)
@@ -72,7 +72,7 @@ def test_a_python_signature_verifies_in_rust(cross_bin, algorithm):
     context = _context(algorithm)
     key = crypto.load_key(SEED, algorithm)
     signature = crypto.sign_any(key, MESSAGE, context=context)
-    did = crypto.encode_any_did_key(key.public_key())
+    did = crypto.encode_did_key(key.public_key())
     ok = _run(cross_bin, "verify-any", did, context.decode(), MESSAGE.hex(), signature.hex())
     assert ok.returncode == 0, ok.stderr
     tampered = _run(
@@ -84,6 +84,6 @@ def test_a_python_signature_verifies_in_rust(cross_bin, algorithm):
 def test_rust_refuses_an_mldsa_signature_under_another_context(cross_bin):
     key = crypto.load_key(SEED, crypto.MLDSA87)
     signature = crypto.sign_any(key, MESSAGE, context=b"fastatp/continuity")
-    did = crypto.encode_any_did_key(key.public_key())
+    did = crypto.encode_did_key(key.public_key())
     result = _run(cross_bin, "verify-any", did, "another/context", MESSAGE.hex(), signature.hex())
     assert result.returncode == 1

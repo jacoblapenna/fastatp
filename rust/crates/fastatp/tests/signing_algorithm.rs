@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use fastatp::crypto::{AcceptedAlgorithms, Pen, POST_QUANTUM_SIGNING_ALGORITHM, SIGNING_ALGORITHM};
+use fastatp::crypto::{
+    AcceptedAlgorithms, Signer, POST_QUANTUM_SIGNING_ALGORITHM, SIGNING_ALGORITHM,
+};
 use fastatp::dagcbor::Value;
 use fastatp::identity::{Identity, IdentityError};
 use fastatp::mirror::{MirrorError, RepoMirror};
@@ -70,7 +72,7 @@ fn both() -> AcceptedAlgorithms {
 #[test]
 fn a_post_quantum_pen_says_what_it_is_and_signs_commits() {
     run(async {
-        let pen = Pen::generate(POST_QUANTUM_SIGNING_ALGORITHM);
+        let pen = Signer::generate(POST_QUANTUM_SIGNING_ALGORITHM);
         assert_eq!(pen.algorithm(), POST_QUANTUM_SIGNING_ALGORITHM);
         assert!(pen.software_key().is_some());
         let signature = pen.sign(b"hello").await.unwrap();
@@ -85,7 +87,7 @@ fn a_post_quantum_pen_says_what_it_is_and_signs_commits() {
         assert!(format!("{key:?}").len() < 200);
 
         // the default pen is asked the same way, and is what it was
-        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let pen = Signer::generate(SIGNING_ALGORITHM);
         assert_eq!(pen.algorithm(), SIGNING_ALGORITHM.into());
         assert!(pen.software_key().is_some());
         let compact = pen.sign(b"hello").await.unwrap();
@@ -97,10 +99,10 @@ fn a_post_quantum_pen_says_what_it_is_and_signs_commits() {
         assert_eq!(pen.did_key(), fastatp::crypto::encode_did_key(ecdsa));
         // one key is itself, typed either way, and no other
         assert_eq!(key, *ecdsa);
-        assert_ne!(key, Pen::generate(SIGNING_ALGORITHM).public_key());
+        assert_ne!(key, Signer::generate(SIGNING_ALGORITHM).public_key());
         assert_ne!(
             key,
-            Pen::generate(POST_QUANTUM_SIGNING_ALGORITHM).public_key()
+            Signer::generate(POST_QUANTUM_SIGNING_ALGORITHM).public_key()
         );
     });
 }
@@ -113,7 +115,7 @@ fn a_post_quantum_peer_needs_a_domain() {
             .bootstrap()
             .await;
         let given = Identity::builder()
-            .pen(Pen::generate(POST_QUANTUM_SIGNING_ALGORITHM))
+            .signer(Signer::generate(POST_QUANTUM_SIGNING_ALGORITHM))
             .bootstrap()
             .await;
         for refused in [asked, given] {
@@ -235,7 +237,7 @@ mod kept {
             };
             let mut alice = builder().bootstrap().await.unwrap();
             assert_eq!(alice.did(), "did:web:alice.example");
-            assert_eq!(alice.pen().algorithm(), POST_QUANTUM_SIGNING_ALGORITHM);
+            assert_eq!(alice.signer().algorithm(), POST_QUANTUM_SIGNING_ALGORITHM);
             alice
                 .repo_mut()
                 .put_record(NOTE, "first", note("hello"))
@@ -243,7 +245,7 @@ mod kept {
                 .unwrap();
             let head = alice.repo().commit().clone();
             assert_eq!(head.sig.len(), MLDSA87_SIGNATURE_LEN);
-            assert!(head.verify(&alice.pen().public_key()));
+            assert!(head.verify(&alice.signer().public_key()));
 
             // the document names the key where it names any signing key
             let document = alice.pretty_document().unwrap();
@@ -251,17 +253,17 @@ mod kept {
             assert_eq!(named.algorithm(), POST_QUANTUM_SIGNING_ALGORITHM);
             assert_eq!(
                 fastatp::crypto::encode_multikey(&named),
-                alice.pen().multikey()
+                alice.signer().multikey()
             );
             // and a reader that needs one of atproto's two curves is told
             // there is none, by the key and by the strict decoder alike
             assert!(named.ecdsa().is_none());
-            assert!(fastatp::crypto::decode_ecdsa_multikey(&alice.pen().multikey()).is_err());
+            assert!(fastatp::crypto::decode_ecdsa_multikey(&alice.signer().multikey()).is_err());
 
-            let multikey = alice.pen().multikey();
+            let multikey = alice.signer().multikey();
             drop(alice);
             let again = builder().bootstrap().await.unwrap();
-            assert_eq!(again.pen().multikey(), multikey);
+            assert_eq!(again.signer().multikey(), multikey);
             assert_eq!(again.repo().commit(), &head);
             assert!(again.repo().get_record(NOTE, "first").unwrap().is_some());
             // the same state loads without being told the algorithm again
@@ -271,7 +273,7 @@ mod kept {
                 .bootstrap()
                 .await
                 .unwrap();
-            assert_eq!(plain.pen().multikey(), multikey);
+            assert_eq!(plain.signer().multikey(), multikey);
         });
     }
 
@@ -303,7 +305,7 @@ mod kept {
                 .await
                 .unwrap();
 
-            let new_pen = Pen::generate(POST_QUANTUM_SIGNING_ALGORITHM);
+            let new_pen = Signer::generate(POST_QUANTUM_SIGNING_ALGORITHM);
             alice
                 .rotate(
                     new_pen.clone(),
@@ -337,7 +339,7 @@ mod kept {
                 .bootstrap()
                 .await
                 .unwrap();
-            assert_eq!(again.pen().multikey(), new_pen.multikey());
+            assert_eq!(again.signer().multikey(), new_pen.multikey());
             assert_eq!(again.repo().commit(), &head);
         });
     }

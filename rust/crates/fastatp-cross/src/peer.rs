@@ -14,7 +14,7 @@
 //! if the directory holds none, loads it otherwise, and prints what it then
 //! holds as JSON.
 
-use fastatp::crypto::{AnyPrivateKey, Pen, ROTATION_ALGORITHM, SIGNING_ALGORITHM};
+use fastatp::crypto::{AnyPrivateKey, Signer, ROTATION_ALGORITHM, SIGNING_ALGORITHM};
 use fastatp::identity::Identity;
 use fastatp::json;
 
@@ -92,7 +92,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     .map_err(|e| e.to_string())?;
                     identity
                         .rotate(
-                            Pen::generate(SIGNING_ALGORITHM),
+                            Signer::generate(SIGNING_ALGORITHM),
                             &cold,
                             std::slice::from_ref(next_rotation_key),
                         )
@@ -133,12 +133,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let chain = identity.chain();
         let mut summary = serde_json::json!({
             "did": identity.did(),
-            "pen": identity.pen().multikey(),
+            "pen": identity.signer().multikey(),
             "rev": repo.rev(),
             "seq": repo.seq(),
             "commit": repo.commit_cid().to_string(),
-            "head_verifies": repo.commit().verify(&identity.pen().public_key()),
-            "algorithm": identity.pen().algorithm().name(),
+            "head_verifies": repo.commit().verify(&identity.signer().public_key()),
+            "algorithm": identity.signer().algorithm().name(),
             "signature_bytes": repo.commit().sig.len(),
             "records": records,
             "blobs": blobs,

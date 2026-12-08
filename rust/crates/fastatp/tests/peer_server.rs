@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
 
-use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
+use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::repo::{Import, Repo, WriteOp};
 use fastatp::server::{
@@ -35,8 +35,8 @@ fn run<T>(future: impl Future<Output = T>) -> T {
     pollster::block_on(future)
 }
 
-async fn repo() -> (Repo, Pen, Storage) {
-    let pen = Pen::generate(SIGNING_ALGORITHM);
+async fn repo() -> (Repo, Signer, Storage) {
+    let pen = Signer::generate(SIGNING_ALGORITHM);
     let storage = Storage::memory_with_blobs();
     let repo = Repo::create(pen.did_key(), pen.clone(), storage.clone())
         .await
@@ -160,7 +160,7 @@ fn the_sync_routes_serve_the_primary_repo() {
         assert_eq!(checkpoint.header("x-fastatp-rev"), Some(repo.rev()));
         assert_eq!(checkpoint.body, repo.export_car().unwrap());
         let opened = Event::open_checkpoint(&checkpoint.body).unwrap();
-        assert!(opened.commit.verify(&repo.pen().unwrap().public_key()));
+        assert!(opened.commit.verify(&repo.signer().unwrap().public_key()));
 
         let listed = json_body(&server.handle(Request::get(LIST_REPOS_PATH)).await);
         assert_eq!(
@@ -187,7 +187,7 @@ fn the_sync_routes_serve_the_primary_repo() {
             proof.header("content-type"),
             Some("application/vnd.ipld.car")
         );
-        let key = repo.pen().unwrap().public_key();
+        let key = repo.signer().unwrap().public_key();
         let proved = verify_proof(&proof.body, &key.clone(), None).unwrap();
         assert_eq!(
             (proved.did.as_str(), proved.rkey.as_str()),
@@ -717,7 +717,7 @@ fn owner_pull_serves_a_frozen_repo_to_its_own_pen() {
         let mut frozen = Repo::create(&source_did, source_pen.clone(), hosted_storage.clone())
             .await
             .unwrap();
-        frozen.set_pen(None);
+        frozen.set_signer(None);
         let handle = server
             .register(frozen, Hosting::gated().owner_pull())
             .await
@@ -737,7 +737,7 @@ fn owner_pull_serves_a_frozen_repo_to_its_own_pen() {
         )));
         assert_eq!(server.handle(read.clone()).await.status, 404);
         // another pen is a stranger, signature or not
-        let stranger = Pen::generate(SIGNING_ALGORITHM).did_key();
+        let stranger = Signer::generate(SIGNING_ALGORITHM).did_key();
         door.is(Some(ResolvedCaller::signature(stranger)));
         assert_eq!(server.handle(read.clone()).await.status, 404);
 
@@ -769,8 +769,8 @@ fn owner_pull_serves_a_frozen_repo_to_its_own_pen() {
         let mut other_frozen = Repo::open(&other_did, None, other.storage().clone())
             .await
             .unwrap();
-        other_frozen.set_pen(None);
-        let rotated = Pen::generate(SIGNING_ALGORITHM).did_key();
+        other_frozen.set_signer(None);
+        let rotated = Signer::generate(SIGNING_ALGORITHM).did_key();
         let named = rotated.clone();
         server
             .register(

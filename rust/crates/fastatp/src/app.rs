@@ -18,7 +18,7 @@
 //!
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! let me = Identity::builder().state_dir("state").bootstrap().await?;
-//! let repo = Repo::open(me.did(), Some(me.pen().clone()), me.storage().clone()).await?;
+//! let repo = Repo::open(me.did(), Some(me.signer().clone()), me.storage().clone()).await?;
 //! let app = PeerApp::new(PeerServer::new(repo), KeyResolver);
 //!
 //! // every verified note from a peer this app follows
@@ -61,7 +61,6 @@ use crate::cid::Cid;
 use crate::crypto::AcceptedAlgorithms;
 use crate::dagcbor::Value;
 use crate::mirror::{MirrorError, RepoMirror};
-use crate::pen::BoxFuture;
 use crate::policy::{
     DeprecatedKey, DeprecatedKeyHandler, DroppedHandler, Ended, FollowEnded, FollowEndedHandler,
     Next, Refusal, RefusalHandler, Refused, Seen,
@@ -69,6 +68,7 @@ use crate::policy::{
 use crate::repo::CommitEvent;
 use crate::resolver::Resolver;
 use crate::server::{now_iso, PeerServer, PeerServerError};
+use crate::signer::BoxFuture;
 use crate::source::{FrameSource, SourceError, WebSocketSource};
 
 /// A verified record, as a handler receives it.

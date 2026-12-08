@@ -9,7 +9,7 @@ use fastatp_core::cid::Cid;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{locked, BlobInfo, BlobStore, BlockStore, Head, HeadStore, StorageError};
-use crate::pen::BoxFuture;
+use crate::signer::BoxFuture;
 
 /// The file a [`SqliteStore`] keeps blocks and heads in.
 pub const BLOCKS_FILE: &str = "blocks.sqlite";

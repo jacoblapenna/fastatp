@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
+use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::proof::{self, Expect, ProofError, VerifyError};
 use fastatp::repo::Repo;
@@ -38,8 +38,8 @@ impl Resolver for Directory {
     }
 }
 
-fn document(did: &str, signing: &Pen, rotation: &[&Pen]) -> Value {
-    let method = |fragment: &str, pen: &Pen| {
+fn document(did: &str, signing: &Signer, rotation: &[&Signer]) -> Value {
+    let method = |fragment: &str, pen: &Signer| {
         Value::map(vec![
             ("id", Value::from(format!("{did}#{fragment}"))),
             ("type", Value::from("Multikey")),
@@ -66,8 +66,8 @@ fn document(did: &str, signing: &Pen, rotation: &[&Pen]) -> Value {
 }
 
 /// Alice's repo with two notes, and the pen that signs it.
-async fn alice() -> (Repo, Pen) {
-    let pen = Pen::generate(SIGNING_ALGORITHM);
+async fn alice() -> (Repo, Signer) {
+    let pen = Signer::generate(SIGNING_ALGORITHM);
     let mut repo = Repo::create(ALICE, pen.clone(), Storage::memory())
         .await
         .unwrap();
@@ -80,7 +80,7 @@ async fn alice() -> (Repo, Pen) {
 fn a_proof_verifies_through_a_resolver_and_names_who_signed() {
     run(async {
         let (repo, pen) = alice().await;
-        let cold = Pen::generate(SIGNING_ALGORITHM);
+        let cold = Signer::generate(SIGNING_ALGORITHM);
         let directory = Directory(Some(document(ALICE, &pen, &[&cold])));
         let mail = repo.prove(NOTE, "one").unwrap();
 
@@ -109,7 +109,7 @@ fn a_proof_verifies_through_a_resolver_and_names_who_signed() {
 #[test]
 fn a_did_key_proof_needs_no_resolver_at_all() {
     run(async {
-        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let pen = Signer::generate(SIGNING_ALGORITHM);
         let did = pen.did_key();
         let mut repo = Repo::create(&did, pen, Storage::memory()).await.unwrap();
         repo.put_record(NOTE, "one", note("one")).await.unwrap();
@@ -166,7 +166,7 @@ fn a_tampered_proof_is_refused_wherever_the_byte_is() {
 fn only_a_current_signing_key_of_the_signers_own_document_counts() {
     run(async {
         let (repo, pen) = alice().await;
-        let stranger = Pen::generate(SIGNING_ALGORITHM);
+        let stranger = Signer::generate(SIGNING_ALGORITHM);
         let mail = repo.prove(NOTE, "one").unwrap();
         let check = |document: Option<Value>| {
             let mail = mail.clone();

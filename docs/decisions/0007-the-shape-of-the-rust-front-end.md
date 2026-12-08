@@ -62,18 +62,27 @@ Their async methods therefore return a boxed future (`BoxFuture`). That
 costs one allocation per call, on paths that already wait on a disk or a
 device.
 
-### 4. The pen is one type
+### 4. The pen is one type, named `Signer`
 
-`Pen` is the key a peer signs with: a software key, or a `HardwareSigner`
+`Signer` is the key a peer signs with: a software key, or a `HardwareSigner`
 whose key the process never sees. Everything a peer signs day to day
-(commits, record proofs, the rotation probe) takes a `Pen`, so rotating
-between software and hardware changes no types. A `Pen` normalizes and
+(commits, record proofs, the rotation probe) takes a `Signer`, so rotating
+between software and hardware changes no types. A `Signer` normalizes and
 verifies every signature a device returns before it is used, as
 `sign_with` does in Python.
 
 The cold rotation key is not a pen. It signs one continuity page and is
 spent, it is of another algorithm, and it is not meant to be on the
 device: `rotate` takes it as an `AnyPrivateKey`, as Python does.
+
+**Amended 2026-12-07.** This type was first named `Pen`, after the word the guides use for this
+key. The maintainer had it renamed before the release that first carries
+it (2026-12-07): "signer is very clear that its the thing that signs. A
+pen writes, and signing is only part of writing", and a type name has to
+read plainly for as long as the crate lasts. It is also the name Python
+uses (`Signer`, `signer=`) and the word Rust's cryptography crates use.
+The device trait keeps its name, `HardwareSigner`. "Pen" stays the word
+the guides and the stored formats use.
 
 ### 5. One peer's files open from either language
 
