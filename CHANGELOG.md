@@ -156,8 +156,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
     `encode_did_key`, `decode_multikey` and `decode_did_key`. Where a
     key must be ECDSA (a `did:key` identity, a delegated key), it is
     read with `crypto::decode_ecdsa_multikey` or `decode_ecdsa_did_key`,
-    which refuse any other. Also `IdentityError::DomainRequired` and
-    `crypto::COMMIT_CONTEXT`.
+    which refuse any other. Two more names are new:
+    `IdentityError::DomainRequired`, for a post-quantum pen asked for
+    with no domain, and `crypto::COMMIT_CONTEXT`.
   - What stays ECDSA: `did:key` identities (ephemeral peers, delegated
     keys, browser pens) and Rust's `HardwareSigner`.
 - A Rust peer and a Python peer keep the same state directory and the
