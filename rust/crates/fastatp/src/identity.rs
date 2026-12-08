@@ -882,7 +882,7 @@ impl Identity {
     /// `next_rotation_keys` names the keys that may sign the next page, as
     /// `did:key` strings or their hashes. Mint and store the next cold key
     /// before rotating, so a crash can never leave an identity no key can
-    /// rotate. Every check runs before anything changes. `new_pen` may be a
+    /// rotate. Every check runs before anything changes. `new_signer` may be a
     /// hardware pen: an identity can rotate onto one, or off one.
     ///
     /// The identity turns its page before the repo head is re-signed, and a

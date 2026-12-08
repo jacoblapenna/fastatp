@@ -437,7 +437,7 @@ impl Repo {
         Ok(())
     }
 
-    /// Load `did`'s current head from the storage. `pen: None` opens it
+    /// Load `did`'s current head from the storage. `signer: None` opens it
     /// frozen: it reads and takes verified imports, and never commits.
     pub async fn open(
         did: impl Into<String>,
@@ -507,7 +507,7 @@ impl Repo {
         self.signer.as_ref()
     }
 
-    /// Sign later commits with `pen` (after a key rotation), or freeze the
+    /// Sign later commits with `signer` (after a key rotation), or freeze the
     /// repo with `None`. Nothing is re-signed until [`Repo::recommit`] or
     /// the next write.
     pub fn set_signer(&mut self, signer: Option<Signer>) {
