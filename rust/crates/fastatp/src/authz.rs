@@ -360,6 +360,13 @@ impl Delegation {
         }
     }
 
+    /// Whether the delegation has ended at `now_micros` (microseconds
+    /// since the Unix epoch). One with no expiry has not, and an expiry
+    /// that cannot be read has passed.
+    pub fn is_expired(&self, now_micros: i64) -> bool {
+        authz::is_expired(self.expires_at.as_deref(), now_micros)
+    }
+
     /// The record.
     pub fn to_value(&self) -> Value {
         record(

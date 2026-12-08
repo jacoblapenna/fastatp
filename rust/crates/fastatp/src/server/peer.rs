@@ -722,6 +722,16 @@ impl PeerServer {
         self.inner.dids()
     }
 
+    /// The handle of the repo hosted for `did`, or none if no such repo
+    /// is hosted or its time has passed: an expired repo is retired here.
+    pub async fn hosted(&self, did: &str) -> Option<RepoHandle> {
+        let host = self.resolve_host(Some(did)).await?;
+        Some(RepoHandle {
+            inner: self.inner.clone(),
+            host,
+        })
+    }
+
     /// The host for `did` (the primary for none), unless its time has
     /// passed: an expired repo is retired here, on the next request for it.
     async fn resolve_host(&self, did: Option<&str>) -> Option<Arc<Host>> {

@@ -284,6 +284,9 @@ fn a_delegation_in_another_name_or_past_its_time_vouches_for_nobody() {
             expires_at: Some("2020-01-01T00:00:00.000Z".into()),
             ..Delegation::new(ROOT, pen.did_key())
         };
+        // (a time in 2027, in microseconds)
+        assert!(stale.is_expired(1_800_000_000_000_000));
+        assert!(!Delegation::new(ROOT, pen.did_key()).is_expired(1_800_000_000_000_000));
         handle
             .put_record(DELEGATION_COLLECTION, "3kaaaaaaaaa25", stale.to_value())
             .await
