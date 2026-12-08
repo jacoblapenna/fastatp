@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fastatp_core::authz::{self, Grant};
 use fastatp_core::cid::Cid;
-use fastatp_core::crypto::decode_did_key;
+use fastatp_core::crypto::decode_ecdsa_did_key;
 use fastatp_core::dagcbor::{DagCborError, Value};
 use fastatp_core::doorman::{self, Caller, CatchUp, OwnerClaim, Standing, Verdict};
 use fastatp_core::serve::{self, Listing, Refusal, SyncRoute};
@@ -1065,7 +1065,7 @@ fn is_owner(caller: &ResolvedCaller, host: &Host, repo: &Repo) -> bool {
             OwnerPull::Rule(rule) => rule(repo).as_deref() == Some(caller.did.as_str()),
             // not a key at all is not an owner, and not an error
             OwnerPull::HeadCommit => {
-                decode_did_key(&caller.did).is_ok_and(|key| repo.commit().verify(&key))
+                decode_ecdsa_did_key(&caller.did).is_ok_and(|key| repo.commit().verify(&key))
             }
         },
     }

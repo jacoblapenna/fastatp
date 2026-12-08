@@ -3,9 +3,7 @@
 
 use std::sync::Arc;
 
-use fastatp::crypto::{
-    encode_any_did_key, AnyPrivateKey, Pen, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
-};
+use fastatp::crypto::{encode_did_key, AnyPrivateKey, Pen, ROTATION_ALGORITHM, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::did::Chain;
 use fastatp::identity::Identity;
@@ -134,7 +132,7 @@ fn a_shelf_takes_a_chain_that_certifies_itself_and_serves_it() {
 
         // a rotation arrives as a longer chain, and the old one cannot come back
         let short = chain_body(alice.chain().unwrap());
-        let next = encode_any_did_key(&AnyPrivateKey::generate(ROTATION_ALGORITHM).public_key());
+        let next = encode_did_key(&AnyPrivateKey::generate(ROTATION_ALGORITHM).public_key());
         alice
             .rotate(Pen::generate(SIGNING_ALGORITHM), &rotation, &[next])
             .await

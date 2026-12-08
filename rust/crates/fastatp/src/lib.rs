@@ -95,11 +95,11 @@ pub use pen::BoxFuture;
 pub mod crypto {
     pub use crate::pen::{HardwareSigner, Pen};
     pub use fastatp_core::crypto::{
-        decode_any_did_key, decode_any_multikey, decode_did_key, decode_multikey,
-        encode_any_did_key, encode_any_multikey, encode_did_key, encode_multikey, sign_message,
-        verify_any, verify_signature, AcceptedAlgorithms, Algorithm, AnyPrivateKey, AnyPublicKey,
-        CryptoError, Curve, PrivateKey, PublicKey, COMMIT_CONTEXT, POST_QUANTUM_SIGNING_ALGORITHM,
-        ROTATION_ALGORITHM, SIGNING_ALGORITHM,
+        decode_did_key, decode_ecdsa_did_key, decode_ecdsa_multikey, decode_multikey,
+        encode_did_key, encode_multikey, sign_message, verify_any, verify_signature,
+        AcceptedAlgorithms, Algorithm, AnyPrivateKey, AnyPublicKey, CryptoError, Curve, PrivateKey,
+        PublicKey, COMMIT_CONTEXT, POST_QUANTUM_SIGNING_ALGORITHM, ROTATION_ALGORITHM,
+        SIGNING_ALGORITHM,
     };
 }
 

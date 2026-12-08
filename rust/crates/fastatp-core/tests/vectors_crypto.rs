@@ -5,7 +5,9 @@
 
 mod common;
 
-use fastatp_core::crypto::{decode_did_key, encode_did_key, verify_signature, Curve, PrivateKey};
+use fastatp_core::crypto::{
+    decode_ecdsa_did_key, encode_did_key, verify_signature, Curve, PrivateKey,
+};
 use fastatp_core::tid::decode_tid;
 
 /// Minimal base64 decode (standard alphabet, padding optional) — the
@@ -42,7 +44,7 @@ fn signature_fixtures() {
     let mut accepted = 0;
     let mut rejected = 0;
     for fx in &fixtures {
-        let public = decode_did_key(fx["publicKeyDid"].as_str().unwrap()).unwrap();
+        let public = decode_ecdsa_did_key(fx["publicKeyDid"].as_str().unwrap()).unwrap();
         let message = b64(fx["messageBase64"].as_str().unwrap());
         let signature = b64(fx["signatureBase64"].as_str().unwrap());
         let expected = fx["validSignature"].as_bool().unwrap();

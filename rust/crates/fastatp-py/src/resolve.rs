@@ -104,12 +104,12 @@ pub fn resolve_signing_key_candidates(
     document: &Bound<'_, PyAny>,
     accepted: Vec<String>,
 ) -> PyResult<Vec<String>> {
-    use fastatp_core::crypto::{encode_any_multikey, AcceptedAlgorithms};
+    use fastatp_core::crypto::{encode_multikey, AcceptedAlgorithms};
 
     let document = to_value(document, 0)?;
     let accepted = AcceptedAlgorithms::parse(&accepted).map_err(Error::from)?;
     let keys = resolve::record_signing_keys(&document, &accepted).map_err(Error::from)?;
-    Ok(keys.iter().map(encode_any_multikey).collect())
+    Ok(keys.iter().map(encode_multikey).collect())
 }
 
 /// A shelf's refusal as the answer it becomes: status, error name, message.

@@ -21,8 +21,8 @@ use thiserror::Error;
 
 use crate::cid::Cid;
 use crate::crypto::{
-    decode_any_did_key, decode_any_multikey, decode_legacy_2019_key, encode_any_did_key,
-    encode_any_multikey, sha256, sign_any, verify_any, AnyPrivateKey, AnyPublicKey, CryptoError,
+    decode_did_key, decode_legacy_2019_key, decode_multikey, encode_did_key, encode_multikey,
+    sha256, sign_any, verify_any, AnyPrivateKey, AnyPublicKey, CryptoError,
 };
 use crate::dagcbor::{self, DagCborError, Value};
 
@@ -116,7 +116,7 @@ pub enum ContinuityError {
 /// (sha2-256) of the key's multicodec-tagged bytes (mirrors Python's
 /// `rotation_key_hash`).
 pub fn rotation_key_hash(public_key: &AnyPublicKey) -> String {
-    let multikey = encode_any_multikey(public_key);
+    let multikey = encode_multikey(public_key);
     let tagged = bs58::decode(&multikey[1..])
         .into_vec()
         .expect("a multikey we just encoded decodes");
@@ -326,9 +326,9 @@ pub fn doc_signing_multikey(document: &Value) -> Result<String, ContinuityError>
     // the key is read as whatever its multicodec says it is.
     let key = match decode_legacy_2019_key(kind, &multibase) {
         Some(key) => AnyPublicKey::Ecdsa(key?),
-        None => decode_any_multikey(&multibase)?,
+        None => decode_multikey(&multibase)?,
     };
-    Ok(encode_any_multikey(&key))
+    Ok(encode_multikey(&key))
 }
 
 fn has_public_rotation_keys(document: &Value) -> Result<bool, ContinuityError> {
@@ -380,7 +380,7 @@ impl Chain {
             .iter()
             .skip(1)
             .filter_map(|page| page.rotation_key.as_deref())
-            .map(|did| Ok(rotation_key_hash(&decode_any_did_key(did)?)))
+            .map(|did| Ok(rotation_key_hash(&decode_did_key(did)?)))
             .collect()
     }
 
@@ -439,7 +439,7 @@ impl Chain {
         let signature = sign_any(rotation_private_key, &payload, ROTATION_CONTEXT)?;
         self.pages.push(ChainPage {
             document: new_document,
-            rotation_key: Some(encode_any_did_key(&public)),
+            rotation_key: Some(encode_did_key(&public)),
             signature: Some(signature),
         });
         Ok(())
@@ -536,7 +536,7 @@ impl Chain {
             else {
                 return Err(ContinuityError::MissingSignature(i));
             };
-            let key = decode_any_did_key(rotation_key)
+            let key = decode_did_key(rotation_key)
                 .map_err(|error| ContinuityError::BadRotationKey { page: i, error })?;
             let used = rotation_key_hash(&key);
             if !next_rotation_key_hashes(prev)?.contains(&used) {

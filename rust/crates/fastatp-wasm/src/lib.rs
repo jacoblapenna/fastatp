@@ -20,8 +20,8 @@ use zeroize::{Zeroize, Zeroizing};
 use fastatp_core::challenge::{challenge_message, is_valid_did_syntax};
 use fastatp_core::continuity::{build_document, rotation_key_hash, Chain};
 use fastatp_core::crypto::{
-    decode_did_key, decode_multikey, encode_any_did_key, AnyPrivateKey, AnyPublicKey, PublicKey,
-    Signer as _, ROTATION_ALGORITHM,
+    decode_ecdsa_did_key, decode_ecdsa_multikey, encode_did_key, AnyPrivateKey, AnyPublicKey,
+    PublicKey, Signer as _, ROTATION_ALGORITHM,
 };
 use fastatp_core::mst::MemoryBlockStore;
 use fastatp_core::repo::{ExternalClock, Repo};
@@ -36,9 +36,9 @@ fn js_error(context: &str, error: impl std::fmt::Debug) -> JsError {
 /// A public key given as a `did:key` or a bare multikey.
 fn parse_public_key(did_key_or_multikey: &str) -> Result<PublicKey, JsError> {
     if did_key_or_multikey.starts_with("did:key:") {
-        decode_did_key(did_key_or_multikey)
+        decode_ecdsa_did_key(did_key_or_multikey)
     } else {
-        decode_multikey(did_key_or_multikey)
+        decode_ecdsa_multikey(did_key_or_multikey)
     }
     .map_err(|e| js_error("key", e))
 }
@@ -156,7 +156,7 @@ fn mint_paper_root() -> Result<(String, String, Zeroizing<String>), JsError> {
         let hex = Zeroizing::new(data_encoding::HEXLOWER.encode(&bytes[..]));
         let public = key.public_key();
         drop(key); // the key zeroizes on drop: the peer retains no rotation material
-        return Ok((encode_any_did_key(&public), rotation_key_hash(&public), hex));
+        return Ok((encode_did_key(&public), rotation_key_hash(&public), hex));
     }
 }
 
@@ -168,7 +168,7 @@ fn mint_paper_root() -> Result<(String, String, Zeroizing<String>), JsError> {
 #[wasm_bindgen]
 pub fn rotation_did_from_secret(secret_hex: String) -> Result<String, JsError> {
     let key = paper_root_key(secret_hex)?;
-    Ok(encode_any_did_key(&key.public_key())) // the key zeroizes on drop
+    Ok(encode_did_key(&key.public_key())) // the key zeroizes on drop
 }
 
 /// Decode a typed paper secret into its rotation key, wiping every buffer that

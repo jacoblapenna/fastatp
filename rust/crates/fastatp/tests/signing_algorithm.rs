@@ -219,7 +219,7 @@ fn a_mirror_follows_a_post_quantum_repo_only_when_told_to_accept_it() {
 mod kept {
     use fastatp::crypto::{AnyPrivateKey, ROTATION_ALGORITHM};
     use fastatp::did::rotation_key_hash;
-    use fastatp::resolver::{any_signing_key, signing_key};
+    use fastatp::resolver::signing_key;
 
     use super::*;
 
@@ -243,18 +243,20 @@ mod kept {
                 .unwrap();
             let head = alice.repo().commit().clone();
             assert_eq!(head.sig.len(), MLDSA87_SIGNATURE_LEN);
-            assert!(head.verify_any(&alice.pen().public_key()));
+            assert!(head.verify(&alice.pen().public_key()));
 
             // the document names the key where it names any signing key
             let document = alice.pretty_document().unwrap();
-            let named = any_signing_key(&document).unwrap();
+            let named = signing_key(&document).unwrap();
             assert_eq!(named.algorithm(), POST_QUANTUM_SIGNING_ALGORITHM);
             assert_eq!(
-                fastatp::crypto::encode_any_multikey(&named),
+                fastatp::crypto::encode_multikey(&named),
                 alice.pen().multikey()
             );
-            // and a reader of atproto's two curves finds no key it knows
-            assert!(signing_key(&document).is_err());
+            // and a reader that needs one of atproto's two curves is told
+            // there is none, by the key and by the strict decoder alike
+            assert!(named.ecdsa().is_none());
+            assert!(fastatp::crypto::decode_ecdsa_multikey(&alice.pen().multikey()).is_err());
 
             let multikey = alice.pen().multikey();
             drop(alice);
@@ -314,7 +316,7 @@ mod kept {
             // one commit re-vouches for the whole repo under the new key
             let head = alice.repo().commit().clone();
             assert_eq!(head.sig.len(), MLDSA87_SIGNATURE_LEN);
-            assert!(head.verify_any(&new_pen.public_key()));
+            assert!(head.verify(&new_pen.public_key()));
             assert!(alice.repo().get_record(NOTE, "first").unwrap().is_some());
 
             // a follower that does not accept the new algorithm refuses the

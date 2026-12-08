@@ -765,7 +765,7 @@ fn empty_witness_proof_is_distinguished_from_ambiguity() {
 
     let key = PrivateKey::generate(Curve::K256);
     let public: fastatp_core::crypto::AnyPublicKey = key.public_key().into();
-    let did = fastatp_core::crypto::encode_any_did_key(&public);
+    let did = fastatp_core::crypto::encode_did_key(&public);
     let mut repo = pollster::block_on(Repo::new(&did, SoftwareSigner::new(key))).unwrap();
     let record = fastatp_core::dagcbor::Value::map(vec![(
         "$type",

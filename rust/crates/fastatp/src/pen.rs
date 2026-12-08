@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use fastatp_core::crypto::{
-    commit_context, encode_any_did_key, encode_any_multikey, normalize_signature, sign_any,
+    commit_context, encode_did_key, encode_multikey, normalize_signature, sign_any,
     verify_signature, Algorithm, AnyPrivateKey, AnyPublicKey, CryptoError, PublicKey, Signer,
 };
 
@@ -131,14 +131,14 @@ impl Pen {
 
     /// The public key as a Multikey, the form a DID document carries.
     pub fn multikey(&self) -> String {
-        encode_any_multikey(&self.public)
+        encode_multikey(&self.public)
     }
 
     /// The public key as a `did:key`. For an algorithm whose keys are
     /// large this is longer than a DID may be, so it names the key and is
     /// never an identity (ADR 0009, decision 5).
     pub fn did_key(&self) -> String {
-        encode_any_did_key(&self.public)
+        encode_did_key(&self.public)
     }
 
     /// The private key, when the pen is a software one; `None` for a pen

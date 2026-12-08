@@ -101,7 +101,7 @@ pub fn crypto_post_quantum_signing_algorithm() -> &'static str {
 pub fn crypto_encode_multikey(algorithm: &str, public: &[u8]) -> PyResult<String> {
     let algorithm = Algorithm::parse(algorithm).map_err(Error::from)?;
     let key = AnyPublicKey::from_public_bytes(algorithm, public).map_err(Error::from)?;
-    Ok(crypto::encode_any_multikey(&key))
+    Ok(crypto::encode_multikey(&key))
 }
 
 /// The algorithm that replaces `algorithm`, if it is on its way out: the
@@ -124,9 +124,9 @@ pub fn crypto_decode_multikey<'py>(
     ecdsa_only: bool,
 ) -> PyResult<(&'static str, Bound<'py, PyBytes>)> {
     let key = if ecdsa_only {
-        AnyPublicKey::Ecdsa(crypto::decode_multikey(multikey).map_err(Error::from)?)
+        AnyPublicKey::Ecdsa(crypto::decode_ecdsa_multikey(multikey).map_err(Error::from)?)
     } else {
-        crypto::decode_any_multikey(multikey).map_err(Error::from)?
+        crypto::decode_multikey(multikey).map_err(Error::from)?
     };
     Ok((
         key.algorithm().name(),

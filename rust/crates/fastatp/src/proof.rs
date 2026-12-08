@@ -147,7 +147,7 @@ pub async fn verify<R: Resolver + ?Sized>(
                 algorithm,
             },
         })?;
-    if !keys.iter().any(|key| opened.commit.verify_any(key)) {
+    if !keys.iter().any(|key| opened.commit.verify(key)) {
         return Err(ProofError::SignatureInvalid.into());
     }
     Ok(opened.record(expect.path)?)

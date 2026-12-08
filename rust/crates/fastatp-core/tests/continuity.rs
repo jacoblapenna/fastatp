@@ -11,8 +11,7 @@ use fastatp_core::continuity::{
     ContinuityError, ROTATION_CONTEXT, SCID_PLACEHOLDER,
 };
 use fastatp_core::crypto::{
-    encode_any_did_key, encode_did_key, encode_multikey, sign_any, AnyPrivateKey, Curve,
-    PrivateKey, ROTATION_ALGORITHM,
+    encode_did_key, encode_multikey, sign_any, AnyPrivateKey, Curve, PrivateKey, ROTATION_ALGORITHM,
 };
 use fastatp_core::dagcbor::Value;
 
@@ -78,7 +77,7 @@ fn genesis_publishes_no_rotation_public_key() {
     let (chain, rotation) = mint();
     let page = &chain.to_value();
     let text = format!("{page:?}");
-    let did = fastatp_core::crypto::encode_any_did_key(&rotation.public_key());
+    let did = fastatp_core::crypto::encode_did_key(&rotation.public_key());
     assert!(!text.contains(&did));
     assert!(chain.pages[0].rotation_key.is_none());
 }
@@ -164,7 +163,7 @@ fn a_served_page_that_lists_no_next_keys_does_not_verify() {
     let signature = sign_any(&rotation, &payload, ROTATION_CONTEXT).unwrap();
     chain.pages.push(ChainPage {
         document,
-        rotation_key: Some(encode_any_did_key(&rotation.public_key())),
+        rotation_key: Some(encode_did_key(&rotation.public_key())),
         signature: Some(signature),
     });
     match chain.verify() {
@@ -275,7 +274,7 @@ fn a_genesis_altered_and_then_signed_over_still_does_not_verify() {
     let signature = sign_any(&rotation, &payload, ROTATION_CONTEXT).unwrap();
     forged.pages.push(ChainPage {
         document: next,
-        rotation_key: Some(encode_any_did_key(&rotation.public_key())),
+        rotation_key: Some(encode_did_key(&rotation.public_key())),
         signature: Some(signature),
     });
     match forged.verify() {
@@ -393,8 +392,8 @@ fn value_round_trip_preserves_verification() {
 fn a_hash_list_holds_hashes_and_nothing_else() {
     let key = rotation_key(4);
     check_rotation_key_hash(&hash_of(&key)).unwrap();
-    let did = fastatp_core::crypto::encode_any_did_key(&key.public_key());
-    let multikey = fastatp_core::crypto::encode_any_multikey(&key.public_key());
+    let did = fastatp_core::crypto::encode_did_key(&key.public_key());
+    let multikey = fastatp_core::crypto::encode_multikey(&key.public_key());
     let no_prefix = hash_of(&key)[1..].to_owned();
     for bad in [
         did.as_str(),
@@ -424,7 +423,7 @@ fn a_hash_list_holds_hashes_and_nothing_else() {
 #[test]
 fn a_did_key_on_a_new_page_is_refused_and_fails_verify() {
     let (mut chain, rotation) = mint();
-    let did = fastatp_core::crypto::encode_any_did_key(&rotation_key(2).public_key());
+    let did = fastatp_core::crypto::encode_did_key(&rotation_key(2).public_key());
     match chain.append(next_page(&chain, std::slice::from_ref(&did)), &rotation) {
         Err(ContinuityError::BadKeyHash(_)) => {}
         other => panic!("expected BadKeyHash, got {other:?}"),

@@ -44,9 +44,8 @@ use std::process::ExitCode;
 
 use fastatp_core::continuity::{self, Chain};
 use fastatp_core::crypto::{
-    decode_any_did_key, decode_did_key, decode_multikey, encode_any_did_key, encode_did_key,
-    encode_multikey, sign_any, verify_any, Algorithm, AnyPrivateKey, Curve, PrivateKey, PublicKey,
-    SoftwareSigner,
+    decode_did_key, decode_ecdsa_did_key, decode_ecdsa_multikey, encode_did_key, encode_multikey,
+    sign_any, verify_any, Algorithm, AnyPrivateKey, Curve, PrivateKey, PublicKey, SoftwareSigner,
 };
 use fastatp_core::dagcbor::Value;
 use fastatp_core::repo::{verify_proof, Repo};
@@ -90,9 +89,9 @@ fn main() -> ExitCode {
 
 fn parse_key(spec: &str) -> Result<PublicKey, String> {
     let decoded = if spec.starts_with("did:key:") {
-        decode_did_key(spec)
+        decode_ecdsa_did_key(spec)
     } else {
-        decode_multikey(spec)
+        decode_ecdsa_multikey(spec)
     };
     decoded.map_err(|e| format!("bad key {spec:?}: {e}"))
 }
@@ -267,7 +266,7 @@ fn make_genesis(args: &[String]) -> Result<(), String> {
     // because that is what a browser mints.
     let rotation = fresh_rotation_key()?;
     let next_rotation = fresh_rotation_key()?;
-    let rotation_did = encode_any_did_key(&rotation.public_key());
+    let rotation_did = encode_did_key(&rotation.public_key());
     let signing = PrivateKey::generate(Curve::P256);
     let signing_multikey = encode_multikey(&signing.public_key());
 
@@ -377,7 +376,7 @@ fn any_did_key(args: &[String]) -> Result<(), String> {
         return Err("any-did-key <algorithm> <secret_hex>".into());
     };
     let key = any_private_key(algorithm, secret_hex)?;
-    println!("{}", encode_any_did_key(&key.public_key()));
+    println!("{}", encode_did_key(&key.public_key()));
     Ok(())
 }
 
@@ -396,7 +395,7 @@ fn verify_any_command(args: &[String]) -> Result<(), String> {
     let [did_key, context, message_hex, signature_hex] = args else {
         return Err("verify-any <did_key> <context> <message_hex> <signature_hex>".into());
     };
-    let key = decode_any_did_key(did_key).map_err(|e| e.to_string())?;
+    let key = decode_did_key(did_key).map_err(|e| e.to_string())?;
     if verify_any(
         &key,
         &hex(message_hex)?,

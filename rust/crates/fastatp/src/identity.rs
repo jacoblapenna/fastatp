@@ -72,7 +72,7 @@ use fastatp_core::continuity::{
     ContinuityError,
 };
 use fastatp_core::crypto::{
-    decode_any_did_key, Algorithm, AnyPrivateKey, CryptoError, Curve, ROTATION_ALGORITHM,
+    decode_did_key, Algorithm, AnyPrivateKey, CryptoError, Curve, ROTATION_ALGORITHM,
     SIGNING_ALGORITHM,
 };
 use fastatp_core::dagcbor::Value;
@@ -222,7 +222,7 @@ fn rotation_hashes(keys: &[String]) -> Result<Vec<String>, IdentityError> {
             hashes.push(entry.clone());
             continue;
         }
-        let key = decode_any_did_key(entry)
+        let key = decode_did_key(entry)
             .map_err(|e| IdentityError::BadRotationKey(format!("{short}... is bad: {e}")))?;
         if key.algorithm() != ROTATION_ALGORITHM {
             return Err(IdentityError::BadRotationKey(format!(

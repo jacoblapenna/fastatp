@@ -144,9 +144,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
     refuses a pen for its algorithm. `AnyPublicKey::ecdsa` gives the
     ECDSA key when it is one, for the functions typed to atproto's two
     curves, and an `AnyPublicKey` compares and prints.
-    `Import::verify_key` takes a key of any algorithm. Also
-    `Commit::verify_any`, `resolver::any_signing_key`,
-    `IdentityError::DomainRequired` and `crypto::COMMIT_CONTEXT`.
+    `Import::verify_key` takes a key of any algorithm. There is one
+    function per job, and it takes a key of any algorithm:
+    `Commit::verify`, `resolver::signing_key`, `crypto::encode_multikey`,
+    `encode_did_key`, `decode_multikey` and `decode_did_key`. Where a
+    key must be ECDSA (a `did:key` identity, a delegated key), it is
+    read with `crypto::decode_ecdsa_multikey` or `decode_ecdsa_did_key`,
+    which refuse any other. Also `IdentityError::DomainRequired` and
+    `crypto::COMMIT_CONTEXT`.
   - What stays ECDSA: `did:key` identities (ephemeral peers, delegated
     keys, browser pens) and Rust's `HardwareSigner`.
 - A Rust peer and a Python peer keep the same state directory and the

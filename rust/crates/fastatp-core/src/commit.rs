@@ -8,10 +8,11 @@
 //! never point `prev` at an older commit — there is no walkable history
 //! chain.
 
+use std::borrow::Cow;
 use thiserror::Error;
 
 use crate::cid::Cid;
-use crate::crypto::{verify_signature, AnyPublicKey, CryptoError, PublicKey, Signer};
+use crate::crypto::{AnyPublicKey, CryptoError, Signer};
 use crate::dagcbor::{self, Value};
 use crate::tid;
 
@@ -104,18 +105,17 @@ impl Commit {
         Cid::from_dag_cbor(&self.to_dag_cbor())
     }
 
-    /// Verify the commit signature (compact low-S; high-S and DER rejected).
-    pub fn verify(&self, public_key: &PublicKey) -> bool {
-        verify_signature(public_key, &self.unsigned_dag_cbor(), &self.sig)
-    }
-
     /// Verify the commit signature under a key of any algorithm the core
-    /// implements (ADR 0009): an ECDSA key as [`Commit::verify`] does, an
-    /// ML-DSA key under the commit context. Whether the algorithm is one
-    /// the caller accepts is decided before this, where the key is chosen
+    /// implements (ADR 0009): an ECDSA signature must be compact and low-S
+    /// (high-S and DER are rejected), and an ML-DSA one made under the
+    /// commit context. Takes an [`AnyPublicKey`] or an ECDSA `PublicKey`
+    /// by reference. Whether the algorithm is one the caller accepts is
+    /// decided before this, where the key is chosen
     /// ([`crate::resolve::record_signing_keys`]).
-    pub fn verify_any(&self, public_key: &AnyPublicKey) -> bool {
-        public_key.verify_commit(&self.unsigned_dag_cbor(), &self.sig)
+    pub fn verify<'a>(&self, public_key: impl Into<Cow<'a, AnyPublicKey>>) -> bool {
+        public_key
+            .into()
+            .verify_commit(&self.unsigned_dag_cbor(), &self.sig)
     }
 
     /// Sign a new commit through the [`Signer`] seam (async so the browser's
