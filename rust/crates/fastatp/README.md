@@ -29,7 +29,9 @@ atproto interop vectors. `PeerApp` (with the `http` feature) puts these together
 writes records, follows other peers, and hands the records that verified
 to the handler you registered for their type
 ([`examples/two_peers.rs`](examples/two_peers.rs) runs two of them on
-real sockets). Private channels arrive release by release.
+real sockets). `#[derive(Lexicon)]` makes a struct a record type with
+its own lexicon document, and checks every record against it. Private
+channels arrive release by release.
 
 ```rust
 use fastatp::dagcbor::Value;

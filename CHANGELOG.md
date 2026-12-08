@@ -15,6 +15,28 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Added
+
+- Lexicons in the `fastatp` crate (ADR 0011). Nothing changes for a
+  Python user: a Pydantic `Lexicon` class is what it was.
+  - `#[derive(Lexicon)]` makes a struct a record type. It has its
+    `lexicon: 1` document, built from its fields (`lexicon_json()`), and
+    turns into and out of a record (`to_value()`, `from_value()`), checked
+    against that document both ways: a record its own lexicon refuses is
+    neither made nor read. `#[derive(LexiconObject)]` is an object inside
+    a record and `#[derive(LexiconUnion)]` a union of record types.
+    `#[lexicon(...)]` on a field names its string format and its limits.
+    A field with no Lexicon equivalent, such as a float, does not compile.
+  - `fastatp::lexicon::Catalog` holds lexicon documents and says whether
+    a record is valid for one, from the JSON alone, following refs and
+    unions across documents. It is how a record of someone else's
+    lexicon is checked.
+  - The derives are the new `derive` feature, on by default, and live in
+    a third published crate, `fastatp-macros`, which `fastatp`
+    re-exports: depend on `fastatp` alone.
+  - The same lexicon written in Pydantic and with the derive exports the
+    same document, and a test holds that.
+
 ## [0.4.5] - 2026-12-07
 
 ### Added

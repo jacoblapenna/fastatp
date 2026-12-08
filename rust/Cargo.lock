@@ -489,6 +489,7 @@ dependencies = [
  "axum",
  "data-encoding",
  "fastatp-core",
+ "fastatp-macros",
  "futures-util",
  "log",
  "pollster",
@@ -533,6 +534,15 @@ dependencies = [
  "pollster",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "fastatp-macros"
+version = "0.4.6-dev.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.118",
 ]
 
 [[package]]

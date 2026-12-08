@@ -137,7 +137,8 @@ be a release it isn't:
    in its own first commit.** What a user installs is the package code
    under `fastatp/`, the dependencies and metadata in `pyproject.toml`,
    `README.md` (the package's page on PyPI), and the published crates
-   (`rust/crates/fastatp` and `rust/crates/fastatp-core`). If the version in
+   (`rust/crates/fastatp`, `rust/crates/fastatp-core` and
+   `rust/crates/fastatp-macros`). If the version in
    `pyproject.toml` has already been released (its `vX.Y.Z` tag exists),
    that PR's first commit bumps it to the next patch's dev release,
    `0.2.1.dev0` (crates and locks too), and nothing else. A PR that only
@@ -155,14 +156,20 @@ Dev versions never publish: `release.yml` refuses any tag that isn't
 
 The version lives in `pyproject.toml`; the Rust crates in `rust/crates/*`
 carry the same number (Cargo spells a dev version `0.2.1-dev.0` and an rc
-`0.2.1-rc.1`), and `fastatp` pins `fastatp-core` at exactly that number.
+`0.2.1-rc.1`), and `fastatp` pins `fastatp-core` and `fastatp-macros` at
+exactly that number.
 `tests/test_release_tag_version.py` fails when they drift.
 
 ### The crates
 
-`fastatp` and `fastatp-core` are published to crates.io by the same release
-tag, after PyPI, with trusted publishing and no stored token. The other
-crates are never published.
+`fastatp`, `fastatp-core` and `fastatp-macros` are published to crates.io
+by the same release tag, after PyPI, with trusted publishing and no stored
+token. The other crates are never published.
+
+`fastatp-macros` holds the derive macros (ADR 0011). Rust requires them
+to be a crate of their own; `fastatp` re-exports them, and nobody depends
+on it directly. It has no API of its own to promise: what a derive accepts
+is part of `fastatp`'s interface.
 
 `fastatp` is the interface, and the rules above cover it as they cover the
 Python package: while FastATP is 0.x a patch release never breaks, so
@@ -175,7 +182,7 @@ change that would break it is a breaking change. Re-export with that in
 mind.
 
 crates.io has no test registry and never deletes a version, so an rc tag
-publishes nothing: it packages both crates and builds them from the
+publishes nothing: it packages the crates and builds them from the
 package, which is what `cargo publish --dry-run` does.
 
 crates.io allows trusted publishing only for a crate that already exists.
@@ -193,6 +200,15 @@ The first version of a new crate is therefore published by hand, once:
 4. Create the `crates-io` environment on GitHub with a required reviewer,
    and set `CRATES_TRUSTED_PUBLISHING` to `true`. Later releases publish
    from the workflow.
+
+A crate added after that (as `fastatp-macros` was, in 0.4.6) has to exist
+before the tag that first releases it, or that release's publish step
+fails on it. Before tagging, from `main` at its dev version and with a
+token scoped to publishing new crates, publish the new crate alone at
+that dev version (`cd rust && cargo publish --locked -p fastatp-macros`
+publishes `0.4.6-dev.0`, a pre-release nobody is given by default). Then
+add the repository as its trusted publisher, as in step 3, and revoke the
+token. The release tag publishes its first real version with the others.
 
 ## Reporting
 

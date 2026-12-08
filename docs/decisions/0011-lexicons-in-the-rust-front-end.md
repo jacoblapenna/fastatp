@@ -78,6 +78,14 @@ the edge gets a test.
 
 ## Known differences
 
+- A Pydantic class written by hand reads a field in Pydantic's lax
+  mode: `"14"` is taken for an integer, `true` for the integer 1, and 1
+  for a boolean. The core refuses all three, and so do the Pydantic
+  models `LexiconCatalog` builds from a document, which are strict. The
+  cross-language test names these records.
+- A Python field typed `X | None` takes an explicit `null`; the document
+  it exports does not list the field as nullable, and the core refuses a
+  null there.
 - A `cid-link` field in Python also takes a bare CID string; the core
   takes a link only, as the data model has it.
 - Python stops checking inside a definition that refers to itself; the

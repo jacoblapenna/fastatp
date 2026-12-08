@@ -69,7 +69,7 @@ jobs:
         # would be uploaded; the release repeats it before anything publishes.
         # --allow-dirty because an rc build is stamped, never committed.
         working-directory: rust
-        run: cargo publish --dry-run --locked --allow-dirty -p fastatp-core -p fastatp
+        run: cargo publish --dry-run --locked --allow-dirty -p fastatp-core -p fastatp-macros -p fastatp
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
@@ -343,13 +343,13 @@ jobs:
         run: rustup toolchain install --no-self-update && rustc --version
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
-      - name: Publish fastatp-core, then fastatp
+      - name: Publish fastatp-core and fastatp-macros, then fastatp
         # one command: cargo publishes them in dependency order and waits for
-        # fastatp-core to be in the index before fastatp, which pins it
+        # the two to be in the index before fastatp, which pins both
         working-directory: rust
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --locked -p fastatp-core -p fastatp
+        run: cargo publish --locked -p fastatp-core -p fastatp-macros -p fastatp
 
   github-release:
     # one tag drives both outputs: the package on (Test)PyPI and the GitHub
