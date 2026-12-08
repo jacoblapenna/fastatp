@@ -686,6 +686,17 @@ pub mod __private {
 /// }
 /// ```
 ///
+/// The same, when the name comes from the type's own:
+///
+/// ```compile_fail
+/// use fastatp::lexicon::LexiconObject;
+///
+/// #[derive(LexiconObject)]
+/// struct Main {
+///     name: String,
+/// }
+/// ```
+///
 /// A word that means nothing to the derive it is on:
 ///
 /// ```compile_fail

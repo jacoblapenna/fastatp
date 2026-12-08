@@ -326,22 +326,24 @@ fn object(input: &DeriveInput) -> syn::Result<Tokens> {
         ));
     }
     let on = on_type(&input.attrs, &["name"])?;
-    if let Some(name) = on.name.as_ref().filter(|name| name.value() == "main") {
-        return Err(Error::new(
-            name.span(),
-            "`main` is the record's own definition: an object needs another name",
-        ));
-    }
     // the definition's name: the type's, with a small first letter
-    let name = on.name.map_or_else(
-        || {
+    let (name, named_at) = match on.name {
+        Some(name) => (name.value(), name.span()),
+        None => {
             let ident = input.ident.to_string();
             let mut letters = ident.chars();
             let first = letters.next().map(|c| c.to_lowercase().to_string());
-            first.unwrap_or_default() + letters.as_str()
-        },
-        |name| name.value(),
-    );
+            let name = first.unwrap_or_default() + letters.as_str();
+            (name, input.ident.span())
+        }
+    };
+    if name == "main" {
+        return Err(Error::new(
+            named_at,
+            "`main` is the record's own definition: give this object another name with \
+             #[lexicon(name = \"...\")]",
+        ));
+    }
     let fields = fields(input)?;
     let (ident, specs) = (&input.ident, specs(&fields));
     let moves = moves(&fields, quote!(::core::option::Option::None));
