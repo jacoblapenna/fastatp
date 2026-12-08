@@ -50,8 +50,8 @@ from fastatp.crypto import (
     AnyPrivateKey,
     AnyPublicKey,
     _public_bytes,
-    decode_any_did_key,
-    encode_any_did_key,
+    decode_did_key,
+    encode_did_key,
     sign_any,
 )
 from fastatp.did.document import DIDDocument, build_did_document
@@ -213,7 +213,7 @@ class ContinuityChain:
         """Hashes of every rotation key that has signed a page: none may be
         listed again."""
         return {
-            rotation_key_hash(decode_any_did_key(page.rotation_key))
+            rotation_key_hash(decode_did_key(page.rotation_key))
             for page in self.pages[1:]
             if page.rotation_key is not None
         }
@@ -244,7 +244,7 @@ class ContinuityChain:
             self._pages(), new_document.to_json_dict(), *_public_bytes(public)
         )
         signature = sign_any(rotation_private_key, payload, context=ROTATION_CONTEXT)
-        page = ChainPage(new_document, signature, encode_any_did_key(public))
+        page = ChainPage(new_document, signature, encode_did_key(public))
         self.pages.append(page)
         return page
 

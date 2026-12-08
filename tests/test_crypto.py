@@ -25,7 +25,7 @@ def test_signature_fixtures(interop_dir):
     fixtures = _load(interop_dir, "signature-fixtures.json")
     assert len(fixtures) >= 6
     for fx in fixtures:
-        pubkey = crypto.decode_did_key(fx["publicKeyDid"])
+        pubkey = crypto.decode_ecdsa_did_key(fx["publicKeyDid"])
         message = _b64(fx["messageBase64"])
         sig = _b64(fx["signatureBase64"])
         assert crypto.verify_signature(pubkey, message, sig) == fx["validSignature"], fx["comment"]
@@ -68,7 +68,7 @@ def test_multikey_round_trip(curve):
     key = crypto.generate_keypair(curve)
     multikey = crypto.encode_multikey(key.public_key())
     assert multikey.startswith("z")
-    decoded = crypto.decode_multikey(multikey)
+    decoded = crypto.decode_ecdsa_multikey(multikey)
     assert crypto.encode_multikey(decoded) == multikey
 
 
@@ -129,7 +129,7 @@ def test_normalize_signature_accepts_der_and_high_s_fixtures(interop_dir, curve)
     for fx in _load(interop_dir, "signature-fixtures.json"):
         if fx["algorithm"] != algorithm or fx["validSignature"]:
             continue
-        pubkey = crypto.decode_did_key(fx["publicKeyDid"])
+        pubkey = crypto.decode_ecdsa_did_key(fx["publicKeyDid"])
         message = _b64(fx["messageBase64"])
         normalized = crypto.normalize_signature(_b64(fx["signatureBase64"]), pubkey.curve)
         assert len(normalized) == 64

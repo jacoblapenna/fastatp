@@ -17,8 +17,8 @@ from fastatp.crypto import (
     AnyPublicKey,
     PublicKey,
     accepted_algorithms,
-    decode_any_multikey,
-    encode_any_multikey,
+    decode_multikey,
+    encode_multikey,
 )
 from fastatp.exceptions import CryptoError, DIDDocumentInvalid
 from fastatp.lex.types import base58btc_decode, validate_did
@@ -65,7 +65,7 @@ class VerificationMethod(BaseModel):
         # FASTATP-CONFLICT: atproto's signing key is k256 or p256. A builder
         # may have chosen another algorithm the core implements (ADR 0009),
         # so the key is read as whatever its multicodec says it is.
-        return decode_any_multikey(self.public_key_multibase)
+        return decode_multikey(self.public_key_multibase)
 
 
 class Service(BaseModel):
@@ -171,7 +171,7 @@ def build_did_document(
             VerificationMethod(
                 id=f"{did}#{fragment}",
                 controller=did,
-                public_key_multibase=encode_any_multikey(signing_key),
+                public_key_multibase=encode_multikey(signing_key),
             )
         ],
         rotation_keys=list(rotation_keys or []),
@@ -207,6 +207,6 @@ def signing_key_candidates(
     # Rust peer tries the same keys
     accepted = list(accepted_algorithms(accept))
     return [
-        decode_any_multikey(multikey)
+        decode_multikey(multikey)
         for multikey in _core.resolve_signing_key_candidates(doc.to_json_dict(), accepted)
     ]

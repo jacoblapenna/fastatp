@@ -59,10 +59,9 @@ from fastatp.crypto import (
     _algorithm_name,
     algorithm_of,
     as_signer,
-    decode_any_did_key,
-    encode_any_did_key,
-    encode_any_multikey,
+    decode_did_key,
     encode_did_key,
+    encode_multikey,
     generate_key,
     generate_keypair,
     load_key,
@@ -121,7 +120,7 @@ def _rotation_hashes(keys: list[str]) -> list[str]:
             hashes.append(entry)
             continue
         try:
-            key = decode_any_did_key(entry)
+            key = decode_did_key(entry)
         except CryptoError as e:
             raise IdentityError(f"bad rotation key {entry[:40]}...: {e}") from None
         if algorithm_of(key) != ROTATION_ALGORITHM:
@@ -146,7 +145,7 @@ def _write_pen(sdir: Path, pen: AnyPrivateKey | Signer, meta: dict[str, Any]) ->
     key = _software_key(pen)
     meta["pen"] = "software" if key is not None else "external"
     public = as_signer(pen).public_key
-    meta["public_key"] = encode_any_multikey(public)
+    meta["public_key"] = encode_multikey(public)
     # the pen decides the algorithm: a rotation may move to a key of another
     # one, and the bytes in signing.key are read back by this name. The
     # field is named for the day every pen was on a curve
@@ -480,7 +479,7 @@ class Identity:
                 f"a {curve} pen needs a did:web identity: a did:key of its public key is "
                 "longer than a DID may be. Pass domain=."
             )
-        did = encode_did_key(signing.public_key)  # type: ignore[arg-type]
+        did = encode_did_key(signing.public_key)
         kept = _storage_for(sdir, storage)
         if sdir is None:
             # no state_dir means no marker file: the storage itself says
@@ -593,7 +592,7 @@ class Identity:
             chain = ContinuityChain.from_json(json.loads((sdir / _CHAIN).read_text()))
             chain.verify()  # fail closed on a corrupt/tampered persisted chain
         head_key = (
-            encode_any_multikey(chain.head.get_verification_method().public_key())
+            encode_multikey(chain.head.get_verification_method().public_key())
             if chain is not None
             else None
         )
@@ -606,10 +605,10 @@ class Identity:
                     f"{did}'s pen is in hardware (recorded public key {recorded}); its "
                     "state_dir holds no key. Pass signer= with the pen's Signer to load it."
                 )
-            if encode_any_multikey(signer.public_key) != recorded:
+            if encode_multikey(signer.public_key) != recorded:
                 raise IdentityError(
                     f"the signer passed for {did} is not its pen: it holds "
-                    f"{encode_any_multikey(signer.public_key)}, the identity recorded {recorded}"
+                    f"{encode_multikey(signer.public_key)}, the identity recorded {recorded}"
                 )
             # a rotation onto hardware writes the marker before unlinking the
             # old software key; a crash between the two leaves that key here
@@ -618,7 +617,7 @@ class Identity:
         elif (
             signer is not None
             and head_key is not None
-            and head_key == encode_any_multikey(signer.public_key)
+            and head_key == encode_multikey(signer.public_key)
         ):
             # a rotation onto this hardware pen was interrupted after the chain
             # named it and before the pen was recorded: the pen is in hand, so
@@ -634,28 +633,28 @@ class Identity:
             raw = (sdir / _SIGNING_KEY).read_bytes()
             signing_key = load_key(raw, curve)
             signing = as_signer(signing_key)
-            if chain is not None and head_key != encode_any_multikey(signing.public_key):
+            if chain is not None and head_key != encode_multikey(signing.public_key):
                 # a rotation onto a key of another curve writes the key, then
                 # its curve; a crash between the two leaves bytes the recorded
                 # curve misreads. The chain's head says which curve they are on
                 head_curve = algorithm_of(chain.head.get_verification_method().public_key())
                 if head_curve != curve:
                     named = load_key(raw, head_curve)
-                    if encode_any_multikey(as_signer(named).public_key) == head_key:
+                    if encode_multikey(as_signer(named).public_key) == head_key:
                         signing_key, signing, curve = named, as_signer(named), head_curve
                         _write_pen(sdir, signing_key, meta)  # finish the record
                         # that rotation spent the rotation key, and stopped
                         # before removing a persisted one
                         (sdir / _ROTATION_KEY).unlink(missing_ok=True)
 
-        if chain is not None and head_key != encode_any_multikey(signing.public_key):
+        if chain is not None and head_key != encode_multikey(signing.public_key):
             # the chain was extended but the pen it names was never persisted:
             # a rotation interrupted between its two writes. The page was never
             # served (the pen that would sign under it was lost with the
             # crash), so drop it and carry on with the pen the box holds.
-            pen_key = encode_any_multikey(signing.public_key)
+            pen_key = encode_multikey(signing.public_key)
             previous = (
-                encode_any_multikey(chain.pages[-2].document.get_verification_method().public_key())
+                encode_multikey(chain.pages[-2].document.get_verification_method().public_key())
                 if len(chain.pages) > 1
                 else None
             )
@@ -680,12 +679,12 @@ class Identity:
                 f"{did}'s state_dir holds a {algorithm_of(signing.public_key)} pen, which "
                 "needs a did:web identity"
             )
-        if chain is None and encode_any_did_key(signing.public_key) != did:
+        if chain is None and encode_did_key(signing.public_key) != did:
             # a did:key's name is its key: a key file that is not that key
             # (damaged, or replaced) would sign what the name cannot verify
             raise IdentityError(
                 f"{did}'s state_dir is inconsistent: the pen it holds is "
-                f"{encode_any_multikey(signing.public_key)}, which is not the key the DID names"
+                f"{encode_multikey(signing.public_key)}, which is not the key the DID names"
             )
 
         kept = _storage_for(sdir, storage)

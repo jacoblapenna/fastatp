@@ -75,7 +75,7 @@ def test_the_rotation_key_is_post_quantum():
 
 def test_rotation_key_hash_is_a_sha256_multihash_of_the_tagged_key():
     rk = _rotation()
-    tagged = base58btc_decode(crypto.encode_any_multikey(rk.public_key())[1:])
+    tagged = base58btc_decode(crypto.encode_multikey(rk.public_key())[1:])
     assert _hash(rk) == "z" + base58btc_encode(b"\x12\x20" + hashlib.sha256(tagged).digest())
     assert _hash(rk) != _hash(_rotation())
 
@@ -90,7 +90,7 @@ def test_genesis_chain_self_certifies():
 def test_the_genesis_publishes_no_rotation_public_key():
     chain, _, rk = _chain()
     served = json.dumps(chain.to_json())
-    assert crypto.encode_any_did_key(rk.public_key()) not in served
+    assert crypto.encode_did_key(rk.public_key()) not in served
     assert chain.genesis.rotation_keys == []
     assert chain.genesis.next_rotation_key_hashes == [_hash(rk)]
 
@@ -102,7 +102,7 @@ def test_rotation_appends_a_page_that_reveals_and_spends_its_key():
 
     page = chain.append(new_doc, rk)  # signed by a key the head lists
     chain.verify()
-    assert page.rotation_key == crypto.encode_any_did_key(rk.public_key())
+    assert page.rotation_key == crypto.encode_did_key(rk.public_key())
     assert chain.spent_rotation_key_hashes() == {_hash(rk)}
     # the head now serves the rotated signing key; slug/twin unchanged (continuity)
     assert chain.head.get_verification_method().public_key_multibase == crypto.encode_multikey(
@@ -145,7 +145,7 @@ def _forge(chain, signer, next_hashes):
     """Append a page signed by ``signer`` past ``append()``'s checks."""
     doc = _page_doc(chain.twin_did, _signing().public_key(), next_hashes)
     signature = crypto.sign_any(signer, page_payload(doc, chain.head), context=ROTATION_CONTEXT)
-    chain.pages.append(ChainPage(doc, signature, crypto.encode_any_did_key(signer.public_key())))
+    chain.pages.append(ChainPage(doc, signature, crypto.encode_did_key(signer.public_key())))
 
 
 def test_a_spent_key_cannot_sign_a_later_page():
@@ -204,7 +204,7 @@ def test_forged_successor_signature_fails_closed():
         thief_rot, page_payload(thief_doc, chain.head), context=ROTATION_CONTEXT
     )
     chain.pages.append(
-        ChainPage(thief_doc, signature, crypto.encode_any_did_key(thief_rot.public_key()))
+        ChainPage(thief_doc, signature, crypto.encode_did_key(thief_rot.public_key()))
     )
     with pytest.raises(DIDDocumentInvalid, match="does not list"):
         chain.verify()
@@ -283,8 +283,8 @@ def _not_hashes():
     rk = _rotation()
     good = _hash(rk)
     return {
-        "a did:key": crypto.encode_any_did_key(rk.public_key()),
-        "a multikey": crypto.encode_any_multikey(rk.public_key()),
+        "a did:key": crypto.encode_did_key(rk.public_key()),
+        "a multikey": crypto.encode_multikey(rk.public_key()),
         "no z prefix": good[1:],
         "not base58": "z0OIl" + good[5:],
         "sha2-512 code": "z" + base58btc_encode(b"\x13\x20" + bytes(32)),
@@ -310,7 +310,7 @@ def test_anything_else_is_refused_at_genesis(name):
 def test_a_did_key_is_refused_on_a_new_page():
     # the curator demo's bug: a did:key where a hash belongs locks the chain
     chain, sk, rk = _chain()
-    did = crypto.encode_any_did_key(_rotation().public_key())
+    did = crypto.encode_did_key(_rotation().public_key())
     with pytest.raises(DIDDocumentInvalid, match="not a rotation key hash"):
         chain.append(_page_doc(chain.twin_did, sk.public_key(), [did]), rk)
     assert len(chain.pages) == 1
@@ -321,7 +321,7 @@ def test_a_served_chain_listing_a_non_hash_fails_closed():
     chain.append(_page_doc(chain.twin_did, sk.public_key(), [_hash(_rotation())]), rk)
     payload = chain.to_json()
     payload["chain"][1]["document"]["nextRotationKeyHashes"] = [
-        crypto.encode_any_did_key(_rotation().public_key())
+        crypto.encode_did_key(_rotation().public_key())
     ]
     with pytest.raises(DIDDocumentInvalid, match="not a rotation key hash"):
         ContinuityChain.from_json(payload).verify()

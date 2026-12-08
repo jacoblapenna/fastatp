@@ -21,7 +21,7 @@ def _cold_key():
 
 def _next(key=None):
     """The next_rotation_keys for a rotation: ``key``'s did:key, or a fresh one's."""
-    return [crypto.encode_any_did_key((key or _cold_key()).public_key())]
+    return [crypto.encode_did_key((key or _cold_key()).public_key())]
 
 
 class _HardwareSigner:

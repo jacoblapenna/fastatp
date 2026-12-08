@@ -21,7 +21,7 @@ def _next_cold_key():
 
 
 def _did(key):
-    return crypto.encode_any_did_key(key.public_key())
+    return crypto.encode_did_key(key.public_key())
 
 
 class _Rec:
@@ -112,7 +112,7 @@ async def test_persist_rotation_key_warns_and_writes(tmp_path):
 
 async def test_supplied_next_rotation_keys_keep_secret_off_box(tmp_path):
     cold = crypto.generate_key(crypto.ROTATION_ALGORITHM)
-    cold_did = crypto.encode_any_did_key(cold.public_key())
+    cold_did = crypto.encode_did_key(cold.public_key())
     ident = await Identity.bootstrap(
         domain=DOMAIN, state_dir=tmp_path / "id", next_rotation_keys=[cold_did]
     )
@@ -136,7 +136,7 @@ async def test_a_supplied_hash_is_listed_as_given(tmp_path):
 
 
 async def test_a_next_rotation_key_that_is_neither_did_key_nor_hash_is_refused(tmp_path):
-    multikey = crypto.encode_any_multikey(_next_cold_key().public_key())
+    multikey = crypto.encode_multikey(_next_cold_key().public_key())
     with pytest.raises(IdentityError, match="give a did:key or its hash"):
         await Identity.bootstrap(
             domain=DOMAIN, state_dir=tmp_path / "id", next_rotation_keys=[multikey]

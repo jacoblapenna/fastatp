@@ -156,7 +156,7 @@ async def make_builder(domain: str) -> ExampleBuilder:
         car = await request.body()
         if did.startswith("did:key:"):
             try:
-                key = crypto.decode_did_key(did)
+                key = crypto.decode_ecdsa_did_key(did)
             except (FastATPError, ValueError):
                 return JSONResponse({"error": "BadDid"}, status_code=400)
             handle = builder.handles.get(did)
