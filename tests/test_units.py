@@ -133,17 +133,17 @@ def test_curve_name_errors():
 
 def test_decode_multikey_errors():
     with pytest.raises(CryptoError):
-        crypto.decode_multikey("not-z-prefixed")
+        crypto.decode_ecdsa_multikey("not-z-prefixed")
     with pytest.raises(CryptoError):
-        crypto.decode_multikey("z0")  # invalid base58
+        crypto.decode_ecdsa_multikey("z0")  # invalid base58
     with pytest.raises(CryptoError):
-        crypto.decode_multikey("z" + t.base58btc_encode(b"\x01\x02\x03"))  # bad prefix
+        crypto.decode_ecdsa_multikey("z" + t.base58btc_encode(b"\x01\x02\x03"))  # bad prefix
     with pytest.raises(CryptoError):
-        crypto.decode_did_key("did:web:example.com")
+        crypto.decode_ecdsa_did_key("did:web:example.com")
     # valid prefix, invalid point
     bad_point = t.base58btc_encode(b"\xe7\x01" + bytes(33))
     with pytest.raises(CryptoError):
-        crypto.decode_multikey("z" + bad_point)
+        crypto.decode_ecdsa_multikey("z" + bad_point)
 
 
 # --- DID document ------------------------------------------------------------------

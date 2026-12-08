@@ -44,7 +44,7 @@ from fastatp import _core, hooks
 from fastatp.authz.capability import ACTION_SUBSCRIBE, live_capabilities
 from fastatp.authz.wireguard import overlay_address
 from fastatp.cid import CID
-from fastatp.crypto import decode_did_key
+from fastatp.crypto import decode_ecdsa_did_key
 from fastatp.exceptions import CryptoError, FastATPError, RepoError
 from fastatp.peer import Peer
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo, WriteOp
@@ -974,7 +974,7 @@ class PeerServer:
             if callable(host.owner_pull):
                 return host.owner_pull(host.repo) == caller.did
             try:
-                return host.repo.commit.verify(decode_did_key(caller.did))
+                return host.repo.commit.verify(decode_ecdsa_did_key(caller.did))
             except (CryptoError, ValueError):  # not a key at all: not an owner, not an error
                 return False
         return claim == "identity"

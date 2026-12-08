@@ -227,6 +227,33 @@ To upgrade safely within one minor line, pin with `~=`, for example
   follow has ended by itself. `follow()` on that producer was a silent
   no-op until `unfollow()` was called; it now starts a new follow, as the
   Rust `PeerApp` does.
+- In Python's `fastatp.crypto`, each job done with a public key has one
+  function, with the name and the meaning it has in the Rust crate.
+  `encode_multikey` and `encode_did_key` take a key of any algorithm,
+  where they took an ECDSA key only. `decode_multikey` and
+  `decode_did_key` read a key of any algorithm, and
+  `decode_ecdsa_multikey` and `decode_ecdsa_did_key` (new) refuse every
+  key but an ECDSA one on atproto's two curves.
+- **`decode_multikey` and `decode_did_key` no longer refuse a
+  post-quantum key.** Unlike the writers above, which only stopped
+  refusing, this can change what code that already works does, and it
+  is made in a patch release on purpose (ADR 0009): the names are three days old, and leaving them
+  would have meant one name with opposite meanings in Python and Rust.
+  Given an ML-DSA-87 Multikey or `did:key` they raised `CryptoError`
+  and now return the key. Code that relied on that refusal to be sure
+  it held an ECDSA key must call `decode_ecdsa_multikey` or
+  `decode_ecdsa_did_key`, which refuse exactly what the earlier
+  functions refused. For an ECDSA key nothing changes. Inside the
+  library, the one place that must refuse (the check that a caller's
+  `did:key` is the pen that owns a repo) reads through the ECDSA reader.
+
+### Deprecated
+
+- Four names in Python's `fastatp.crypto`: `encode_any_multikey`,
+  `encode_any_did_key`, `decode_any_multikey` and `decode_any_did_key`.
+  Each still works as it was released and now warns with a
+  `DeprecationWarning`: use the same name without `any_`. None is removed
+  in 0.4.
 
 ### Fixed
 

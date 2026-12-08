@@ -261,7 +261,7 @@ def test_a_chain_made_here_verifies_and_round_trips():
 def test_the_signed_bytes_tie_a_page_to_the_one_before():
     chain, _rotation, _hashes = _chain(pages=1)
     payload = page_payload(chain.pages[1].document, chain.pages[0].document)
-    key = crypto.decode_any_did_key(chain.pages[1].rotation_key)
+    key = crypto.decode_did_key(chain.pages[1].rotation_key)
     signature = chain.pages[1].signature
     assert signature is not None
     assert crypto.verify_any(key, payload, signature, context=b"fastatp/continuity")
