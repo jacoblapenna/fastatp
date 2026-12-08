@@ -19,7 +19,8 @@ from fastatp.crypto import encode_did_key, generate_keypair
 from fastatp.lexicon import Lexicon
 from fastatp.peerapp import PUSH_INTAKE_PATH, push_proof
 from fastatp.server.peer_server import FIREHOSE_PATH
-from tests.test_cross_net import _free_port, cross_bin  # noqa: F401
+from tests._ports import free_port, held, held_port
+from tests.test_cross_net import cross_bin  # noqa: F401
 from tests.test_cross_sync import Note
 
 
@@ -70,11 +71,9 @@ async def peers(cross_bin, tmp_path):  # noqa: F811
     key = generate_keypair("k256")
     did = encode_did_key(key.public_key())
     server = await PeerServer.create(Peer(did=did, signing_key=key))
-    py_port, rust_port = _free_port(), _free_port()
-    uv = uvicorn.Server(
-        uvicorn.Config(server.app, host="127.0.0.1", port=py_port, log_level="error")
-    )
-    serving = asyncio.create_task(uv.serve())
+    py_port, rust_port = held_port(), free_port()
+    uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error"))
+    serving = asyncio.create_task(uv.serve(sockets=held(py_port)))
     while not uv.started:
         if serving.done():
             serving.result()

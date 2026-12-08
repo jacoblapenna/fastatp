@@ -18,7 +18,8 @@ import uvicorn
 from fastatp import Peer, PeerServer, build_did_document
 from fastatp.crypto import generate_keypair
 from fastatp.server.peer_server import FIREHOSE_PATH
-from tests.test_cross_net import _free_port, cross_bin  # noqa: F401
+from tests._ports import held, held_port
+from tests.test_cross_net import cross_bin  # noqa: F401
 
 NOTE = "com.example.crossSyncNote"
 DID = "did:web:alice.example"
@@ -31,8 +32,8 @@ def _note(text: str) -> dict:
 
 
 async def _serve(server: PeerServer, port: int) -> tuple[uvicorn.Server, asyncio.Task]:
-    uv = uvicorn.Server(uvicorn.Config(server.app, host="127.0.0.1", port=port, log_level="error"))
-    task = asyncio.create_task(uv.serve())
+    uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error"))
+    task = asyncio.create_task(uv.serve(sockets=held(port)))
     while not uv.started:
         if task.done():
             task.result()
@@ -119,7 +120,7 @@ async def test_a_rust_mirror_follows_a_python_firehose_through_a_restart(followe
     key = generate_keypair("k256")
     document = build_did_document(DID, key.public_key()).to_json_dict()
     server = await PeerServer.create(Peer(did=DID, signing_key=key), backfill_window=4)
-    port = _free_port()
+    port = held_port()
     uv, task = await _serve(server, port)
     try:
         for i in range(8):
@@ -165,7 +166,7 @@ async def test_a_frame_too_large_to_take_in_is_closed_by_a_checkpoint(follower_o
     key = generate_keypair("k256")
     document = build_did_document(DID, key.public_key()).to_json_dict()
     server = await PeerServer.create(Peer(did=DID, signing_key=key))
-    port = _free_port()
+    port = held_port()
     uv, task = await _serve(server, port)
     try:
         follower = await follower_of(port, document, "last", max_frame=4000)
@@ -197,7 +198,7 @@ async def test_a_rust_mirror_refuses_a_python_firehose_signed_by_another_key(fol
     key = generate_keypair("k256")
     stranger = build_did_document(DID, generate_keypair("k256").public_key()).to_json_dict()
     server = await PeerServer.create(Peer(did=DID, signing_key=key))
-    port = _free_port()
+    port = held_port()
     uv, task = await _serve(server, port)
     try:
         follower = await follower_of(port, stranger, "never")

@@ -92,6 +92,39 @@ async def test_channel_admits_only_its_issuer(serve_app):
                 decode_frame(await asyncio.wait_for(cast("Awaitable[bytes]", ws2.recv()), 5.0))
 
 
+async def test_a_subscriber_that_has_connected_hears_the_next_commit(serve_app):
+    """The server joins a subscriber to the firehose before it answers the
+    handshake, however long its doorman takes. Joining after it left a
+    moment in which a follower was connected and a record written then
+    passed it by: a call whose reply never came."""
+
+    async def slow(conn):
+        await asyncio.sleep(0.2)
+        return conn.query_params.get("as")
+
+    key = crypto.generate_keypair("k256")
+    server = await PeerServer.create(Peer(did=TOOL_DID, signing_key=key), identity_resolver=slow)
+    app = PeerApp(server)
+    issuer_did, issuer_wg = _issuer()
+    channel = await _open(app, issuer_did, issuer_wg)
+
+    async with serve_app(server.app) as port:
+        # no cursor: only what is written from here on
+        url = f"ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={channel.did}&as={issuer_did}"
+        async with websockets.connect(url) as ws:
+            # written the moment the handshake is over
+            written = await channel.put_record("com.x.reply", "r", {"$type": "com.x.reply"})
+            assert written is not None
+            for _ in range(8):
+                header, body = decode_frame(
+                    await asyncio.wait_for(cast("Awaitable[bytes]", ws.recv()), 5.0)
+                )
+                if header["t"] == "#commit":
+                    break
+            assert (header["t"], body["seq"]) == ("#commit", written.seq)
+    await app.aclose()
+
+
 async def test_a_channel_is_reached_through_its_hosts_interface_key():
     """ADR 0012: a channel has a signing key and no WireGuard key. What its
     attestation points at is the key the host's interface really holds."""

@@ -14,7 +14,6 @@ import asyncio
 import json
 import os
 import shutil
-import socket
 import subprocess
 from pathlib import Path
 
@@ -27,6 +26,7 @@ from fastatp.did.resolver import ContinuityResolver, WebResolver
 from fastatp.exceptions import DIDDocumentInvalid, DIDNotFound
 from fastatp.identity import Identity
 from fastatp.server.did_server import SHELF_INTAKE_PATH, DIDServer
+from tests._ports import free_port, held, held_port
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RUST_DIR = REPO_ROOT / "rust"
@@ -34,12 +34,6 @@ CARGO = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
 
 if not (Path(CARGO).exists() and RUST_DIR.exists()):
     pytest.skip("rust toolchain/workspace not present", allow_module_level=True)
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 @pytest.fixture(scope="session")
@@ -58,7 +52,7 @@ def cross_bin() -> Path:
 @pytest.fixture()
 async def rust_server(cross_bin, tmp_path):
     """A Rust peer serving its did:web identity on localhost."""
-    port = _free_port()
+    port = free_port()
     domain = f"localhost%3A{port}"
     process = await asyncio.create_subprocess_exec(
         str(cross_bin),
@@ -82,7 +76,7 @@ async def rust_server(cross_bin, tmp_path):
 @pytest.fixture()
 async def python_server(tmp_path):
     """A Python peer serving its did:web identity on localhost, shelf on."""
-    port = _free_port()
+    port = held_port()
     domain = f"localhost%3A{port}"
     identity = await Identity.bootstrap(domain=domain, state_dir=tmp_path / "py-state")
     assert identity.chain is not None
@@ -100,8 +94,8 @@ async def python_server(tmp_path):
         chains[slug] = chain.to_json()
 
     server = DIDServer(domain, resolver, chain_resolver=chain_resolver, shelf_store=store)
-    uv = uvicorn.Server(uvicorn.Config(server.app, host="127.0.0.1", port=port, log_level="error"))
-    task = asyncio.create_task(uv.serve())
+    uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error"))
+    task = asyncio.create_task(uv.serve(sockets=held(port)))
     while not uv.started:
         if task.done():
             task.result()  # the server failed to start: say why
