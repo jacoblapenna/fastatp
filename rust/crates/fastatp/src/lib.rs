@@ -26,7 +26,8 @@
 //!   application. It writes records, follows other peers, and hands
 //!   the records that verified to the handler registered for their type.
 //!   It admits and evicts other peers, and follows a repo an attestation
-//!   points at.
+//!   points at. `call` writes a request record and waits for the record
+//!   that answers it, and an app can take in record proofs pushed to it.
 //! - [`authz`]: who may reach a peer, as signed capability records, and
 //!   the WireGuard peer list that enforces them. A grant is a record and
 //!   then a peer on the interface; a revocation is the record gone.

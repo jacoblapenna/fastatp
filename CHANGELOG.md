@@ -17,6 +17,22 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- The Rust `PeerApp` calls and takes pushed proofs, as the Python one
+  does.
+  - `PeerApp::call` writes a request record in the app's repo and waits
+    for the record of the peer's that answers it: the first of the reply
+    type (`Call::reply`) whose `context_id` is the request's. Nothing is
+    invoked on the peer and no connection is held. `Call::timeout` is
+    the caller giving up, and cancels nothing.
+  - `PeerApp::enable_push_intake` takes in record proofs pushed to the
+    app (`PUSH_INTAKE_PATH`), and `enable_push_intake_with` asks a
+    policy first, after the proof verified. `PeerApp::handle` and
+    `PeerApp::router` answer a push and leave everything else to the
+    app's server; `push_proof` sends one. `on_deprecated_key` takes
+    `Seen::PushedProof` as well as `Seen::Commit`, each with its own
+    handler.
+  - `proof::verify_detailed` is `proof::verify` that also names the
+    algorithm of the key the commit verified under.
 - Lexicons in the `fastatp` crate (ADR 0011). Nothing changes for a
   Python user: a Pydantic `Lexicon` class is what it was.
   - `#[derive(Lexicon)]` makes a struct a record type. It has its
@@ -82,6 +98,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- `PeerApp.call` (Python) is answered only by the peer that was called.
+  A record of the reply's type with the request's `context_id` from any
+  other peer the app followed was returned as the reply. For a private
+  call the reply is the one in the channel the service attested to.
 - Revoking a grant no longer cuts off another grantee that shares its
   WireGuard key (two DIDs on one machine). `WireGuardReconciler.revoke`
   removed the key from the interface whoever else it still admitted;

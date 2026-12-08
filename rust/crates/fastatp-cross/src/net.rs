@@ -33,12 +33,21 @@
 //!       `state_dir`, serve its repo on 127.0.0.1:<port>, print one JSON
 //!       line (`did`), follow the peer and print another (`following`).
 //!       It thanks the peer for every note (`noted`) and says when the
-//!       peer thanks it (`thanked`). Each line of stdin is
-//!       `put <rkey> <text>`: write a note.
+//!       peer thanks it (`thanked`). It answers an ask with thanks that
+//!       carry the ask's context, and takes pushed proofs. Each line of
+//!       stdin is one of:
+//!         put <rkey> <text>         write a note
+//!         call <context>            ask the peer, wait for the record
+//!                                   that answers, and say so (`answered`)
+//!         push <url> <rkey> <text>  as a new did:key that hosts nothing,
+//!                                   sign a note and push its proof to
+//!                                   the app at the URL (`pushed`)
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use fastatp::app::PeerApp;
+use fastatp::app::{push_proof, Call, PeerApp};
+use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::identity::Identity;
 use fastatp::json;
@@ -48,6 +57,7 @@ use fastatp::repo::Repo;
 use fastatp::resolver::{ContinuityResolver, HttpFetch, KeyResolver, Resolver, WebResolver};
 use fastatp::server::{DidServer, Documents, PeerServer, RepoHandle};
 use fastatp::source::{FrameSource, SourceError, WebSocketSource};
+use fastatp::storage::Storage;
 use fastatp_core::sync::FrameError;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -258,6 +268,7 @@ pub fn follow(args: &[String]) -> Result<(), String> {
 }
 
 const THANKS: &str = "com.example.crossSyncThanks";
+const ASK: &str = "com.example.crossSyncAsk";
 
 pub fn app(args: &[String]) -> Result<(), String> {
     let [state, port, peer_did, peer_firehose] = args else {
@@ -297,6 +308,23 @@ pub fn app(args: &[String]) -> Result<(), String> {
                 Ok(())
             }
         });
+        // an ask is answered with thanks that carry its context
+        let replies = app.clone();
+        app.on(ASK, move |mail| {
+            let replies = replies.clone();
+            async move {
+                let context = mail.context_id().unwrap_or_default().to_owned();
+                let thanks = Value::map(vec![
+                    ("$type", Value::from(THANKS)),
+                    ("to", Value::from(mail.issuer_did.as_str())),
+                    ("context_id", Value::from(context.as_str())),
+                ]);
+                replies.emit(THANKS, &mail.rkey, thanks).await?;
+                Ok(())
+            }
+        });
+        // a proof pushed here goes to the same handlers
+        app.enable_push_intake();
         app.on(THANKS, |mail| async move {
             println!(
                 "{}",
@@ -311,7 +339,7 @@ pub fn app(args: &[String]) -> Result<(), String> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
             .map_err(|e| e.to_string())?;
-        let router = app.server().clone().router();
+        let router = app.router();
         tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router).await {
                 eprintln!("the server stopped: {error}");
@@ -335,6 +363,46 @@ pub fn app(args: &[String]) -> Result<(), String> {
                     app.emit(NOTE, rkey, note)
                         .await
                         .map_err(|e| e.to_string())?;
+                }
+                // ask the peer and wait for the record that answers
+                ["call", context] => {
+                    let ask = Value::map(vec![
+                        ("$type", Value::from(ASK)),
+                        ("context_id", Value::from(*context)),
+                    ]);
+                    let call = Call::reply(THANKS).timeout(Duration::from_secs(30));
+                    let reply = app
+                        .call_url(peer_did, ask, peer_firehose.as_str(), call)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "answered": reply.context_id(), "by": reply.issuer_did,
+                        })
+                    );
+                }
+                // a peer that hosts nothing signs one note and pushes its
+                // proof to the app at the URL
+                ["push", url, rkey, text @ ..] => {
+                    let pen = Signer::generate(SIGNING_ALGORITHM);
+                    let mut poster = Repo::create(pen.did_key(), pen, Storage::memory())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let note = Value::map(vec![
+                        ("$type", Value::from(NOTE)),
+                        ("text", Value::from(text.join(" ").as_str())),
+                    ]);
+                    poster
+                        .put_record(NOTE, rkey, note)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let proof = poster.prove(NOTE, rkey).map_err(|e| e.to_string())?;
+                    push_proof(url, &proof).await.map_err(|e| e.to_string())?;
+                    println!(
+                        "{}",
+                        serde_json::json!({"pushed": rkey, "as": poster.did()})
+                    );
                 }
                 _ => return Err(format!("unknown command: {line}")),
             }

@@ -55,6 +55,13 @@
 //! removes it. [`PeerApp::attest`] publishes a signed pointer to a repo,
 //! and [`PeerApp::follow_attested`] follows one.
 //!
+//! [`PeerApp::call`] is a request and its reply as two records: it
+//! writes the request in this app's repo and waits for the record of the
+//! peer's that answers it. An app that calls
+//! [`PeerApp::enable_push_intake`] also takes records nobody is followed
+//! for: a peer that hosts nothing pushes one proof ([`push_proof`]), and
+//! [`PeerApp::handle`] (or [`PeerApp::router`]) is what receives it.
+//!
 //! The app runs on tokio: each follow is a task, and so is each handler
 //! call. It is here with the `http` feature, which is on by default.
 
@@ -63,11 +70,12 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
+use std::time::Duration;
 
 use fastatp_core::sync::decode_frame;
 use futures_util::FutureExt;
 use thiserror::Error;
-use tokio::sync::{mpsc, Notify, Semaphore};
+use tokio::sync::{mpsc, oneshot, Notify, Semaphore};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use crate::authz::{
@@ -83,9 +91,12 @@ use crate::policy::{
     DeprecatedKey, DeprecatedKeyHandler, DroppedHandler, Ended, FollowEnded, FollowEndedHandler,
     Next, Refusal, RefusalHandler, Refused, Seen,
 };
+use crate::proof::{self, Expect, VerifyError};
 use crate::repo::CommitEvent;
 use crate::resolver::Resolver;
-use crate::server::{now_iso, now_micros, PeerServer, PeerServerError, FIREHOSE_PATH};
+use crate::server::{
+    now_iso, now_micros, Method, PeerServer, PeerServerError, Request, Response, FIREHOSE_PATH,
+};
 use crate::signer::BoxFuture;
 use crate::source::{FrameSource, SourceError, WebSocketSource};
 
@@ -176,7 +187,7 @@ pub enum AppError {
     #[error(transparent)]
     Server(#[from] PeerServerError),
     /// A handler was registered for a place this app never sees a key.
-    #[error("a PeerApp sees a key at a commit, not at a {}", .0.name())]
+    #[error("a PeerApp sees a key at a commit or a pushed proof, not at a {}", .0.name())]
     NotSeenHere(Seen),
     /// The app was closed.
     #[error("the app is closed")]
@@ -197,6 +208,148 @@ pub enum AppError {
     /// place.
     #[error("the attestation for {0:?} names no host: give the firehose URL")]
     NoEndpoint(String),
+    /// A request to [`call`](PeerApp::call) with: it has no text in the
+    /// field a reply is matched to it by.
+    #[error("the request has no text in {0:?} to match a reply to it by")]
+    NoCorrelation(String),
+    /// A request to [`call`](PeerApp::call) with that names no `$type`,
+    /// and no collection was given to write it in.
+    #[error("the request names no $type: say which collection it is written in")]
+    Untyped,
+    /// This app is already waiting for that reply to another call.
+    #[error("a call is already waiting for a {reply_type} that answers {correlation:?}")]
+    CallPending {
+        /// The record type waited for.
+        reply_type: String,
+        /// What ties the reply to its request.
+        correlation: String,
+    },
+    /// No reply came in the time the caller gave. Nothing was cancelled
+    /// on the peer: the request is still in this app's repo, and a reply
+    /// may still be written.
+    #[error("no reply came in {0:?}; nothing was cancelled on the peer")]
+    CallTimedOut(Duration),
+    /// A proof could not be pushed: the host could not be reached, or it
+    /// answered that it did not take it.
+    #[error("the proof was not taken: {0}")]
+    PushFailed(String),
+}
+
+/// Why a pushed proof was not taken in.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum PushError {
+    /// This app takes in no pushed proofs
+    /// ([`PeerApp::enable_push_intake`]).
+    #[error("this app takes in no pushed proofs")]
+    NotEnabled,
+    /// The proof is not sound, or its signer could not be checked.
+    #[error(transparent)]
+    Invalid(#[from] VerifyError),
+    /// The proof is sound, and its record names no `$type`: there is
+    /// nothing to hand it to.
+    #[error("the pushed record names no $type")]
+    Untyped,
+    /// The app was closed.
+    #[error("the app is closed")]
+    Closed,
+}
+
+/// Where an app that takes pushed proofs takes them: a POST of one proof.
+pub const PUSH_INTAKE_PATH: &str = "/xrpc/dev.fastatp.repo.pushProof";
+
+/// Whether a pushed proof that has verified is taken in.
+///
+/// It is asked after the proof verified, so it decides policy and never
+/// validity: who may push, which record types, how large. A function from
+/// the signer's DID, the record's `$type` and the proof's size in bytes
+/// to a `bool` is a policy.
+pub trait PushPolicy: Send + Sync {
+    /// True to take the record in.
+    fn admit(&self, issuer_did: &str, record_type: &str, proof_bytes: usize) -> bool;
+}
+
+impl<F> PushPolicy for F
+where
+    F: Fn(&str, &str, usize) -> bool + Send + Sync,
+{
+    fn admit(&self, issuer_did: &str, record_type: &str, proof_bytes: usize) -> bool {
+        self(issuer_did, record_type, proof_bytes)
+    }
+}
+
+/// What a [`call`](PeerApp::call) waits for, and how its request is
+/// written.
+#[derive(Debug, Clone)]
+pub struct Call {
+    reply_type: String,
+    correlation: String,
+    collection: Option<String>,
+    rkey: Option<String>,
+    timeout: Option<Duration>,
+}
+
+impl Call {
+    /// Wait for a record of `reply_type` whose `context_id` is the
+    /// request's.
+    pub fn reply(reply_type: impl Into<String>) -> Self {
+        Call {
+            reply_type: reply_type.into(),
+            correlation: "context_id".into(),
+            collection: None,
+            rkey: None,
+            timeout: None,
+        }
+    }
+
+    /// Read what ties the two together from this field of the request,
+    /// in place of `context_id`. The reply still carries it as
+    /// `context_id`.
+    pub fn correlation(mut self, field: impl Into<String>) -> Self {
+        self.correlation = field.into();
+        self
+    }
+
+    /// Write the request in this collection, in place of the one its
+    /// `$type` names.
+    pub fn collection(mut self, collection: impl Into<String>) -> Self {
+        self.collection = Some(collection.into());
+        self
+    }
+
+    /// Write the request under this key, in place of a new one.
+    pub fn rkey(mut self, rkey: impl Into<String>) -> Self {
+        self.rkey = Some(rkey.into());
+        self
+    }
+
+    /// Stop waiting after this long. It is this app giving up, and
+    /// cancels nothing on the peer. Without it the call waits until the
+    /// reply comes or the app is closed.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+}
+
+/// A call waiting for its reply.
+struct Waiter {
+    /// The peer whose reply it is: nobody else's record answers.
+    from: String,
+    reply: oneshot::Sender<Envelope>,
+}
+
+/// Takes a waiting call off the books when the call is over, however it
+/// ends.
+struct Waiting<'a> {
+    app: &'a Inner,
+    key: (String, String),
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        lock(&self.app.waiters).remove(&self.key);
+    }
 }
 
 /// The settings of a [`PeerApp`], before it is built.
@@ -290,7 +443,9 @@ impl PeerAppBuilder {
                 attested: Mutex::new(BTreeMap::new()),
                 advertised: Mutex::new(BTreeMap::new()),
                 on_refusal: RwLock::new(HashMap::new()),
-                on_deprecated_key: RwLock::new(None),
+                on_deprecated_key: RwLock::new(HashMap::new()),
+                waiters: Mutex::new(HashMap::new()),
+                push: RwLock::new(None),
                 on_follow_ended: RwLock::new(None),
                 on_dropped: RwLock::new(None),
                 followed: Mutex::new(Followed::default()),
@@ -318,7 +473,12 @@ struct Inner {
     /// The lexicon documents to publish, by NSID.
     advertised: Mutex<BTreeMap<&'static str, Value>>,
     on_refusal: RwLock<HashMap<Refusal, Arc<dyn RefusalHandler>>>,
-    on_deprecated_key: RwLock<Option<Arc<dyn DeprecatedKeyHandler>>>,
+    on_deprecated_key: RwLock<HashMap<Seen, Arc<dyn DeprecatedKeyHandler>>>,
+    /// The calls waiting, by the reply's type and what ties it to its
+    /// request.
+    waiters: Mutex<HashMap<(String, String), Waiter>>,
+    /// Set when the app takes pushed proofs: the policy, if it has one.
+    push: RwLock<Option<Option<Arc<dyn PushPolicy>>>>,
     on_follow_ended: RwLock<Option<Arc<dyn FollowEndedHandler>>>,
     on_dropped: RwLock<Option<Arc<dyn DroppedHandler>>>,
     followed: Mutex<Followed>,
@@ -331,6 +491,78 @@ struct Inner {
 }
 
 impl Inner {
+    /// Ask the builder's handler for the place `key` was seen. True, the
+    /// default, when there is none or it panics.
+    async fn ask_deprecated_key(&self, key: &DeprecatedKey) -> bool {
+        let handler = self
+            .on_deprecated_key
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key.seen)
+            .cloned();
+        let Some(handler) = handler else {
+            return true;
+        };
+        match AssertUnwindSafe(async { handler.admit(key).await })
+            .catch_unwind()
+            .await
+        {
+            Ok(answer) => answer,
+            Err(_) => {
+                log::error!(
+                    "the deprecated-key handler panicked for {}; admitting, the default",
+                    key.did
+                );
+                true
+            }
+        }
+    }
+
+    /// Hand a verified record to the call waiting for it, if one is.
+    /// Only the peer that was called answers: a record of the same type
+    /// and the same `context_id` from anyone else is not the reply.
+    fn answer(&self, envelope: &Envelope) {
+        let (Some(record_type), Some(correlation)) =
+            (envelope.record_type(), envelope.context_id())
+        else {
+            return;
+        };
+        let key = (record_type.to_owned(), correlation.to_owned());
+        let mut waiters = lock(&self.waiters);
+        if waiters
+            .get(&key)
+            .is_some_and(|waiter| waiter.from == envelope.issuer_did)
+        {
+            if let Some(waiter) = waiters.remove(&key) {
+                // the caller gave up at this moment: nobody to tell
+                let _ = waiter.reply.send(envelope.clone());
+            }
+        }
+    }
+
+    /// Tell the builder a verified record was shed.
+    async fn tell_dropped(&self, dropped: &Envelope) {
+        let handler = self
+            .on_dropped
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(handler) = handler else {
+            return;
+        };
+        if AssertUnwindSafe(async { handler.dropped(dropped).await })
+            .catch_unwind()
+            .await
+            .is_err()
+        {
+            log::error!(
+                "the dropped-record handler panicked for {} {}; nothing else changes",
+                dropped.collection,
+                dropped.rkey
+            );
+        }
+    }
+
     /// The reconciler over this app's repo and interface, if it has an
     /// interface.
     fn reconciler(&self) -> Option<Reconciler> {
@@ -379,6 +611,9 @@ impl Drop for Inner {
         for worker in &followed.draining {
             worker.abort();
         }
+        if let Some((_, worker)) = &followed.pushed {
+            worker.abort();
+        }
     }
 }
 
@@ -389,6 +624,8 @@ struct Followed {
     closed: bool,
     live: HashMap<String, Follow>,
     draining: Vec<AbortHandle>,
+    /// The queue pushed records leave by and its worker, once one came.
+    pushed: Option<(mpsc::Sender<Envelope>, AbortHandle)>,
 }
 
 struct Follow {
@@ -673,32 +910,34 @@ impl PeerApp {
             .insert(kind, Arc::new(handler));
     }
 
-    /// Decide whether a followed peer whose signing key is of a
-    /// deprecated type is still listened to. `seen` is [`Seen::Commit`],
-    /// the one place this app sees such a key. A Python app also sees one
-    /// on a pushed proof ([`Seen::PushedProof`]); this app takes in no pushed
-    /// proofs, so it has nowhere to ask and answers
-    /// [`AppError::NotSeenHere`] for it.
+    /// Decide whether a peer whose signing key is of a deprecated type is
+    /// still listened to. `seen` is where the key proved itself:
+    /// [`Seen::Commit`], on a followed peer's commit, or
+    /// [`Seen::PushedProof`], on a proof pushed to this app
+    /// ([`enable_push_intake`](Self::enable_push_intake)). Each place has
+    /// its own handler. An app is never knocked on, so it answers
+    /// [`AppError::NotSeenHere`] for [`Seen::Knock`].
     ///
-    /// The handler is asked once a commit has verified and before it is
-    /// applied. A deprecated key is still a valid key: without a handler
-    /// the commit is applied, and the handler exists so a builder can be
-    /// stricter. A commit it refuses becomes a
-    /// [`Refusal::DeprecatedKey`] refusal. It applies to follows already
-    /// running as well as later ones.
+    /// The handler is asked once the commit or the proof has verified and
+    /// before anything is done with it. A deprecated key is still a valid
+    /// key: without a handler the record is taken, and the handler exists
+    /// so a builder can be stricter. A commit it refuses becomes a
+    /// [`Refusal::DeprecatedKey`] refusal, and a pushed proof it refuses
+    /// is answered as one the policy turned away. It applies to follows
+    /// already running as well as later ones.
     pub fn on_deprecated_key(
         &self,
         seen: Seen,
         handler: impl DeprecatedKeyHandler + 'static,
     ) -> Result<(), AppError> {
-        if seen != Seen::Commit {
+        if !matches!(seen, Seen::Commit | Seen::PushedProof) {
             return Err(AppError::NotSeenHere(seen));
         }
-        *self
-            .inner
+        self.inner
             .on_deprecated_key
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(handler));
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(seen, Arc::new(handler));
         Ok(())
     }
 
@@ -1080,7 +1319,9 @@ impl PeerApp {
                 let mut followed = lock(&self.inner.followed);
                 followed.closed = true;
                 let follows: Vec<(String, Follow)> = followed.live.drain().collect();
-                (follows, std::mem::take(&mut followed.draining))
+                let mut draining = std::mem::take(&mut followed.draining);
+                draining.extend(followed.pushed.take().map(|(_, worker)| worker));
+                (follows, draining)
             };
             for (did, _) in &follows {
                 self.inner.let_go_attested(did).await;
@@ -1095,7 +1336,293 @@ impl PeerApp {
         for worker in draining {
             worker.abort();
         }
+        // a call still waiting is told the app closed
+        lock(&self.inner.waiters).clear();
     }
+
+    // --- request and reply ----------------------------------------------
+
+    /// Write `request` in this app's repo and wait for the record of
+    /// `peer_did`'s that answers it: the first of [`Call::reply`]'s type
+    /// whose `context_id` is the request's.
+    ///
+    /// Nothing is called on the peer and no connection is held for the
+    /// answer. The request is a signed record the peer reads off this
+    /// app's firehose if it follows it, and the reply is a signed record
+    /// in the peer's repo, verified like any other before this returns
+    /// it. The peer is followed on `source` before the request is
+    /// written, so a quick reply is not missed; if it is followed already
+    /// `source` is dropped unopened. A handler registered for the reply's
+    /// type is called with it as well.
+    ///
+    /// Only `peer_did`'s record answers. Another followed peer that
+    /// writes the same type with the same `context_id` is not the reply.
+    pub async fn call(
+        &self,
+        peer_did: &str,
+        request: Value,
+        source: impl FrameSource + 'static,
+        call: Call,
+    ) -> Result<Envelope, AppError> {
+        let correlation = request
+            .get(&call.correlation)
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::NoCorrelation(call.correlation.clone()))?
+            .to_owned();
+        let collection = match &call.collection {
+            Some(collection) => collection.clone(),
+            None => request
+                .get("$type")
+                .and_then(Value::as_str)
+                .ok_or(AppError::Untyped)?
+                .to_owned(),
+        };
+        let rkey = call
+            .rkey
+            .clone()
+            .unwrap_or_else(fastatp_core::tid::generate_tid);
+
+        // following before the request goes out
+        self.follow(peer_did, source).await?;
+
+        let key = (call.reply_type.clone(), correlation);
+        let (reply, waiting) = oneshot::channel();
+        {
+            let mut waiters = lock(&self.inner.waiters);
+            if waiters.contains_key(&key) {
+                return Err(AppError::CallPending {
+                    reply_type: key.0,
+                    correlation: key.1,
+                });
+            }
+            let from = peer_did.to_owned();
+            waiters.insert(key.clone(), Waiter { from, reply });
+        }
+        // off the books however this ends: answered, timed out, dropped
+        let _waiting = Waiting {
+            app: &self.inner,
+            key,
+        };
+        self.emit(&collection, &rkey, request).await?;
+        let answered = match call.timeout {
+            Some(limit) => tokio::time::timeout(limit, waiting)
+                .await
+                .map_err(|_| AppError::CallTimedOut(limit))?,
+            None => waiting.await,
+        };
+        // the sender goes only when the app closes
+        answered.map_err(|_| AppError::Closed)
+    }
+
+    /// As [`call`](Self::call), following the peer on the firehose at
+    /// `url`, over a WebSocket.
+    pub async fn call_url(
+        &self,
+        peer_did: &str,
+        request: Value,
+        url: impl Into<String>,
+        call: Call,
+    ) -> Result<Envelope, AppError> {
+        self.call(peer_did, request, WebSocketSource::new(url), call)
+            .await
+    }
+
+    // --- push intake ----------------------------------------------------
+
+    /// Take in record proofs pushed to this app, every one that verifies.
+    /// See [`enable_push_intake_with`](Self::enable_push_intake_with).
+    pub fn enable_push_intake(&self) {
+        *self
+            .inner
+            .push
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(None);
+    }
+
+    /// Take in record proofs pushed to this app, those `policy` admits.
+    ///
+    /// This is how a peer that hosts nothing (a `did:key` with one record
+    /// to post) reaches an app that would otherwise have to follow it: it
+    /// pushes one proof ([`Repo::prove`](crate::repo::Repo::prove)). The
+    /// proof is verified as any proof is, against its signer's DID, and
+    /// the record then goes to the same handlers a followed peer's would.
+    /// It is off unless this is called: a private peer never calls it,
+    /// and [`handle`](Self::handle) then answers a push as it answers any
+    /// path it does not serve.
+    ///
+    /// `policy` is asked after the proof verified: it decides who may
+    /// push and what, never whether a proof is sound.
+    pub fn enable_push_intake_with(&self, policy: impl PushPolicy + 'static) {
+        *self
+            .inner
+            .push
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Some(Arc::new(policy)));
+    }
+
+    /// Take in one pushed proof. True when its record was handed on,
+    /// false when the proof is sound and the policy, or the handler for
+    /// a deprecated key ([`Seen::PushedProof`]), turned it away. A proof
+    /// that does not verify is an error.
+    pub async fn take_pushed(&self, pushed: &[u8]) -> Result<bool, PushError> {
+        let policy = self
+            .inner
+            .push
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .ok_or(PushError::NotEnabled)?;
+        // the gate: nothing below runs for a proof that does not verify
+        let expect = Expect::any().accepting(&self.inner.accepted);
+        let (verified, algorithm) =
+            proof::verify_detailed(pushed, &*self.inner.resolver, expect).await?;
+        let record_type = verified
+            .record
+            .get("$type")
+            .and_then(Value::as_str)
+            .ok_or(PushError::Untyped)?
+            .to_owned();
+        // the key proved itself; if its type is on the way out, say so
+        // and let the builder refuse it
+        if let Some(successor) = algorithm.deprecated_successor() {
+            log::warn!(
+                "{}: proof signed with a {} key, which is deprecated; its owner should rotate \
+                 to {}",
+                verified.did,
+                algorithm.name(),
+                successor.name()
+            );
+            let seen = DeprecatedKey {
+                seen: Seen::PushedProof,
+                did: verified.did.clone(),
+                algorithm,
+                successor,
+            };
+            if !self.inner.ask_deprecated_key(&seen).await {
+                return Ok(false);
+            }
+        }
+        if let Some(policy) = policy {
+            if !policy.admit(&verified.did, &record_type, pushed.len()) {
+                return Ok(false);
+            }
+        }
+        let envelope = Envelope {
+            issuer_did: verified.did,
+            record_cid: verified.record_cid,
+            received_at: now_iso(),
+            record: verified.record,
+            collection: verified.collection,
+            rkey: verified.rkey,
+        };
+        let queue = {
+            let mut followed = lock(&self.inner.followed);
+            if followed.closed {
+                return Err(PushError::Closed);
+            }
+            match &followed.pushed {
+                Some((queue, _)) => queue.clone(),
+                None => {
+                    let (queue, waiting) = mpsc::channel(self.inner.queue_size);
+                    let worker =
+                        tokio::spawn(work(Arc::downgrade(&self.inner), waiting)).abort_handle();
+                    followed.pushed = Some((queue.clone(), worker));
+                    queue
+                }
+            }
+        };
+        match queue.try_send(envelope) {
+            Ok(()) => {}
+            // shed, never grow without bound, and say so
+            Err(mpsc::error::TrySendError::Full(dropped)) => {
+                log::warn!(
+                    "the handler queue for pushed records is full; dropping {} {}",
+                    dropped.collection,
+                    dropped.rkey
+                );
+                self.inner.tell_dropped(&dropped).await;
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => return Err(PushError::Closed),
+        }
+        Ok(true)
+    }
+
+    /// Answer a request: a pushed proof when this app takes them
+    /// ([`PUSH_INTAKE_PATH`]), and everything else as this app's server
+    /// does ([`PeerServer::handle`]). A proof taken in is answered 202,
+    /// one turned away 403, and one that does not verify 400.
+    pub async fn handle(&self, request: Request) -> Response {
+        let takes = self
+            .inner
+            .push
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some();
+        if !(takes && request.method == Method::Post && request.path == PUSH_INTAKE_PATH) {
+            return self.inner.server.handle(request).await;
+        }
+        match self.take_pushed(&request.body).await {
+            Ok(true) => Response::new(202),
+            Ok(false) => Response::error(403, "rejected", "the proof was not taken in"),
+            Err(PushError::Closed) => Response::error(503, "Unavailable", "the app is closed"),
+            Err(error) => Response::error(400, "invalid", &error.to_string()),
+        }
+    }
+}
+
+#[cfg(feature = "axum")]
+impl PeerApp {
+    /// This app as an `axum::Router`: its server's
+    /// ([`PeerServer::router`]), with pushed proofs taken at
+    /// [`PUSH_INTAKE_PATH`] once
+    /// [`enable_push_intake`](Self::enable_push_intake) has been called.
+    pub fn router(&self) -> axum::Router {
+        use crate::server::carry;
+
+        let app = self.clone();
+        let intake = move |incoming: axum::extract::Request| {
+            let app = app.clone();
+            async move {
+                match carry::request(incoming).await {
+                    Ok(request) => carry::response(app.handle(request).await),
+                    Err(refused) => refused,
+                }
+            }
+        };
+        self.inner
+            .server
+            .clone()
+            .router()
+            .route(PUSH_INTAKE_PATH, axum::routing::any(intake))
+    }
+}
+
+/// Push one record proof ([`Repo::prove`](crate::repo::Repo::prove)) to
+/// the app at `url`, its [`PUSH_INTAKE_PATH`]. It is the one thing a peer
+/// that hosts nothing sends: the proof stands on its own, and whoever
+/// takes it verifies it against the signer's DID. No redirect is
+/// followed.
+pub async fn push_proof(url: &str, proof: &[u8]) -> Result<(), AppError> {
+    let failed = |error: reqwest::Error| AppError::PushFailed(error.without_url().to_string());
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(failed)?;
+    let answer = client
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/vnd.ipld.car")
+        .body(proof.to_vec())
+        .send()
+        .await
+        .map_err(failed)?;
+    if !answer.status().is_success() {
+        return Err(AppError::PushFailed(format!(
+            "the host answered {}",
+            answer.status().as_u16()
+        )));
+    }
+    Ok(())
 }
 
 /// The app's deprecated-key handler, looked up when a key is seen.
@@ -1104,27 +1631,9 @@ struct AskApp(Weak<Inner>);
 impl DeprecatedKeyHandler for AskApp {
     fn admit<'a>(&'a self, key: &'a DeprecatedKey) -> BoxFuture<'a, bool> {
         Box::pin(async move {
-            let handler = self.0.upgrade().and_then(|app| {
-                app.on_deprecated_key
-                    .read()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clone()
-            });
-            let Some(handler) = handler else {
-                return true;
-            };
-            match AssertUnwindSafe(async { handler.admit(key).await })
-                .catch_unwind()
-                .await
-            {
-                Ok(answer) => answer,
-                Err(_) => {
-                    log::error!(
-                        "the deprecated-key handler panicked for {}; admitting, the default",
-                        key.did
-                    );
-                    true
-                }
+            match self.0.upgrade() {
+                Some(app) => app.ask_deprecated_key(key).await,
+                None => true,
             }
         })
     }
@@ -1345,25 +1854,8 @@ impl Following {
 
     /// Tell the builder a verified record was shed.
     async fn tell_dropped(&mut self, dropped: &Envelope) {
-        let handler = self.app.upgrade().and_then(|app| {
-            app.on_dropped
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone()
-        });
-        let Some(handler) = handler else {
-            return;
-        };
-        if AssertUnwindSafe(async { handler.dropped(dropped).await })
-            .catch_unwind()
-            .await
-            .is_err()
-        {
-            log::error!(
-                "the dropped-record handler panicked for {} {}; nothing else changes",
-                dropped.collection,
-                dropped.rkey
-            );
+        if let Some(app) = self.app.upgrade() {
+            app.tell_dropped(dropped).await;
         }
     }
 
@@ -1518,6 +2010,8 @@ async fn work(app: Weak<Inner>, mut waiting: mpsc::Receiver<Envelope>) {
         let Some(app) = app.upgrade() else {
             break;
         };
+        // a call waiting for this record has it, handler or none
+        app.answer(&envelope);
         let registration = envelope.record_type().and_then(|record_type| {
             app.handlers
                 .read()
