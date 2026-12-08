@@ -287,7 +287,7 @@ impl PeerAppBuilder {
                 handlers: RwLock::new(HashMap::new()),
                 wireguard: self.wireguard,
                 pinned: self.pinned,
-                attested: Mutex::new(BTreeSet::new()),
+                attested: Mutex::new(BTreeMap::new()),
                 advertised: Mutex::new(BTreeMap::new()),
                 on_refusal: RwLock::new(HashMap::new()),
                 on_deprecated_key: RwLock::new(None),
@@ -312,8 +312,9 @@ struct Inner {
     wireguard: Option<Arc<dyn WireGuardInterface>>,
     /// Keys the app never takes off its interface.
     pinned: BTreeSet<String>,
-    /// The keys of the attested peers this app follows.
-    attested: Mutex<BTreeSet<String>>,
+    /// The key of each attested peer this app follows, by the DID
+    /// followed.
+    attested: Mutex<BTreeMap<String, String>>,
     /// The lexicon documents to publish, by NSID.
     advertised: Mutex<BTreeMap<&'static str, Value>>,
     on_refusal: RwLock<HashMap<Refusal, Arc<dyn RefusalHandler>>>,
@@ -327,6 +328,35 @@ struct Inner {
     dedupe: bool,
     accepted: AcceptedAlgorithms,
     next_follow: AtomicU64,
+}
+
+impl Inner {
+    /// The reconciler over this app's repo and interface, if it has an
+    /// interface.
+    fn reconciler(&self) -> Option<Reconciler> {
+        let interface = self.wireguard.clone()?;
+        let attested: BTreeSet<String> = lock(&self.attested).values().cloned().collect();
+        Some(
+            Reconciler::shared(self.server.primary(), interface, self.resolver.clone())
+                .pinned(self.pinned.iter().cloned())
+                .pinned(attested),
+        )
+    }
+
+    /// The follow of `did` is over: if it was an attested peer's, its key
+    /// comes off the interface, unless something else still explains it.
+    async fn let_go_attested(&self, did: &str) {
+        let Some(key) = lock(&self.attested).remove(did) else {
+            return;
+        };
+        // made after the removal, so the key is no longer pinned by it
+        let Some(reconciler) = self.reconciler() else {
+            return;
+        };
+        if let Err(left) = reconciler.forget(&key).await {
+            log::error!("the peer of a follow that ended is still on the interface: {left}");
+        }
+    }
 }
 
 impl Drop for Inner {
@@ -764,16 +794,11 @@ impl PeerApp {
     /// It never removes a key the app was built to keep
     /// ([`PeerAppBuilder::pinned_peers`]) or the peer of an attestation
     /// the app is following: no capability in this repo explains either,
-    /// and a reconcile would otherwise take them off the interface.
+    /// and a reconcile would otherwise take them off the interface. The
+    /// attested peer is kept for as long as the follow lasts, and no
+    /// longer: see [`follow_attested`](Self::follow_attested).
     pub fn reconciler(&self) -> Result<Reconciler, AppError> {
-        let interface = self.inner.wireguard.clone().ok_or(AppError::NoWireGuard)?;
-        let writer = self.inner.server.primary();
-        let attested = lock(&self.inner.attested).clone();
-        Ok(
-            Reconciler::shared(writer, interface, self.inner.resolver.clone())
-                .pinned(self.inner.pinned.iter().cloned())
-                .pinned(attested),
-        )
+        self.inner.reconciler().ok_or(AppError::NoWireGuard)
     }
 
     /// Let `did` reach this app: sign a capability into this app's repo,
@@ -811,6 +836,13 @@ impl PeerApp {
     /// does not open. An app built without an interface adds nothing and
     /// goes on, for a source that needs no tunnel. An attestation whose
     /// time has passed is refused.
+    ///
+    /// The peer is on the interface for as long as the follow lasts.
+    /// When it ends ([`unfollow`](Self::unfollow), [`close`](Self::close),
+    /// or the firehose ending) the key comes off again, unless a live
+    /// capability in this app's repo names it or the app was built to
+    /// keep it. The attestation's expiry is asked once, here: a follow
+    /// that is open when it passes stays open.
     ///
     /// Whose word the attestation is, is the caller's to know. One read
     /// from a record a handler was given ([`Envelope::issuer_did`] signed
@@ -859,29 +891,38 @@ impl PeerApp {
     }
 
     /// Add `peer` to the interface, if this app has one, and follow the
-    /// attested repo. A peer this call added is removed if the follow
-    /// does not open; one that was already there is left as it was.
+    /// attested repo. If the follow does not open, the interface is put
+    /// back as it was: a peer this call added is removed, and one that
+    /// was already there gets back the addresses it had.
     async fn follow_reached(
         &self,
         attestation: &Attestation,
         peer: &WireGuardPeer,
         source: impl FrameSource + 'static,
     ) -> Result<String, AppError> {
-        let mut added = false;
+        let did = &attestation.ephemeral_did;
+        // what the interface held for this key before, if anything
+        let mut before = None;
         if let Some(interface) = &self.inner.wireguard {
             let allowed_ips = peer.allowed_ips().map_err(AuthzError::from)?;
-            added = !interface.peers()?.contains_key(&peer.public_key);
+            before = interface.peers()?.remove(&peer.public_key);
             interface.add_peer(&peer.public_key, &allowed_ips)?;
         }
         // kept through a reconcile: no capability here explains it
-        let tracked = lock(&self.inner.attested).insert(peer.public_key.clone());
-        if let Err(error) = self.follow(&attestation.ephemeral_did, source).await {
+        let tracked = lock(&self.inner.attested)
+            .insert(did.clone(), peer.public_key.clone())
+            .is_none();
+        if let Err(error) = self.follow(did, source).await {
             if tracked {
-                lock(&self.inner.attested).remove(&peer.public_key);
+                lock(&self.inner.attested).remove(did);
             }
-            if let (true, Some(interface)) = (added, &self.inner.wireguard) {
-                if let Err(left) = interface.remove_peer(&peer.public_key) {
-                    log::error!("a peer added for a follow that failed is still there: {left}");
+            if let Some(interface) = &self.inner.wireguard {
+                let undone = match &before {
+                    Some(allowed_ips) => interface.add_peer(&peer.public_key, allowed_ips),
+                    None => interface.remove_peer(&peer.public_key),
+                };
+                if let Err(left) = undone {
+                    log::error!("a peer changed for a follow that failed is still so: {left}");
                 }
             }
             return Err(error);
@@ -1113,6 +1154,13 @@ impl Following {
             }
         }
         self.source.close().await;
+        if let Some(app) = self.app.upgrade() {
+            // over, and not followed again since: an attested peer goes
+            let over = !lock(&app.followed).live.contains_key(&self.did);
+            if over {
+                app.let_go_attested(&self.did).await;
+            }
+        }
         if let Some((cause, error)) = ended {
             self.tell_ended(cause, error.as_ref()).await;
         }

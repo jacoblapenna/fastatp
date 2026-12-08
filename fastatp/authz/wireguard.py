@@ -56,13 +56,17 @@ WIREGUARD_SERVICE_ID = "#wireguard"
 # plus the first 64 bits of SHA-256 of its raw WireGuard public key, so any
 # two peers agree on each other's address with nothing crossing the wire.
 #
-# Change this to make an isolated network: peers built with a different
-# prefix can never talk to peers at large. That is what a VPN-like deployment
-# that must never see outside peers wants, and what an app whose users should
-# meet other apps' users must never do. It names no service and is not a
+# A different prefix makes an isolated network: peers built with one can
+# never talk to peers at large. That is what a VPN-like deployment that must
+# never see outside peers wants, and what an app whose users should meet
+# other apps' users must never do. It names no service and is not a
 # registry: it is a protocol constant, like a port number.
 #
-# The prefix itself is the core's, so the two languages cannot come to differ.
+# The prefix is written once, in the core (`OVERLAY_PREFIX` in
+# `rust/crates/fastatp-core/src/wireguard.rs`), so the two languages cannot
+# come to differ, and a Rust peer always uses it. Python reads this name each
+# time it derives an address, so assigning it moves Python peers only: an
+# isolated network that has Rust peers changes the core's.
 OVERLAY_PREFIX = ipaddress.IPv6Network((_core.WIREGUARD_OVERLAY_PREFIX + bytes(8), 64))
 
 

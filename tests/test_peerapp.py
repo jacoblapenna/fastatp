@@ -637,11 +637,18 @@ async def test_a_followed_attestation_survives_a_reconcile_and_a_failed_one_leav
         await app.follow_attested(pointer, source=Unreachable())
     assert interface.peers() == {}
     assert wg_key not in app.reconciler.pinned_pubkeys
+    # and a peer that was there already gets back what it had
+    interface.add_peer(wg_key, "fd5a::9/128")
+    with pytest.raises(OSError):
+        await app.follow_attested(pointer, source=Unreachable())
+    assert interface.peers() == {wg_key: "fd5a::9/128"}
+    interface.remove_peer(wg_key)
 
     class Quiet:
         async def open(self) -> None: ...
-        async def next(self):
+        async def __aiter__(self):
             await asyncio.Event().wait()
+            yield b""
 
         def advance(self, cursor: int) -> None: ...
         async def checkpoint(self, did: str):
@@ -653,4 +660,12 @@ async def test_a_followed_attestation_survives_a_reconcile_and_a_failed_one_leav
     assert wg_key in interface.peers()
     await app.reconciler.reconcile()
     assert wg_key in interface.peers()
+    # the peer is there for the follow, and goes when it ends
+    await app.unfollow(channel_did)
+    assert interface.peers() == {}
+    assert wg_key not in app.reconciler.pinned_pubkeys
+    # unless a capability names the same key by then
+    await app.follow_attested(pointer, source=Quiet())
+    await app.admit(channel_did, wg_public_key=wg_key)
     await app.aclose()
+    assert wg_key in interface.peers()

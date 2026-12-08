@@ -1273,6 +1273,11 @@ mod admission {
         assert!(failed.is_err());
         assert!(bob.follow_attested_url(&pointer, None).await.is_err());
         assert!(!interface.peers().unwrap().contains_key(KEY));
+        // and a peer that was there already gets back what it had
+        interface.add_peer(KEY, "fd5a::9/128").unwrap();
+        assert!(bob.follow_attested(&pointer, Unreachable).await.is_err());
+        assert_eq!(interface.peers().unwrap()[KEY], "fd5a::9/128");
+        interface.remove_peer(KEY).unwrap();
 
         bob.follow_attested(&pointer, Local::of(&channel))
             .await
@@ -1283,7 +1288,19 @@ mod admission {
         let there = interface.peers().unwrap();
         assert_eq!(there.keys().collect::<Vec<_>>(), [KEY, PINNED]);
 
+        // the peer is there for the follow, and goes when it ends
+        bob.unfollow(&channel.did()).await;
+        let there = interface.peers().unwrap();
+        assert_eq!(there.keys().collect::<Vec<_>>(), [PINNED]);
+        // unless a capability names the same key by then
+        bob.follow_attested(&pointer, Local::of(&channel))
+            .await
+            .unwrap();
+        bob.admit(&channel.did(), Grant::by_key(KEY)).await.unwrap();
         bob.close().await;
+        let there = interface.peers().unwrap();
+        assert_eq!(there.keys().collect::<Vec<_>>(), [KEY, PINNED]);
+
         channel.close().await;
     }
 

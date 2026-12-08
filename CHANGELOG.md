@@ -94,8 +94,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - `PeerApp.follow_attested` keeps the channel's peer through a
   reconcile. No capability in the app's own repo explains that peer, so
   the app's reconciler removed it on its next pass and the follow lost
-  its tunnel. It also leaves no peer behind when the follow does not
-  open, and changes nothing when there is no host to follow.
+  its tunnel. The peer is kept for as long as the follow lasts and comes
+  off when it ends, unless a live capability names the same key. A
+  follow that does not open leaves the interface as it was, and one with
+  no host to follow changes nothing.
 - `PeerApp.publish_schemas` (Python) writes a lexicon as atproto
   publishes one: a `com.atproto.lexicon.schema` record whose key is the
   lexicon's NSID and which carries its `$type`. It wrote each under a

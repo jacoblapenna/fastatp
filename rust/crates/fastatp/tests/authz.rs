@@ -416,6 +416,37 @@ fn revoking_a_keyless_record_asks_no_document_which_key_to_cut() {
 }
 
 #[test]
+fn a_keyed_revoke_removes_no_peer_while_a_keyless_record_is_live() {
+    run(async {
+        let me = peer().await;
+        let keyless = Capability {
+            subject: BOB_WEB.to_owned(),
+            actions: vec![ACTION_SUBSCRIBE.to_owned()],
+            collections: None,
+            expires_at: None,
+            note: None,
+            wg_public_key: None,
+        };
+        me.handle
+            .put_record(CAPABILITY_COLLECTION, "3kaaaaaaaaa22", keyless.to_value())
+            .await
+            .unwrap();
+        let carol = did_key();
+        me.reconciler
+            .grant(&carol, Grant::by_key(KEY_C))
+            .await
+            .unwrap();
+
+        me.reconciler.revoke(&carol, "revoked").await.unwrap();
+        // the keyless record cannot say which peer is its own, so the one
+        // carol was granted by may be it: it stays, as a reconcile leaves it
+        assert_eq!(me.on_interface().keys().collect::<Vec<_>>(), [KEY_C]);
+        let report = me.reconciler.reconcile().await.unwrap();
+        assert!(report.removed.is_empty());
+    });
+}
+
+#[test]
 fn one_key_granted_in_two_repos_names_whoever_the_repo_asked_for_says() {
     run(async {
         let server = PeerServer::builder(repo().await).tunnel_callers().build();

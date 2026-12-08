@@ -887,7 +887,8 @@ impl Reconciler {
     ///
     /// A key another live grant still names stays: two DIDs on one
     /// machine share a key, and ending one's grant must not cut off the
-    /// other. So does a pinned key. A record that named no key cannot say
+    /// other. So does a pinned key, and so does every peer while a live
+    /// record names no key. A record that named no key cannot say
     /// which peer it opened, and no document is asked: a key the document
     /// names today is not one the grantor signed for. What no live record
     /// explains is pruned in its place.
@@ -895,15 +896,24 @@ impl Reconciler {
         let Some(key) = key else {
             return self.apply_desired(&mut ReconcileReport::default()).await;
         };
-        let still_named = self
-            .live_now()
-            .await
-            .iter()
-            .any(|(_, _, held)| held.wg_public_key.as_deref() == Some(key));
-        if !still_named && !self.pinned.contains(key) {
+        let live = self.live_now().await;
+        // while a live record names no key, any peer may be the one it
+        // opened, so none is removed: the same rule a reconcile keeps
+        let explained = live.iter().any(|(_, _, held)| {
+            held.wg_public_key.is_none() || held.wg_public_key.as_deref() == Some(key)
+        });
+        if !explained && !self.pinned.contains(key) {
             self.interface.remove_peer(key)?;
         }
         Ok(())
+    }
+
+    /// Take `key` off the interface if nothing explains it any more: for
+    /// a peer that was there for a reason of the app's own, which is over.
+    #[cfg(feature = "http")]
+    pub(crate) async fn forget(&self, key: &str) -> Result<(), AuthzError> {
+        let _one_at_a_time = self.writer.authz_lock().await;
+        self.release(Some(key)).await
     }
 
     /// Withdraw `did`'s authorization: end the record, then the tunnel.

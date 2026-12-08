@@ -529,6 +529,22 @@ async def test_revoking_keeps_a_key_another_grant_still_names(grantor):
     assert interface.peers() == {}
 
 
+async def test_a_keyed_revoke_removes_no_peer_while_a_keyless_record_is_live(grantor):
+    """A keyless record cannot say which peer is its own, so while one is
+    live a revoke removes none, as a reconcile removes none."""
+    server, interface, reconciler = grantor
+    await server.put_record(
+        Capability.nsid,
+        generate_tid(),
+        Capability(subject=BOB, actions=[ACTION_SUBSCRIBE]),
+    )
+    other = _did_key_subject()
+    await reconciler.grant(other, wg_public_key=ALICE_KEY)
+
+    await reconciler.revoke(other)
+    assert set(interface.peers()) == {ALICE_KEY}
+
+
 async def test_revoking_a_keyless_record_asks_no_document_which_key_to_cut(grantor):
     """A record written before 0.3 names no key. The key the grantee's
     document names today is not one the grantor signed for, so it is not cut

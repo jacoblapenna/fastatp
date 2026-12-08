@@ -263,7 +263,8 @@ class WireGuardReconciler:
 
         A key another live grant still names stays: two DIDs on one machine
         share a key, and ending one's grant must not cut off the other. So
-        does a pinned key. A record that named no key (written before 0.3)
+        does a pinned key, and so does every peer while a live record names
+        no key. A record that named no key (written before 0.3)
         cannot say which peer it opened, and no document is asked: a key the
         document names today is not one the grantor signed for. What no live
         record explains is pruned in its place. That is the enforcement diff
@@ -274,12 +275,18 @@ class WireGuardReconciler:
         if info is None:
             await self._apply_desired(ReconcileReport())
             return
-        still_named = any(
-            live.wg_public_key == info.public_key
+        await self._forget_peer(info.public_key)
+
+    async def _forget_peer(self, public_key: str) -> None:
+        """Take ``public_key`` off the interface if nothing explains it."""
+        # while a live record names no key, any peer may be the one it
+        # opened, so none is removed: the same rule a reconcile keeps
+        explained = any(
+            live.wg_public_key is None or live.wg_public_key == public_key
             for _rkey, live in live_capabilities(_repo_of(self.writer)).values()
         )
-        if not still_named and info.public_key not in self.pinned_pubkeys:
-            self.interface.remove_peer(info.public_key)
+        if not explained and public_key not in self.pinned_pubkeys:
+            self.interface.remove_peer(public_key)
 
     # --- reconcile -----------------------------------------------------------------
 
