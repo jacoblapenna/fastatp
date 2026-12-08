@@ -1206,7 +1206,8 @@ impl Following {
                 .live
                 .get(&self.did)
                 .is_some_and(|f| f.id == self.id);
-            match followed.live.remove(&self.did).filter(|_| mine) {
+            // only its own: a follow of the same DID begun since stays
+            match mine.then(|| followed.live.remove(&self.did)).flatten() {
                 Some(follow) => {
                     followed.draining.retain(|worker| !worker.is_finished());
                     followed.draining.push(follow.worker);
