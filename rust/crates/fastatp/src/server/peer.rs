@@ -108,11 +108,23 @@ impl ResolvedCaller {
 ///
 /// A gated repo is read only by a caller this names. A server with no
 /// resolver names nobody, so its gated repos refuse everyone: the doorman
-/// fails closed. The resolver says who is asking. Whether that caller may
+/// fails closed. [`PeerServerBuilder::tunnel_callers`] is the resolver
+/// for a peer that admits over WireGuard. The resolver says who is asking. Whether that caller may
 /// read is never its call: that is read from the repo's own records.
 pub trait CallerResolver: Send + Sync {
     /// Who this request comes from.
     fn resolve<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Option<ResolvedCaller>>;
+}
+
+/// How a server learns who is asking.
+#[derive(Clone)]
+enum Callers {
+    /// It does not: a gated repo refuses everyone.
+    Nobody,
+    /// By the tunnel address the request came from.
+    Tunnel,
+    /// By the builder's own resolver.
+    Resolver(Arc<dyn CallerResolver>),
 }
 
 type OwnerRule = Arc<dyn Fn(&Repo) -> Option<String> + Send + Sync>;
@@ -388,7 +400,7 @@ struct Inner {
     primary: Arc<Host>,
     hosts: RwLock<HashMap<String, Arc<Host>>>,
     backfill_window: usize,
-    resolver: Option<Arc<dyn CallerResolver>>,
+    resolver: Callers,
     on_refused_read: RwLock<Option<Arc<dyn RefusedReadHandler>>>,
 }
 
@@ -452,7 +464,7 @@ impl Inner {
 pub struct PeerServerBuilder {
     repo: Repo,
     backfill_window: usize,
-    resolver: Option<Arc<dyn CallerResolver>>,
+    resolver: Callers,
 }
 
 impl PeerServerBuilder {
@@ -463,10 +475,28 @@ impl PeerServerBuilder {
         self
     }
 
-    /// The doorman's identity seam for gated repos. Without one, a gated
-    /// repo refuses everyone.
+    /// The doorman's identity seam for gated repos. Without one, and
+    /// without [`tunnel_callers`](Self::tunnel_callers), a gated repo
+    /// refuses everyone.
     pub fn caller_resolver(mut self, resolver: impl CallerResolver + 'static) -> Self {
-        self.resolver = Some(Arc::new(resolver));
+        self.resolver = Callers::Resolver(Arc::new(resolver));
+        self
+    }
+
+    /// Name a caller by the tunnel address its request came from: the
+    /// subject of a live capability, in a repo hosted here, whose
+    /// WireGuard key derives that address
+    /// ([`PeerServer::tunnel_caller`]). This is the doorman for a peer
+    /// that admits with [`Reconciler::grant`](crate::authz::Reconciler::grant).
+    ///
+    /// Choosing it is saying that an overlay address can only reach this
+    /// server through its WireGuard interface, where the kernel has
+    /// already checked the key. That holds when the interface owns the
+    /// overlay prefix, as a configured one does. Do not choose it for a
+    /// server whose carrier would hand over a source address somebody
+    /// else could have written, such as a forwarded-for header.
+    pub fn tunnel_callers(mut self) -> Self {
+        self.resolver = Callers::Tunnel;
         self
     }
 
@@ -548,7 +578,7 @@ impl PeerServer {
         PeerServerBuilder {
             repo,
             backfill_window: DEFAULT_BACKFILL,
-            resolver: None,
+            resolver: Callers::Nobody,
         }
     }
 
@@ -651,9 +681,47 @@ impl PeerServer {
 
     async fn resolve_caller(&self, request: &Request) -> Option<ResolvedCaller> {
         match &self.inner.resolver {
-            Some(resolver) => resolver.resolve(request).await,
-            None => None,
+            Callers::Resolver(resolver) => resolver.resolve(request).await,
+            Callers::Tunnel => self.tunnel_caller(request).await,
+            Callers::Nobody => None,
         }
+    }
+
+    /// Who `request` comes from, going by the tunnel address it came
+    /// from: the subject of a live capability, in a repo hosted here,
+    /// whose WireGuard key derives exactly that address
+    /// ([`overlay_address`](crate::authz::overlay_address)). `None` when
+    /// the address is not known or no such capability is held.
+    ///
+    /// It is what [`PeerServerBuilder::tunnel_callers`] asks, here for a
+    /// [`CallerResolver`] of your own to fall back on. The answer is read
+    /// from the repos each time, so a revoked grant names nobody the
+    /// moment its record is gone. The caller is proved by the repo that
+    /// granted it and by no other: a grant makes nobody an owner of
+    /// another repo.
+    pub async fn tunnel_caller(&self, request: &Request) -> Option<ResolvedCaller> {
+        let std::net::IpAddr::V6(address) = request.remote? else {
+            return None;
+        };
+        let hosts: Vec<Arc<Host>> = {
+            let hosts = self.inner.hosts.read();
+            let hosts = hosts.unwrap_or_else(|poisoned| poisoned.into_inner());
+            hosts.values().cloned().collect()
+        };
+        let now = SystemTime::now();
+        for host in hosts.iter().filter(|host| !host.is_expired(now)) {
+            let repo = host.repo.read().await;
+            let held = crate::authz::live_capabilities(&repo, now_micros());
+            let granted = held.into_iter().find(|(_, (_, capability))| {
+                // a key that is not one grants nobody
+                let key = capability.wg_public_key.as_deref();
+                key.and_then(|key| crate::authz::overlay_address(key).ok()) == Some(address)
+            });
+            if let Some((subject, _)) = granted {
+                return Some(ResolvedCaller::by_repo(subject, &host.did));
+            }
+        }
+        None
     }
 
     /// The doorman's answer for a read of `host` by `caller`. A public
@@ -1377,7 +1445,7 @@ impl RepoHandle {
     }
 }
 
-fn now_micros() -> i64 {
+pub(crate) fn now_micros() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_micros().min(i64::MAX as u128) as i64)
