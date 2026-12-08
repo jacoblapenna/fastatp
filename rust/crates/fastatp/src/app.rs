@@ -401,6 +401,12 @@ impl PeerApp {
     /// fetching the producer's repo and anything else is dropped
     /// ([`Refusal::default_next`]).
     ///
+    /// [`Refusal::AlgorithmNotAccepted`] is worth a handler of its own:
+    /// the producer's document offers no signing key of an algorithm
+    /// this app has chosen to accept, so every commit from it is refused
+    /// the same way until that changes, and by default each is dropped
+    /// and the follow goes on hearing nothing.
+    ///
     /// Two kinds are not about an event this app refused:
     ///
     /// - [`Refusal::ProducerError`]: the producer sent its own error in

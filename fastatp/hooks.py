@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastatp import _core
 from fastatp.exceptions import (
+    AlgorithmNotAccepted,
     CommitGap,
     CommitSignatureInvalid,
     DeprecatedKeyRefused,
@@ -79,7 +80,8 @@ log = logging.getLogger("fastatp.hooks")
 
 #: Each kind of refusal, with what a peer does about it when no handler is
 #: registered: ``"commit-gap"``, ``"malformed-tree"``, ``"bad-signature"``,
-#: ``"deprecated-key"``, ``"unresolved"``, ``"bad-event"``,
+#: ``"algorithm-not-accepted"``, ``"deprecated-key"``, ``"unresolved"``,
+#: ``"bad-event"``,
 #: ``"producer-error"`` and ``"recovery-failed"``.
 REFUSALS: dict[str, str] = dict(_core.policy_refusals())
 
@@ -205,6 +207,8 @@ def refusal_kind(error: BaseException) -> str:
         return "malformed-tree"
     if isinstance(error, CommitSignatureInvalid):
         return "bad-signature"
+    if isinstance(error, AlgorithmNotAccepted):
+        return "algorithm-not-accepted"
     if isinstance(error, DeprecatedKeyRefused):
         return "deprecated-key"
     if isinstance(error, FirehoseErrorFrame):

@@ -130,7 +130,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
     being looked at, with an error that names the algorithm:
     `AlgorithmNotAccepted` in Python (a `VerificationError` and a
     `RepoError`), and `AlgorithmNotAccepted` on `VerifyError` and
-    `MirrorError` in Rust. To `on_refusal` it is a `"bad-event"`.
+    `MirrorError` in Rust. To `on_refusal` it is a kind of its own,
+    `"algorithm-not-accepted"` (`Refusal::AlgorithmNotAccepted`),
+    ignored by default. It is the kind when the producer's document
+    offers no signing key of an accepted algorithm: every commit from
+    such a producer is refused the same way, so a builder can ask to be
+    told and, say, unfollow. A document that offers an accepted key
+    beside another is checked against the accepted one.
   - The set can also be narrowed: a peer that accepts ML-DSA-87 only
     refuses every ECDSA signature, `did:key` peers included.
   - Python: `crypto.verify_commit_signature`, and `SoftwareSigner`,
@@ -239,6 +245,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   producer that already has records sees its first commit as a gap, so
   the handlers now receive every record that repo holds, not only the
   ones written from then on. That too is what the Rust `PeerApp` does.
+- In Python, a follow outlives a producer that goes away and comes
+  back. `WebSocketFrameSource` ended the stream, and so the follow, on
+  any close the `websockets` library calls clean: a normal closure
+  (code 1000), going away (1001, which a server shutting down or
+  restarting sends) and a close with no code. Now only a normal closure
+  ends it, and the other two are reconnected to with the usual backoff,
+  as the Rust source does. `on_follow_ended` is told `"closed"` only
+  for a normal closure.
 - A follower that holds nothing and joins a producer that already has
   records now sees the first commit as a commit gap (`CommitGap`, the
   `"commit-gap"` refusal), which a `PeerApp` closes by fetching the

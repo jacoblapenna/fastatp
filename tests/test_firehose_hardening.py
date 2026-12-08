@@ -158,6 +158,94 @@ async def test_close_wins_over_reconnect_backoff():
     await run()
 
 
+async def _closing_producer(codes: list[int]):
+    """A firehose that sends one frame per connection and then closes it
+    with the next code in ``codes``. Answers with its URL and a stop."""
+    import websockets
+
+    connections = 0
+
+    async def serve(ws) -> None:
+        nonlocal connections
+        mine = connections
+        connections += 1
+        await ws.send(f"frame {mine}".encode())
+        await ws.close(code=codes[mine])
+
+    server = await websockets.serve(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    return f"ws://127.0.0.1:{port}/", server
+
+
+async def _frames_until_done(url: str) -> list[bytes]:
+    src = WebSocketFrameSource(url, max_backoff=0.01)
+    await src.open()
+    frames: list[bytes] = []
+
+    async def consume() -> None:
+        async for frame in src:
+            frames.append(frame)
+
+    try:
+        await asyncio.wait_for(consume(), 10)
+    finally:
+        await src.close()
+    return frames
+
+
+async def test_a_producer_going_away_is_reconnected_to():
+    """1001 is a server shutting down or restarting: it comes back, and a
+    follower should be there when it does. Only 1000 says the producer is
+    done. The websockets library reports both as a clean close, and the
+    Rust source already told them apart."""
+    url, server = await _closing_producer([1001, 1001, 1000])
+    try:
+        assert await _frames_until_done(url) == [b"frame 0", b"frame 1", b"frame 2"]
+    finally:
+        server.close()
+
+
+async def test_a_normal_close_ends_the_stream():
+    url, server = await _closing_producer([1000, 1000])
+    try:
+        assert await _frames_until_done(url) == [b"frame 0"]
+    finally:
+        server.close()
+
+
+async def test_a_close_with_no_code_is_reconnected_to():
+    """A close frame that carries no code (the library reads it as 1005)
+    is not a statement that the producer is done. A connection that ends
+    with no close frame at all is an error to the library, and was always
+    reconnected to."""
+    from websockets import exceptions as ws_exc
+    from websockets.frames import Close
+
+    src = WebSocketFrameSource("ws://127.0.0.1:9/xrpc/x", max_backoff=0.01)
+    waits = 0
+
+    class _WS:
+        def __init__(self, rcvd) -> None:
+            self.rcvd = rcvd
+
+        async def recv(self):
+            raise ws_exc.ConnectionClosedOK(self.rcvd, None)
+
+        async def close(self):
+            pass
+
+    async def reconnect() -> None:
+        nonlocal waits
+        waits += 1
+        # the second connection is closed as done, which ends the stream
+        src._ws = _WS(Close(1000, ""))
+
+    src._ws = _WS(Close(1005, ""))
+    src._connect = reconnect  # type: ignore[method-assign]
+    frames = [frame async for frame in src]
+    assert frames == [] and waits == 1
+
+
 # --- recovery routing in the dispatcher ------------------------------------------
 
 

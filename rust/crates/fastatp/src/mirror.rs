@@ -158,9 +158,8 @@ impl MirrorError {
             MirrorError::Frame(FrameError::ErrorFrame { .. })
             | MirrorError::FrameTooLarge { .. } => Refusal::ProducerError,
             MirrorError::NotFetched { .. } => Refusal::RecoveryFailed,
-            MirrorError::Frame(_)
-            | MirrorError::BadDocument { .. }
-            | MirrorError::AlgorithmNotAccepted { .. } => Refusal::BadEvent,
+            MirrorError::AlgorithmNotAccepted { .. } => Refusal::AlgorithmNotAccepted,
+            MirrorError::Frame(_) | MirrorError::BadDocument { .. } => Refusal::BadEvent,
         }
     }
 }

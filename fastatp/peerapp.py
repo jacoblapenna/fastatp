@@ -213,6 +213,11 @@ class WebSocketFrameSource(FrameSource):
     - transport failures reconnect with capped exponential backoff + jitter
       (never on decode failures — reconnecting on a bad frame replays the
       same bad frame forever);
+    - only a normal closure (WebSocket close code 1000) ends the stream, and
+      so the follow. A producer that closes as going away (1001, which is
+      what a server shutting down or restarting sends) or with no code is
+      reconnected to like any lost connection, as the Rust source does. A
+      builder who wants another rule gives ``follow`` a source of its own;
     - reconnects resume from the last :meth:`advance`'d cursor, not the
       construction-time one;
     - an inactivity timeout catches alive-but-silent servers that WS pings
@@ -298,8 +303,19 @@ class WebSocketFrameSource(FrameSource):
                     attempt = 0  # a delivered frame proves the link is live
                     if isinstance(message, bytes):
                         yield message
-            except ws_exc.ConnectionClosedOK:
-                return  # clean shutdown from the producer
+            except ws_exc.ConnectionClosedOK as e:
+                # only a normal closure (1000) says the producer is done. One
+                # that is going away (1001: shutting down, restarting) or
+                # that closes with no code comes back, and a follower should
+                # be there when it does. The websockets library calls all
+                # three "OK"; they are told apart here
+                if self._closed or (e.rcvd is not None and e.rcvd.code == 1000):
+                    return
+                log.warning(
+                    "peerapp: %s closed its firehose without saying it is done (%s); reconnecting",
+                    self.url,
+                    e,
+                )
             except TimeoutError:
                 log.warning(
                     "peerapp: no frame from %s in %.0fs; reconnecting (alive-but-"
@@ -460,6 +476,14 @@ class PeerApp:
           Ignore.
         - ``"bad-signature"``: the commit does not verify under the
           producer's current keys. Ignore.
+        - ``"algorithm-not-accepted"``: the producer's DID document
+          offers no signing key of an algorithm this app has chosen to
+          accept (``accept_algorithms``), so its signature was never
+          looked at.
+          Every commit from it is refused the same way until that
+          changes; ``refusal.error`` is the
+          :class:`~fastatp.exceptions.AlgorithmNotAccepted`, which names
+          the algorithm. Ignore.
         - ``"deprecated-key"``: this app's own ``on_deprecated_key``
           handler refused the key that signed the commit. Ignore.
         - ``"unresolved"``: no DID document could be had for the producer,
