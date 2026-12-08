@@ -33,13 +33,10 @@ the local kernel must allow an IPv6 address on a virtual interface, which
 from __future__ import annotations
 
 import base64
-import binascii
-import hashlib
 import ipaddress
 import pathlib
 import shutil
 import subprocess
-import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -47,6 +44,7 @@ from typing import Protocol
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import x25519
 
+from fastatp import _core
 from fastatp.did.document import DIDDocument, Service
 from fastatp.exceptions import EnforcementError
 
@@ -71,9 +69,8 @@ def overlay_address(wg_public_key: str) -> str:
     plus the first 64 bits of SHA-256 over the raw 32-byte key. Deterministic,
     collision-resistant (a 1-in-2^64 event), and computed identically by
     every peer, which is why no address is ever assigned or published."""
-    raw = base64.b64decode(validate_wireguard_key(wg_public_key))
-    interface_id = int.from_bytes(hashlib.sha256(raw).digest()[:8], "big")
-    return str(ipaddress.IPv6Address(int(OVERLAY_PREFIX.network_address) | interface_id))
+    prefix = OVERLAY_PREFIX.network_address.packed[:8]
+    return _core.wireguard_overlay_address(prefix, wg_public_key)
 
 
 def check_overlay_support(ifname: str, *, proc_root: str = "/proc") -> None:
@@ -100,12 +97,7 @@ def check_overlay_support(ifname: str, *, proc_root: str = "/proc") -> None:
 
 def validate_wireguard_key(key: str) -> str:
     """A WireGuard static key: 32 bytes, standard base64 (44 chars)."""
-    try:
-        raw = base64.b64decode(key, validate=True)
-    except (binascii.Error, ValueError):
-        raise EnforcementError(f"not a valid WireGuard key: {key!r}") from None
-    if len(raw) != 32:
-        raise EnforcementError(f"WireGuard keys are 32 bytes, got {len(raw)}")
+    _core.wireguard_check_key(key)
     return key
 
 
@@ -155,9 +147,7 @@ def build_wireguard_uri(wg_public_key: str, host: str | None = None) -> str:
     Used both in the DID-document service entry and in a channel/self
     attestation.
     """
-    validate_wireguard_key(wg_public_key)
-    query = urllib.parse.urlencode({"pubkey": wg_public_key})
-    return f"wg://{host or ''}?{query}"
+    return _core.wireguard_build_uri(wg_public_key, host)
 
 
 def parse_wireguard_uri(uri: str, *, context: str = "endpoint") -> WireGuardPeerInfo:
@@ -167,20 +157,8 @@ def parse_wireguard_uri(uri: str, *, context: str = "endpoint") -> WireGuardPeer
     ignored: the address it names is not the one the key derives, and a peer
     acting on it would configure the wrong address and never connect.
     """
-    parsed = urllib.parse.urlparse(uri)
-    if parsed.scheme != "wg":
-        raise EnforcementError(f"{context} must be a wg:// URI")
-    params = urllib.parse.parse_qs(parsed.query)
-    pubkey = params.get("pubkey", [""])[0]
-    if not pubkey:
-        raise EnforcementError(f"{context} is missing pubkey")
-    if "ip" in params:
-        raise EnforcementError(
-            f"{context} carries an ip; overlay addresses are derived from the key since "
-            "0.3 and never published — republish the entry without it"
-        )
-    validate_wireguard_key(pubkey)
-    return WireGuardPeerInfo(public_key=pubkey, endpoint=parsed.netloc or None)
+    public_key, endpoint = _core.wireguard_parse_uri(uri, context)
+    return WireGuardPeerInfo(public_key=public_key, endpoint=endpoint)
 
 
 def build_wireguard_service(wg_public_key: str, endpoint: str | None = None) -> Service:

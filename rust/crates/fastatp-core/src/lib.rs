@@ -15,7 +15,8 @@
 //! Scope: canonical DAG-CBOR, CIDv1, TID, MST with record-proof paths, signed
 //! commit v3, CARv1, a present-state repo, keys and signatures, did:web
 //! continuity chains and did:plc audit logs, whether a document is a lexicon
-//! and a record is valid for it, and what a resolver, a shelf, a
+//! and a record is valid for it, the overlay address a WireGuard key
+//! derives, and what a resolver, a shelf, a
 //! doorman and a peer server decide (where to fetch, who is admitted, which
 //! routes are answered and how a refusal reads). It is socket-free and
 //! target-agnostic (native and wasm32). Signing goes through the
@@ -44,3 +45,4 @@ pub mod sync;
 pub mod syntax;
 pub mod tid;
 pub mod varint;
+pub mod wireguard;
