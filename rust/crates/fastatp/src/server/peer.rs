@@ -118,6 +118,26 @@ pub trait CallerResolver: Send + Sync {
     fn resolve<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Option<ResolvedCaller>>;
 }
 
+/// A builder's index for the tunnel doorman: which hosted repo granted
+/// the key behind an overlay address, and to whom.
+///
+/// Without one, the doorman reads every hosted repo's capabilities to
+/// name a caller, which suits a peer hosting a few repos and not a host
+/// of many. That host keeps "this address is this DID, granted in this
+/// repo" in its own database, updated as owners write and delete
+/// capabilities in the repos it hosts, and answers from it here.
+///
+/// The index decides nothing. It only says where to look first: an
+/// answer is used once the named repo, read then and there, still holds a
+/// live capability for that DID whose key derives this very address. A
+/// miss, or an answer the repo no longer backs, falls back to reading the
+/// repos. So a stale index costs time and never admits anyone.
+pub trait AddressLookup: Send + Sync {
+    /// The DID an overlay address belongs to and the DID of the repo
+    /// whose capability granted its key, or `None` for a miss.
+    fn lookup(&self, address: std::net::Ipv6Addr) -> BoxFuture<'_, Option<(String, String)>>;
+}
+
 /// How a server learns who is asking.
 #[derive(Clone)]
 enum Callers {
@@ -407,6 +427,8 @@ struct Inner {
     hosts: RwLock<HashMap<String, Arc<Host>>>,
     backfill_window: usize,
     resolver: Callers,
+    /// Where the tunnel doorman looks first, when the builder keeps an index.
+    tunnel_lookup: Option<Arc<dyn AddressLookup>>,
     /// Names browser callers, when the server has one.
     gate: Option<BrowserGate>,
     on_refused_read: RwLock<Option<Arc<dyn RefusedReadHandler>>>,
@@ -473,6 +495,7 @@ pub struct PeerServerBuilder {
     repo: Repo,
     backfill_window: usize,
     resolver: Callers,
+    tunnel_lookup: Option<Arc<dyn AddressLookup>>,
     gate: Option<BrowserGate>,
 }
 
@@ -509,6 +532,16 @@ impl PeerServerBuilder {
         self
     }
 
+    /// [`tunnel_callers`](Self::tunnel_callers), asking `lookup` where to
+    /// look before reading every hosted repo: the doorman for a host of
+    /// many repos. See [`AddressLookup`] for what the index is trusted
+    /// with, which is nothing.
+    pub fn tunnel_callers_with(mut self, lookup: impl AddressLookup + 'static) -> Self {
+        self.resolver = Callers::Tunnel;
+        self.tunnel_lookup = Some(Arc::new(lookup));
+        self
+    }
+
     /// Let browsers read gated repos here: the server answers
     /// [`CHALLENGE_PATH`](super::CHALLENGE_PATH) with a nonce, and a
     /// request that carries a pen's signed answer is named by `gate`
@@ -534,6 +567,7 @@ impl PeerServerBuilder {
                 hosts: RwLock::new(hosts),
                 backfill_window: self.backfill_window,
                 resolver: self.resolver,
+                tunnel_lookup: self.tunnel_lookup,
                 gate: self.gate,
                 on_refused_read: RwLock::new(None),
             }),
@@ -600,6 +634,7 @@ impl PeerServer {
             repo,
             backfill_window: DEFAULT_BACKFILL,
             resolver: Callers::Nobody,
+            tunnel_lookup: None,
             gate: None,
         }
     }
@@ -785,13 +820,32 @@ impl PeerServer {
     /// repo the request asks for is the one that says who the caller is.
     ///
     /// Every hosted repo's capabilities are read on each call, which
-    /// suits a peer hosting a few repos. A host of many keeps its own
-    /// index of address to repo in a [`CallerResolver`], and confirms a
-    /// hit against the records before naming anyone.
+    /// suits a peer hosting a few repos. A host of many gives the server
+    /// an index of address to repo
+    /// ([`PeerServerBuilder::tunnel_callers_with`]): the repo asked for is
+    /// read first, then the repo the index names, and the rest only when
+    /// neither names the caller.
     pub async fn tunnel_caller(&self, request: &Request) -> Option<ResolvedCaller> {
         let std::net::IpAddr::V6(address) = request.remote? else {
             return None;
         };
+        let asked = request.query.iter().find(|(name, _)| name == "did");
+        let asked = asked.map_or(self.inner.primary.did.as_str(), |(_, did)| did.as_str());
+        if let Some(lookup) = &self.inner.tunnel_lookup {
+            // the repo being asked for speaks first, with or without an
+            // index: what the index says must never change who that repo
+            // says the caller is
+            if let Some(caller) = self.granted_in(asked, address, None).await {
+                return Some(caller);
+            }
+            if let Some((did, repo)) = lookup.lookup(address).await {
+                // a hit is only where to look: the repo it names must
+                // still say so, for this DID and this address
+                if let Some(caller) = self.granted_in(&repo, address, Some(&did)).await {
+                    return Some(caller);
+                }
+            }
+        }
         let mut hosts: Vec<Arc<Host>> = {
             let hosts = self.inner.hosts.read();
             let hosts = hosts.unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -800,8 +854,6 @@ impl PeerServer {
         // the repo being asked for speaks first: one key may be granted
         // under different DIDs in different repos, and the caller is
         // whoever the repo it is reading says it is
-        let asked = request.query.iter().find(|(name, _)| name == "did");
-        let asked = asked.map_or(self.inner.primary.did.as_str(), |(_, did)| did.as_str());
         hosts.sort_by_key(|host| host.did != asked);
         let now = SystemTime::now();
         for host in hosts.iter().filter(|host| !host.is_expired(now)) {
@@ -817,6 +869,29 @@ impl PeerServer {
             }
         }
         None
+    }
+
+    /// The caller the repo `repo_did`, hosted here and not expired, names
+    /// for an overlay address: the subject of a live capability whose key
+    /// derives it. With `only`, no other subject will do.
+    async fn granted_in(
+        &self,
+        repo_did: &str,
+        address: std::net::Ipv6Addr,
+        only: Option<&str>,
+    ) -> Option<ResolvedCaller> {
+        let host = self.inner.host(repo_did)?;
+        if host.is_expired(SystemTime::now()) {
+            return None;
+        }
+        let repo = host.repo.read().await;
+        let held = crate::authz::live_capabilities(&repo, now_micros());
+        let (subject, _) = held.into_iter().find(|(subject, (_, capability))| {
+            let key = capability.wg_public_key.as_deref();
+            only.is_none_or(|only| only == subject)
+                && key.and_then(|key| crate::authz::overlay_address(key).ok()) == Some(address)
+        })?;
+        Some(ResolvedCaller::by_repo(subject, &host.did))
     }
 
     /// The doorman's answer for a read of `host` by `caller`. A public

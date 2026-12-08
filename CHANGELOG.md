@@ -17,6 +17,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- The Rust tunnel doorman takes a builder's index, as the Python one
+  does with `lookup=`. `PeerServerBuilder::tunnel_callers_with` is
+  `tunnel_callers` with a `server::AddressLookup`: a host of many repos
+  keeps "this overlay address is this DID, granted in this repo" in its
+  own database and answers from it, so the doorman does not read every
+  hosted repo to name a caller. The index decides nothing: an answer is
+  used only once the named repo still holds a live capability for that
+  DID whose key derives that address, the repo being read is asked
+  before the index is, and a miss or a stale row falls back to reading
+  the repos.
 - The Rust server side of the browser login. The browser peer signs up,
   logs in, syncs across devices and recovers against a host written in
   Rust as it does against the Python one, and a test runs the same

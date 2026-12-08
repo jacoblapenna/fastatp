@@ -37,8 +37,9 @@ pub use gate::{
 };
 pub(crate) use peer::{now_iso, now_micros};
 pub use peer::{
-    CallerResolver, Hosting, PeerServer, PeerServerBuilder, PeerServerError, RepoHandle, RepoRead,
-    RepoWrite, ResolvedCaller, Subscription, ACTION_SUBSCRIBE, CAPABILITY_COLLECTION,
+    AddressLookup, CallerResolver, Hosting, PeerServer, PeerServerBuilder, PeerServerError,
+    RepoHandle, RepoRead, RepoWrite, ResolvedCaller, Subscription, ACTION_SUBSCRIBE,
+    CAPABILITY_COLLECTION,
 };
 
 /// The HTTP methods a FastATP server answers.

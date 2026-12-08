@@ -3,9 +3,10 @@
 //! gone, and the doorman reads who is asking from the records alone. No
 //! socket and no real interface: the peer list is held in memory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fastatp::authz::{
@@ -17,7 +18,7 @@ use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::repo::Repo;
 use fastatp::resolver::{KeyResolver, ResolveError, Resolver};
-use fastatp::server::{Hosting, PeerServer, RepoHandle, Request, GET_REPO_PATH};
+use fastatp::server::{AddressLookup, Hosting, PeerServer, RepoHandle, Request, GET_REPO_PATH};
 use fastatp::storage::Storage;
 use fastatp::BoxFuture;
 
@@ -569,6 +570,108 @@ fn an_attestation_points_at_a_peer_and_must_agree_with_itself() {
     }
     assert_eq!(Attestation::from_value(&other), None);
     assert!(Attestation::new("c", channel, "short", "2030-01-01T00:00:00Z", None).is_err());
+}
+
+/// A host's own index of address to grant, as it would keep in its
+/// database: here a table the test writes, right or wrong.
+#[derive(Clone, Default)]
+struct Index {
+    rows: Arc<Mutex<HashMap<Ipv6Addr, (String, String)>>>,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Index {
+    fn says(&self, key: &str, did: &str, repo: &str) {
+        let address = overlay_address(key).unwrap();
+        let mut rows = self.rows.lock().unwrap();
+        rows.insert(address, (did.to_owned(), repo.to_owned()));
+    }
+}
+
+impl AddressLookup for Index {
+    fn lookup(&self, address: Ipv6Addr) -> BoxFuture<'_, Option<(String, String)>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let row = self.rows.lock().unwrap().get(&address).cloned();
+        Box::pin(async move { row })
+    }
+}
+
+#[test]
+fn an_index_says_where_the_doorman_looks_and_never_who_is_asking() {
+    run(async {
+        let index = Index::default();
+        let server = PeerServer::builder(repo().await)
+            .tunnel_callers_with(index.clone())
+            .build();
+        let (alice, carol) = (did_key(), did_key());
+        // one key granted in two repos, under a different DID in each,
+        // and a third repo that grants it to nobody
+        let mut gated = Vec::new();
+        for subject in [Some(&alice), Some(&carol), None] {
+            let private = repo().await;
+            let did = private.did().to_owned();
+            let handle = server.register(private, Hosting::gated()).await.unwrap();
+            let reconciler = Reconciler::new(handle, MemoryWireGuard::new(), KeyResolver);
+            if let Some(subject) = subject {
+                reconciler
+                    .grant(subject, Grant::by_key(KEY_A))
+                    .await
+                    .unwrap();
+            }
+            gated.push((did, reconciler));
+        }
+        let (repo_a, repo_c, empty) = (&gated[0].0, &gated[1].0, &gated[2].0);
+        let asking = |repo: &str, key: &str| {
+            let address = IpAddr::V6(overlay_address(key).unwrap());
+            Request::get(GET_REPO_PATH)
+                .with_query("did", repo)
+                .with_remote(address)
+        };
+        let server = &server;
+        let named = |request: Request| async move {
+            let caller = server.tunnel_caller(&request).await;
+            caller.map(|caller| caller.did().to_owned())
+        };
+
+        // a hit: the repo the index names is the one that says who it is
+        for (subject, repo) in [(&alice, repo_a), (&carol, repo_c)] {
+            index.says(KEY_A, subject, repo);
+            for _ in 0..8 {
+                assert_eq!(named(asking(empty, KEY_A)).await.as_ref(), Some(subject));
+            }
+        }
+        // the repo being read speaks before the index does
+        index.says(KEY_A, &alice, repo_a);
+        let before = index.asked.load(Ordering::SeqCst);
+        assert_eq!(named(asking(repo_c, KEY_A)).await, Some(carol.clone()));
+        assert_eq!(index.asked.load(Ordering::SeqCst), before);
+
+        // a row the repo does not back names nobody by itself: another
+        // DID, a repo that grants nothing, a repo not hosted here. The
+        // repos are read instead, and say what they always said
+        let granted = [Some(alice.clone()), Some(carol.clone())];
+        for (did, repo) in [
+            ("did:web:mallory.example", repo_a.as_str()),
+            (alice.as_str(), empty.as_str()),
+            (alice.as_str(), "did:web:nowhere.example"),
+        ] {
+            index.says(KEY_A, did, repo);
+            assert!(granted.contains(&named(asking(empty, KEY_A)).await));
+        }
+        // a miss is the same, and an address nobody was granted is nobody
+        assert_eq!(named(asking(empty, KEY_B)).await, None);
+        index.says(KEY_B, &alice, repo_a);
+        assert_eq!(named(asking(empty, KEY_B)).await, None);
+
+        // absence is revocation, whatever the index still says
+        index.says(KEY_A, &alice, repo_a);
+        gated[0].1.revoke(&alice, "revoked").await.unwrap();
+        assert_eq!(named(asking(empty, KEY_A)).await, Some(carol.clone()));
+        gated[1].1.revoke(&carol, "revoked").await.unwrap();
+        assert_eq!(named(asking(empty, KEY_A)).await, None);
+        let read = server.handle(asking(repo_a, KEY_A)).await;
+        assert_eq!(read.status, 404);
+    });
 }
 
 #[test]
