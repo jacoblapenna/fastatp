@@ -264,6 +264,41 @@ async def test_call_correlates_reply(two_apps):
     assert reply.price == "1.09" and reply.context_id == ctx
 
 
+async def test_call_is_answered_only_by_the_peer_that_was_called(two_apps):
+    """A record of the reply's type and context from anyone else this app
+    hears is not the reply: only the called peer's record answers."""
+    agent, tool = two_apps
+    await tool.app.admit(agent.did)
+    ctx = generate_tid()
+    waiting = asyncio.create_task(
+        agent.app.call(
+            tool.did,
+            QuoteRequest(context_id=ctx, pair="EURUSD"),
+            reply_type=Quote,
+            source=_src(tool, agent),
+            timeout=5,
+        )
+    )
+    await asyncio.sleep(0.05)
+
+    def heard(issuer: str, price: str) -> Envelope:
+        quote = Quote(context_id=ctx, price=price)
+        return Envelope(
+            issuer_did=issuer,
+            record_cid=quote.cid(),
+            received_at="2026-01-01T00:00:00Z",
+            record=quote,
+            collection=Quote.nsid,
+            rkey=generate_tid(),
+        )
+
+    await agent.app._enqueue("did:web:eve.example", heard("did:web:eve.example", "0.01"))
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+    await agent.app._enqueue(tool.did, heard(tool.did, "1.09"))
+    assert (await waiting).price == "1.09"
+
+
 async def test_call_local_timeout_raises_without_reply(two_apps):
     agent, tool = two_apps
     await tool.app.admit(agent.did)  # agent may reach the tool (to hear a reply)

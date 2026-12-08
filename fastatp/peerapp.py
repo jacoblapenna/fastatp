@@ -430,6 +430,8 @@ class PeerApp:
         self._dedupe_limit = dedupe_limit
         self._seen: OrderedDict[bytes, None] = OrderedDict()
         self._waiters: dict[tuple[str, str], asyncio.Future[Lexicon]] = {}
+        # whose record answers each waiting call: nobody else's does
+        self._waiter_from: dict[tuple[str, str], str] = {}
         self._push_policy: PushPolicy | None = None
         self._push_verifier: Any = None
         self._closed = False
@@ -1408,8 +1410,15 @@ class PeerApp:
         # resolve any app.call waiter interested in this record
         corr = env.context_id
         if corr is not None:
-            fut = self._waiters.get((type(env.record).nsid, corr))
-            if fut is not None and not fut.done():
+            waited = (type(env.record).nsid, corr)
+            fut = self._waiters.get(waited)
+            # only the peer that was called answers: the same type and
+            # context from anyone else this app follows is not the reply
+            if (
+                fut is not None
+                and not fut.done()
+                and self._waiter_from.get(waited) == env.issuer_did
+            ):
                 fut.set_result(env.record)
 
         if reg is None:
@@ -1446,7 +1455,10 @@ class PeerApp:
         whose ``correlation`` field matches the request's.
 
         Not RPC-with-a-login: no connection is held; the reply is a durable
-        signed record. ``timeout`` is a **local** give-up (raises
+        signed record. Only ``peer_did``'s record answers (for a private
+        call, the record in the channel it attested to): the same type and
+        context from another peer this app follows is not the reply.
+        ``timeout`` is a **local** give-up (raises
         ``asyncio.TimeoutError`` here, cancels nothing on the peer); a missing
         reply's *meaning* comes from the tool's published liveness contract,
         not this deadline. Subscribes to the peer BEFORE emitting so a fast
@@ -1493,11 +1505,13 @@ class PeerApp:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[Lexicon] = loop.create_future()
         self._waiters[key] = future
+        self._waiter_from[key] = peer_did
         try:
             await self.emit(collection or request.nsid, rkey or generate_tid(), request)
             return await asyncio.wait_for(future, timeout)
         finally:
             self._waiters.pop(key, None)
+            self._waiter_from.pop(key, None)
 
     async def _call_private(
         self,
@@ -1549,6 +1563,9 @@ class PeerApp:
         key = (reply_type.nsid, corr)
         future: asyncio.Future[Lexicon] = loop.create_future()
         self._waiters[key] = future
+        # the private reply is the channel's: the repo the service's signed
+        # attestation points at
+        self._waiter_from[key] = engagement.ephemeral_did
         try:
             await self.follow_attested(
                 engagement, firehose_url=channel_firehose_url, source=channel_source
@@ -1556,6 +1573,7 @@ class PeerApp:
             return await asyncio.wait_for(future, _remaining())
         finally:
             self._waiters.pop(key, None)
+            self._waiter_from.pop(key, None)
 
     # --- lifecycle -------------------------------------------------------------
 
