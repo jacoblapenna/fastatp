@@ -5,12 +5,14 @@ together: every public Python name, and the Rust name that does the same
 job. It is the map for someone moving between the two, and
 `tests/test_parity.py` fails when it goes stale: when a public Python name
 is not in it, when a row names a Python name that is gone, and when a Rust
-name in it does not exist in the `fastatp` crate.
+name in it does not exist in the `fastatp` crate. The Rust names are
+checked where there is a Rust toolchain, which CI has.
 
 What is a row: every name in `__all__` of `fastatp`, `fastatp.authz` and
 `fastatp.hooks`; each public method, property and field of a class among
 them; and each parameter that has a default, since an option is a
-feature. Rust paths are written from the crate root, so `app::PeerApp` is
+feature. A member a class inherits is its base's row, once: `Capability`
+is a `Lexicon`, and `to_json` is a row under `Lexicon`. Rust paths are written from the crate root, so `app::PeerApp` is
 `fastatp::app::PeerApp`.
 
 Names follow each language's conventions, so a row is not a rename

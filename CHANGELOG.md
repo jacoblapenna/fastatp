@@ -20,7 +20,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - [`docs/PARITY.md`](docs/PARITY.md) maps every public Python name, each
   public member of a class and each option to the Rust name that does the
   same job, or says why there is none. A test fails when a Python name is
-  missing from it or a Rust name in it does not exist in the crate. It
+  missing from it or, where there is a Rust toolchain, a Rust name in it
+  does not exist in the crate. It
   also marks what Rust does not have yet, and where Python will change in
   0.5.0 because Rust is the better of the two.
 - `PeerServer::hosted` (Rust) gives the handle of a repo the server
