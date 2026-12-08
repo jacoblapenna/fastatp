@@ -34,7 +34,7 @@ async fn peer() -> Result<(PeerApp, String), Box<dyn Error>> {
     let identity = Identity::builder().bootstrap().await?;
     let repo = Repo::open(
         identity.did(),
-        Some(identity.pen().clone()),
+        Some(identity.signer().clone()),
         identity.storage().clone(),
     )
     .await?;

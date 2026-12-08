@@ -36,7 +36,7 @@
 //! - [`storage`]: where a repo is kept. SQLite is built in (the `sqlite`
 //!   feature, on by default), memory is for tests, and three small traits
 //!   put it in your own database.
-//! - [`crypto`]: the [`Pen`](crypto::Pen) a peer signs with, in memory or
+//! - [`crypto`]: the [`Signer`](crypto::Signer) a peer signs with, in memory or
 //!   in hardware, and keys as DID documents carry them.
 //! - the atproto wire format: [`cid`], [`tid`], [`dagcbor`], [`car`], and
 //!   [`json`] for records as JSON.
@@ -79,21 +79,21 @@ pub mod app;
 pub mod identity;
 pub mod json;
 pub mod mirror;
-mod pen;
 pub mod policy;
 pub mod proof;
 pub mod repo;
 pub mod resolver;
 pub mod server;
+mod signer;
 pub mod source;
 pub mod storage;
 
-pub use pen::BoxFuture;
+pub use signer::BoxFuture;
 
 /// Keys and signatures: the pen a peer signs with, public keys as a DID
 /// document carries them, and the algorithms FastATP knows.
 pub mod crypto {
-    pub use crate::pen::{HardwareSigner, Pen};
+    pub use crate::signer::{HardwareSigner, Signer};
     pub use fastatp_core::crypto::{
         decode_did_key, decode_ecdsa_did_key, decode_ecdsa_multikey, decode_multikey,
         encode_did_key, encode_multikey, sign_message, verify_any, verify_signature,

@@ -22,7 +22,7 @@ pub use fastatp_core::policy::{Ended, Next, Refusal, Seen, Unadmitted};
 
 use crate::crypto::Algorithm;
 use crate::mirror::MirrorError;
-use crate::pen::BoxFuture;
+use crate::signer::BoxFuture;
 use crate::source::SourceError;
 
 /// A followed peer's event that was refused, as a handler is told of it.

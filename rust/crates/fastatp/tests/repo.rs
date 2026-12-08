@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use fastatp::cid::Cid;
-use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
+use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::repo::{CommitEvent, Import, Repo, RepoError, WriteOp};
 use fastatp::storage::{BlockStore, Head, HeadStore, Storage, StorageError};
@@ -26,8 +26,8 @@ fn run<T>(future: impl std::future::Future<Output = T>) -> T {
     pollster::block_on(future)
 }
 
-async fn fresh() -> (Repo, Pen, Storage) {
-    let pen = Pen::generate(SIGNING_ALGORITHM);
+async fn fresh() -> (Repo, Signer, Storage) {
+    let pen = Signer::generate(SIGNING_ALGORITHM);
     let storage = Storage::memory_with_blobs();
     let repo = Repo::create(pen.did_key(), pen.clone(), storage.clone())
         .await
@@ -313,7 +313,7 @@ impl HeadStore for Raced {
 #[test]
 fn the_creator_that_loses_a_race_leaves_the_winners_repo_whole() {
     run(async {
-        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let pen = Signer::generate(SIGNING_ALGORITHM);
         let did = pen.did_key();
         // the rival's genesis, made elsewhere: the same empty tree, its own commit
         let elsewhere = Storage::memory();
@@ -368,7 +368,7 @@ impl fastatp::crypto::HardwareSigner for Broken {
 #[test]
 fn a_genesis_the_pen_cannot_sign_leaves_nothing_in_the_store() {
     run(async {
-        let pen = Pen::hardware(Broken(
+        let pen = Signer::hardware(Broken(
             fastatp::crypto::PrivateKey::generate(SIGNING_ALGORITHM).public_key(),
         ));
         let storage = Storage::memory();
@@ -507,7 +507,7 @@ fn a_frozen_repo_serves_and_never_commits() {
         owner.put_record(NOTE, "b", note("two")).await.unwrap();
         let push = owner.export_car().unwrap();
         assert!(host.import_car(&push, Import::default()).await.is_err());
-        let stranger = Pen::generate(SIGNING_ALGORITHM).public_key();
+        let stranger = Signer::generate(SIGNING_ALGORITHM).public_key();
         let wrong = Import {
             verify_key: Some(&stranger),
             ..Import::default()
@@ -566,7 +566,7 @@ fn a_checkpoint_replaces_the_state_and_an_old_one_is_refused() {
         assert_eq!(mirror.rev(), rev);
 
         // another DID's repo is not this one's checkpoint
-        let other = Pen::generate(SIGNING_ALGORITHM);
+        let other = Signer::generate(SIGNING_ALGORITHM);
         let theirs = Repo::create(other.did_key(), other, Storage::memory())
             .await
             .unwrap();
@@ -606,7 +606,7 @@ fn a_proof_is_a_record_anyone_can_check_with_the_owners_key() {
             (repo.did(), "the-one")
         );
         assert_eq!(verified.record, note("signed mail"));
-        let stranger = Pen::generate(SIGNING_ALGORITHM).public_key();
+        let stranger = Signer::generate(SIGNING_ALGORITHM).public_key();
         assert!(verify_proof(&proof, &stranger.clone(), None).is_err());
         assert!(matches!(
             repo.prove(NOTE, "absent").unwrap_err(),
@@ -656,7 +656,7 @@ fn blobs_are_kept_beside_the_tree_and_collected_when_asked() {
         assert_eq!(repo.gc_blobs().unwrap(), 1);
 
         // a peer with no media pays nothing and is told so
-        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let pen = Signer::generate(SIGNING_ALGORITHM);
         let bare = Repo::create(pen.did_key(), pen, Storage::memory())
             .await
             .unwrap();
@@ -715,7 +715,7 @@ fn a_storage_failure_reaches_the_caller_as_one() {
             failing: AtomicBool::new(false),
         });
         let storage = Storage::new(flaky.clone(), memory.heads.clone(), None);
-        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let pen = Signer::generate(SIGNING_ALGORITHM);
         let mut repo = Repo::create(pen.did_key(), pen.clone(), storage.clone())
             .await
             .unwrap();
@@ -753,12 +753,12 @@ fn a_storage_failure_reaches_the_caller_as_one() {
 fn the_futures_a_peer_awaits_are_send() {
     fn assert_send<T: Send>(_: &T) {}
     fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<Pen>();
+    assert_send_sync::<Signer>();
     assert_send_sync::<Storage>();
     assert_send_sync::<Repo>();
     assert_send_sync::<fastatp::identity::Identity>();
 
-    let pen = Pen::generate(SIGNING_ALGORITHM);
+    let pen = Signer::generate(SIGNING_ALGORITHM);
     let create = Repo::create(pen.did_key(), pen.clone(), Storage::memory());
     assert_send(&create);
     let mut repo = run(create).unwrap();

@@ -21,18 +21,18 @@
 //! That is the shape of a host serving a repo whose pen lives elsewhere.
 //! Frozen is not what keeps a repo honest; signatures are, and it is always
 //! the consumer's job to verify that a commit was signed by the identity's
-//! pen. Frozen adds that the host itself has no path that makes a commit
+//! signer. Frozen adds that the host itself has no path that makes a commit
 //! the owner did not sign.
 //!
 //! ```
-//! use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
+//! use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 //! use fastatp::dagcbor::Value;
 //! use fastatp::repo::Repo;
 //! use fastatp::storage::Storage;
 //!
 //! # pollster::block_on(async {
-//! let pen = Pen::generate(SIGNING_ALGORITHM);
-//! let mut repo = Repo::create(pen.did_key(), pen, Storage::memory()).await?;
+//! let signer = Signer::generate(SIGNING_ALGORITHM);
+//! let mut repo = Repo::create(signer.did_key(), signer, Storage::memory()).await?;
 //!
 //! let note = Value::map(vec![("text", Value::from("hello"))]);
 //! repo.put_record("com.example.note", "first", note.clone()).await?;
@@ -59,7 +59,7 @@ use thiserror::Error;
 use fastatp_core::repo::ops_between;
 pub use fastatp_core::repo::{RepoOp, WriteAction, WriteOp};
 
-use crate::pen::Pen;
+use crate::signer::Signer;
 use crate::storage::{BlobInfo, BlobStore, BlockStore, Head, Storage, StorageError};
 
 /// Why a repo refused, or could not finish, what it was asked.
@@ -196,7 +196,7 @@ impl BlobRef {
 #[derive(Debug, Clone, Default)]
 pub struct Import<'a> {
     /// Check the commit's signature against this key, of whatever
-    /// algorithm the owner's pen is ([`Pen::public_key`] gives it). A
+    /// algorithm the owner's pen is ([`Signer::public_key`] gives it). A
     /// frozen repo takes only verified imports.
     pub verify_key: Option<&'a AnyPublicKey>,
     /// Refuse a checkpoint whose head rev is not strictly greater than this
@@ -259,7 +259,7 @@ struct Loaded {
 /// A DID's signed, present-state repository over a [`Storage`].
 pub struct Repo {
     did: String,
-    pen: Option<Pen>,
+    signer: Option<Signer>,
     storage: Storage,
     clock: TidClock,
     /// The store's view of the head: what the next swap expects.
@@ -364,7 +364,7 @@ impl Repo {
     /// holds a head for `did`; [`Repo::open`] that one instead.
     pub async fn create(
         did: impl Into<String>,
-        pen: Pen,
+        signer: Signer,
         storage: Storage,
     ) -> Result<Repo, RepoError> {
         let did = did.into();
@@ -383,7 +383,7 @@ impl Repo {
             }
         }
         let mst_nodes: HashSet<Cid> = scratch.blocks().keys().cloned().collect();
-        let commit = match Commit::create(did.clone(), root, clock.now(), &pen).await {
+        let commit = match Commit::create(did.clone(), root, clock.now(), &signer).await {
             Ok(commit) => commit,
             Err(error) => {
                 // nothing is the head, so only a head made meanwhile could
@@ -405,7 +405,7 @@ impl Repo {
         }
         Ok(Repo {
             did,
-            pen: Some(pen),
+            signer: Some(signer),
             storage,
             clock,
             head,
@@ -437,11 +437,11 @@ impl Repo {
         Ok(())
     }
 
-    /// Load `did`'s current head from the storage. `pen: None` opens it
+    /// Load `did`'s current head from the storage. `signer: None` opens it
     /// frozen: it reads and takes verified imports, and never commits.
     pub async fn open(
         did: impl Into<String>,
-        pen: Option<Pen>,
+        signer: Option<Signer>,
         storage: Storage,
     ) -> Result<Repo, RepoError> {
         let did = did.into();
@@ -455,7 +455,7 @@ impl Repo {
         observe(&clock, &loaded.commit.rev);
         Ok(Repo {
             did,
-            pen,
+            signer,
             storage,
             clock,
             head,
@@ -503,21 +503,21 @@ impl Repo {
     }
 
     /// The pen this repo signs with; `None` when it is frozen.
-    pub fn pen(&self) -> Option<&Pen> {
-        self.pen.as_ref()
+    pub fn signer(&self) -> Option<&Signer> {
+        self.signer.as_ref()
     }
 
-    /// Sign later commits with `pen` (after a key rotation), or freeze the
+    /// Sign later commits with `signer` (after a key rotation), or freeze the
     /// repo with `None`. Nothing is re-signed until [`Repo::recommit`] or
     /// the next write.
-    pub fn set_pen(&mut self, pen: Option<Pen>) {
-        self.pen = pen;
+    pub fn set_signer(&mut self, signer: Option<Signer>) {
+        self.signer = signer;
     }
 
     /// True when this host holds no pen for the repo: reads and imports
     /// work, every commit is refused.
     pub fn frozen(&self) -> bool {
-        self.pen.is_none()
+        self.signer.is_none()
     }
 
     /// The head commit.
@@ -751,7 +751,7 @@ impl Repo {
     }
 
     async fn commit_now(&mut self, writes: &[WriteOp]) -> Result<CommitEvent, RepoError> {
-        let pen = self.pen.clone().ok_or(RepoError::Frozen)?;
+        let signer = self.signer.clone().ok_or(RepoError::Frozen)?;
         let old_reachable = self.reachable();
         let since = self.commit.rev.clone();
         let prev_data = self.commit.data.clone();
@@ -786,7 +786,7 @@ impl Repo {
         // From here every early return drops what this commit staged. A
         // future dropped while the pen signs leaves its staged blocks
         // behind; they are unreachable, and collect_garbage removes them.
-        let staged = self.stage(&new_entries, writes, &pen).await;
+        let staged = self.stage(&new_entries, writes, &signer).await;
         let (commit, mut staged_nodes, mut event_blocks) = match staged {
             Ok(staged) => staged,
             Err((nodes, error)) => {
@@ -862,7 +862,7 @@ impl Repo {
         &self,
         new_entries: &BTreeMap<String, Cid>,
         writes: &[WriteOp],
-        pen: &Pen,
+        signer: &Signer,
     ) -> Result<(Commit, HashSet<Cid>, Vec<(Cid, Vec<u8>)>), (HashSet<Cid>, RepoError)> {
         let blocks = &*self.storage.blocks;
         let none = |error: RepoError| (HashSet::new(), error);
@@ -870,7 +870,7 @@ impl Repo {
         let mut staged = tree(blocks, |view| mst::node_cids(view, &root)).map_err(none)?;
         let fail = |staged: &HashSet<Cid>, error: RepoError| (staged.clone(), error);
 
-        let commit = Commit::create(self.did.clone(), root.clone(), self.clock.now(), pen)
+        let commit = Commit::create(self.did.clone(), root.clone(), self.clock.now(), signer)
             .await
             .map_err(|e| fail(&staged, e.into()))?;
         let commit_cid = commit.cid();

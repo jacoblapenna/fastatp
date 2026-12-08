@@ -87,7 +87,7 @@ pub fn serve_did(args: &[String]) -> Result<(), String> {
             "{}",
             serde_json::json!({
                 "did": identity.did(),
-                "key": identity.pen().multikey(),
+                "key": identity.signer().multikey(),
                 "slug": slug,
             })
         );
@@ -272,7 +272,7 @@ pub fn app(args: &[String]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let repo = Repo::open(
             identity.did(),
-            Some(identity.pen().clone()),
+            Some(identity.signer().clone()),
             identity.storage().clone(),
         )
         .await
@@ -358,7 +358,7 @@ pub fn serve_peer(args: &[String]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let repo = Repo::open(
             identity.did(),
-            Some(identity.pen().clone()),
+            Some(identity.signer().clone()),
             identity.storage().clone(),
         )
         .await

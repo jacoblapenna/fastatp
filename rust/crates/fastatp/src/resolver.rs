@@ -23,13 +23,13 @@
 //! [`signing_key`] reads the key a document names.
 //!
 //! ```
-//! use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
+//! use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 //! use fastatp::resolver::{signing_key, KeyResolver, Resolver};
 //!
 //! # pollster::block_on(async {
-//! let pen = Pen::generate(SIGNING_ALGORITHM);
-//! let document = KeyResolver.resolve(&pen.did_key()).await.unwrap();
-//! assert_eq!(signing_key(&document).unwrap(), pen.public_key());
+//! let signer = Signer::generate(SIGNING_ALGORITHM);
+//! let document = KeyResolver.resolve(&signer.did_key()).await.unwrap();
+//! assert_eq!(signing_key(&document).unwrap(), signer.public_key());
 //! # });
 //! ```
 
@@ -45,7 +45,7 @@ use fastatp_core::resolve;
 use thiserror::Error;
 
 use crate::json::{self, JsonError};
-use crate::pen::BoxFuture;
+use crate::signer::BoxFuture;
 
 /// Why a DID did not resolve.
 #[derive(Debug, Error)]

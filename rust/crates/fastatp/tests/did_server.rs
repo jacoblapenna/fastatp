@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use fastatp::crypto::{encode_did_key, AnyPrivateKey, Pen, ROTATION_ALGORITHM, SIGNING_ALGORITHM};
+use fastatp::crypto::{
+    encode_did_key, AnyPrivateKey, Signer, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
+};
 use fastatp::dagcbor::Value;
 use fastatp::did::Chain;
 use fastatp::identity::Identity;
@@ -64,7 +66,10 @@ fn a_peers_documents_and_chain_are_served_where_a_resolver_looks() {
         assert_eq!(root.header("cache-control"), Some("max-age=60"));
         assert_eq!(root.header("content-type"), Some("application/json"));
         assert_eq!(body(&root), alice.pretty_document().unwrap());
-        assert_eq!(signing_key(&body(&root)).unwrap(), alice.pen().public_key());
+        assert_eq!(
+            signing_key(&body(&root)).unwrap(),
+            alice.signer().public_key()
+        );
 
         let twin = server
             .handle(Request::get(format!("/{slug}/did.json")))
@@ -134,7 +139,7 @@ fn a_shelf_takes_a_chain_that_certifies_itself_and_serves_it() {
         let short = chain_body(alice.chain().unwrap());
         let next = encode_did_key(&AnyPrivateKey::generate(ROTATION_ALGORITHM).public_key());
         alice
-            .rotate(Pen::generate(SIGNING_ALGORITHM), &rotation, &[next])
+            .rotate(Signer::generate(SIGNING_ALGORITHM), &rotation, &[next])
             .await
             .unwrap();
         let long = chain_body(alice.chain().unwrap());
@@ -205,8 +210,8 @@ fn a_shelf_refuses_what_does_not_certify_itself_for_it() {
         // tampered: the genesis no longer hashes to its slug
         let (alice, _) = identity("shelf.example").await;
         let text = String::from_utf8(chain_body(alice.chain().unwrap())).unwrap();
-        let key = alice.pen().multikey();
-        let forged = text.replace(&key, &Pen::generate(SIGNING_ALGORITHM).multikey());
+        let key = alice.signer().multikey();
+        let forged = text.replace(&key, &Signer::generate(SIGNING_ALGORITHM).multikey());
         assert_ne!(forged, text);
         let invalid = post(forged.into_bytes()).await;
         assert_eq!(

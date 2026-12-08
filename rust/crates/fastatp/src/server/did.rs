@@ -10,7 +10,7 @@ use fastatp_core::shelf::{self, DidRoute, ShelfRefusal, CACHE_CONTROL, SHELF_INT
 use super::{Method, Request, Response};
 use crate::identity::{Identity, IdentityError};
 use crate::json;
-use crate::pen::BoxFuture;
+use crate::signer::BoxFuture;
 use crate::storage::StorageError;
 
 /// Where a DID server reads what it serves: your database, a directory, a

@@ -1,4 +1,5 @@
-//! The pen: the key a peer signs its records with, wherever it lives.
+//! The signer: the key a peer signs its records with, wherever it lives. The
+//! rest of FastATP calls that key the pen.
 
 use std::fmt;
 use std::future::Future;
@@ -7,7 +8,8 @@ use std::sync::Arc;
 
 use fastatp_core::crypto::{
     commit_context, encode_did_key, encode_multikey, normalize_signature, sign_any,
-    verify_signature, Algorithm, AnyPrivateKey, AnyPublicKey, CryptoError, PublicKey, Signer,
+    verify_signature, Algorithm, AnyPrivateKey, AnyPublicKey, CryptoError, PublicKey,
+    Signer as CoreSigner,
 };
 
 /// A boxed future that can move between threads: what an async method of a
@@ -18,14 +20,14 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// a remote signing service.
 ///
 /// Implement it to put a peer's pen in hardware, and hand it to
-/// [`Pen::hardware`]. `sign` is awaited, so a device that takes tens of
+/// [`Signer::hardware`]. `sign` is awaited, so a device that takes tens of
 /// milliseconds never stalls the peer. Return the signature exactly as the
-/// device gives it, DER or raw `r||s`, low-S or not: the [`Pen`] normalizes
+/// device gives it, DER or raw `r||s`, low-S or not: the [`Signer`] normalizes
 /// and verifies it before anything is committed, so a misbehaving device
 /// fails at the write and not at a follower.
 ///
 /// ```
-/// use fastatp::crypto::{CryptoError, HardwareSigner, Pen, PrivateKey, PublicKey, SIGNING_ALGORITHM};
+/// use fastatp::crypto::{CryptoError, HardwareSigner, Signer, PrivateKey, PublicKey, SIGNING_ALGORITHM};
 /// use fastatp::BoxFuture;
 ///
 /// /// Stands in for a device: the key never leaves this struct.
@@ -41,8 +43,8 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 ///     }
 /// }
 ///
-/// let pen = Pen::hardware(Device(PrivateKey::generate(SIGNING_ALGORITHM)));
-/// assert!(pen.software_key().is_none());
+/// let signer = Signer::hardware(Device(PrivateKey::generate(SIGNING_ALGORITHM)));
+/// assert!(signer.software_key().is_none());
 /// ```
 pub trait HardwareSigner: Send + Sync + 'static {
     /// The verifying half: what a DID document or `did:key` carries.
@@ -60,18 +62,21 @@ enum Inner {
 /// The key a peer signs with: a software key in memory, or a
 /// [`HardwareSigner`] whose key this process never sees.
 ///
-/// A `Pen` is a cheap handle; clones share the one key. An ECDSA signature
+/// FastATP's guides call this key the peer's *pen*. Python's name for it is
+/// `Signer` too.
+///
+/// A `Signer` is a cheap handle; clones share the one key. An ECDSA signature
 /// it gives is compact and low-S, and what a device answered has been
 /// verified against the pen's own public key.
 ///
 /// ```
-/// use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
+/// use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 ///
-/// let pen = Pen::generate(SIGNING_ALGORITHM);
-/// let signature = pollster::block_on(pen.sign(b"hello")).unwrap();
+/// let signer = Signer::generate(SIGNING_ALGORITHM);
+/// let signature = pollster::block_on(signer.sign(b"hello")).unwrap();
 /// assert_eq!(signature.len(), 64);
-/// assert!(pen.public_key().verify_commit(b"hello", &signature));
-/// assert!(pen.did_key().starts_with("did:key:z"));
+/// assert!(signer.public_key().verify_commit(b"hello", &signature));
+/// assert!(signer.did_key().starts_with("did:key:z"));
 /// ```
 ///
 /// The pen's algorithm is the builder's choice among those the core
@@ -80,40 +85,40 @@ enum Inner {
 /// read. Every pen is asked the same way, whatever its algorithm:
 ///
 /// ```
-/// use fastatp::crypto::{Pen, POST_QUANTUM_SIGNING_ALGORITHM};
+/// use fastatp::crypto::{Signer, POST_QUANTUM_SIGNING_ALGORITHM};
 ///
-/// let pen = Pen::generate(POST_QUANTUM_SIGNING_ALGORITHM);
-/// assert_eq!(pen.algorithm(), POST_QUANTUM_SIGNING_ALGORITHM);
-/// let signature = pollster::block_on(pen.sign(b"hello")).unwrap();
-/// assert!(pen.public_key().verify_commit(b"hello", &signature));
+/// let signer = Signer::generate(POST_QUANTUM_SIGNING_ALGORITHM);
+/// assert_eq!(signer.algorithm(), POST_QUANTUM_SIGNING_ALGORITHM);
+/// let signature = pollster::block_on(signer.sign(b"hello")).unwrap();
+/// assert!(signer.public_key().verify_commit(b"hello", &signature));
 /// ```
 #[derive(Clone)]
-pub struct Pen {
+pub struct Signer {
     inner: Arc<Inner>,
     public: AnyPublicKey,
 }
 
-impl Pen {
+impl Signer {
     /// A new software pen from OS randomness, of a curve or of any other
     /// algorithm the core implements.
-    pub fn generate(algorithm: impl Into<Algorithm>) -> Pen {
-        Pen::software(AnyPrivateKey::generate(algorithm.into()))
+    pub fn generate(algorithm: impl Into<Algorithm>) -> Signer {
+        Signer::software(AnyPrivateKey::generate(algorithm.into()))
     }
 
     /// A pen over a private key held in memory.
-    pub fn software(key: impl Into<AnyPrivateKey>) -> Pen {
+    pub fn software(key: impl Into<AnyPrivateKey>) -> Signer {
         let key = key.into();
         let public = key.public_key();
-        Pen {
+        Signer {
             inner: Arc::new(Inner::Software(key)),
             public,
         }
     }
 
     /// A pen whose key lives in a device. Its public key is read once, here.
-    pub fn hardware(signer: impl HardwareSigner) -> Pen {
+    pub fn hardware(signer: impl HardwareSigner) -> Signer {
         let public = signer.public_key().into();
-        Pen {
+        Signer {
             inner: Arc::new(Inner::Hardware(Box::new(signer))),
             public,
         }
@@ -182,7 +187,7 @@ impl Pen {
     }
 }
 
-impl fmt::Debug for Pen {
+impl fmt::Debug for Signer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = match &*self.inner {
             Inner::Software(_) => "software",
@@ -192,18 +197,18 @@ impl fmt::Debug for Pen {
         let name = self.did_key();
         match name.get(..64) {
             Some(start) if name.len() > 64 => {
-                write!(f, "Pen({kind}, {}, {start}...)", self.algorithm().name())
+                write!(f, "Signer({kind}, {}, {start}...)", self.algorithm().name())
             }
-            _ => write!(f, "Pen({kind}, {name})"),
+            _ => write!(f, "Signer({kind}, {name})"),
         }
     }
 }
 
-impl Signer for Pen {
+impl CoreSigner for Signer {
     fn sign(&self, message: &[u8]) -> impl Future<Output = Result<Vec<u8>, CryptoError>> + '_ {
         // the seam's future may not borrow the message
         let message = message.to_vec();
-        async move { Pen::sign(self, &message).await }
+        async move { Signer::sign(self, &message).await }
     }
 
     fn public_multikey(&self) -> String {
