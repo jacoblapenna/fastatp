@@ -50,6 +50,7 @@ use fastatp_core::crypto::{
 use fastatp_core::dagcbor::Value;
 use fastatp_core::repo::{verify_proof, Repo};
 
+mod authz;
 mod lexicon;
 mod net;
 mod peer;
@@ -66,6 +67,7 @@ fn main() -> ExitCode {
         Some("any-did-key") => any_did_key(&args[1..]),
         Some("sign-any") => sign_any_command(&args[1..]),
         Some("verify-any") => verify_any_command(&args[1..]),
+        Some("authz") => authz::run(&args[1..]),
         Some("lexicon") => lexicon::run(&args[1..]),
         Some("peer") => peer::run(&args[1..]),
         Some("serve-did") => net::serve_did(&args[1..]),

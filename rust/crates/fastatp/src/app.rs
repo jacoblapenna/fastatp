@@ -48,6 +48,13 @@
 //! [`PeerApp::publish_schemas`] writes the lexicons the app chose to
 //! advertise into its repo.
 //!
+//! An app built with a WireGuard interface
+//! ([`PeerAppBuilder::wireguard`]) lets other peers in and cuts them off:
+//! [`PeerApp::admit`] signs a capability into the app's repo and adds the
+//! peer to the interface, and [`PeerApp::evict`] deletes the record and
+//! removes it. [`PeerApp::attest`] publishes a signed pointer to a repo,
+//! and [`PeerApp::follow_attested`] follows one.
+//!
 //! The app runs on tokio: each follow is a task, and so is each handler
 //! call. It is here with the `http` feature, which is on by default.
 
@@ -63,6 +70,10 @@ use thiserror::Error;
 use tokio::sync::{mpsc, Notify, Semaphore};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
+use crate::authz::{
+    Attestation, AuthzError, Capability, Grant, Reconciler, Revocation, WireGuardInterface,
+    WireGuardPeer, ATTESTATION_COLLECTION,
+};
 use crate::cid::Cid;
 use crate::crypto::AcceptedAlgorithms;
 use crate::dagcbor::Value;
@@ -74,7 +85,7 @@ use crate::policy::{
 };
 use crate::repo::CommitEvent;
 use crate::resolver::Resolver;
-use crate::server::{now_iso, PeerServer, PeerServerError};
+use crate::server::{now_iso, now_micros, PeerServer, PeerServerError, FIREHOSE_PATH};
 use crate::signer::BoxFuture;
 use crate::source::{FrameSource, SourceError, WebSocketSource};
 
@@ -170,6 +181,22 @@ pub enum AppError {
     /// The app was closed.
     #[error("the app is closed")]
     Closed,
+    /// A grant, a revocation or the WireGuard interface failed.
+    #[error(transparent)]
+    Authz(#[from] AuthzError),
+    /// The app was asked to admit or evict, and was built without a
+    /// WireGuard interface ([`PeerAppBuilder::wireguard`]).
+    #[error(
+        "this app has no WireGuard interface: build it with PeerApp::builder(..).wireguard(..)"
+    )]
+    NoWireGuard,
+    /// An attestation whose time has passed.
+    #[error("the attestation for {0:?} has expired")]
+    AttestationExpired(String),
+    /// An attestation that names no host, and no URL was given in its
+    /// place.
+    #[error("the attestation for {0:?} names no host: give the firehose URL")]
+    NoEndpoint(String),
 }
 
 /// The settings of a [`PeerApp`], before it is built.
@@ -181,9 +208,25 @@ pub struct PeerAppBuilder {
     dedupe: bool,
     dedupe_limit: usize,
     accepted: AcceptedAlgorithms,
+    wireguard: Option<Arc<dyn WireGuardInterface>>,
 }
 
 impl PeerAppBuilder {
+    /// The WireGuard interface this app admits and evicts on
+    /// ([`PeerApp::admit`], [`PeerApp::evict`]) and adds a channel's peer
+    /// to ([`PeerApp::follow_attested`]). Which interface is the
+    /// operator's to say: [`WgTool`](crate::authz::WgTool) drives a real
+    /// one, [`MemoryWireGuard`](crate::authz::MemoryWireGuard) is for
+    /// tests.
+    ///
+    /// The interface is the enforcement. For the app's own server to tell
+    /// an admitted caller from a stranger, build it with
+    /// [`PeerServerBuilder::tunnel_callers`](crate::server::PeerServerBuilder::tunnel_callers).
+    pub fn wireguard(mut self, interface: impl WireGuardInterface + 'static) -> Self {
+        self.wireguard = Some(Arc::new(interface));
+        self
+    }
+
     /// The record-signing algorithms this peer accepts from the peers it
     /// follows, in place of the default, which is what atproto verifies
     /// (ADR 0009). A peer whose own pen is post-quantum still accepts only
@@ -231,6 +274,7 @@ impl PeerAppBuilder {
                 server: self.server,
                 resolver: self.resolver,
                 handlers: RwLock::new(HashMap::new()),
+                wireguard: self.wireguard,
                 advertised: Mutex::new(BTreeMap::new()),
                 on_refusal: RwLock::new(HashMap::new()),
                 on_deprecated_key: RwLock::new(None),
@@ -252,6 +296,7 @@ struct Inner {
     server: PeerServer,
     resolver: Arc<dyn Resolver>,
     handlers: RwLock<HashMap<String, Registration>>,
+    wireguard: Option<Arc<dyn WireGuardInterface>>,
     /// The lexicon documents to publish, by NSID.
     advertised: Mutex<BTreeMap<&'static str, Value>>,
     on_refusal: RwLock<HashMap<Refusal, Arc<dyn RefusalHandler>>>,
@@ -375,6 +420,7 @@ impl PeerApp {
             dedupe: true,
             dedupe_limit: 100_000,
             accepted: AcceptedAlgorithms::default(),
+            wireguard: None,
         }
     }
 
@@ -687,6 +733,105 @@ impl PeerApp {
     ) -> Result<Option<CommitEvent>, AppError> {
         let primary = self.inner.server.primary();
         Ok(primary.put_record(collection, rkey, record).await?)
+    }
+
+    // --- admission ------------------------------------------------------
+
+    /// The reconciler behind [`admit`](Self::admit) and
+    /// [`evict`](Self::evict): capabilities in this app's repo, enforced
+    /// on its WireGuard interface. Call its
+    /// [`reconcile`](Reconciler::reconcile) on a timer of your own for
+    /// grants that expire to be ended when they do.
+    pub fn reconciler(&self) -> Result<Reconciler, AppError> {
+        let interface = self.inner.wireguard.clone().ok_or(AppError::NoWireGuard)?;
+        let writer = self.inner.server.primary();
+        Ok(Reconciler::shared(
+            writer,
+            interface,
+            self.inner.resolver.clone(),
+        ))
+    }
+
+    /// Let `did` reach this app: sign a capability into this app's repo,
+    /// then add its WireGuard key to the interface. The record is the
+    /// authorization and there is no token: `did` is admitted for as long
+    /// as the record is there and has not expired. See
+    /// [`Reconciler::grant`].
+    pub async fn admit(&self, did: &str, grant: Grant) -> Result<(String, Capability), AppError> {
+        Ok(self.reconciler()?.grant(did, grant).await?)
+    }
+
+    /// Cut `did` off: delete its capability, leaving a signed revocation
+    /// that says so, then take its key off the interface. Gives the
+    /// revocation, or `None` when `did` held no live grant. See
+    /// [`Reconciler::revoke`].
+    pub async fn evict(&self, did: &str) -> Result<Option<Revocation>, AppError> {
+        Ok(self.reconciler()?.revoke(did, "revoked").await?)
+    }
+
+    /// Publish `attestation` in this app's repo, under a new key, and
+    /// give the key. The app's signature over it is what ties the repo it
+    /// points at to this app: nobody else can write one in this repo.
+    pub async fn attest(&self, attestation: &Attestation) -> Result<String, AppError> {
+        let rkey = fastatp_core::tid::generate_tid();
+        self.emit(ATTESTATION_COLLECTION, &rkey, attestation.to_value())
+            .await?;
+        Ok(rkey)
+    }
+
+    /// Reach the repo an attestation points at and follow it, reading its
+    /// firehose from `source`. Gives the DID now followed.
+    ///
+    /// The attested peer's key is added to this app's WireGuard interface
+    /// first, so it can be reached; an app built without an interface
+    /// adds nothing and goes on, for a source that needs no tunnel. An
+    /// attestation whose time has passed is refused. That it was signed
+    /// by the peer it claims to be from was checked when it arrived, as
+    /// for any record handed to a handler.
+    pub async fn follow_attested(
+        &self,
+        attestation: &Attestation,
+        source: impl FrameSource + 'static,
+    ) -> Result<String, AppError> {
+        self.reach(attestation)?;
+        self.follow(&attestation.ephemeral_did, source).await?;
+        Ok(attestation.ephemeral_did.clone())
+    }
+
+    /// As [`follow_attested`](Self::follow_attested), over a WebSocket,
+    /// from the first event the firehose still holds. With no `url`, the
+    /// firehose is the one at the host the attestation names.
+    pub async fn follow_attested_url(
+        &self,
+        attestation: &Attestation,
+        url: Option<&str>,
+    ) -> Result<String, AppError> {
+        let peer = self.reach(attestation)?;
+        let url = match (url, peer.endpoint) {
+            (Some(url), _) => url.to_owned(),
+            (None, Some(host)) => format!("ws://{host}{FIREHOSE_PATH}"),
+            (None, None) => return Err(AppError::NoEndpoint(attestation.context_id.clone())),
+        };
+        // the host may serve several repos: say which
+        let joiner = if url.contains('?') { '&' } else { '?' };
+        let url = format!("{url}{joiner}did={}", attestation.ephemeral_did);
+        let source = WebSocketSource::new(url).start_cursor(0);
+        self.follow(&attestation.ephemeral_did, source).await?;
+        Ok(attestation.ephemeral_did.clone())
+    }
+
+    /// Check an attestation is still good and add its peer to the
+    /// interface, if this app has one.
+    fn reach(&self, attestation: &Attestation) -> Result<WireGuardPeer, AppError> {
+        if attestation.is_expired(now_micros()) {
+            return Err(AppError::AttestationExpired(attestation.context_id.clone()));
+        }
+        let peer = attestation.peer()?;
+        if let Some(interface) = &self.inner.wireguard {
+            let allowed_ips = peer.allowed_ips().map_err(AuthzError::from)?;
+            interface.add_peer(&peer.public_key, &allowed_ips)?;
+        }
+        Ok(peer)
     }
 
     // --- following ------------------------------------------------------

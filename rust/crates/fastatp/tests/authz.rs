@@ -311,8 +311,8 @@ fn reconcile_ends_what_expired_and_makes_the_interface_match_the_records() {
 
         let in_2029 = 1_861_920_000_000_000;
         let report = me.reconciler.reconcile_at(in_2029).await.unwrap();
-        assert_eq!(report.added, [alice.clone()]);
-        assert_eq!(report.kept, [carol.clone()]);
+        assert_eq!(report.added, [alice.as_str()]);
+        assert_eq!(report.kept, [carol.as_str()]);
         assert_eq!(report.removed, [KEY_B]);
         assert!(report.expired.is_empty() && report.failed.is_empty());
         assert!(report.changed());
@@ -321,7 +321,7 @@ fn reconcile_ends_what_expired_and_makes_the_interface_match_the_records() {
         // carol's grant runs out
         let in_2031 = 1_925_000_000_000_000;
         let report = me.reconciler.reconcile_at(in_2031).await.unwrap();
-        assert_eq!(report.expired, [carol.clone()]);
+        assert_eq!(report.expired, [carol.as_str()]);
         assert_eq!(report.removed, [KEY_C]);
         assert_eq!(me.on_interface().keys().collect::<Vec<_>>(), [KEY_A]);
         let revocations = me.revocations().await;

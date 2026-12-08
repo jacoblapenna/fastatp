@@ -1115,3 +1115,111 @@ mod typed {
         assert!(catalog.validate_record(&note("far too long")).is_err());
     }
 }
+
+mod admission {
+    use super::*;
+    use fastatp::authz::{
+        overlay_address, Attestation, Grant, MemoryWireGuard, WireGuardInterface,
+        ATTESTATION_COLLECTION, CAPABILITY_COLLECTION, REVOCATION_COLLECTION,
+    };
+
+    const KEY: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+
+    fn on_wireguard(server: PeerServer) -> (PeerApp, Arc<MemoryWireGuard>) {
+        let interface = Arc::new(MemoryWireGuard::new());
+        let app = PeerApp::builder(server, KeyResolver)
+            .wireguard(interface.clone())
+            .build();
+        (app, interface)
+    }
+
+    #[tokio::test]
+    async fn admitting_signs_a_capability_and_evicting_takes_it_away() {
+        let (alice, interface) = on_wireguard(server().await);
+        let bob = app().await;
+
+        let (rkey, capability) = alice.admit(&bob.did(), Grant::by_key(KEY)).await.unwrap();
+        assert_eq!(capability.subject, bob.did());
+        let allowed = format!("{}/128", overlay_address(KEY).unwrap());
+        assert_eq!(interface.peers().unwrap().get(KEY), Some(&allowed));
+        let held = alice.server().primary();
+        let record = held.repo().await.get_record(CAPABILITY_COLLECTION, &rkey);
+        assert_eq!(record.unwrap(), Some(capability.to_value()));
+
+        let revocation = alice.evict(&bob.did()).await.unwrap().unwrap();
+        assert_eq!(revocation.reason.as_deref(), Some("revoked"));
+        assert!(interface.peers().unwrap().is_empty());
+        let repo = held.repo().await;
+        assert_eq!(repo.record_count(Some(CAPABILITY_COLLECTION)), 0);
+        assert_eq!(repo.record_count(Some(REVOCATION_COLLECTION)), 1);
+        drop(repo);
+        // nothing left to take away
+        assert_eq!(alice.evict(&bob.did()).await.unwrap(), None);
+
+        // an app with no interface has nothing to enforce a grant with
+        let admitted = bob.admit(&alice.did(), Grant::by_key(KEY)).await;
+        assert!(matches!(admitted, Err(AppError::NoWireGuard)));
+        assert!(matches!(
+            bob.evict(&alice.did()).await,
+            Err(AppError::NoWireGuard)
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_attestation_is_published_signed_and_followed_to_the_repo_it_points_at() {
+        let alice = app().await;
+        let (bob, interface) = on_wireguard(server().await);
+
+        // alice has a second repo, and says where it is in her own
+        let channel = app().await;
+        let pointer = Attestation::new(
+            "request-1",
+            channel.did(),
+            KEY,
+            "2099-01-01T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
+        let mut attested = collect(&bob, ATTESTATION_COLLECTION);
+        bob.follow(&alice.did(), Local::of(&alice)).await.unwrap();
+        let rkey = alice.attest(&pointer).await.unwrap();
+
+        // bob gets it as a verified record of alice's: nobody else can
+        // write in her repo
+        let mail = next(&mut attested).await;
+        assert_eq!(
+            (mail.issuer_did.clone(), mail.rkey.clone()),
+            (alice.did(), rkey)
+        );
+        let received = Attestation::from_value(&mail.record).unwrap();
+        assert_eq!(received, pointer);
+
+        let mut notes = collect(&bob, NOTE);
+        let followed = bob
+            .follow_attested(&received, Local::of(&channel))
+            .await
+            .unwrap();
+        assert_eq!(followed, channel.did());
+        assert!(interface.peers().unwrap().contains_key(KEY));
+        channel
+            .emit(NOTE, "reply", note("only for bob"))
+            .await
+            .unwrap();
+        assert_eq!(next(&mut notes).await.issuer_did, channel.did());
+
+        // one whose time has passed is refused, and one with no host
+        // needs to be told where
+        let stale = Attestation {
+            expires_at: "2020-01-01T00:00:00.000Z".into(),
+            ..pointer.clone()
+        };
+        let refused = bob.follow_attested(&stale, Local::of(&channel)).await;
+        assert!(matches!(refused, Err(AppError::AttestationExpired(_))));
+        let nowhere = bob.follow_attested_url(&pointer, None).await;
+        assert!(matches!(nowhere, Err(AppError::NoEndpoint(_))));
+
+        for app in [alice, bob, channel] {
+            app.close().await;
+        }
+    }
+}
