@@ -581,6 +581,16 @@ pub trait WireGuardInterface: Send + Sync {
     /// Take a peer off the interface. One that is not there is not an
     /// error.
     fn remove_peer(&self, public_key: &str) -> Result<(), AuthzError>;
+
+    /// This interface's own public key. An interface has one, and every
+    /// tunnel to this host is addressed to it, whichever of the host's
+    /// repos is being read (ADR 0012).
+    fn public_key(&self) -> Result<String, AuthzError>;
+
+    /// Say where a peer is sent to, as `host:port`. The side that sends
+    /// the first packet needs it; the other side learns it from that
+    /// packet.
+    fn set_endpoint(&self, public_key: &str, endpoint: &str) -> Result<(), AuthzError>;
 }
 
 impl<T: WireGuardInterface + ?Sized> WireGuardInterface for Arc<T> {
@@ -592,25 +602,70 @@ impl<T: WireGuardInterface + ?Sized> WireGuardInterface for Arc<T> {
         (**self).add_peer(public_key, allowed_ips)
     }
 
+    fn public_key(&self) -> Result<String, AuthzError> {
+        (**self).public_key()
+    }
+
+    fn set_endpoint(&self, public_key: &str, endpoint: &str) -> Result<(), AuthzError> {
+        (**self).set_endpoint(public_key, endpoint)
+    }
+
     fn remove_peer(&self, public_key: &str) -> Result<(), AuthzError> {
         (**self).remove_peer(public_key)
     }
 }
 
 /// A peer list held in memory: for tests, dry runs and planning a change.
-#[derive(Debug, Default)]
+///
+/// It has a public key of its own, as every interface does. Nothing
+/// holds the private half, because nothing here shakes hands.
+#[derive(Debug)]
 pub struct MemoryWireGuard {
+    public_key: String,
     peers: Mutex<BTreeMap<String, String>>,
+    endpoints: Mutex<BTreeMap<String, String>>,
+}
+
+impl Default for MemoryWireGuard {
+    fn default() -> Self {
+        MemoryWireGuard::new()
+    }
 }
 
 impl MemoryWireGuard {
-    /// An interface with no peers.
+    /// An interface with no peers and a key made up for it.
     pub fn new() -> Self {
-        MemoryWireGuard::default()
+        MemoryWireGuard {
+            public_key: wireguard::stand_in_key(),
+            peers: Mutex::default(),
+            endpoints: Mutex::default(),
+        }
+    }
+
+    /// An interface with no peers whose own key is `public_key`.
+    pub fn with_public_key(public_key: impl Into<String>) -> Result<Self, AuthzError> {
+        let public_key = public_key.into();
+        wireguard::key_bytes(&public_key)?;
+        Ok(MemoryWireGuard {
+            public_key,
+            ..MemoryWireGuard::new()
+        })
+    }
+
+    /// Where each peer is sent to, for those it was said of:
+    /// `public key -> host:port`.
+    pub fn endpoints(&self) -> BTreeMap<String, String> {
+        self.sent_to().clone()
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, String>> {
         self.peers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn sent_to(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, String>> {
+        self.endpoints
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -630,6 +685,19 @@ impl WireGuardInterface for MemoryWireGuard {
 
     fn remove_peer(&self, public_key: &str) -> Result<(), AuthzError> {
         self.held().remove(public_key);
+        self.sent_to().remove(public_key);
+        Ok(())
+    }
+
+    fn public_key(&self) -> Result<String, AuthzError> {
+        Ok(self.public_key.clone())
+    }
+
+    fn set_endpoint(&self, public_key: &str, endpoint: &str) -> Result<(), AuthzError> {
+        wireguard::key_bytes(public_key)?;
+        let endpoint = wireguard::check_endpoint(endpoint)?;
+        self.sent_to()
+            .insert(public_key.to_owned(), endpoint.to_owned());
         Ok(())
     }
 }
@@ -765,6 +833,29 @@ impl WireGuardInterface for WgTool {
     fn remove_peer(&self, public_key: &str) -> Result<(), AuthzError> {
         wireguard::key_bytes(public_key)?;
         self.invoke(&["wg", "set", &self.ifname, "peer", public_key, "remove"])?;
+        Ok(())
+    }
+
+    fn public_key(&self) -> Result<String, AuthzError> {
+        let said = self.invoke(&["wg", "show", &self.ifname, "public-key"])?;
+        let key = said.trim();
+        // an interface with no key set says "(none)": that is not a key
+        wireguard::key_bytes(key)?;
+        Ok(key.to_owned())
+    }
+
+    fn set_endpoint(&self, public_key: &str, endpoint: &str) -> Result<(), AuthzError> {
+        wireguard::key_bytes(public_key)?;
+        let endpoint = wireguard::check_endpoint(endpoint)?;
+        self.invoke(&[
+            "wg",
+            "set",
+            &self.ifname,
+            "peer",
+            public_key,
+            "endpoint",
+            endpoint,
+        ])?;
         Ok(())
     }
 }
