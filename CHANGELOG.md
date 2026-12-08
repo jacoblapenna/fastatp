@@ -17,6 +17,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- [`docs/PARITY.md`](docs/PARITY.md) maps every public Python name, each
+  public member of a class and each option to the Rust name that does the
+  same job, or says why there is none. A test fails when a Python name is
+  missing from it or a Rust name in it does not exist in the crate. It
+  also marks what Rust does not have yet, and where Python will change in
+  0.5.0 because Rust is the better of the two.
+- `PeerServer::hosted` (Rust) gives the handle of a repo the server
+  hosts, by DID, as Python's `hosted_repo` gives the repo.
+  `authz::Delegation::is_expired` (Rust) says whether a delegation has
+  ended, as the other records do.
 - The Rust tunnel doorman takes a builder's index, as the Python one
   does with `lookup=`. `PeerServerBuilder::tunnel_callers_with` is
   `tunnel_callers` with a `server::AddressLookup`: a host of many repos

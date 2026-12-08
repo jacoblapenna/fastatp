@@ -70,6 +70,11 @@ package manager updates through that tool instead.
 [`docs/TESTING.md`](docs/TESTING.md) explains the optional tests (browser
 bundle, WireGuard, cross-implementation) and how to enable them.
 
+[`docs/PARITY.md`](docs/PARITY.md) maps every public Python name to its
+Rust name, and a test holds it. A pull request that adds, renames or
+removes a public Python name, or a Rust name the table uses, changes its
+row in the same pull request.
+
 Conventions: Python 3.11+, Pydantic v2, async-first resolvers, ruff and mypy
 clean, one `pyproject.toml` as the source of truth. Examples and tests use
 generic identifiers only (`example.com`, `example.org`, `com.example.*`).
