@@ -380,6 +380,11 @@ pub fn build_genesis(
     for hash in next_rotation_key_hashes {
         check_rotation_key_hash(hash)?;
     }
+    // refused here, before a name is minted that no document can be
+    // built for and no resolver would take
+    crate::syntax::did(&format!("did:web:{domain}")).map_err(|e| {
+        ContinuityError::BadDocument(format!("domain {domain:?} does not make a did:web: {e}"))
+    })?;
     let also_known_as: Vec<String> = if bind_pretty {
         vec![format!("did:web:{domain}")]
     } else {

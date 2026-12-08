@@ -62,7 +62,7 @@ Python to Rust.
 | `DIDDocument.service` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.to_json_dict` | `json::to_value` | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.verification_method` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `build_did_document` | `did::DocumentBuilder` | `DocumentBuilder::new(did, &key)`, the options as methods, then `build()`. `Identity::document_builder` starts one from an identity's own DID, key and twin. |
+| `build_did_document` | `did::DocumentBuilder` | `DocumentBuilder::new(did, &key)`, the options as methods, then `build()`. A `did:web` identity's `Identity::document_builder` starts one from its own DID, key and twin. |
 | `build_did_document(fragment=)` | `did::DocumentBuilder::fragment` |  |
 | `build_did_document(also_known_as=)` | `did::DocumentBuilder::also_known_as` |  |
 | `build_did_document(rotation_keys=)` | `did::DocumentBuilder::rotation_keys` |  |
@@ -517,7 +517,7 @@ Python to Rust.
 | `authz.WireGuardReconciler.run` | `authz::Reconciler::reconcile` | A loop that calls `reconcile` is the application's, on its own runtime: the crate starts no task. |
 | `authz.WireGuardReconciler.run(interval=)` | none | See `run`. |
 | `authz.build_wireguard_service` | `authz::WireGuardPeer::service` |  |
-| `authz.build_wireguard_service(endpoint=)` | `authz::WireGuardPeer::endpoint` |  |
+| `authz.build_wireguard_service(endpoint=)` | `authz::WireGuardPeer::at` |  |
 | `authz.check_overlay_support` | `authz::check_overlay_support` |  |
 | `authz.check_overlay_support(proc_root=)` | `authz::check_overlay_support` | Always given in Rust. |
 | `authz.live_capabilities` | `authz::live_capabilities` |  |

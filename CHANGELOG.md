@@ -29,8 +29,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   fragment, other names, rotation keys, repo endpoint and service entries
   its owner gives. `authz::WireGuardPeer::service` is the entry that
   publishes a WireGuard key, as `build_wireguard_service` is, and
-  `Identity::document_builder` starts from an identity's own DID, key and
-  twin, so a peer can add to the document it serves. The same options
+  `Identity::document_builder` starts from a `did:web` identity's own
+  DID, key and twin, so a peer can add to the document it serves (a
+  `did:key` identity has no document to add to). The same options
   give the same document in both languages, and a test holds a Python
   peer granting a Rust one by the document it serves.
 - `PeerServer::hosted` (Rust) gives the handle of a repo the server
