@@ -15,7 +15,7 @@ import annotated_types
 import pytest
 from pydantic import BaseModel, Field
 
-from fastatp import Lexicon
+from fastatp import Lexicon, Peer, PeerApp, PeerServer, Repo, crypto
 from fastatp.lex.schema import LexiconCatalog
 from fastatp.lex.types import (
     Blob,
@@ -243,3 +243,61 @@ def test_pydantic_generated_from_the_rust_document_agrees_too(cross_bin, tmp_pat
     finally:
         lexicon._REGISTRY.clear()
         lexicon._REGISTRY.update(before)
+
+
+SCHEMA = "com.atproto.lexicon.schema"
+
+
+async def test_python_reads_the_lexicons_a_rust_peer_published(cross_bin, tmp_path):
+    """A Rust app publishes its lexicons into its repo; Python verifies the
+    repo and checks records with what it found there."""
+    car = tmp_path / "rust.car"
+    did = _rust(cross_bin, "publish", str(car))["did"]
+    repo = await Repo.create(did, crypto.generate_keypair("k256"))
+    await repo.import_car(car.read_bytes(), verify_key=crypto.decode_ecdsa_did_key(did))
+
+    # a schema record's key is its lexicon's NSID
+    assert sorted(rkey for rkey, _ in repo.list_records(SCHEMA)) == [Reading.nsid, Sensor.nsid]
+    from fastatp import lexicon
+
+    before = dict(lexicon._REGISTRY)
+    try:
+        catalog = LexiconCatalog()
+        for nsid in (Sensor.nsid, Reading.nsid):
+            record = repo.get_record(SCHEMA, nsid)
+            assert record is not None and record["$type"] == SCHEMA
+            assert record["id"] == nsid
+            catalog.add(record)
+        model = catalog.model_for(Reading.nsid)
+        for name, change, valid in RECORDS:
+            try:
+                model.from_json_dict(_record(change))
+                took = True
+            except Exception:
+                took = False
+            assert took == valid, name
+    finally:
+        lexicon._REGISTRY.clear()
+        lexicon._REGISTRY.update(before)
+
+
+async def test_rust_reads_the_lexicons_a_python_peer_published(cross_bin, tmp_path):
+    key = crypto.generate_keypair("k256")
+    did = crypto.encode_did_key(key.public_key())
+    app = PeerApp(await PeerServer.create(Peer(did=did, signing_key=key)))
+
+    @app.on(Reading, advertise=True)
+    async def reading(record, envelope): ...
+
+    @app.on(Sensor, advertise=True)
+    async def sensor(record, envelope): ...
+
+    await app.publish_schemas()
+    car = tmp_path / "python.car"
+    car.write_bytes(app.server.repo.export_car())
+    records = tmp_path / "records.json"
+    records.write_text(json.dumps([_record(change) for _, change, _ in RECORDS]))
+
+    answers = _rust(cross_bin, "read", str(car), did, str(records))
+    for (name, _, valid), answer in zip(RECORDS, answers, strict=True):
+        assert answer == valid, name

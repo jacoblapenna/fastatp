@@ -42,6 +42,12 @@
 //! # }
 //! ```
 //!
+//! A handler can be registered by the record type itself, a struct with
+//! `#[derive(Lexicon)]`, in place of its name: [`PeerApp::on_record`]
+//! hands it the struct, and never a record the type's lexicon refuses.
+//! [`PeerApp::publish_schemas`] writes the lexicons the app chose to
+//! advertise into its repo.
+//!
 //! The app runs on tokio: each follow is a task, and so is each handler
 //! call. It is here with the `http` feature, which is on by default.
 
@@ -60,6 +66,7 @@ use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use crate::cid::Cid;
 use crate::crypto::AcceptedAlgorithms;
 use crate::dagcbor::Value;
+use crate::lexicon::Lexicon;
 use crate::mirror::{MirrorError, RepoMirror};
 use crate::policy::{
     DeprecatedKey, DeprecatedKeyHandler, DroppedHandler, Ended, FollowEnded, FollowEndedHandler,
@@ -104,6 +111,34 @@ impl Envelope {
     /// shape.
     pub fn context_id(&self) -> Option<&str> {
         self.record.get("context_id").and_then(Value::as_str)
+    }
+}
+
+/// The collection atproto publishes lexicon documents in.
+const SCHEMA_COLLECTION: &str = "com.atproto.lexicon.schema";
+
+/// A handler of the type `L` as a handler of envelopes: the record is
+/// read as `L`, and one `L`'s lexicon refuses goes no further.
+fn typed<L, F, Fut>(
+    handler: F,
+) -> impl Fn(Envelope) -> BoxFuture<'static, HandlerResult> + Send + Sync + 'static
+where
+    L: Lexicon + Send + 'static,
+    F: Fn(L, Envelope) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = HandlerResult> + Send + 'static,
+{
+    move |envelope| match L::from_value(&envelope.record) {
+        Ok(record) => Box::pin(handler(record, envelope)),
+        Err(refused) => {
+            log::debug!(
+                "{} {} from {} is not a valid {}: {refused}",
+                envelope.collection,
+                envelope.rkey,
+                envelope.issuer_did,
+                L::NSID
+            );
+            Box::pin(async { Ok(()) })
+        }
     }
 }
 
@@ -196,6 +231,7 @@ impl PeerAppBuilder {
                 server: self.server,
                 resolver: self.resolver,
                 handlers: RwLock::new(HashMap::new()),
+                advertised: Mutex::new(BTreeMap::new()),
                 on_refusal: RwLock::new(HashMap::new()),
                 on_deprecated_key: RwLock::new(None),
                 on_follow_ended: RwLock::new(None),
@@ -216,6 +252,8 @@ struct Inner {
     server: PeerServer,
     resolver: Arc<dyn Resolver>,
     handlers: RwLock<HashMap<String, Registration>>,
+    /// The lexicon documents to publish, by NSID.
+    advertised: Mutex<BTreeMap<&'static str, Value>>,
     on_refusal: RwLock<HashMap<Refusal, Arc<dyn RefusalHandler>>>,
     on_deprecated_key: RwLock<Option<Arc<dyn DeprecatedKeyHandler>>>,
     on_follow_ended: RwLock<Option<Arc<dyn FollowEndedHandler>>>,
@@ -380,6 +418,92 @@ impl PeerApp {
         Fut: Future<Output = HandlerResult> + Send + 'static,
     {
         self.register(record_type.into(), handler, true);
+    }
+
+    /// Hand verified records of the record type `L` to `handler`, each as
+    /// the type itself, beside the envelope it came in. The handler's
+    /// first argument says which type:
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "derive")]
+    /// # mod example {
+    /// # use fastatp::app::{Envelope, PeerApp};
+    /// use fastatp::lexicon::Lexicon;
+    ///
+    /// #[derive(Lexicon)]
+    /// #[lexicon(nsid = "com.example.note")]
+    /// struct Note {
+    ///     #[lexicon(max_graphemes = 300)]
+    ///     text: String,
+    /// }
+    ///
+    /// # fn register(app: &PeerApp) {
+    /// app.on_record(|note: Note, mail: Envelope| async move {
+    ///     println!("{} wrote {}", mail.issuer_did, note.text);
+    ///     Ok(())
+    /// });
+    /// # }
+    /// # }
+    /// ```
+    ///
+    /// It is [`on`](Self::on) for `L::NSID`, with one more thing kept
+    /// from the handler: a record that verified but that `L`'s lexicon
+    /// refuses. A signature says who wrote a record, not that it is
+    /// well formed. Such a record is passed over without a word, as one
+    /// of a type nobody registered for is; the mirror holds it either
+    /// way.
+    pub fn on_record<L, F, Fut>(&self, handler: F)
+    where
+        L: Lexicon + Send + 'static,
+        F: Fn(L, Envelope) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.register(L::NSID.to_owned(), typed(handler), false);
+    }
+
+    /// As [`on_record`](Self::on_record), with each producer's records
+    /// handled one at a time in the order that producer committed them
+    /// (see [`on_ordered`](Self::on_ordered)).
+    pub fn on_record_ordered<L, F, Fut>(&self, handler: F)
+    where
+        L: Lexicon + Send + 'static,
+        F: Fn(L, Envelope) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HandlerResult> + Send + 'static,
+    {
+        self.register(L::NSID.to_owned(), typed(handler), true);
+    }
+
+    /// Choose to publish `L`'s lexicon document: the next
+    /// [`publish_schemas`](Self::publish_schemas) writes it. Nothing is
+    /// published that was not chosen here, one type at a time.
+    pub fn advertise<L: Lexicon>(&self) {
+        lock(&self.inner.advertised).insert(L::NSID, L::lexicon_doc());
+    }
+
+    /// Write the lexicon document of every advertised type into this
+    /// app's repo, as atproto publishes a lexicon: a
+    /// `com.atproto.lexicon.schema` record whose key is the lexicon's
+    /// NSID. Publishing again replaces the record. Gives the documents,
+    /// so they can be handed on some other way too.
+    ///
+    /// Publishing puts the document where a reader of this repo finds
+    /// it. Proving that this repo speaks for the NSID's domain is DNS's
+    /// part, and the operator's to set up.
+    pub async fn publish_schemas(&self) -> Result<Vec<Value>, AppError> {
+        let documents: Vec<_> = lock(&self.inner.advertised)
+            .iter()
+            .map(|(nsid, document)| (*nsid, document.clone()))
+            .collect();
+        let mut published = Vec::new();
+        for (nsid, document) in documents {
+            let mut record = document.clone();
+            if let Value::Map(fields) = &mut record {
+                fields.push(("$type".to_owned(), Value::from(SCHEMA_COLLECTION)));
+            }
+            self.emit(SCHEMA_COLLECTION, nsid, record).await?;
+            published.push(document);
+        }
+        Ok(published)
     }
 
     fn register<F, Fut>(&self, record_type: String, handler: F, ordered: bool)

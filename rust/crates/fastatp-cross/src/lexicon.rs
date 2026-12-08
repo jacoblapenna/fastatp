@@ -7,9 +7,20 @@
 //! - `lexicon check <records.json>` reads a JSON list of records and prints
 //!   a JSON list with, for each, the record as the type gives it back, or
 //!   `null` when it is refused.
+//! - `lexicon publish <out.car>` has a peer app publish both lexicons
+//!   into its repo, writes the repo as a CAR and prints the app's DID.
+//! - `lexicon read <repo.car> <did> <records.json>` verifies a repo's CAR,
+//!   takes the two lexicons published in it, and prints for each record
+//!   whether it is valid for the lexicon its `$type` names.
 
+use fastatp::app::PeerApp;
+use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
-use fastatp::lexicon::{Blob, Bytes, Lexicon, LexiconObject, LexiconUnion};
+use fastatp::lexicon::{Blob, Bytes, Catalog, Lexicon, LexiconObject, LexiconUnion};
+use fastatp::repo::Repo;
+use fastatp::resolver::KeyResolver;
+use fastatp::server::PeerServer;
+use fastatp::storage::Storage;
 use fastatp::{cid::Cid, json};
 
 /// Where a reading was taken.
@@ -64,6 +75,8 @@ struct Reading {
     about: Option<About>,
 }
 
+const SCHEMA: &str = "com.atproto.lexicon.schema";
+
 pub fn run(args: &[String]) -> Result<(), String> {
     match args {
         [doc, which] if doc == "doc" => {
@@ -96,6 +109,60 @@ pub fn run(args: &[String]) -> Result<(), String> {
             println!("{}", serde_json::Value::Array(answers));
             Ok(())
         }
-        _ => Err("lexicon doc <reading|sensor> | lexicon check <records.json>".into()),
+        [publish, out] if publish == "publish" => crate::net::runtime()?.block_on(async {
+            let signer = Signer::generate(SIGNING_ALGORITHM);
+            let repo = Repo::create(signer.did_key(), signer, Storage::memory_with_blobs())
+                .await
+                .map_err(|e| e.to_string())?;
+            let app = PeerApp::new(PeerServer::new(repo), KeyResolver);
+            app.advertise::<Reading>();
+            app.advertise::<Sensor>();
+            app.publish_schemas().await.map_err(|e| e.to_string())?;
+            let held = app.server().primary();
+            let car = held.repo().await.export_car().map_err(|e| e.to_string())?;
+            std::fs::write(out, car).map_err(|e| e.to_string())?;
+            println!("{}", serde_json::json!({"did": app.did()}));
+            Ok(())
+        }),
+        [read, car, did, records] if read == "read" => {
+            let data = std::fs::read(car).map_err(|e| e.to_string())?;
+            let key = crate::parse_key(did)?;
+            let repo = fastatp_core::repo::Repo::from_car(
+                &data,
+                Signer::generate(SIGNING_ALGORITHM),
+                Box::new(fastatp_core::tid::TidClock::random()),
+                Some(&key.into()),
+            )
+            .map_err(|e| format!("refused: {e}"))?;
+            // a schema record's key is its lexicon's NSID: ask for the two
+            // by name, whatever else the collection holds
+            let mut catalog = Catalog::new();
+            for nsid in [Sensor::NSID, Reading::NSID] {
+                let found = repo.get_record(SCHEMA, nsid).map_err(|e| e.to_string())?;
+                let document = found.ok_or(format!("no lexicon is published as {nsid}"))?;
+                let id = catalog.add(document).map_err(|e| e.to_string())?;
+                if id != nsid {
+                    return Err(format!("{id} is published under the key {nsid}"));
+                }
+            }
+            let text = std::fs::read_to_string(records).map_err(|e| e.to_string())?;
+            let records: Vec<serde_json::Value> =
+                serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            let answers: Vec<bool> = records
+                .iter()
+                .map(|record| {
+                    json::to_value(record)
+                        .map(|value| catalog.validate_record(&value).is_ok())
+                        .unwrap_or(false)
+                })
+                .collect();
+            println!("{}", serde_json::json!(answers));
+            Ok(())
+        }
+        _ => Err(
+            "lexicon doc <reading|sensor> | check <records.json> | publish <out.car> | \
+                  read <repo.car> <did> <records.json>"
+                .into(),
+        ),
     }
 }

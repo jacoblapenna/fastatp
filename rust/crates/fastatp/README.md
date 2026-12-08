@@ -31,7 +31,9 @@ to the handler you registered for their type
 ([`examples/two_peers.rs`](examples/two_peers.rs) runs two of them on
 real sockets). `#[derive(Lexicon)]` makes a struct a record type with
 its own lexicon document, and a record is checked against it whenever
-the type is made into one or read from one. Private
+the type is made into one or read from one. A `PeerApp` takes a
+handler for such a type (`on_record`) and publishes the lexicons it
+was told to with `advertise` (`publish_schemas`). Private
 channels arrive release by release.
 
 ```rust

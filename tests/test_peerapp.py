@@ -402,6 +402,13 @@ async def test_publish_schemas_only_advertised(two_apps):
     assert ids == {QuoteRequest.nsid}  # only the advertised lexicon
     assert tool.server.repo.record_count("com.atproto.lexicon.schema") == 1
 
+    # as atproto publishes a lexicon: the record's key is the NSID, so
+    # publishing again replaces it
+    await tool.app.publish_schemas()
+    assert tool.server.repo.record_count("com.atproto.lexicon.schema") == 1
+    record = tool.server.repo.get_record("com.atproto.lexicon.schema", QuoteRequest.nsid)
+    assert record == {**published[0], "$type": "com.atproto.lexicon.schema"}
+
 
 # --- focused unit coverage: error branches, ordering, transport helper --------
 
