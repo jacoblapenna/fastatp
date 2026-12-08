@@ -43,6 +43,7 @@ def test_every_page_is_written_with_its_markdown_twin(built: tuple[Path, list]) 
         "/philosophy/",
         "/tutorials/",
         "/api/",
+        "/docs/",
         "/resources/",
         "/decisions/",
     } <= {p.url for p in pages}
@@ -145,6 +146,42 @@ def test_every_page_carries_the_site_header(built: tuple[Path, list]) -> None:
     for page in out.rglob("index.html"):
         text = page.read_text()
         assert '<header class="top">' in text and 'href="/header.css"' in text, page
+
+
+def test_the_header_keeps_the_docs_under_one_tab(built: tuple[Path, list]) -> None:
+    """Four tabs and GitHub. Everything a reader looks something up in is
+    under Docs: in its menu, and on the page the tab goes to."""
+    out, pages = built
+    site = _site()
+    home = (out / "index.html").read_text()
+    nav = home[home.index("<nav>") : home.index("</nav>")]
+    tabs = re.findall(r'<a href="([^"]+)"[^>]*>([^<]+)</a>', nav)
+    under = nav[nav.index('<span class="under">') : nav.index("</span></span>")]
+    menu = re.findall(r'<a href="([^"]+)">([^<]+)</a>', under)
+    assert menu == [(to, name) for name, to in site.DOCS]
+    top = [tab for tab in tabs if tab not in menu]
+    assert [name for _, name in top] == ["Tutorials", "Docs", "Essays", "Search", "GitHub"]
+    assert "aria-current" not in nav
+
+    # a page under Docs marks the tab, and itself in the menu
+    for _, to in site.DOCS:
+        text = (out / to.strip("/") / "index.html").read_text()
+        assert '<a href="/docs/" aria-current=page>Docs</a>' in text, to
+        assert f'<a href="{to}" aria-current=page>' in text, to
+    deep = (out / "decisions/0005-rust-core-two-front-ends/index.html").read_text()
+    assert '<a href="/docs/" aria-current=page>Docs</a>' in deep
+    assert '<a href="/tutorials/" aria-current=page>' not in deep
+
+    # the page the tab goes to lists every doc: the menu's pages, each
+    # note in docs/, and the pages for contributors
+    docs = (out / "docs/index.html").read_text()
+    listed = [to for _, to in site.DOCS] + list(site.DOCS_MORE)
+    listed += [p.url for p in pages if p.url.startswith("/resources/")]
+    for to in listed:
+        assert f'href="{to}"' in docs[docs.index("<article") :], to
+    root = Path(__file__).resolve().parent.parent
+    for note in (root / "docs").glob("*.md"):
+        assert f'href="/resources/{site.slug(note.stem)}/"' in docs, note.name
 
 
 def test_the_built_site_can_be_searched(built: tuple[Path, list]) -> None:

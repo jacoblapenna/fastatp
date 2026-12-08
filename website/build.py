@@ -54,17 +54,27 @@ FIXED = {
     "CODE_OF_CONDUCT.md": "/code-of-conduct/",
 }
 
+# The header's tabs. Everything a reader looks something up in is under
+# Docs: the tab goes to a page that lists it all, and opens as a menu of
+# the pages below where a pointer or a keyboard can open one.
+DOCS_URL = "/docs/"
 NAV = (
     ("Tutorials", "/tutorials/"),
+    ("Docs", DOCS_URL),
+    ("Essays", "/essays/"),
+    ("Search", "/search/"),
+)
+DOCS = (
     ("README", "/readme/"),
     ("Philosophy", "/philosophy/"),
     ("API", "/api/"),
-    ("Resources", "/resources/"),
-    ("Essays", "/essays/"),
     ("Decisions", "/decisions/"),
+    ("Resources", "/resources/"),
     ("Changelog", "/changelog/"),
-    ("Search", "/search/"),
 )
+# Pages the docs page lists and the menu does not: looked for by few, and
+# by name.
+DOCS_MORE = ("/contributing/", "/security/", "/code-of-conduct/")
 
 
 @dataclass
@@ -466,6 +476,42 @@ def resources_index(pages: list[Page]) -> Page:
     )
 
 
+def docs_index(pages: list[Page]) -> Page:
+    """The page the Docs tab goes to: every page of documentation, by kind.
+    It has no file: it lists what the site holds, so a note added to docs/
+    is on it with no site change."""
+    by_url = {p.url: p for p in pages}
+
+    def row(p: Page) -> str:
+        return f"- [{p.title}]({p.url}): {p.description}"
+
+    lines = ["# Docs", ""]
+    lines += ["Everything there is to look something up in. The", "[tutorials](/tutorials/)"]
+    lines += ["are where to start; these are what to come back to.", ""]
+    for name, url in DOCS:
+        if url in by_url and url != "/resources/":
+            lines += [f"- [{name}]({url}): {by_url[url].description}"]
+    notes = [p for p in pages if p.url.startswith("/resources/")]
+    if notes:
+        lines += ["", "## Resources", ""] + [row(p) for p in notes]
+    more = [by_url[url] for url in DOCS_MORE if url in by_url]
+    if more:
+        lines += ["", "## For contributors", ""] + [row(p) for p in more]
+    lines += [""]
+    text = "\n".join(lines)
+    body = MarkdownIt("commonmark").render(text)
+    twin = re.sub(r"\]\((/[^)]*?)/\)", lambda m: f"]({SITE}{twin_url(m[1] + '/')})", text)
+    return Page(
+        DOCS_URL,
+        "Docs",
+        "Every page of FastATP's documentation: the README, the philosophy, the API "
+        "reference, the decision records, the design notes and the changelog.",
+        text,
+        twin=twin,
+        body=body,
+    )
+
+
 # The `fastatp` crate's own reference is rustdoc's, made by `cargo doc` and
 # carried into the site whole: it looks like any crate's docs, and its links
 # are its own. The Python reference's first page points at it.
@@ -674,11 +720,22 @@ def json_ld() -> str:
 
 
 def header(url: str) -> str:
-    """The site's header, with the tab for `url` marked as the current one."""
-    nav = "".join(
-        f'<a href="{to}"{" aria-current=page" if url.startswith(to) else ""}>{name}</a>'
-        for name, to in NAV
-    )
+    """The site's header, with the tab for `url` marked as the current one.
+    A page under Docs marks the Docs tab, and itself in the menu."""
+
+    def tab(name: str, to: str, current: bool) -> str:
+        return f'<a href="{to}"{" aria-current=page" if current else ""}>{name}</a>'
+
+    in_docs = url.startswith(DOCS_URL) or any(url.startswith(to) for _, to in DOCS)
+    menu = "".join(tab(name, to, url.startswith(to)) for name, to in DOCS)
+    nav = ""
+    for name, to in NAV:
+        if to != DOCS_URL:
+            nav += tab(name, to, url.startswith(to))
+            continue
+        nav += (
+            f'<span class="menu">{tab(name, to, in_docs)}<span class="under">{menu}</span></span>'
+        )
     return f"""<header class="top">
 <a class="home" href="/"><img src="/brand/favicon.svg" alt="" width="28" height="28">FastATP</a>
 <nav>{nav}<a href="{GITHUB}">GitHub</a></nav>
@@ -998,6 +1055,7 @@ def build(
     errors += live_parts(out, pages, require_explainers)
     errors += rust_missing(require_rust_reference)
     pages.insert(1, resources_index(pages))
+    pages.insert(1, docs_index(pages))
 
     ids = {p.url: p.ids for p in pages}
     errors += [

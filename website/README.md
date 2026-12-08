@@ -23,6 +23,11 @@ uv run python website/build.py --serve   # and serves it on :8000
   `header.css` is the header every page has, and `site.css` is the
   reading column. The light theme follows the reader's
   system, with no JavaScript.
+- The header has four tabs (`NAV` in `build.py`). Docs is a tab and a
+  menu: the tab goes to `/docs/`, a page the build writes that lists
+  every doc, and the pages in `DOCS` open under it on hover or keyboard
+  focus, in CSS alone. A new top-level doc goes in `DOCS`, not `NAV`; a
+  new file in `docs/` is listed with no change here.
 - The output also carries `sitemap.xml` (dated from git), `robots.txt`,
   `CNAME`, `.nojekyll` and a `404.html`, ready for GitHub Pages.
 - `tests/test_website.py` builds the site in the test suite, so a broken
