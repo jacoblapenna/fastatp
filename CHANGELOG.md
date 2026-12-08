@@ -17,16 +17,20 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
-- The Rust `PeerApp` calls and takes pushed proofs, as the Python one
-  does.
+- The Rust `PeerApp` calls a peer and takes pushed proofs. The call is
+  the public one: a private call (`private=True` in Python) is not in
+  Rust yet.
   - `PeerApp::call` writes a request record in the app's repo and waits
     for the record of the peer's that answers it: the first of the reply
     type (`Call::reply`) whose `context_id` is the request's. Nothing is
-    invoked on the peer and no connection is held. `Call::timeout` is
+    invoked on the peer and no connection is held for the reply: the
+    peer is followed, as for any of its records, and stays followed.
+    `Call::timeout` is
     the caller giving up, and cancels nothing.
   - `PeerApp::enable_push_intake` takes in record proofs pushed to the
     app (`PUSH_INTAKE_PATH`), and `enable_push_intake_with` asks a
-    policy first, after the proof verified. `PeerApp::handle` and
+    policy before a record is handed on: after the proof verified, and
+    after the deprecated-key handler if the signer's key is one. `PeerApp::handle` and
     `PeerApp::router` answer a push and leave everything else to the
     app's server; `push_proof` sends one. `on_deprecated_key` takes
     `Seen::PushedProof` as well as `Seen::Commit`, each with its own
@@ -102,6 +106,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
   A record of the reply's type with the request's `context_id` from any
   other peer the app followed was returned as the reply. For a private
   call the reply is the one in the channel the service attested to.
+  The reply is also matched as it arrives, so a full handler queue or
+  another peer's record with the same content no longer costs a call its
+  answer, and a second call waiting for the same reply is refused with
+  `ValueError` where it used to take the first one's place.
+- A proof pushed to a `PeerApp` (Python) whose handler queue was full was
+  answered 202 and dropped. It is answered 503, so the pusher knows to
+  push it again.
 - Revoking a grant no longer cuts off another grantee that shares its
   WireGuard key (two DIDs on one machine). `WireGuardReconciler.revoke`
   removed the key from the interface whoever else it still admitted;

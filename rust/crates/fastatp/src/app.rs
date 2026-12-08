@@ -250,6 +250,10 @@ pub enum PushError {
     /// nothing to hand it to.
     #[error("the pushed record names no $type")]
     Untyped,
+    /// The proof verified and was admitted, and the queue its record
+    /// leaves by was full: the record was shed. Push it again.
+    #[error("the app has too much waiting to take this in now")]
+    Full,
     /// The app was closed.
     #[error("the app is closed")]
     Closed,
@@ -1450,7 +1454,8 @@ impl PeerApp {
     /// and [`handle`](Self::handle) then answers a push as it answers any
     /// path it does not serve.
     ///
-    /// `policy` is asked after the proof verified: it decides who may
+    /// `policy` is asked after the proof verified, and after the handler
+    /// for a deprecated key if the signer's is one: it decides who may
     /// push and what, never whether a proof is sound.
     pub fn enable_push_intake_with(&self, policy: impl PushPolicy + 'static) {
         *self
@@ -1531,9 +1536,11 @@ impl PeerApp {
                 }
             }
         };
+        self.inner.answer(&envelope);
         match queue.try_send(envelope) {
-            Ok(()) => {}
-            // shed, never grow without bound, and say so
+            Ok(()) => Ok(true),
+            // shed, never grow without bound, and say so: to the builder,
+            // and to the pusher, who can push it again
             Err(mpsc::error::TrySendError::Full(dropped)) => {
                 log::warn!(
                     "the handler queue for pushed records is full; dropping {} {}",
@@ -1541,16 +1548,17 @@ impl PeerApp {
                     dropped.rkey
                 );
                 self.inner.tell_dropped(&dropped).await;
+                Err(PushError::Full)
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => return Err(PushError::Closed),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(PushError::Closed),
         }
-        Ok(true)
     }
 
     /// Answer a request: a pushed proof when this app takes them
     /// ([`PUSH_INTAKE_PATH`]), and everything else as this app's server
     /// does ([`PeerServer::handle`]). A proof taken in is answered 202,
-    /// one turned away 403, and one that does not verify 400.
+    /// one turned away 403, one that does not verify 400, and one there
+    /// was no room for 503.
     pub async fn handle(&self, request: Request) -> Response {
         let takes = self
             .inner
@@ -1565,6 +1573,7 @@ impl PeerApp {
             Ok(true) => Response::new(202),
             Ok(false) => Response::error(403, "rejected", "the proof was not taken in"),
             Err(PushError::Closed) => Response::error(503, "Unavailable", "the app is closed"),
+            Err(error @ PushError::Full) => Response::error(503, "overloaded", &error.to_string()),
             Err(error) => Response::error(400, "invalid", &error.to_string()),
         }
     }
@@ -1833,6 +1842,11 @@ impl Following {
                 collection: collection.to_owned(),
                 rkey: rkey.to_owned(),
             };
+            // a call waiting for this record has it now: before the
+            // queue, so a full one cannot cost a call its reply
+            if let Some(app) = self.app.upgrade() {
+                app.answer(&envelope);
+            }
             match self.queue.try_send(envelope) {
                 Ok(()) => {}
                 // shed, never grow without bound, and say so
@@ -2010,8 +2024,6 @@ async fn work(app: Weak<Inner>, mut waiting: mpsc::Receiver<Envelope>) {
         let Some(app) = app.upgrade() else {
             break;
         };
-        // a call waiting for this record has it, handler or none
-        app.answer(&envelope);
         let registration = envelope.record_type().and_then(|record_type| {
             app.handlers
                 .read()

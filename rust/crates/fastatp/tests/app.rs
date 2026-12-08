@@ -1224,6 +1224,10 @@ mod calling {
             *asked.lock().unwrap(),
             [(poster.did(), NOTE.to_owned(), proof.len())]
         );
+        // and never about one that did not
+        let unsound = Request::post(PUSH_INTAKE_PATH, broken);
+        assert_eq!(board.handle(unsound).await.status, 400);
+        assert_eq!(asked.lock().unwrap().len(), 1);
         assert!(quiet(&mut notes).await);
 
         // a closed app hands nothing on
@@ -1233,6 +1237,34 @@ mod calling {
             board.take_pushed(&proof).await,
             Err(PushError::Closed)
         ));
+        poster.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_push_there_is_no_room_for_is_answered_as_one() {
+        let board = PeerApp::builder(server().await, KeyResolver)
+            .queue_size(1)
+            .build();
+        board.enable_push_intake();
+        // a handler that never finishes: what is pushed piles up behind it
+        board.on_ordered(NOTE, |_| std::future::pending());
+        let poster = app().await;
+        let mut answers = Vec::new();
+        for rkey in ["a", "b", "c", "d"] {
+            poster.emit(NOTE, rkey, note(rkey)).await.unwrap();
+            let proof = {
+                let held = poster.server().primary();
+                let repo = held.repo().await;
+                repo.prove(NOTE, rkey).unwrap()
+            };
+            let push = Request::post(PUSH_INTAKE_PATH, proof);
+            answers.push(board.handle(push).await.status);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // one with the handler, one waiting, and the rest are told to
+        // come back: never a 202 for a record nobody will be handed
+        assert_eq!(answers, [202, 202, 503, 503]);
+        board.close().await;
         poster.close().await;
     }
 

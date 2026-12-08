@@ -292,9 +292,23 @@ async def test_call_is_answered_only_by_the_peer_that_was_called(two_apps):
             rkey=generate_tid(),
         )
 
-    await agent.app._enqueue("did:web:eve.example", heard("did:web:eve.example", "0.01"))
+    # the very same content, so the same CID: it is not the reply, and it
+    # does not use up the real one by being seen first
+    await agent.app._enqueue("did:web:eve.example", heard("did:web:eve.example", "1.09"))
     await asyncio.sleep(0.05)
     assert not waiting.done()
+
+    # one call waits for a given reply at a time
+    with pytest.raises(ValueError, match="already waiting"):
+        await agent.app.call(
+            tool.did,
+            QuoteRequest(context_id=ctx, pair="EURUSD"),
+            reply_type=Quote,
+            source=_src(tool, agent),
+            timeout=5,
+        )
+    assert not waiting.done()
+
     await agent.app._enqueue(tool.did, heard(tool.did, "1.09"))
     assert (await waiting).price == "1.09"
 
