@@ -1246,8 +1246,13 @@ mod calling {
             .queue_size(1)
             .build();
         board.enable_push_intake();
-        // a handler that never finishes: what is pushed piles up behind it
-        board.on_ordered(NOTE, |_| std::future::pending());
+        // a handler that says it began and never finishes: what is
+        // pushed piles up behind it
+        let (began, mut begun) = mpsc::unbounded_channel();
+        board.on_ordered(NOTE, move |_| {
+            let _ = began.send(());
+            std::future::pending()
+        });
         let poster = app().await;
         let mut answers = Vec::new();
         for rkey in ["a", "b", "c", "d"] {
@@ -1259,7 +1264,13 @@ mod calling {
             };
             let push = Request::post(PUSH_INTAKE_PATH, proof);
             answers.push(board.handle(push).await.status);
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            if rkey == "a" {
+                // the handler has the first, so the queue is empty again
+                tokio::time::timeout(Duration::from_secs(10), begun.recv())
+                    .await
+                    .expect("the handler began")
+                    .unwrap();
+            }
         }
         // one with the handler, one waiting, and the rest are told to
         // come back: never a 202 for a record nobody will be handed
