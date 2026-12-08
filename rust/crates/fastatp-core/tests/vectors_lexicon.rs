@@ -126,6 +126,29 @@ fn a_token_is_named_by_a_ref_never_written_as_a_field() {
 }
 
 #[test]
+fn a_field_the_language_does_not_name_is_passed_over() {
+    // the reference's schemas are not strict; a lexicon read from the
+    // record it is published as has a `$type` at least
+    let doc = value(&serde_json::json!({
+        "$type": "com.atproto.lexicon.schema",
+        "lexicon": 1,
+        "id": "com.example.thing",
+        "defs": {
+            "main": {
+                "type": "record",
+                "key": "tid",
+                "x-note": true,
+                "record": {
+                    "type": "object",
+                    "properties": {"name": {"type": "string", "x-ui": "wide"}}
+                }
+            }
+        }
+    }));
+    assert_eq!(check_doc(&doc).unwrap(), "com.example.thing");
+}
+
+#[test]
 fn an_error_says_where() {
     let catalog = catalog();
     let record = serde_json::json!({

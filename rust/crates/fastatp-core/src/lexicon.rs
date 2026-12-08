@@ -294,31 +294,32 @@ fn check_is(value: &Value, is: Is, path: &str) -> Check {
                 ("encoding", Is::Str, true),
                 ("schema", Is::BodySchema, false),
             ],
-            false,
             path,
         ),
         Is::Message => check_keys(
             value,
             &[DESCRIPTION, ("schema", Is::BodySchema, false)],
-            false,
             path,
         ),
-        Is::Errors => list_of(value, path)?.iter().try_for_each(|error| {
-            check_keys(error, &[("name", Is::Str, true), DESCRIPTION], false, path)
-        }),
+        Is::Errors => list_of(value, path)?
+            .iter()
+            .try_for_each(|error| check_keys(error, &[("name", Is::Str, true), DESCRIPTION], path)),
         Is::Permissions => list_of(value, path)?.iter().try_for_each(|permission| {
             if permission.get("type").and_then(Value::as_str) != Some("permission") {
                 return fail(path, "a permission's type must be \"permission\"");
             }
             // a permission carries whatever its resource needs
-            check_keys(permission, &[("resource", Is::Str, true)], true, path)
+            check_keys(permission, &[("resource", Is::Str, true)], path)
         }),
     }
 }
 
-/// The keys of one schema object: every one known and well-typed, every
-/// required one present. `type` is the caller's to read.
-fn check_keys(value: &Value, spec: Spec, open: bool, path: &str) -> Check {
+/// The keys of one schema object: every known one well-typed, every
+/// required one present. `type` is the caller's to read. A key the
+/// lexicon language does not name is passed over, as the reference
+/// passes it over: its schemas are not strict, and a published lexicon
+/// carries at least a `$type` beside what the language names.
+fn check_keys(value: &Value, spec: Spec, path: &str) -> Check {
     let fields = entries(value, path)?;
     for (key, field) in fields {
         if key == "type" {
@@ -328,8 +329,7 @@ fn check_keys(value: &Value, spec: Spec, open: bool, path: &str) -> Check {
             // an optional field written as null is a field left out
             Some((_, _, false)) if matches!(field, Value::Null) => {}
             Some((_, is, _)) => check_is(field, *is, &format!("{path}.{key}"))?,
-            None if open => {}
-            None => return fail(path, format!("unknown field {key:?}")),
+            None => {}
         }
     }
     for (name, _, required) in spec {
@@ -350,7 +350,7 @@ fn check_schema(value: &Value, allowed: &[&str], path: &str) -> Check {
         return fail(path, format!("a {kind:?} is not allowed here"));
     }
     let spec = spec_of(kind).expect("every allowed type has a spec");
-    check_keys(value, spec, false, path)?;
+    check_keys(value, spec, path)?;
     match kind {
         "string" => {
             if let Some(format) = value.get("format").and_then(Value::as_str) {
@@ -372,15 +372,8 @@ fn check_schema(value: &Value, allowed: &[&str], path: &str) -> Check {
 
 /// Whether `doc` is a well-formed `lexicon: 1` document. Returns its NSID.
 pub fn check_doc(doc: &Value) -> Result<&str, LexiconError> {
-    let fields = entries(doc, "lexicon")?;
-    for (key, _) in fields {
-        if !matches!(
-            key.as_str(),
-            "lexicon" | "id" | "revision" | "description" | "defs"
-        ) {
-            return fail("lexicon", format!("unknown field {key:?}"));
-        }
-    }
+    // a field the language does not name is passed over: see `check_keys`
+    entries(doc, "lexicon")?;
     if doc.get("lexicon") != Some(&Value::Integer(1)) {
         return fail("lexicon", "\"lexicon\" must be the integer 1");
     }
