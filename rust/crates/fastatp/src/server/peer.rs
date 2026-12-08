@@ -1691,7 +1691,12 @@ impl PeerServer {
                 let server = server.clone();
                 async move {
                     let request = super::carry::head(Method::Get, &uri, &extensions);
-                    upgrade.on_upgrade(move |socket| carry_firehose(server, request, socket))
+                    // Joined before the handshake is answered: a subscriber
+                    // that has connected is one the next commit reaches.
+                    // Joining after it left a moment in which a follower
+                    // was connected and a record written then passed it by.
+                    let subscription = server.subscribe(&request).await;
+                    upgrade.on_upgrade(move |socket| carry_firehose(subscription, socket))
                 }
             }
         };
@@ -1711,14 +1716,9 @@ impl PeerServer {
 
 /// Send a subscriber its frames until the stream ends or it goes away.
 #[cfg(feature = "axum")]
-async fn carry_firehose(
-    server: PeerServer,
-    request: Request,
-    mut socket: axum::extract::ws::WebSocket,
-) {
+async fn carry_firehose(mut subscription: Subscription, mut socket: axum::extract::ws::WebSocket) {
     use axum::extract::ws::Message;
 
-    let mut subscription = server.subscribe(&request).await;
     loop {
         tokio::select! {
             frame = subscription.next() => match frame {

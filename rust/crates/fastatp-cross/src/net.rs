@@ -5,14 +5,15 @@
 //!       Mint or load the did:web identity in `state_dir`, serve its
 //!       documents and chain on 127.0.0.1:<port> with the shelf intake on,
 //!       print one JSON line (`did`, `key`, `slug`) when listening, and
-//!       serve until killed. With a WireGuard key, its document says
-//!       where its repo is served and publishes the key.
+//!       serve until killed. With a WireGuard key, its document
+//!       publishes the key.
 //!   document
 //!       Build the DID document the JSON on stdin asks for (`did`, `key`
 //!       and any of `fragment`, `also_known_as`, `rotation_keys`,
 //!       `next_rotation_key_hashes`, `pds_endpoint`, `wireguard` as
 //!       `[key, endpoint|null]`, `services` as `[id, type, endpoint]`
-//!       triples) and print it as JSON.
+//!       triples) and print it as JSON. An option it does not know, or
+//!       one of the wrong shape, is refused.
 //!   resolve <did> [strict]
 //!       Resolve a did:key or did:web, its continuity twin checked; print
 //!       the document as JSON. Exit 1 with the refusal otherwise.
@@ -72,46 +73,88 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 const NOTE: &str = "com.example.crossSyncNote";
 
+fn list_of_lists(services: Option<&serde_json::Value>) -> Result<Vec<Vec<String>>, String> {
+    let shape = "services must be a list of [id, type, endpoint]";
+    let Some(services) = services else {
+        return Ok(Vec::new());
+    };
+    let services = services.as_array().ok_or(shape)?;
+    let read = services.iter().map(|service| {
+        let parts = service.as_array()?.iter();
+        parts.map(|part| part.as_str().map(str::to_owned)).collect()
+    });
+    let read: Option<Vec<Vec<String>>> = read.collect();
+    read.ok_or(shape.into())
+}
+
 /// Build the document stdin asks for, on the `fastatp` crate alone.
 pub fn document(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err("document (the options are JSON on stdin)".into());
     }
-    let asked: serde_json::Value =
+    let asked: serde_json::Map<String, serde_json::Value> =
         serde_json::from_reader(std::io::stdin()).map_err(|e| e.to_string())?;
-    let text = |name: &str| asked.get(name).and_then(|v| v.as_str());
-    let list = |name: &str| -> Vec<String> {
-        let items = asked.get(name).and_then(|v| v.as_array());
-        let strings = items.into_iter().flatten().filter_map(|v| v.as_str());
-        strings.map(str::to_owned).collect()
+    const KNOWN: [&str; 9] = [
+        "did",
+        "key",
+        "fragment",
+        "also_known_as",
+        "rotation_keys",
+        "next_rotation_key_hashes",
+        "pds_endpoint",
+        "wireguard",
+        "services",
+    ];
+    if let Some(unknown) = asked.keys().find(|name| !KNOWN.contains(&name.as_str())) {
+        return Err(format!("{unknown} is not an option"));
+    }
+    // an option is absent, or it is of the shape asked for
+    let text = |name: &str| match asked.get(name) {
+        None => Ok(None),
+        Some(serde_json::Value::String(text)) => Ok(Some(text.as_str())),
+        Some(_) => Err(format!("{name} must be a string")),
     };
-    let key = decode_multikey(text("key").ok_or("key is required")?).map_err(|e| e.to_string())?;
-    let mut builder = DocumentBuilder::new(text("did").ok_or("did is required")?, &key)
-        .also_known_as(list("also_known_as"))
-        .rotation_keys(list("rotation_keys"))
-        .next_rotation_key_hashes(list("next_rotation_key_hashes"));
-    if let Some(fragment) = text("fragment") {
+    let strings = |name: &str, items: &[serde_json::Value]| {
+        let texts = items.iter().map(|item| item.as_str().map(str::to_owned));
+        let texts: Option<Vec<String>> = texts.collect();
+        texts.ok_or(format!("{name} must be a list of strings"))
+    };
+    let list = |name: &str| match asked.get(name) {
+        None => Ok(Vec::new()),
+        Some(serde_json::Value::Array(items)) => strings(name, items),
+        Some(_) => Err(format!("{name} must be a list of strings")),
+    };
+    let key = decode_multikey(text("key")?.ok_or("key is required")?).map_err(|e| e.to_string())?;
+    let mut builder = DocumentBuilder::new(text("did")?.ok_or("did is required")?, &key)
+        .also_known_as(list("also_known_as")?)
+        .rotation_keys(list("rotation_keys")?)
+        .next_rotation_key_hashes(list("next_rotation_key_hashes")?);
+    if let Some(fragment) = text("fragment")? {
         builder = builder.fragment(fragment);
     }
-    if let Some(endpoint) = text("pds_endpoint") {
+    if let Some(endpoint) = text("pds_endpoint")? {
         builder = builder.pds_endpoint(endpoint);
     }
-    if let Some(wireguard) = asked.get("wireguard").and_then(|v| v.as_array()) {
-        let key = wireguard.first().and_then(|v| v.as_str()).unwrap_or("");
-        let mut peer = WireGuardPeer::new(key).map_err(|e| e.to_string())?;
-        if let Some(endpoint) = wireguard.get(1).and_then(|v| v.as_str()) {
-            peer = peer.at(endpoint);
-        }
+    if let Some(wireguard) = asked.get("wireguard") {
+        let shape = "wireguard must be [key, endpoint or null]";
+        let peer = match wireguard.as_array().map(Vec::as_slice) {
+            Some([serde_json::Value::String(key), endpoint]) => {
+                let peer = WireGuardPeer::new(key.as_str()).map_err(|e| e.to_string())?;
+                match endpoint {
+                    serde_json::Value::Null => peer,
+                    serde_json::Value::String(endpoint) => peer.at(endpoint.as_str()),
+                    _ => return Err(shape.into()),
+                }
+            }
+            _ => return Err(shape.into()),
+        };
         builder = builder.service(peer.service().map_err(|e| e.to_string())?);
     }
-    for service in asked
-        .get("services")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-    {
-        let part = |i: usize| service.get(i).and_then(|v| v.as_str()).unwrap_or("");
-        builder = builder.service(Service::new(part(0), part(1), part(2)));
+    for service in list_of_lists(asked.get("services"))? {
+        let [id, kind, endpoint] = service.as_slice() else {
+            return Err("a service must be [id, type, endpoint]".into());
+        };
+        builder = builder.service(Service::new(id.as_str(), kind.as_str(), endpoint.as_str()));
     }
     let document = builder.build().map_err(|e| e.to_string())?;
     println!("{}", json::from_value(&document));
@@ -150,7 +193,6 @@ pub fn serve_did(args: &[String]) -> Result<(), String> {
             let document = identity
                 .document_builder()
                 .map_err(|e| e.to_string())?
-                .pds_endpoint(format!("http://127.0.0.1:{port}"))
                 .service(peer.service().map_err(|e| e.to_string())?)
                 .build()
                 .map_err(|e| e.to_string())?;

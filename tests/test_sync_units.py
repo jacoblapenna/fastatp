@@ -1,5 +1,6 @@
 """Unit coverage for firehose framing, mirror error paths, and MST lookup."""
 
+import asyncio
 from typing import cast
 
 import pytest
@@ -304,6 +305,41 @@ async def test_slow_consumer_evicted_with_bounded_queue():
     while not q.empty():
         items.append(q.get_nowait())
     assert items[-1][0] == -1  # poison sentinel for ConsumerTooSlow
+
+
+async def test_a_commit_written_during_the_handshake_reaches_the_subscriber():
+    """A subscriber is joined to the stream before its handshake is
+    answered, so a commit can land while it is. The live tail starts at the
+    join, not at whatever the seq has become by the time the handshake is
+    over: that commit is in the subscriber's queue, and it is sent."""
+    srv = await _server()
+    await srv.put_record(Note.nsid, "before", Note(text="history"))
+    sent: list[bytes] = []
+    hung_up = asyncio.Event()
+
+    class FakeWS:
+        def __init__(self) -> None:
+            self.query_params: dict[str, str] = {}
+
+        async def accept(self):
+            await srv.put_record(Note.nsid, "during", Note(text="raced"))
+
+        async def send_bytes(self, data):
+            sent.append(data)
+            hung_up.set()
+
+        async def receive(self):
+            await hung_up.wait()
+            return {"type": "websocket.disconnect"}
+
+        async def close(self):
+            pass
+
+    await asyncio.wait_for(srv._subscribe(cast("WebSocket", FakeWS())), 5.0)
+    # no cursor: nothing from before the join, and the one commit after it
+    assert [(decode_frame(f)[0]["t"], decode_frame(f)[1]["seq"]) for f in sent] == [
+        ("#commit", srv.seq)
+    ]
 
 
 async def test_checkpoint_seq_captured_before_send():

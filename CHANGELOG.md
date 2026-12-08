@@ -29,8 +29,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   fragment, other names, rotation keys, repo endpoint and service entries
   its owner gives. `authz::WireGuardPeer::service` is the entry that
   publishes a WireGuard key, as `build_wireguard_service` is, and
-  `Identity::document_builder` starts from an identity's own DID, key and
-  twin, so a peer can add to the document it serves. The same options
+  `Identity::document_builder` starts from a `did:web` identity's own
+  DID, key and twin, so a peer can add to the document it serves (a
+  `did:key` identity has no document to add to). The same options
   give the same document in both languages, and a test holds a Python
   peer granting a Rust one by the document it serves.
 - `authz::walk_delegation_chain` (Rust) answers "is this pen vouched for
@@ -188,6 +189,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A firehose subscriber is joined before its WebSocket handshake is
+  answered, in both servers. It was joined just after, which left a
+  moment in which a follower had connected and a record written then
+  passed it by: with no cursor it never arrived, and a `call` made right
+  after a follow could wait for a reply that had already been sent. The
+  moment was as long as the doorman took to name the caller, so a gated
+  repo behind a slow resolver showed it most. A follower that has
+  connected now hears the next commit.
 - A private channel is reached through its host's WireGuard interface
   (ADR 0012). `PeerApp.open_private_channel` (Python, and so
   `reply_private`) made a new WireGuard key for every channel and put

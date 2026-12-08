@@ -17,7 +17,6 @@ import base64
 import json
 import os
 import shutil
-import socket
 import subprocess
 from pathlib import Path
 
@@ -33,6 +32,7 @@ from fastatp.authz import (
 )
 from fastatp.did.document import Service
 from fastatp.did.resolver import ContinuityResolver, WebResolver
+from tests._ports import free_port
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RUST_DIR = REPO_ROOT / "rust"
@@ -44,12 +44,6 @@ if not (Path(CARGO).exists() and RUST_DIR.exists()):
 WG_KEY = base64.b64encode(bytes(range(1, 33))).decode()
 KEY = crypto.generate_keypair("k256").public_key()
 ROTATION = crypto.encode_did_key(crypto.generate_keypair("p256").public_key())
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 @pytest.fixture(scope="session")
@@ -121,6 +115,25 @@ def test_rust_builds_the_document_python_builds(cross_bin, options):
     assert json.loads(ran.stdout) == expected.to_json_dict()
 
 
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        {"fragmnet": "signing"},
+        {"fragment": 5},
+        {"also_known_as": "did:web:a.example:twin"},
+        {"rotation_keys": [ROTATION, 5]},
+        {"wireguard": [WG_KEY]},
+        {"services": [["#notes", "ExampleNotes"]]},
+    ],
+)
+def test_rust_refuses_an_option_it_cannot_read(cross_bin, malformed):
+    """The command the comparison rests on never guesses: an option it does
+    not know or cannot read is an error, not a document without it."""
+    asked = {"did": "did:web:a.example", "key": crypto.encode_multikey(KEY), **malformed}
+    ran = _rust_document(cross_bin, asked)
+    assert ran.returncode == 1, ran.stdout
+
+
 def test_rust_refuses_to_build_a_document_for_what_is_not_a_did(cross_bin):
     asked = {"did": "web:a.example", "key": crypto.encode_multikey(KEY)}
     ran = _rust_document(cross_bin, asked)
@@ -131,7 +144,7 @@ def test_rust_refuses_to_build_a_document_for_what_is_not_a_did(cross_bin):
 
 
 async def test_python_grants_a_rust_peer_by_the_document_it_serves(cross_bin, tmp_path):
-    port = _free_port()
+    port = free_port()
     domain = f"localhost%3A{port}"
     process = await asyncio.create_subprocess_exec(
         str(cross_bin),
@@ -156,10 +169,7 @@ async def test_python_grants_a_rust_peer_by_the_document_it_serves(cross_bin, tm
         resolver = ContinuityResolver(web, strict=True)
         document = await resolver(rust["did"])
         assert document is not None
-        assert [(s.id, s.type) for s in document.service] == [
-            ("#atproto_pds", "AtprotoPersonalDataServer"),
-            ("#wireguard", "WireGuardFirehose"),
-        ]
+        assert [(s.id, s.type) for s in document.service] == [("#wireguard", "WireGuardFirehose")]
 
         assert parse_wireguard_service(document).endpoint == "203.0.113.5:51820"
 

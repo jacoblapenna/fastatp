@@ -16,7 +16,6 @@ kernel enforces anything — that is test_wireguard_netns.py (root-gated).
 import asyncio
 import base64
 import os
-import socket
 
 import pytest
 import uvicorn
@@ -41,6 +40,7 @@ from fastatp.lex.types import Datetime
 from fastatp.lexicon import Lexicon
 from fastatp.repo.repo import Repo
 from fastatp.repo.sync import commit_frame_body, decode_frame, encode_frame, sync_frame_body
+from tests._ports import held, held_port
 
 
 class Ping(Lexicon):
@@ -90,20 +90,14 @@ class SimTunnel:
 # --- environment: two peers, two DID servers, real HTTP resolution ------------
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 async def _serve_did(doc, port: int):
     async def resolver(slug: str):
         return doc if slug == "" else None
 
     server = DIDServer(domain=f"localhost:{port}", resolver=resolver)
-    config = uvicorn.Config(server.app, host="127.0.0.1", port=port, log_level="error")
+    config = uvicorn.Config(server.app, log_level="error")
     uv = uvicorn.Server(config)
-    task = asyncio.create_task(uv.serve())
+    task = asyncio.create_task(uv.serve(sockets=held(port)))
     while not uv.started:
         await asyncio.sleep(0.01)
     return uv, task
@@ -125,7 +119,7 @@ class _Env:
 
 @pytest.fixture
 async def env():
-    port1, port2 = _free_port(), _free_port()
+    port1, port2 = held_port(), held_port()
     did1 = f"did:web:localhost%3A{port1}"
     did2 = f"did:web:localhost%3A{port2}"
 
