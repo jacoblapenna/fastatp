@@ -1,7 +1,6 @@
 """DIDServer routes/headers + the live web_resolver round-trip."""
 
 import asyncio
-import socket
 
 import httpx
 import pytest
@@ -11,6 +10,7 @@ from fastatp import DIDServer, Peer, WebResolver, build_did_document
 from fastatp.crypto import generate_keypair
 from fastatp.did.resolver import did_web_url
 from fastatp.exceptions import DIDNotFound
+from tests._ports import held, held_port
 
 DOMAIN = "devices.example"
 
@@ -75,16 +75,10 @@ def test_did_web_url_mapping():
     assert did_web_url("did:web:localhost%3A9099") == "http://localhost:9099/.well-known/did.json"
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.fixture
 async def live_server():
     """A real DIDServer on localhost serving documents whose DIDs match it."""
-    port = _free_port()
+    port = held_port()
     host_did = f"did:web:localhost%3A{port}"
 
     docs = {
@@ -96,9 +90,9 @@ async def live_server():
         return docs.get(slug)
 
     server = DIDServer(domain=f"localhost:{port}", resolver=resolver)
-    config = uvicorn.Config(server.app, host="127.0.0.1", port=port, log_level="error")
+    config = uvicorn.Config(server.app, log_level="error")
     uv_server = uvicorn.Server(config)
-    task = asyncio.create_task(uv_server.serve())
+    task = asyncio.create_task(uv_server.serve(sockets=held(port)))
     while not uv_server.started:
         await asyncio.sleep(0.01)
     yield host_did, port

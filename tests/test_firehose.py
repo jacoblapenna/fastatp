@@ -3,7 +3,6 @@ verified consumption (RepoMirror), disconnect + cursor resume, and the
 checkpoint fallback for cursors beyond the backfill window."""
 
 import asyncio
-import socket
 from collections.abc import Awaitable
 from typing import cast
 
@@ -18,6 +17,7 @@ from fastatp.lex.types import Datetime
 from fastatp.lexicon import Lexicon
 from fastatp.repo.sync import decode_frame
 from fastatp.server.peer_server import FIREHOSE_PATH, GET_REPO_PATH
+from tests._ports import held, held_port
 
 DID = "did:web:producer.example"
 
@@ -32,21 +32,15 @@ def _reading(i):
     return Reading(seq=i, at="2026-07-02T12:00:00Z")
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.fixture
 async def server():
     key = crypto.generate_keypair("k256")
     peer = Peer(did=DID, signing_key=key)
     srv = await PeerServer.create(peer, backfill_window=8)
-    port = _free_port()
-    config = uvicorn.Config(srv.app, host="127.0.0.1", port=port, log_level="error")
+    port = held_port()
+    config = uvicorn.Config(srv.app, log_level="error")
     uv_server = uvicorn.Server(config)
-    task = asyncio.create_task(uv_server.serve())
+    task = asyncio.create_task(uv_server.serve(sockets=held(port)))
     while not uv_server.started:
         await asyncio.sleep(0.01)
 

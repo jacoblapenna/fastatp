@@ -1942,3 +1942,83 @@ mod channels {
         }
     }
 }
+
+/// A follower that has connected is one the next commit reaches: the
+/// server joins it to the firehose before it answers the handshake, and
+/// not after, however long its doorman takes.
+#[cfg(all(feature = "axum", feature = "http"))]
+#[tokio::test]
+async fn a_subscriber_that_has_connected_hears_the_next_commit() {
+    use fastatp::server::{
+        CallerResolver, Hosting, ResolvedCaller, ACTION_SUBSCRIBE, CAPABILITY_COLLECTION,
+    };
+    use fastatp::source::WebSocketSource;
+    use fastatp_core::sync::decode_frame;
+
+    const BOB: &str = "did:web:bob.example";
+
+    /// A doorman that takes its time to say who is at the door.
+    struct Slow;
+    impl CallerResolver for Slow {
+        fn resolve<'a>(&'a self, _request: &'a Request) -> BoxFuture<'a, Option<ResolvedCaller>> {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Some(ResolvedCaller::unscoped(BOB))
+            })
+        }
+    }
+
+    let fresh = || async {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        Repo::create(pen.did_key(), pen, Storage::memory())
+            .await
+            .unwrap()
+    };
+    let server = PeerServer::builder(fresh().await)
+        .caller_resolver(Slow)
+        .build();
+    let gated = fresh().await;
+    let did = gated.did().to_owned();
+    let handle = server.register(gated, Hosting::gated()).await.unwrap();
+    let admits = Value::map(vec![
+        ("$type", Value::from(CAPABILITY_COLLECTION)),
+        ("subject", Value::from(BOB)),
+        ("actions", Value::Array(vec![Value::from(ACTION_SUBSCRIBE)])),
+    ]);
+    handle
+        .put_record(CAPABILITY_COLLECTION, "3kaaaaaaaaa22", admits)
+        .await
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let router = server.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    // no cursor: only what is written from here on
+    let url = format!("ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={did}");
+    let mut feed = WebSocketSource::new(url);
+    feed.open().await.unwrap();
+    // written the moment the handshake is over
+    let written = handle
+        .put_record(NOTE, "heard", note("heard"))
+        .await
+        .unwrap()
+        .unwrap();
+    let heard = loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), feed.next())
+            .await
+            .expect("the commit written after the handshake never came")
+            .unwrap()
+            .unwrap();
+        let (header, body) = decode_frame(&frame).unwrap();
+        if header.get("t").and_then(Value::as_str) == Some("#commit") {
+            break body.get("seq").and_then(Value::as_integer);
+        }
+    };
+    assert_eq!(heard, i64::try_from(written.seq).ok());
+    feed.close().await;
+    serving.abort();
+}
