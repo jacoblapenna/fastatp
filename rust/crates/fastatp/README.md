@@ -33,7 +33,7 @@ real sockets). `#[derive(Lexicon)]` makes a struct a record type with
 its own lexicon document, and a record is checked against it whenever
 the type is made into one or read from one. A `PeerApp` takes a
 handler for such a type (`on_record`) and publishes the lexicons it
-chooses to (`publish_schemas`). Private
+was told to with `advertise` (`publish_schemas`). Private
 channels arrive release by release.
 
 ```rust

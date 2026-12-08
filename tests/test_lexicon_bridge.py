@@ -322,6 +322,8 @@ def test_a_field_the_language_does_not_name_is_passed_over():
     """The atproto reference's lexicon schemas are not strict: a document
     with more in it than the language names is still that lexicon. One read
     from the record it is published as has a ``$type`` at least."""
+    from pydantic import ValidationError
+
     from fastatp.lex.schema import LexiconDoc
 
     doc = {
@@ -342,7 +344,9 @@ def test_a_field_the_language_does_not_name_is_passed_over():
     }
     parsed = LexiconDoc.model_validate(doc)
     assert parsed.id == "com.example.thing"
+    # and it is kept, not dropped: the document read is the document written
+    assert parsed.model_dump(by_alias=True, exclude_none=True) == doc
     # what the language does name is still held to it
     doc["defs"]["main"]["record"]["properties"]["name"]["maxLength"] = "300"
-    with pytest.raises(Exception, match="maxLength"):
+    with pytest.raises(ValidationError, match="maxLength"):
         LexiconDoc.model_validate(doc)

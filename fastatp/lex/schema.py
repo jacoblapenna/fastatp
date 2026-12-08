@@ -72,11 +72,12 @@ class _LexModel(BaseModel):
     # MarshalX/atproto@d2e4214 atproto_lexicon/models.py; verified safe
     # against the full com.atproto corpus round-trip)
     #
-    # extra="ignore": a field the lexicon language does not name is passed
-    # over, as the atproto reference passes it over (its zod schemas are not
-    # strict). A lexicon read from the record it is published as carries at
-    # least a ``$type`` beside what the language names.
-    model_config = ConfigDict(populate_by_name=True, extra="ignore", strict=True)
+    # extra="allow": a field the lexicon language does not name is not
+    # checked, as the atproto reference does not check it (its zod schemas
+    # are not strict), and is kept, so a document read and written again is
+    # the same document. A lexicon read from the record it is published as
+    # carries at least a ``$type`` beside what the language names.
+    model_config = ConfigDict(populate_by_name=True, extra="allow", strict=True)
 
 
 # --- field-level types --------------------------------------------------------

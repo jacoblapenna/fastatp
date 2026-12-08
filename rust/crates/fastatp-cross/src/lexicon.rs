@@ -10,8 +10,8 @@
 //! - `lexicon publish <out.car>` has a peer app publish both lexicons
 //!   into its repo, writes the repo as a CAR and prints the app's DID.
 //! - `lexicon read <repo.car> <did> <records.json>` verifies a repo's CAR,
-//!   takes the lexicons published in it, and prints for each record
-//!   whether they say it is a reading.
+//!   takes the two lexicons published in it, and prints for each record
+//!   whether it is valid for the lexicon its `$type` names.
 
 use fastatp::app::PeerApp;
 use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
@@ -134,11 +134,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 Some(&key.into()),
             )
             .map_err(|e| format!("refused: {e}"))?;
-            // a schema record's key is its lexicon's NSID
+            // a schema record's key is its lexicon's NSID: ask for the two
+            // by name, whatever else the collection holds
             let mut catalog = Catalog::new();
-            for (nsid, _) in repo.list_records(SCHEMA) {
-                let found = repo.get_record(SCHEMA, &nsid).map_err(|e| e.to_string())?;
-                let document = found.ok_or("a listed record is missing")?;
+            for nsid in [Sensor::NSID, Reading::NSID] {
+                let found = repo.get_record(SCHEMA, nsid).map_err(|e| e.to_string())?;
+                let document = found.ok_or(format!("no lexicon is published as {nsid}"))?;
                 let id = catalog.add(document).map_err(|e| e.to_string())?;
                 if id != nsid {
                     return Err(format!("{id} is published under the key {nsid}"));

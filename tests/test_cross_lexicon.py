@@ -266,6 +266,7 @@ async def test_python_reads_the_lexicons_a_rust_peer_published(cross_bin, tmp_pa
         for nsid in (Sensor.nsid, Reading.nsid):
             record = repo.get_record(SCHEMA, nsid)
             assert record is not None and record["$type"] == SCHEMA
+            assert record["id"] == nsid
             catalog.add(record)
         model = catalog.model_for(Reading.nsid)
         for name, change, valid in RECORDS:

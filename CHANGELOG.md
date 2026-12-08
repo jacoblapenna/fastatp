@@ -55,7 +55,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   again now replaces the record. Records published under a TID by an
   earlier version stay in the repo until deleted.
 - A lexicon document with a field the lexicon language does not name is
-  accepted, and the field passed over, as the atproto reference does.
+  accepted, as the atproto reference accepts it: the field is not
+  checked, and Python keeps it when the document is written again.
   `LexiconCatalog.add` refused such a document, which meant it refused a
   lexicon read from the record it was published as, since that carries a
   `$type`. A field the language does name is held to it as before.

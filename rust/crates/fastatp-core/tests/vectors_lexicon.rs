@@ -129,23 +129,26 @@ fn a_token_is_named_by_a_ref_never_written_as_a_field() {
 fn a_field_the_language_does_not_name_is_passed_over() {
     // the reference's schemas are not strict; a lexicon read from the
     // record it is published as has a `$type` at least
-    let doc = value(&serde_json::json!({
-        "$type": "com.atproto.lexicon.schema",
-        "lexicon": 1,
-        "id": "com.example.thing",
-        "defs": {
-            "main": {
-                "type": "record",
-                "key": "tid",
-                "x-note": true,
-                "record": {
-                    "type": "object",
-                    "properties": {"name": {"type": "string", "x-ui": "wide"}}
+    let doc = |name: serde_json::Value| {
+        value(&serde_json::json!({
+            "$type": "com.atproto.lexicon.schema",
+            "lexicon": 1,
+            "id": "com.example.thing",
+            "defs": {
+                "main": {
+                    "type": "record",
+                    "key": "tid",
+                    "x-note": true,
+                    "record": {"type": "object", "properties": {"name": name}}
                 }
             }
-        }
-    }));
-    assert_eq!(check_doc(&doc).unwrap(), "com.example.thing");
+        }))
+    };
+    let named = doc(serde_json::json!({"type": "string", "x-ui": "wide"}));
+    assert_eq!(check_doc(&named).unwrap(), "com.example.thing");
+    // what the language does name is still held to it
+    let wrong = serde_json::json!({"type": "string", "x-ui": "wide", "maxLength": "300"});
+    assert!(check_doc(&doc(wrong)).is_err());
 }
 
 #[test]
