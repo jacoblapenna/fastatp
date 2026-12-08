@@ -529,6 +529,8 @@ impl PeerServerBuilder {
     /// else could have written, such as a forwarded-for header.
     pub fn tunnel_callers(mut self) -> Self {
         self.resolver = Callers::Tunnel;
+        // the last choice is the whole choice: no index from an earlier one
+        self.tunnel_lookup = None;
         self
     }
 

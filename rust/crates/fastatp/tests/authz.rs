@@ -671,6 +671,15 @@ fn an_index_says_where_the_doorman_looks_and_never_who_is_asking() {
         assert_eq!(named(asking(empty, KEY_A)).await, None);
         let read = server.handle(asking(repo_a, KEY_A)).await;
         assert_eq!(read.status, 404);
+
+        // choosing the doorman with no index afterwards drops the index
+        let plain = PeerServer::builder(repo().await)
+            .tunnel_callers_with(index.clone())
+            .tunnel_callers()
+            .build();
+        let before = index.asked.load(Ordering::SeqCst);
+        assert_eq!(plain.tunnel_caller(&asking(empty, KEY_A)).await, None);
+        assert_eq!(index.asked.load(Ordering::SeqCst), before);
     });
 }
 
