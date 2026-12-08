@@ -490,6 +490,7 @@ dependencies = [
  "data-encoding",
  "fastatp-core",
  "fastatp-macros",
+ "form_urlencoded",
  "futures-util",
  "log",
  "pollster",

@@ -7,7 +7,8 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fastatp_core::authz::{self, Grant};
+use fastatp_core::authz::{self, DelegationWalk, Grant, Step};
+use fastatp_core::challenge::Speaker;
 use fastatp_core::cid::Cid;
 use fastatp_core::crypto::decode_ecdsa_did_key;
 use fastatp_core::dagcbor::{DagCborError, Value};
@@ -16,6 +17,7 @@ use fastatp_core::serve::{self, Listing, Refusal, SyncRoute};
 use fastatp_core::sync::{self, CommitFrame};
 use thiserror::Error;
 
+use super::gate::BrowserGate;
 use super::{Method, Request, Response};
 use crate::json;
 use crate::policy::{RefusedRead, RefusedReadHandler};
@@ -405,6 +407,8 @@ struct Inner {
     hosts: RwLock<HashMap<String, Arc<Host>>>,
     backfill_window: usize,
     resolver: Callers,
+    /// Names browser callers, when the server has one.
+    gate: Option<BrowserGate>,
     on_refused_read: RwLock<Option<Arc<dyn RefusedReadHandler>>>,
 }
 
@@ -469,6 +473,7 @@ pub struct PeerServerBuilder {
     repo: Repo,
     backfill_window: usize,
     resolver: Callers,
+    gate: Option<BrowserGate>,
 }
 
 impl PeerServerBuilder {
@@ -504,6 +509,17 @@ impl PeerServerBuilder {
         self
     }
 
+    /// Let browsers read gated repos here: the server answers
+    /// [`CHALLENGE_PATH`](super::CHALLENGE_PATH) with a nonce, and a
+    /// request that carries a pen's signed answer is named by `gate`
+    /// ([`PeerServer::browser_caller`]) when the server's own resolver
+    /// names nobody. A caller with a tunnel address or one your resolver
+    /// knows is still named that way first.
+    pub fn browser_gate(mut self, gate: BrowserGate) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
     /// The server.
     pub fn build(self) -> PeerServer {
         let primary = Arc::new(Host::new(
@@ -518,6 +534,7 @@ impl PeerServerBuilder {
                 hosts: RwLock::new(hosts),
                 backfill_window: self.backfill_window,
                 resolver: self.resolver,
+                gate: self.gate,
                 on_refused_read: RwLock::new(None),
             }),
         }
@@ -583,6 +600,7 @@ impl PeerServer {
             repo,
             backfill_window: DEFAULT_BACKFILL,
             resolver: Callers::Nobody,
+            gate: None,
         }
     }
 
@@ -684,11 +702,72 @@ impl PeerServer {
     }
 
     async fn resolve_caller(&self, request: &Request) -> Option<ResolvedCaller> {
-        match &self.inner.resolver {
+        let named = match &self.inner.resolver {
             Callers::Resolver(resolver) => resolver.resolve(request).await,
             Callers::Tunnel => self.tunnel_caller(request).await,
             Callers::Nobody => None,
+        };
+        match named {
+            Some(caller) => Some(caller),
+            // a caller the first plane has no name for may be a browser
+            None => self.browser_caller(request).await,
         }
+    }
+
+    /// Who `request` comes from, going by the signed challenge it
+    /// carries: the answer of this server's browser gate
+    /// ([`PeerServerBuilder::browser_gate`]), for a resolver of your own
+    /// to fall back on. `None` without a gate, and for every knock that
+    /// fails.
+    ///
+    /// A pen that names no issuer is itself, proved by its signature. One
+    /// that names an issuer is that issuer only while a chain of
+    /// delegation records, each present now in its issuer's repo hosted
+    /// here, runs from the issuer down to the pen. A repo this server
+    /// does not host, or one whose hosting has run out, vouches for
+    /// nobody.
+    ///
+    /// The knock names one repo (`did`), and its nonce is spent by the
+    /// asking: call this once for a request.
+    pub async fn browser_caller(&self, request: &Request) -> Option<ResolvedCaller> {
+        let knock = self.inner.gate.as_ref()?.knock(request).await?;
+        let issuer = match knock.speaker {
+            // a documentless did:key speaks only for itself, and proved it
+            Speaker::Pen => return Some(ResolvedCaller::signature(knock.pen)),
+            Speaker::Issuer(issuer) => issuer,
+        };
+        let mut walk = DelegationWalk::new(&knock.pen, &issuer);
+        loop {
+            match walk.step().clone() {
+                Step::Wanted(did) => {
+                    let live = self.hosted_delegations(&did).await;
+                    walk.supply(live);
+                }
+                // rooted in the issuer's own repo: that repo's word
+                Step::Vouched(_) => return Some(ResolvedCaller::by_repo(issuer.clone(), &issuer)),
+                Step::Refused => return None,
+            }
+        }
+    }
+
+    /// The live delegations in the repo of `did` hosted here, as the walk
+    /// takes them, or `None` when it is not hosted or has run out.
+    async fn hosted_delegations(&self, did: &str) -> Option<Vec<(String, String)>> {
+        let host = {
+            let hosts = self.inner.hosts.read();
+            let hosts = hosts.unwrap_or_else(|poisoned| poisoned.into_inner());
+            hosts.get(did).cloned()
+        }?;
+        if host.is_expired(SystemTime::now()) {
+            return None;
+        }
+        let repo = host.repo.read().await;
+        let live = crate::authz::live_delegations(&repo, now_micros(), Some(did));
+        Some(
+            live.into_values()
+                .map(|(rkey, delegation)| (rkey, delegation.subject))
+                .collect(),
+        )
     }
 
     /// Who `request` comes from, going by the tunnel address it came
@@ -864,6 +943,11 @@ impl PeerServer {
     pub async fn handle(&self, request: Request) -> Response {
         if request.method != Method::Get {
             return Response::error(405, "MethodNotAllowed", "only GET is answered");
+        }
+        if let Some(gate) = &self.inner.gate {
+            if request.path == super::CHALLENGE_PATH {
+                return gate.challenge();
+            }
         }
         let answer = match serve::sync_route(&request.path) {
             Some(SyncRoute::GetRepo) => self.get_repo(&request).await,

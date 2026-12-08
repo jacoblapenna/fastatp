@@ -45,6 +45,8 @@ pub use fastatp_core::wireguard::{WireGuardError, OVERLAY_PREFIX};
 pub const REVOCATION_COLLECTION: &str = "dev.fastatp.auth.revocation";
 /// The collection a repo keeps its attestation records in.
 pub const ATTESTATION_COLLECTION: &str = "dev.fastatp.auth.attestation";
+/// The collection delegations are written in.
+pub const DELEGATION_COLLECTION: &str = "dev.fastatp.auth.delegation";
 /// The action a capability grants for its subject to send to the grantor.
 pub const ACTION_SEND: &str = "send";
 /// The type of the DID document service that carries a peer's WireGuard
@@ -322,6 +324,109 @@ impl Revocation {
             reason: text(value, "reason"),
         })
     }
+}
+
+/// "I vouch for this pen": `issuer` lets `subject` speak for it.
+///
+/// A pen speaks for an identity only while an unbroken chain of these
+/// records is present, each in its issuer's own repo, from the identity
+/// down to the pen. Deleting one is the revocation, and cuts off
+/// everything below it. A record whose `issuer` is not the DID of the
+/// repo it sits in vouches for nobody: a repo cannot vouch in another's
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delegation {
+    /// The pen, or the DID, vouched for.
+    pub subject: String,
+    /// Who vouches: the DID of the repo the record is in.
+    pub issuer: String,
+    /// When it stops counting. A record past this is treated as absent.
+    pub expires_at: Option<String>,
+    /// Reserved, and not read.
+    pub scope: Option<String>,
+    /// A note for people.
+    pub note: Option<String>,
+}
+
+impl Delegation {
+    /// `issuer` vouching for `subject`, with no expiry.
+    pub fn new(issuer: impl Into<String>, subject: impl Into<String>) -> Self {
+        Delegation {
+            subject: subject.into(),
+            issuer: issuer.into(),
+            expires_at: None,
+            scope: None,
+            note: None,
+        }
+    }
+
+    /// The record.
+    pub fn to_value(&self) -> Value {
+        record(
+            DELEGATION_COLLECTION,
+            vec![
+                ("subject", Some(Value::from(self.subject.as_str()))),
+                ("issuer", Some(Value::from(self.issuer.as_str()))),
+                ("expires_at", self.expires_at.as_deref().map(Value::from)),
+                ("scope", self.scope.as_deref().map(Value::from)),
+                ("note", self.note.as_deref().map(Value::from)),
+            ],
+        )
+    }
+
+    /// The delegation a record is, or `None` when it is not one.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if !is_a(value, DELEGATION_COLLECTION) {
+            return None;
+        }
+        // an expiry that is there and is not text is not "no expiry": the
+        // record is not a delegation, and so speaks for nobody
+        let expires_at = match value.get("expires_at") {
+            None | Some(Value::Null) => None,
+            Some(expiry) => Some(expiry.as_str()?.to_owned()),
+        };
+        Some(Delegation {
+            subject: text(value, "subject")?,
+            issuer: text(value, "issuer")?,
+            expires_at,
+            scope: text(value, "scope"),
+            note: text(value, "note"),
+        })
+    }
+}
+
+/// The delegation that speaks for each subject in `repo` at `now_micros`:
+/// `subject -> (rkey, delegation)`. An expired record is treated as
+/// absent, and of several for one subject the newest key wins. With
+/// `issuer`, a record that names another issuer is dropped first, so one
+/// written in somebody else's name cannot hide an older good one. Pass
+/// the repo's own DID: that is the only issuer its records can speak for.
+pub fn live_delegations(
+    repo: &Repo,
+    now_micros: i64,
+    issuer: Option<&str>,
+) -> BTreeMap<String, (String, Delegation)> {
+    let found: Vec<(String, Delegation)> = repo
+        .list_records(DELEGATION_COLLECTION)
+        .into_iter()
+        .filter_map(|(rkey, _)| {
+            let value = repo.get_record(DELEGATION_COLLECTION, &rkey).ok()??;
+            Some((rkey, Delegation::from_value(&value)?))
+        })
+        .collect();
+    let grants: Vec<CoreGrant<'_>> = found
+        .iter()
+        .map(|(rkey, delegation)| CoreGrant {
+            rkey,
+            subject: &delegation.subject,
+            issuer: Some(&delegation.issuer),
+            expires_at: delegation.expires_at.as_deref(),
+        })
+        .collect();
+    authz::newest_live(&grants, now_micros, issuer)
+        .into_iter()
+        .map(|at| (found[at].1.subject.clone(), found[at].clone()))
+        .collect()
 }
 
 /// A signed pointer to a WireGuard-reachable repo, tied to a context.

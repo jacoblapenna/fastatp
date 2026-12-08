@@ -22,6 +22,9 @@
 //!   serves them over the sync routes and a firehose. A server answers
 //!   requests and opens no socket; the `axum` feature (on by default)
 //!   makes it a router, the firehose a WebSocket.
+//!   A browser gate lets a peer server name a browser by a signed,
+//!   single-use knock, with no login, and the browser peer's built
+//!   files are served from a directory you name.
 //! - `app` (with the `http` feature): `PeerApp`, a peer as an
 //!   application. It writes records, follows other peers, and hands
 //!   the records that verified to the handler registered for their type.

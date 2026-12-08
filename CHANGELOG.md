@@ -17,6 +17,31 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- The Rust server side of the browser login. The browser peer signs up,
+  logs in, syncs across devices and recovers against a host written in
+  Rust as it does against the Python one, and a test runs the same
+  client against both.
+  - `server::BrowserGate` is the gate: a nonce good once
+    (`CHALLENGE_PATH`), signed by the browser's pen for the repo it asks
+    for. `PeerServerBuilder::browser_gate` gives a peer server one, and
+    its doorman then names a caller by the knock when no tunnel address
+    does: the pen itself, or the identity a live chain of delegation
+    records in a hosted repo lets it speak for. Nothing is issued: no
+    token, no session, no cookie. `PeerServer::browser_caller` is that
+    lookup, for a `caller_resolver` of your own to fall back on.
+  - `authz::Delegation` is the delegation record (one pen speaks for an
+    identity), and `authz::live_delegations` lists the ones in a repo
+    that have not expired.
+  - `Repo::from_car` makes a frozen repo from the first checkpoint its
+    owner pushed, verified against the owner's key: how a host keeps a
+    repo whose pen it never holds.
+  - `server::BrowserAssets` serves a built browser peer bundle from a
+    directory you name, and refuses one built from another release than
+    the crate. The crate carries no bundle of its own.
+  - `examples/hosted_peer.rs` is such a host, start to end: a shelf, a
+    gated peer server, and the two routes a builder adds to take a
+    signup and a pushed checkpoint.
+  - `Response::with_body` sets a response's body.
 - The Rust `PeerApp` calls a peer and takes pushed proofs. The call is
   the public one: a private call (`private=True` in Python) is not in
   Rust yet.

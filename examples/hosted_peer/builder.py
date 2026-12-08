@@ -70,6 +70,10 @@ class ExampleBuilder:
         if entry is None:
             raise KeyError(f"{twin_did} is not shelved here")
         head = DIDDocument.from_json_dict(entry["chain"][-1]["document"])
+        # the chain was found by the DID's last part: a DID of another
+        # domain that only ends the same way is not shelved here
+        if head.id != twin_did:
+            raise KeyError(f"{twin_did} is not shelved here")
         return head.get_verification_method().public_key()
 
     def owner_pen(self, repo: Repo) -> str | None:
