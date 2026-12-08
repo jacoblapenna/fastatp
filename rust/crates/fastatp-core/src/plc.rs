@@ -19,7 +19,7 @@ use data_encoding::BASE64URL_NOPAD;
 use thiserror::Error;
 
 use crate::cid::{base32_lower, Cid};
-use crate::crypto::{decode_did_key, sha256, verify_signature};
+use crate::crypto::{decode_ecdsa_did_key, sha256, verify_signature};
 use crate::dagcbor::{self, DagCborError, Value};
 
 /// How long a higher-authority key has to rewrite history: 72 hours.
@@ -424,7 +424,7 @@ fn verify_op_sig(allowed: &[Value], op: &Value) -> Result<usize, PlcError> {
     let signature = decode_sig(sig)?;
     let payload = unsigned_bytes(op)?;
     for (position, did_key) in allowed.iter().enumerate() {
-        let Some(Ok(key)) = did_key.as_str().map(decode_did_key) else {
+        let Some(Ok(key)) = did_key.as_str().map(decode_ecdsa_did_key) else {
             continue;
         };
         if verify_signature(&key, &payload, &signature) {

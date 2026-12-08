@@ -14,7 +14,7 @@ use crate::continuity::{
     doc_signing_multikey, Chain, ContinuityError, DID_CONTEXT, MULTIKEY_CONTEXT,
 };
 use crate::crypto::{
-    decode_any_multikey, decode_legacy_2019_key, decode_multikey, encode_any_did_key,
+    decode_ecdsa_multikey, decode_legacy_2019_key, decode_multikey, encode_did_key,
     AcceptedAlgorithms, Algorithm, AnyPublicKey, PublicKey,
 };
 use crate::dagcbor::Value;
@@ -351,7 +351,7 @@ pub fn did_key_document(did: &str) -> Result<Value, ResolveError> {
     let multikey = did
         .strip_prefix("did:key:")
         .ok_or_else(|| ResolveError::NotDidKey(did.to_owned()))?;
-    decode_multikey(multikey).map_err(|error| ResolveError::BadDidKey(error.to_string()))?;
+    decode_ecdsa_multikey(multikey).map_err(|error| ResolveError::BadDidKey(error.to_string()))?;
     let method = Value::map(vec![
         ("id", Value::from(format!("{did}#{multikey}").as_str())),
         ("type", Value::from("Multikey")),
@@ -511,13 +511,13 @@ pub fn record_signing_keys(
         let kind = text(method, "type").unwrap_or_else(|| "Multikey".to_owned());
         let decoded = match decode_legacy_2019_key(&kind, &multibase) {
             Some(key) => key.map(AnyPublicKey::Ecdsa),
-            None => decode_any_multikey(&multibase),
+            None => decode_multikey(&multibase),
         };
         let Ok(key) = decoded else {
             continue;
         };
         // compared as the key's canonical did:key, never as written
-        if rotation.contains(&encode_any_did_key(&key).as_str()) {
+        if rotation.contains(&encode_did_key(&key).as_str()) {
             continue;
         }
         if !accepted.accepts(key.algorithm()) {

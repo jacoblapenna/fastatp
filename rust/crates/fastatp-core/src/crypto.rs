@@ -16,6 +16,7 @@
 
 use core::fmt;
 use core::future::Future;
+use std::borrow::Cow;
 
 use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::ecdsa::signature::{Signer as _, Verifier as _};
@@ -373,15 +374,11 @@ impl PrivateKey {
 
 // --- Multikey / did:key -------------------------------------------------------
 
-/// Multibase (base58btc) multicodec-prefixed compressed public key.
-pub fn encode_multikey(public_key: &PublicKey) -> String {
-    let mut data = public_key.curve().multicodec_prefix().to_vec();
-    data.extend_from_slice(&public_key.compressed_point());
-    format!("z{}", bs58::encode(data).into_string())
-}
-
-/// Decode a Multikey multibase string to a public key.
-pub fn decode_multikey(multikey: &str) -> Result<PublicKey, CryptoError> {
+/// Decode a Multikey that must be an ECDSA key: what a place that stays on
+/// atproto's two curves reads its keys with, so a key of another algorithm
+/// never passes for one there (ADR 0009, decision 5). [`decode_multikey`]
+/// reads a key of any algorithm.
+pub fn decode_ecdsa_multikey(multikey: &str) -> Result<PublicKey, CryptoError> {
     let rest = multikey
         .strip_prefix('z')
         .ok_or_else(|| CryptoError::BadMultikey("must be base58btc ('z' prefix)".into()))?;
@@ -426,25 +423,25 @@ pub fn decode_legacy_2019_key(
     Some(point.and_then(|point| PublicKey::from_sec1(curve, &point)))
 }
 
-pub fn encode_did_key(public_key: &PublicKey) -> String {
-    format!("did:key:{}", encode_multikey(public_key))
-}
-
-pub fn decode_did_key(did_key: &str) -> Result<PublicKey, CryptoError> {
+/// Decode a `did:key` that must name an ECDSA key
+/// ([`decode_ecdsa_multikey`]). [`decode_did_key`] reads any.
+pub fn decode_ecdsa_did_key(did_key: &str) -> Result<PublicKey, CryptoError> {
     let multikey = did_key
         .strip_prefix("did:key:")
         .ok_or_else(|| CryptoError::BadMultikey("not a did:key".into()))?;
-    decode_multikey(multikey)
+    decode_ecdsa_multikey(multikey)
 }
 
 // --- keys of any algorithm ----------------------------------------------------
 //
 // Rotation keys may be ECDSA or ML-DSA-87, and so may a signing key whose
 // builder chose a post-quantum pen (ADR 0009; mirrors the same section of
-// `fastatp/crypto.py`). The ECDSA-only functions above stay what atproto's
-// keys go through: a post-quantum key never passes for one of them, and
-// whether a peer accepts one at all is its own setting
-// ([`AcceptedAlgorithms`]).
+// `fastatp/crypto.py`). Each job has one function, which takes a key of
+// any algorithm. The two `decode_ecdsa_*` functions above are a different
+// job, not a second copy: they are what a place that stays on atproto's
+// curves reads its keys with, so a post-quantum key never passes for an
+// ECDSA one there. Whether a peer accepts an algorithm at all is its own
+// setting ([`AcceptedAlgorithms`]).
 
 use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa87};
 
@@ -601,14 +598,14 @@ impl AnyPrivateKey {
         // an ML-DSA key is derived only when a name could be one: deriving
         // it costs far more than comparing lengths
         let named = multikeys.iter().any(|multikey| {
-            decode_any_multikey(multikey).is_ok_and(|key| key.algorithm() == Algorithm::MlDsa87)
+            decode_multikey(multikey).is_ok_and(|key| key.algorithm() == Algorithm::MlDsa87)
         });
         if !named {
             return None;
         }
         let key = Self::from_secret_bytes(data, Algorithm::MlDsa87).ok()?;
         multikeys
-            .contains(&encode_any_multikey(&key.public_key()).as_str())
+            .contains(&encode_multikey(&key.public_key()).as_str())
             .then_some(key)
     }
 
@@ -654,20 +651,41 @@ impl AnyPrivateKey {
     }
 }
 
-/// Multibase (base58btc) multicodec-prefixed public key of any algorithm.
-pub fn encode_any_multikey(public_key: &AnyPublicKey) -> String {
-    match public_key {
-        AnyPublicKey::Ecdsa(key) => encode_multikey(key),
+/// A public key as a Multikey: multibase (base58btc), with the multicodec
+/// prefix of its algorithm. Takes a key of any algorithm by reference, an
+/// [`AnyPublicKey`] or an ECDSA [`PublicKey`] alike.
+pub fn encode_multikey<'a>(public_key: impl Into<Cow<'a, AnyPublicKey>>) -> String {
+    let data = match &*public_key.into() {
+        AnyPublicKey::Ecdsa(key) => {
+            let mut data = key.curve().multicodec_prefix().to_vec();
+            data.extend_from_slice(&key.compressed_point());
+            data
+        }
         AnyPublicKey::MlDsa87(key) => {
             let mut data = MLDSA87_PREFIX.to_vec();
             data.extend_from_slice(&key.encode());
-            format!("z{}", bs58::encode(data).into_string())
+            data
         }
+    };
+    format!("z{}", bs58::encode(data).into_string())
+}
+
+/// A key of any algorithm, taken by reference without a copy.
+impl<'a> From<&'a AnyPublicKey> for Cow<'a, AnyPublicKey> {
+    fn from(key: &'a AnyPublicKey) -> Self {
+        Cow::Borrowed(key)
+    }
+}
+
+/// An ECDSA key where a key of any algorithm is taken by reference.
+impl<'a> From<&'a PublicKey> for Cow<'a, AnyPublicKey> {
+    fn from(key: &'a PublicKey) -> Self {
+        Cow::Owned(AnyPublicKey::Ecdsa(key.clone()))
     }
 }
 
 /// Decode a Multikey of any algorithm FastATP knows.
-pub fn decode_any_multikey(multikey: &str) -> Result<AnyPublicKey, CryptoError> {
+pub fn decode_multikey(multikey: &str) -> Result<AnyPublicKey, CryptoError> {
     let rest = multikey
         .strip_prefix('z')
         .ok_or_else(|| CryptoError::BadMultikey("must be base58btc ('z' prefix)".into()))?;
@@ -675,7 +693,7 @@ pub fn decode_any_multikey(multikey: &str) -> Result<AnyPublicKey, CryptoError> 
         .into_vec()
         .map_err(|e| CryptoError::BadMultikey(e.to_string()))?;
     let Some(raw) = data.strip_prefix(MLDSA87_PREFIX.as_slice()) else {
-        return decode_multikey(multikey).map(AnyPublicKey::Ecdsa);
+        return decode_ecdsa_multikey(multikey).map(AnyPublicKey::Ecdsa);
     };
     let encoded = EncodedVerifyingKey::<MlDsa87>::try_from(raw).map_err(|_| {
         CryptoError::BadMultikey(format!(
@@ -688,15 +706,16 @@ pub fn decode_any_multikey(multikey: &str) -> Result<AnyPublicKey, CryptoError> 
     )))
 }
 
-pub fn encode_any_did_key(public_key: &AnyPublicKey) -> String {
-    format!("did:key:{}", encode_any_multikey(public_key))
+/// A public key as a `did:key`, whatever its algorithm.
+pub fn encode_did_key<'a>(public_key: impl Into<Cow<'a, AnyPublicKey>>) -> String {
+    format!("did:key:{}", encode_multikey(public_key))
 }
 
-pub fn decode_any_did_key(did_key: &str) -> Result<AnyPublicKey, CryptoError> {
+pub fn decode_did_key(did_key: &str) -> Result<AnyPublicKey, CryptoError> {
     let multikey = did_key
         .strip_prefix("did:key:")
         .ok_or_else(|| CryptoError::BadMultikey("not a did:key".into()))?;
-    decode_any_multikey(multikey)
+    decode_multikey(multikey)
 }
 
 /// Sign with a key of any algorithm. ML-DSA signs deterministically with
@@ -923,7 +942,7 @@ impl Signer for SoftwareSigner {
     }
 
     fn public_multikey(&self) -> String {
-        encode_any_multikey(&self.key.public_key())
+        encode_multikey(&self.key.public_key())
     }
 
     fn algorithm(&self) -> Algorithm {
@@ -963,8 +982,8 @@ mod tests {
             let bytes = key.secret_bytes();
             let again = AnyPrivateKey::from_secret_bytes(bytes.as_slice(), algorithm).unwrap();
             assert_eq!(
-                encode_any_multikey(&again.public_key()),
-                encode_any_multikey(&key.public_key())
+                encode_multikey(&again.public_key()),
+                encode_multikey(&key.public_key())
             );
         }
     }
@@ -1015,18 +1034,18 @@ mod tests {
     #[test]
     fn any_key_did_key_round_trip() {
         for key in any_keys() {
-            let did = encode_any_did_key(&key.public_key());
-            let decoded = decode_any_did_key(&did).unwrap();
+            let did = encode_did_key(&key.public_key());
+            let decoded = decode_did_key(&did).unwrap();
             assert_eq!(decoded.algorithm(), key.algorithm());
-            assert_eq!(encode_any_did_key(&decoded), did);
+            assert_eq!(encode_did_key(&decoded), did);
         }
     }
 
     #[test]
     fn an_mldsa_key_is_refused_where_an_ecdsa_key_is_required() {
         let key = AnyPrivateKey::from_secret_bytes(&[7u8; 32], Algorithm::MlDsa87).unwrap();
-        let did = encode_any_did_key(&key.public_key());
-        assert!(decode_did_key(&did).is_err());
+        let did = encode_did_key(&key.public_key());
+        assert!(decode_ecdsa_did_key(&did).is_err());
     }
 
     #[test]
@@ -1130,11 +1149,14 @@ mod tests {
             let public = key.public_key();
             let multikey = encode_multikey(&public);
             assert!(multikey.starts_with('z'));
-            let decoded = decode_multikey(&multikey).unwrap();
+            let decoded = decode_ecdsa_multikey(&multikey).unwrap();
             assert_eq!(encode_multikey(&decoded), multikey);
             let did = encode_did_key(&public);
             assert!(did.starts_with("did:key:z"));
-            assert_eq!(encode_multikey(&decode_did_key(&did).unwrap()), multikey);
+            assert_eq!(
+                encode_multikey(&decode_ecdsa_did_key(&did).unwrap()),
+                multikey
+            );
         }
     }
 
@@ -1153,7 +1175,7 @@ mod tests {
         for key in keys() {
             let signer = SoftwareSigner::new(key);
             let sig = pollster::block_on(signer.sign(b"the pen writes")).unwrap();
-            let public = decode_multikey(&signer.public_multikey()).unwrap();
+            let public = decode_ecdsa_multikey(&signer.public_multikey()).unwrap();
             assert!(verify_signature(&public, b"the pen writes", &sig));
         }
     }
@@ -1199,7 +1221,7 @@ mod tests {
                 .unwrap()
                 .public_key();
             let again = AnyPublicKey::from_public_bytes(algorithm, &key.public_bytes()).unwrap();
-            assert_eq!(encode_any_multikey(&again), encode_any_multikey(&key));
+            assert_eq!(encode_multikey(&again), encode_multikey(&key));
         }
         assert!(matches!(
             AnyPublicKey::from_public_bytes(Algorithm::MlDsa87, &[0u8; 100]),

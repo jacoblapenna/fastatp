@@ -160,7 +160,7 @@ fn the_sync_routes_serve_the_primary_repo() {
         assert_eq!(checkpoint.header("x-fastatp-rev"), Some(repo.rev()));
         assert_eq!(checkpoint.body, repo.export_car().unwrap());
         let opened = Event::open_checkpoint(&checkpoint.body).unwrap();
-        assert!(opened.commit.verify_any(&repo.pen().unwrap().public_key()));
+        assert!(opened.commit.verify(&repo.pen().unwrap().public_key()));
 
         let listed = json_body(&server.handle(Request::get(LIST_REPOS_PATH)).await);
         assert_eq!(

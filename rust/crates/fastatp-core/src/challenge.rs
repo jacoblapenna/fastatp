@@ -87,7 +87,7 @@ pub fn challenge_message(repo_did: &str, nonce: &str) -> Result<Vec<u8>, Challen
 /// [`Algorithm::deprecated_successor`] and tell the operator.
 pub fn verify_knock(repo_did: &str, nonce: &str, pen: &str, signature: &[u8]) -> Option<Algorithm> {
     let message = challenge_message(repo_did, nonce).ok()?;
-    let key = crate::crypto::decode_did_key(pen).ok()?;
+    let key = crate::crypto::decode_ecdsa_did_key(pen).ok()?;
     crate::crypto::verify_signature(&key, &message, signature)
         .then(|| Algorithm::Ecdsa(key.curve()))
 }

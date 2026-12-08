@@ -5,9 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fastatp::crypto::{
-    encode_any_did_key, AnyPrivateKey, Pen, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
-};
+use fastatp::crypto::{encode_did_key, AnyPrivateKey, Pen, ROTATION_ALGORITHM, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::identity::Identity;
 use fastatp::json;
@@ -248,7 +246,7 @@ fn a_twin_backs_the_served_key_through_a_rotation() {
         assert_eq!(signing_key(&document).unwrap(), identity.pen().public_key());
 
         // the owner rotates: a longer chain, and the new key resolves
-        let next = encode_any_did_key(&AnyPrivateKey::generate(ROTATION_ALGORITHM).public_key());
+        let next = encode_did_key(&AnyPrivateKey::generate(ROTATION_ALGORITHM).public_key());
         let new_pen = Pen::generate(SIGNING_ALGORITHM);
         identity
             .rotate(new_pen.clone(), &rotation, &[next])

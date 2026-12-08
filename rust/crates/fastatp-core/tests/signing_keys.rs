@@ -104,9 +104,9 @@ mod chosen_algorithm {
     use fastatp_core::commit::Commit;
     use fastatp_core::continuity::ROTATION_CONTEXT;
     use fastatp_core::crypto::{
-        encode_any_did_key, encode_any_multikey, sign_any, verify_any, AcceptedAlgorithms,
-        Algorithm, AnyPrivateKey, AnyPublicKey, Curve, SoftwareSigner, COMMIT_CONTEXT,
-        MLDSA87_SIGNATURE_LEN, POST_QUANTUM_SIGNING_ALGORITHM, SIGNING_ALGORITHM,
+        encode_did_key, encode_multikey, sign_any, verify_any, AcceptedAlgorithms, Algorithm,
+        AnyPrivateKey, AnyPublicKey, Curve, SoftwareSigner, COMMIT_CONTEXT, MLDSA87_SIGNATURE_LEN,
+        POST_QUANTUM_SIGNING_ALGORITHM, SIGNING_ALGORITHM,
     };
     use fastatp_core::dagcbor::Value;
     use fastatp_core::resolve::{record_signing_keys, signing_key_candidates, ResolveError};
@@ -117,10 +117,7 @@ mod chosen_algorithm {
         Value::map(vec![
             ("id", Value::String(format!("{DID}#{fragment}"))),
             ("type", Value::String("Multikey".to_owned())),
-            (
-                "publicKeyMultibase",
-                Value::String(encode_any_multikey(key)),
-            ),
+            ("publicKeyMultibase", Value::String(encode_multikey(key))),
         ])
     }
 
@@ -179,24 +176,24 @@ mod chosen_algorithm {
         assert_eq!(commit.version, 3);
         // the same commit, read back from its bytes
         let read = Commit::from_dag_cbor(&commit.to_dag_cbor()).unwrap();
-        assert!(read.verify_any(&pen.public_key()));
+        assert!(read.verify(&pen.public_key()));
 
         let stranger = key(POST_QUANTUM_SIGNING_ALGORITHM).public_key();
-        assert!(!read.verify_any(&stranger));
+        assert!(!read.verify(&stranger));
         let ecdsa = key(SIGNING_ALGORITHM.into()).public_key();
-        assert!(!read.verify_any(&ecdsa));
+        assert!(!read.verify(&ecdsa));
 
         // and an ECDSA commit is what it always was: 64 bytes, verified
         // by either door
         let old = key(SIGNING_ALGORITHM.into());
         let commit = commit_by(&old);
         assert_eq!(commit.sig.len(), 64);
-        assert!(commit.verify_any(&old.public_key()));
+        assert!(commit.verify(&old.public_key()));
         let AnyPublicKey::Ecdsa(public) = old.public_key() else {
             unreachable!()
         };
         assert!(commit.verify(&public));
-        assert!(!commit.verify_any(&pen.public_key()));
+        assert!(!commit.verify(&pen.public_key()));
     }
 
     #[test]
@@ -219,7 +216,7 @@ mod chosen_algorithm {
         let page = sign_any(&both_roles, &payload, ROTATION_CONTEXT).unwrap();
         let mut forged = commit.clone();
         forged.sig = page;
-        assert!(!forged.verify_any(&public));
+        assert!(!forged.verify(&public));
     }
 
     #[test]
@@ -246,7 +243,7 @@ mod chosen_algorithm {
         let accepting = AcceptedAlgorithms::atproto().and(POST_QUANTUM_SIGNING_ALGORITHM);
         let found = record_signing_keys(&document, &accepting).unwrap();
         assert_eq!(found.len(), 1);
-        assert_eq!(encode_any_multikey(&found[0]), encode_any_multikey(&pq));
+        assert_eq!(encode_multikey(&found[0]), encode_multikey(&pq));
 
         // a peer that accepts post-quantum only refuses an ECDSA document
         let ecdsa = key(SIGNING_ALGORITHM.into()).public_key();
@@ -283,7 +280,7 @@ mod chosen_algorithm {
         };
         entries.push((
             "rotationKeys".to_owned(),
-            Value::Array(vec![Value::String(encode_any_did_key(&pq))]),
+            Value::Array(vec![Value::String(encode_did_key(&pq))]),
         ));
         let accepting = AcceptedAlgorithms::atproto().and(POST_QUANTUM_SIGNING_ALGORITHM);
         assert!(matches!(
@@ -295,14 +292,14 @@ mod chosen_algorithm {
     #[test]
     fn a_stored_key_is_read_as_the_post_quantum_key_it_is_named_to_be() {
         let pen = key(POST_QUANTUM_SIGNING_ALGORITHM);
-        let name = encode_any_multikey(&pen.public_key());
+        let name = encode_multikey(&pen.public_key());
         let bytes = pen.secret_bytes();
         let read = AnyPrivateKey::from_secret_bytes_matching(bytes.as_slice(), &[&name]).unwrap();
         assert_eq!(read.algorithm(), POST_QUANTUM_SIGNING_ALGORITHM);
-        assert_eq!(encode_any_multikey(&read.public_key()), name);
+        assert_eq!(encode_multikey(&read.public_key()), name);
 
         // the same bytes are not some other key's
-        let other = encode_any_multikey(&key(POST_QUANTUM_SIGNING_ALGORITHM).public_key());
+        let other = encode_multikey(&key(POST_QUANTUM_SIGNING_ALGORITHM).public_key());
         assert!(AnyPrivateKey::from_secret_bytes_matching(bytes.as_slice(), &[&other]).is_none());
     }
 }

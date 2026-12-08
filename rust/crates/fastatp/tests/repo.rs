@@ -212,7 +212,7 @@ fn a_follower_can_verify_every_commit_by_inverting_it() {
         );
         assert_eq!(events.len(), 43);
         for event in &events {
-            assert!(event.commit.verify_any(&pen.public_key()));
+            assert!(event.commit.verify(&pen.public_key()));
             // the event's own blocks are enough to rebuild the tree it replaced
             let previous = verify_commit_inversion(&body(&did, event)).unwrap();
             assert_eq!(previous, event.prev_data);

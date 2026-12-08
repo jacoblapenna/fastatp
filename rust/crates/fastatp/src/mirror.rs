@@ -412,7 +412,7 @@ impl RepoMirror {
                     reason,
                 },
             })?;
-        let Some(key) = keys.iter().find(|key| commit.verify_any(key)) else {
+        let Some(key) = keys.iter().find(|key| commit.verify(*key)) else {
             return Err(MirrorError::BadSignature(self.did.clone()));
         };
         let algorithm = key.algorithm();

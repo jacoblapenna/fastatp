@@ -638,7 +638,7 @@ pub fn read_car(
         .ok_or_else(|| RepoError::Invalid("repo CAR is missing its commit block".into()))?;
     let commit = Commit::from_dag_cbor(&commit_block)?;
     if let Some(key) = verify_key {
-        if !commit.verify_any(key) {
+        if !commit.verify(key) {
             return Err(RepoError::Invalid(
                 "commit signature does not verify".into(),
             ));
@@ -775,7 +775,7 @@ pub fn verify_proof(
     path: Option<&str>,
 ) -> Result<VerifiedRecord, ProofError> {
     let proof = Proof::open(proof)?;
-    if !proof.commit.verify_any(public_key) {
+    if !proof.commit.verify(public_key) {
         return Err(ProofError::SignatureInvalid);
     }
     proof.record(path)

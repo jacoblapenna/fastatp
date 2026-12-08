@@ -38,9 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fastatp_core::continuity::{doc_signing_multikey, Chain};
-use fastatp_core::crypto::{
-    decode_any_multikey, decode_multikey, AcceptedAlgorithms, Algorithm, AnyPublicKey, PublicKey,
-};
+use fastatp_core::crypto::{decode_multikey, AcceptedAlgorithms, Algorithm, AnyPublicKey};
 use fastatp_core::dagcbor::Value;
 use fastatp_core::plc::{self, PlcError};
 use fastatp_core::resolve;
@@ -120,19 +118,14 @@ impl ResolveError {
     }
 }
 
-/// The signing key a document names: its first verification method's.
-pub fn signing_key(document: &Value) -> Result<PublicKey, ResolveError> {
+/// The signing key a document names, its first verification method's,
+/// whatever its algorithm: an ECDSA key, or the key of a peer whose
+/// builder chose a post-quantum pen (ADR 0009). Ask the key for
+/// [`AnyPublicKey::ecdsa`] where only an ECDSA key will do.
+pub fn signing_key(document: &Value) -> Result<AnyPublicKey, ResolveError> {
     let bad = |error: &dyn std::fmt::Display| ResolveError::BadDocument(error.to_string());
     let multikey = doc_signing_multikey(document).map_err(|error| bad(&error))?;
     decode_multikey(&multikey).map_err(|error| bad(&error))
-}
-
-/// [`signing_key`], whatever the key's algorithm: what reads the document
-/// of a peer whose builder chose a post-quantum pen (ADR 0009).
-pub fn any_signing_key(document: &Value) -> Result<AnyPublicKey, ResolveError> {
-    let bad = |error: &dyn std::fmt::Display| ResolveError::BadDocument(error.to_string());
-    let multikey = doc_signing_multikey(document).map_err(|error| bad(&error))?;
-    decode_any_multikey(&multikey).map_err(|error| bad(&error))
 }
 
 /// Why a DID's signing keys could not be had.

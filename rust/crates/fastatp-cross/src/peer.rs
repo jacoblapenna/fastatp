@@ -137,7 +137,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "rev": repo.rev(),
             "seq": repo.seq(),
             "commit": repo.commit_cid().to_string(),
-            "head_verifies": repo.commit().verify_any(&identity.pen().public_key()),
+            "head_verifies": repo.commit().verify(&identity.pen().public_key()),
             "algorithm": identity.pen().algorithm().name(),
             "signature_bytes": repo.commit().sig.len(),
             "records": records,
