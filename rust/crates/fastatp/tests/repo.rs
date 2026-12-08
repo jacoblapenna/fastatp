@@ -819,5 +819,15 @@ fn a_host_keeps_a_repo_from_the_checkpoint_its_owner_pushed() {
             .unwrap();
         assert_eq!(hosted.rev(), owned.rev());
         assert_no_garbage(&hosted);
+
+        // padding that names a block the store already held removes
+        // nothing: that block may be another repo's
+        let shared = Storage::memory();
+        let (theirs, held) = blocks.last().cloned().unwrap();
+        shared.blocks.put(&theirs, &held).unwrap();
+        Repo::from_car(&did, &padded, &key, shared.clone())
+            .await
+            .unwrap();
+        assert_eq!(shared.blocks.get(&theirs).unwrap(), Some(held));
     });
 }

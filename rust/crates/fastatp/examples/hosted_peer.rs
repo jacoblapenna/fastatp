@@ -26,6 +26,12 @@
 //! signed by a key it does not have. It can drop or delay. It cannot
 //! forge. (The one pen it does hold is its own, for its own repo.)
 //!
+//! That is a promise a reader checks, not one the host is trusted for.
+//! Whoever reads a hosted repo verifies its commit under the owner's key
+//! (`import_car` with `Import::verify_key`, or a mirror), and
+//! every block under that commit is named by its hash. A reader who skips
+//! the check is trusting the host by choice.
+//!
 //! Run: cargo run -p fastatp --example hosted_peer -- 8100 8101 shelf.example
 //!
 //! A fourth argument is a built browser peer bundle (the directory

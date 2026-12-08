@@ -443,7 +443,13 @@ impl Repo {
         if storage.heads.load(&did).await?.is_some() {
             return Err(RepoError::AlreadyExists(did));
         }
+        // which blocks this CAR brought: one the store already held may
+        // be another repo's, and is never this call's to remove
+        let mut brought = HashSet::new();
         for (cid, block) in &blocks {
+            if !storage.blocks.has(cid)? {
+                brought.insert(cid.clone());
+            }
             storage.blocks.put(cid, block)?; // blocks before head, always
         }
         let head = Head {
@@ -459,7 +465,7 @@ impl Repo {
         let repo = Repo::open(did, None, storage).await?;
         // a checkpoint may carry blocks its own commit does not reach: the
         // signature says nothing for those, and a host does not keep them
-        repo.collect_orphans(blocks.into_iter().map(|(cid, _)| cid).collect())?;
+        repo.collect_orphans(brought)?;
         Ok(repo)
     }
 
