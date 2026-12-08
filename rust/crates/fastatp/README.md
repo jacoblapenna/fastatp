@@ -42,7 +42,12 @@ no token. `call` writes a request record and waits for the peer's record
 that answers it: nothing is invoked on the peer and no connection is
 held for the answer. An app that calls `enable_push_intake` takes in
 record proofs pushed to it (`push_proof` sends one), which is how a peer
-that hosts nothing posts a signed record. Private channels arrive
+that hosts nothing posts a signed record. A browser has no tunnel to
+be named by, so a peer server with a `BrowserGate` names it by a knock:
+a nonce good once, signed by the browser's pen, with no login and
+nothing issued. `BrowserAssets` serves the built browser peer, and
+[`examples/hosted_peer.rs`](examples/hosted_peer.rs) is a host the
+browser peer signs up, logs in and recovers against. Private channels arrive
 release by release.
 
 ```rust
@@ -113,7 +118,7 @@ resolves, serves and has typed records with nothing else to choose:
 | `derive` | `#[derive(Lexicon)]`, `LexiconObject` and `LexiconUnion`: a struct as a record type. Compiles the macro crate, which is Rust alone |
 | `sqlite` | `Storage::sqlite`, the built-in durable storage, with SQLite compiled in |
 | `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls; `source::WebSocketSource`, a WebSocket client to follow a firehose, on tokio-tungstenite; `app::PeerApp`, which follows with it |
-| `axum` | `DidServer::router()` and `PeerServer::router()`: a server as an `axum::Router`, the firehose a WebSocket |
+| `axum` | `DidServer::router()`, `PeerServer::router()` and `BrowserAssets::router()`: a server as an `axum::Router`, the firehose a WebSocket |
 
 `http` and `axum` run on tokio. The application still starts the runtime
 and binds the listener.

@@ -7,21 +7,29 @@ repo back as its owner, delegates device pens that sync through the browser
 gate, locks one out at the next connect after its delegation is deleted, and
 then loses every device and recovers with the paper secret onto a new pen.
 Every hop verifies; no secret ever crosses the wire.
+
+The same client then does all of it again against the Rust host
+(`rust/crates/fastatp/examples/hosted_peer.rs`), which must answer every
+step the way the Python one does.
 """
 
 import asyncio
 import binascii
 import importlib.util
 import json
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
 from fastatp import crypto
 from fastatp.authz.capability import live_capabilities
 from fastatp.authz.delegation import Delegation, live_delegations
+from fastatp.browser import bundled_version
 from fastatp.repo.repo import Repo
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -29,6 +37,31 @@ STATIC = REPO_ROOT / "fastatp" / "browser" / "static" / "fastatp_wasm_bg.wasm"
 CLIENT = REPO_ROOT / "examples" / "hosted_peer" / "client.mjs"
 NODE = shutil.which("node") or ""
 DOMAIN = "shelf.example"
+RUST_DIR = REPO_ROOT / "rust"
+CARGO = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
+
+# what the client reports for each step, whichever host it talks to
+PHASES = {
+    "shelf-put-chain": 201,
+    "signup": 201,
+    "push-1": 200,
+    "owner-pull-device1": 200,
+    "push-device2-repo": 201,
+    "owner-pull-device2-repo": 200,
+    "stranger-pull-device2-repo": 404,
+    "sync-device2": 200,
+    "sync-stranger": 404,
+    "push-severance": 200,
+    "sync-device2-severed": 404,
+    "push-replay": 409,
+    "sync-device2-after-replay": 404,
+    "recovery-put-chain": 201,
+    "recovery-pull": 200,
+    "recovery-push": 200,
+    "old-pen-pull": 404,
+    "old-pen-push": 400,
+    "sync-device3-pruned": 404,
+}
 
 if not NODE:
     pytest.skip("node not available", allow_module_level=True)
@@ -68,6 +101,7 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
 
     report = json.loads((tmp_path / "report.json").read_text())
     phases = report["phases"]
+    assert phases == PHASES
     twin = report["twin_did"]
 
     # connection zero: a twin-only slug DID minted client-side, shelved (201),
@@ -166,6 +200,99 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
 
     # the delegation lexicon the flow relied on is the shipped one
     assert Delegation.nsid == "dev.fastatp.auth.delegation"
+
+
+async def test_hosted_peer_end_to_end_against_the_rust_host(tmp_path):
+    """The same browser client, the same steps, a host written in Rust."""
+    if not (Path(CARGO).exists() and RUST_DIR.exists()):
+        pytest.skip("rust toolchain/workspace not present")
+    env = dict(os.environ, PATH=f"{Path(CARGO).parent}:{os.environ.get('PATH', '')}")
+    subprocess.run(
+        [CARGO, "build", "-q", "--locked", "-p", "fastatp", "--example", "hosted_peer"],
+        cwd=RUST_DIR,
+        env=env,
+        check=True,
+        timeout=900,
+    )
+    host = await asyncio.create_subprocess_exec(
+        str(RUST_DIR / "target" / "debug" / "examples" / "hosted_peer"),
+        "0",  # any free port for the shelf, and for the peers
+        "0",
+        DOMAIN,
+        str(STATIC.parent),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        assert host.stdout is not None and host.stderr is not None
+        line = await asyncio.wait_for(host.stdout.readline(), timeout=60)
+        assert line, f"the host did not start:\n{(await host.stderr.read()).decode()}"
+        listening = json.loads(line)
+
+        # the host serves the browser peer it was built beside: the very
+        # bundle the client below runs, refused at start had it drifted
+        async with httpx.AsyncClient() as http:
+            manifest = await http.get(f"{listening['peers']}/fastatp/")
+            wasm = await http.get(f"{listening['peers']}/fastatp/{STATIC.name}")
+        assert manifest.json()["version"] == bundled_version()
+        assert STATIC.name in manifest.json()["files"]
+        assert wasm.headers["content-type"] == "application/wasm"
+        assert wasm.content == STATIC.read_bytes()
+
+        proc = await asyncio.create_subprocess_exec(
+            NODE,
+            str(CLIENT),
+            listening["peers"],
+            listening["shelf"],
+            str(tmp_path),
+            DOMAIN,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=120)
+        assert proc.returncode == 0, f"client failed:\n{err.decode()}\n{out.decode()}"
+
+        report = json.loads((tmp_path / "report.json").read_text())
+        # every step answered as the Python host answers it
+        assert report["phases"] == PHASES
+        twin = report["twin_did"]
+        assert twin.startswith(f"did:web:{DOMAIN}:")
+
+        # what device 2 synced through the gate is the repo the first pen
+        # signed, with both delegations in it
+        synced = await Repo.create(twin, crypto.generate_keypair("k256"))
+        await synced.import_car(
+            Path(report["files"]["device2-sync"]).read_bytes(),
+            verify_key=crypto.decode_ecdsa_did_key(report["pen_did"]),
+        )
+        note = synced.get_record("com.example.hosted.note", "note-1")
+        assert note is not None and note["text"] == "hello hosted world"
+        assert {report["pen2_did"], report["pen3_did"]} <= set(live_delegations(synced))
+
+        # recovery moved the identity to the new pen, and the host kept up
+        assert report["typed_back_ok"] is True
+        assert report["rotated_chain_pages"] == 2
+        assert report["recovered_rev"] > report["restored_rev"]
+
+        # the host is left holding what the new pen signed, and gives it to
+        # nobody who has not knocked: a gated repo is not even admitted to
+        async with httpx.AsyncClient() as http:
+            unasked = await http.get(
+                f"{listening['peers']}/xrpc/com.atproto.sync.getRepo", params={"did": twin}
+            )
+        assert unasked.status_code == 404
+
+        secret_hex = report["rotation_secret"].encode("ascii")
+        secret_raw = binascii.unhexlify(report["rotation_secret"])
+        bodies = sorted((tmp_path / "bodies").glob("*.bin"))
+        assert len(bodies) >= 7
+        for body in bodies:
+            data = body.read_bytes()
+            assert secret_hex not in data, f"paper secret leaked in {body.name}"
+            assert secret_raw not in data, f"paper secret leaked (raw) in {body.name}"
+    finally:
+        host.terminate()
+        await host.wait()
 
 
 if __name__ == "__main__":
