@@ -38,7 +38,12 @@ peer in with `admit`, which signs a capability record into its repo
 and adds the peer's WireGuard key to the interface you built the app
 with (`PeerApp::builder(..).wireguard(..)`, without which neither call
 does anything but fail), and cuts it off with `evict`: the record is the authorization, and there is
-no token. Private channels arrive release by release.
+no token. `call` writes a request record and waits for the peer's record
+that answers it: nothing is invoked on the peer and no connection is
+held for the answer. An app that calls `enable_push_intake` takes in
+record proofs pushed to it (`push_proof` sends one), which is how a peer
+that hosts nothing posts a signed record. Private channels arrive
+release by release.
 
 ```rust
 use fastatp::dagcbor::Value;

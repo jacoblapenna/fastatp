@@ -86,6 +86,13 @@ PushPolicy = Callable[[str, str, int], bool]
 to accept a pushed record (rate-limit / size-cap / filter). Default: accept."""
 
 PUSH_INTAKE_PATH = "/xrpc/dev.fastatp.repo.pushProof"
+
+
+class _PushShed(Exception):
+    """A pushed proof verified and was admitted, and the handler queue was
+    full: the record was shed, and the pusher is told so."""
+
+
 _ATTEST_CACHE_MAX = 4096  # LRU cap on the attestation discovery cache
 
 
@@ -430,6 +437,8 @@ class PeerApp:
         self._dedupe_limit = dedupe_limit
         self._seen: OrderedDict[bytes, None] = OrderedDict()
         self._waiters: dict[tuple[str, str], asyncio.Future[Lexicon]] = {}
+        # whose record answers each waiting call: nobody else's does
+        self._waiter_from: dict[tuple[str, str], str] = {}
         self._push_policy: PushPolicy | None = None
         self._push_verifier: Any = None
         self._closed = False
@@ -1005,6 +1014,10 @@ class PeerApp:
                 accepted = await self._ingest_pushed_proof(body)
             except FastATPError as e:
                 return JSONResponse({"error": "invalid", "message": str(e)}, status_code=400)
+            except _PushShed:
+                # verified and admitted, and not handed on: say so, so the
+                # pusher knows to try again
+                return JSONResponse({"error": "overloaded"}, status_code=503)
             if not accepted:
                 return JSONResponse({"error": "rejected"}, status_code=403)
             return Response(status_code=202)
@@ -1039,7 +1052,7 @@ class PeerApp:
 
         collection, _, rkey = verified.path.partition("/")
         now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-        await self._enqueue(
+        queued = await self._enqueue(
             issuer,
             Envelope(
                 issuer_did=issuer,
@@ -1050,6 +1063,8 @@ class PeerApp:
                 rkey=rkey,
             ),
         )
+        if not queued:
+            raise _PushShed
         return True
 
     # --- following / ingestion --------------------------------------------------
@@ -1343,7 +1358,37 @@ class PeerApp:
 
     # --- handler execution (decoupled from ingestion) --------------------------
 
-    async def _enqueue(self, producer_did: str, env: Envelope) -> None:
+    def _answer(self, env: Envelope) -> None:
+        """Hand a verified record to the call waiting for it, if one is.
+
+        Only the peer that was called answers: the same type and context
+        from anyone else this app follows is not the reply. It is asked as
+        the record arrives, before the handler queue and the de-duplication
+        by CID, so neither a full queue nor another peer's record with the
+        same content can cost a call its reply.
+        """
+        corr = env.context_id
+        if corr is None:
+            return
+        waited = (type(env.record).nsid, corr)
+        fut = self._waiters.get(waited)
+        if fut is not None and not fut.done() and self._waiter_from.get(waited) == env.issuer_did:
+            fut.set_result(env.record)
+
+    def _wait_for(self, key: tuple[str, str], issuer_did: str) -> asyncio.Future[Lexicon]:
+        """Put a call on the books: the reply ``key`` names, from
+        ``issuer_did``. One call waits for a given reply at a time."""
+        if key in self._waiters:
+            raise ValueError(f"a call is already waiting for a {key[0]} that answers {key[1]!r}")
+        future: asyncio.Future[Lexicon] = asyncio.get_running_loop().create_future()
+        self._waiters[key] = future
+        self._waiter_from[key] = issuer_did
+        return future
+
+    async def _enqueue(self, producer_did: str, env: Envelope) -> bool:
+        """Queue a verified record for its handler. False when the queue was
+        full and the record was shed."""
+        self._answer(env)
         queue = self._queues.get(producer_did)
         if queue is None:
             queue = asyncio.Queue(maxsize=self._queue_size)
@@ -1360,6 +1405,8 @@ class PeerApp:
                 env.rkey,
             )
             await hooks.tell(self._dropped_handler, "on_dropped", env)
+            return False
+        return True
 
     async def _worker(self, producer_did: str, queue: asyncio.Queue[Envelope | None]) -> None:
         inflight: set[asyncio.Task[None]] = set()
@@ -1405,13 +1452,6 @@ class PeerApp:
         if isinstance(env.record, Attestation):
             self._cache_attestation(env.issuer_did, env.record)
 
-        # resolve any app.call waiter interested in this record
-        corr = env.context_id
-        if corr is not None:
-            fut = self._waiters.get((type(env.record).nsid, corr))
-            if fut is not None and not fut.done():
-                fut.set_result(env.record)
-
         if reg is None:
             return  # unknown $type for this app: ignored (waiter/cache may still have fired)
         if reg.admit_issuer and self.reconciler is not None:
@@ -1446,7 +1486,10 @@ class PeerApp:
         whose ``correlation`` field matches the request's.
 
         Not RPC-with-a-login: no connection is held; the reply is a durable
-        signed record. ``timeout`` is a **local** give-up (raises
+        signed record. Only ``peer_did``'s record answers (for a private
+        call, the record in the channel it attested to): the same type and
+        context from another peer this app follows is not the reply.
+        ``timeout`` is a **local** give-up (raises
         ``asyncio.TimeoutError`` here, cancels nothing on the peer); a missing
         reply's *meaning* comes from the tool's published liveness contract,
         not this deadline. Subscribes to the peer BEFORE emitting so a fast
@@ -1490,14 +1533,13 @@ class PeerApp:
         # subscribe-before-emit: be following the peer before the request goes out
         await self.follow(peer_did, source=source, firehose_url=firehose_url)
 
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[Lexicon] = loop.create_future()
-        self._waiters[key] = future
+        future = self._wait_for(key, peer_did)
         try:
             await self.emit(collection or request.nsid, rkey or generate_tid(), request)
             return await asyncio.wait_for(future, timeout)
         finally:
             self._waiters.pop(key, None)
+            self._waiter_from.pop(key, None)
 
     async def _call_private(
         self,
@@ -1547,8 +1589,9 @@ class PeerApp:
 
         engagement = await self._await_attestation(corr, issuer_did=peer_did, timeout=_remaining())
         key = (reply_type.nsid, corr)
-        future: asyncio.Future[Lexicon] = loop.create_future()
-        self._waiters[key] = future
+        # the private reply is the channel's: the repo the service's signed
+        # attestation points at
+        future = self._wait_for(key, engagement.ephemeral_did)
         try:
             await self.follow_attested(
                 engagement, firehose_url=channel_firehose_url, source=channel_source
@@ -1556,6 +1599,7 @@ class PeerApp:
             return await asyncio.wait_for(future, _remaining())
         finally:
             self._waiters.pop(key, None)
+            self._waiter_from.pop(key, None)
 
     # --- lifecycle -------------------------------------------------------------
 

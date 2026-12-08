@@ -476,19 +476,16 @@ async fn a_record_nobody_handled_is_not_counted_as_seen() {
 }
 
 #[tokio::test]
-async fn a_deprecated_key_handler_is_for_commits() {
+async fn a_deprecated_key_handler_is_for_a_commit_or_a_pushed_proof() {
     let bob = app().await;
     assert!(bob
         .on_deprecated_key(Seen::Commit, |_: &DeprecatedKey| false)
         .is_ok());
     let refused = bob.on_deprecated_key(Seen::Knock, |_: &DeprecatedKey| false);
     assert!(matches!(refused, Err(AppError::NotSeenHere(Seen::Knock))));
-    // a Rust app takes in no pushed proofs, so it has nowhere to ask
-    let refused = bob.on_deprecated_key(Seen::PushedProof, |_: &DeprecatedKey| false);
-    assert!(matches!(
-        refused,
-        Err(AppError::NotSeenHere(Seen::PushedProof))
-    ));
+    assert!(bob
+        .on_deprecated_key(Seen::PushedProof, |_: &DeprecatedKey| false)
+        .is_ok());
 }
 
 #[tokio::test]
@@ -1023,6 +1020,297 @@ async fn two_post_quantum_apps_follow_each_other_and_a_default_app_refuses_them(
     alice.close().await;
     bob.close().await;
     carol.close().await;
+}
+
+mod calling {
+    use super::*;
+    use fastatp::app::{Call, PushError, PUSH_INTAKE_PATH};
+
+    const ASK: &str = "com.example.ask";
+
+    fn ask(context_id: &str) -> Value {
+        Value::map(vec![
+            ("$type", Value::from(ASK)),
+            ("context_id", Value::from(context_id)),
+        ])
+    }
+
+    fn thanks(context_id: &str) -> Value {
+        Value::map(vec![
+            ("$type", Value::from(THANKS)),
+            ("context_id", Value::from(context_id)),
+        ])
+    }
+
+    /// `app` answers every ask of `asker`'s with thanks of its own.
+    async fn answering(app: &PeerApp, asker: &PeerApp) {
+        let replies = app.clone();
+        app.on(ASK, move |mail| {
+            let replies = replies.clone();
+            async move {
+                let context_id = mail.context_id().unwrap_or_default().to_owned();
+                replies
+                    .emit(THANKS, &mail.rkey, thanks(&context_id))
+                    .await?;
+                Ok(())
+            }
+        });
+        app.follow(&asker.did(), Local::of(asker)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_call_is_a_request_record_answered_by_a_record_of_the_peer_called() {
+        let (alice, bob, carol) = (app().await, app().await, app().await);
+        answering(&bob, &alice).await;
+        let mut heard = collect(&alice, THANKS);
+
+        let call = Call::reply(THANKS).rkey("first");
+        let reply = alice
+            .call(&bob.did(), ask("one"), Local::of(&bob), call)
+            .await
+            .unwrap();
+        assert_eq!(reply.issuer_did, bob.did());
+        assert_eq!(reply.context_id(), Some("one"));
+        // the request is a record in the caller's own repo, and a handler
+        // for the reply's type had the reply as well
+        let held = alice.server().primary();
+        assert!(held
+            .repo()
+            .await
+            .get_record(ASK, "first")
+            .unwrap()
+            .is_some());
+        assert_eq!(next(&mut heard).await.record_cid, reply.record_cid);
+
+        // somebody else's record of the same type and context is not the
+        // reply: only the peer that was called answers
+        alice.follow(&carol.did(), Local::of(&carol)).await.unwrap();
+        bob.unfollow(&alice.did()).await;
+        let waiting = {
+            let (alice, bob) = (alice.clone(), bob.did());
+            tokio::spawn(async move {
+                let call = Call::reply(THANKS).timeout(Duration::from_secs(10));
+                alice.call(&bob, ask("two"), Unopened, call).await
+            })
+        };
+        carol.emit(THANKS, "forged", thanks("two")).await.unwrap();
+        assert_eq!(next(&mut heard).await.issuer_did, carol.did());
+        assert!(!waiting.is_finished());
+        bob.emit(THANKS, "real", thanks("two")).await.unwrap();
+        assert_eq!(waiting.await.unwrap().unwrap().issuer_did, bob.did());
+
+        for app in [alice, bob, carol] {
+            app.close().await;
+        }
+    }
+
+    /// A source for a peer that is followed already: it is never opened.
+    struct Unopened;
+
+    impl FrameSource for Unopened {
+        fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
+            Box::pin(async { panic!("the peer is followed already") })
+        }
+
+        fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn close(&mut self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_gives_up_alone_and_says_what_it_cannot_send() {
+        let (alice, bob) = (app().await, app().await);
+
+        // nobody answers: the caller stops waiting, and the request stays
+        let call = Call::reply(THANKS)
+            .rkey("unanswered")
+            .timeout(Duration::from_millis(50));
+        let gave_up = alice
+            .call(&bob.did(), ask("one"), Local::of(&bob), call)
+            .await;
+        assert!(matches!(gave_up, Err(AppError::CallTimedOut(_))));
+        let held = alice.server().primary();
+        assert!(held
+            .repo()
+            .await
+            .get_record(ASK, "unanswered")
+            .unwrap()
+            .is_some());
+        // and the same reply can be waited for again
+        let again = Call::reply(THANKS).timeout(Duration::from_millis(50));
+        let gave_up = alice.call(&bob.did(), ask("one"), Unopened, again).await;
+        assert!(matches!(gave_up, Err(AppError::CallTimedOut(_))));
+
+        // a request with nothing to match a reply by, or no type
+        let call = Call::reply(THANKS);
+        let refused = alice.call(&bob.did(), note("hi"), Unopened, call).await;
+        assert!(matches!(refused, Err(AppError::NoCorrelation(field)) if field == "context_id"));
+        let untyped = Value::map(vec![("context_id", Value::from("one"))]);
+        let call = Call::reply(THANKS);
+        let refused = alice.call(&bob.did(), untyped, Unopened, call).await;
+        assert!(matches!(refused, Err(AppError::Untyped)));
+
+        // a call still waiting when the app closes is told so
+        let waiting = {
+            let (alice, bob) = (alice.clone(), bob.did());
+            tokio::spawn(async move {
+                alice
+                    .call(&bob, ask("two"), Unopened, Call::reply(THANKS))
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        alice.close().await;
+        assert!(matches!(waiting.await.unwrap(), Err(AppError::Closed)));
+        bob.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_pushed_proof_is_verified_and_handed_to_the_same_handlers() {
+        let (board, poster) = (app().await, app().await);
+        let mut notes = collect(&board, NOTE);
+        poster.emit(NOTE, "ad", note("wanted")).await.unwrap();
+        let proof = {
+            let held = poster.server().primary();
+            let repo = held.repo().await;
+            repo.prove(NOTE, "ad").unwrap()
+        };
+
+        // off unless turned on: the app answers as its server does
+        let push = || Request::post(PUSH_INTAKE_PATH, proof.clone());
+        assert!(matches!(
+            board.take_pushed(&proof).await,
+            Err(PushError::NotEnabled)
+        ));
+        assert_eq!(board.handle(push()).await.status, 405);
+
+        board.enable_push_intake();
+        assert_eq!(board.handle(push()).await.status, 202);
+        let mail = next(&mut notes).await;
+        assert_eq!(mail.issuer_did, poster.did());
+        assert_eq!((mail.collection.as_str(), mail.rkey.as_str()), (NOTE, "ad"));
+        // everything else is still the server's to answer
+        let listed = board.handle(Request::get(GET_REPO_PATH)).await;
+        assert_eq!(listed.status, 200);
+
+        // a proof that does not verify is refused, whatever the policy
+        let mut broken = proof.clone();
+        let last = broken.len() - 1;
+        broken[last] ^= 1;
+        let answer = board
+            .handle(Request::post(PUSH_INTAKE_PATH, broken.clone()))
+            .await;
+        assert_eq!(answer.status, 400);
+        assert!(matches!(
+            board.take_pushed(&broken).await,
+            Err(PushError::Invalid(_))
+        ));
+
+        // the policy is asked about a proof that verified, and may refuse
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let told = asked.clone();
+        board.enable_push_intake_with(move |did: &str, record_type: &str, size: usize| {
+            told.lock()
+                .unwrap()
+                .push((did.to_owned(), record_type.to_owned(), size));
+            false
+        });
+        assert_eq!(board.handle(push()).await.status, 403);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [(poster.did(), NOTE.to_owned(), proof.len())]
+        );
+        // and never about one that did not
+        let unsound = Request::post(PUSH_INTAKE_PATH, broken);
+        assert_eq!(board.handle(unsound).await.status, 400);
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert!(quiet(&mut notes).await);
+
+        // a closed app hands nothing on
+        board.enable_push_intake();
+        board.close().await;
+        assert!(matches!(
+            board.take_pushed(&proof).await,
+            Err(PushError::Closed)
+        ));
+        poster.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_push_there_is_no_room_for_is_answered_as_one() {
+        let board = PeerApp::builder(server().await, KeyResolver)
+            .queue_size(1)
+            .build();
+        board.enable_push_intake();
+        // a handler that says it began and never finishes: what is
+        // pushed piles up behind it
+        let (began, mut begun) = mpsc::unbounded_channel();
+        board.on_ordered(NOTE, move |_| {
+            let _ = began.send(());
+            std::future::pending()
+        });
+        let poster = app().await;
+        let mut answers = Vec::new();
+        for rkey in ["a", "b", "c", "d"] {
+            poster.emit(NOTE, rkey, note(rkey)).await.unwrap();
+            let proof = {
+                let held = poster.server().primary();
+                let repo = held.repo().await;
+                repo.prove(NOTE, rkey).unwrap()
+            };
+            let push = Request::post(PUSH_INTAKE_PATH, proof);
+            answers.push(board.handle(push).await.status);
+            if rkey == "a" {
+                // the handler has the first, so the queue is empty again
+                tokio::time::timeout(Duration::from_secs(10), begun.recv())
+                    .await
+                    .expect("the handler began")
+                    .unwrap();
+            }
+        }
+        // one with the handler, one waiting, and the rest are told to
+        // come back: never a 202 for a record nobody will be handed
+        assert_eq!(answers, [202, 202, 503, 503]);
+        board.close().await;
+        poster.close().await;
+    }
+
+    #[cfg(feature = "axum")]
+    #[tokio::test]
+    async fn a_proof_is_pushed_over_http_to_an_app_that_takes_them() {
+        let (board, poster) = (app().await, app().await);
+        let mut notes = collect(&board, NOTE);
+        board.enable_push_intake();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = board.router();
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+        poster.emit(NOTE, "ad", note("wanted")).await.unwrap();
+        let proof = {
+            let held = poster.server().primary();
+            let repo = held.repo().await;
+            repo.prove(NOTE, "ad").unwrap()
+        };
+        let url = format!("http://127.0.0.1:{port}{PUSH_INTAKE_PATH}");
+        use fastatp::app::push_proof;
+        push_proof(&url, &proof).await.unwrap();
+        assert_eq!(next(&mut notes).await.issuer_did, poster.did());
+
+        // a host that does not take it says so
+        let refused = push_proof(&url, b"not a proof").await;
+        assert!(matches!(refused, Err(AppError::PushFailed(why)) if why.contains("400")));
+
+        serving.abort();
+        board.close().await;
+        poster.close().await;
+    }
 }
 
 #[cfg(feature = "derive")]

@@ -123,6 +123,18 @@ pub async fn verify<R: Resolver + ?Sized>(
     resolver: &R,
     expect: Expect<'_>,
 ) -> Result<VerifiedRecord, VerifyError> {
+    Ok(verify_detailed(proof, resolver, expect).await?.0)
+}
+
+/// As [`verify`], and also the algorithm of the key the commit's
+/// signature verified under: what a caller asks
+/// [`Algorithm::deprecated_successor`] of, to learn whether the signer
+/// should be rotating.
+pub async fn verify_detailed<R: Resolver + ?Sized>(
+    proof: &[u8],
+    resolver: &R,
+    expect: Expect<'_>,
+) -> Result<(VerifiedRecord, Algorithm), VerifyError> {
     // the proof is opened far enough to name its commit; nothing in it is
     // trusted until that commit's signature verifies
     let opened = Proof::open(proof)?;
@@ -147,8 +159,8 @@ pub async fn verify<R: Resolver + ?Sized>(
                 algorithm,
             },
         })?;
-    if !keys.iter().any(|key| opened.commit.verify(key)) {
+    let Some(proved) = keys.iter().find(|key| opened.commit.verify(*key)) else {
         return Err(ProofError::SignatureInvalid.into());
-    }
-    Ok(opened.record(expect.path)?)
+    };
+    Ok((opened.record(expect.path)?, proved.algorithm()))
 }
