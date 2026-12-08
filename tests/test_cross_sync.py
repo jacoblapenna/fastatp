@@ -29,7 +29,8 @@ from fastatp.server.peer_server import (
     LIST_BLOBS_PATH,
     LIST_REPOS_PATH,
 )
-from tests.test_cross_net import _free_port, cross_bin  # noqa: F401
+from tests._ports import free_port
+from tests.test_cross_net import cross_bin  # noqa: F401
 
 NOTE = "com.example.crossSyncNote"
 
@@ -69,7 +70,7 @@ class RustPeer:
 
 
 async def _start(cross_bin, state, window: int) -> RustPeer:  # noqa: F811
-    port = _free_port()
+    port = free_port()
     process = await asyncio.create_subprocess_exec(
         str(cross_bin),
         "serve-peer",

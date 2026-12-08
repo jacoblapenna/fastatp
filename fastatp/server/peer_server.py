@@ -1146,23 +1146,33 @@ class PeerServer:
     # --- firehose --------------------------------------------------------------
 
     async def _subscribe(self, websocket: WebSocket) -> None:
-        await websocket.accept()
         did = websocket.query_params.get("did")
         host = await self._open_read(websocket, did)
-        if host is None:
-            await websocket.send_bytes(_refusal_frame(_repo_not_found(did)))
-            await websocket.close()
-            return
         cursor = _core.serve_cursor(websocket.query_params.get("cursor"))
-        if isinstance(cursor, tuple):
-            await websocket.send_bytes(_refusal_frame(cursor))
+
+        async def refuse(refusal: tuple[int, str, str]) -> None:
+            await websocket.accept()
+            await websocket.send_bytes(_refusal_frame(refusal))
             await websocket.close()
-            return
+
+        if host is None:
+            return await refuse(_repo_not_found(did))
+        if isinstance(cursor, tuple):
+            return await refuse(cursor)
 
         queue: asyncio.Queue[tuple[int, bytes]] = asyncio.Queue(
             maxsize=max(host.backfill_window, 8)
         )
+        # Joined before the handshake is answered: a subscriber that has
+        # connected is one the next commit reaches. Joining after it left a
+        # moment in which a follower was connected and a record written then
+        # passed it by.
         host._queues.add(queue)
+        try:
+            await websocket.accept()
+        except BaseException:
+            host._queues.discard(queue)
+            raise
         # listen for client disconnect (and server shutdown) concurrently:
         # a send-only loop would block on the queue forever and stall shutdown
         receiver = asyncio.create_task(self._wait_disconnect(websocket))

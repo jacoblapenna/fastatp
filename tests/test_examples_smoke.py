@@ -17,7 +17,6 @@ import http.server
 import json
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -26,6 +25,7 @@ import time
 import httpx
 import pytest
 
+from tests._ports import free_port
 from tests.conftest import REPO_ROOT
 
 EXAMPLES = REPO_ROOT / "examples"
@@ -181,12 +181,6 @@ def _stored_head(state, did: str) -> str:
     return head.cid.encode()
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def test_peer_serves_the_repo(tmp_path):
     """peer.py is a long-running server: start it, read the repo head over
     the sync API, stop it."""
@@ -208,7 +202,7 @@ def test_peer_serves_the_repo(tmp_path):
     )
     head = _stored_head(state, f"did:web:{DOMAIN}")
 
-    port = _free_port()
+    port = free_port()
     proc = subprocess.Popen(
         [
             sys.executable,
