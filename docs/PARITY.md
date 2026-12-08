@@ -1,0 +1,563 @@
+# Python and Rust, name for name
+
+FastATP is one library with two front ends. This table holds them
+together: every public Python name, and the Rust name that does the same
+job. It is the map for someone moving between the two, and
+`tests/test_parity.py` fails when it goes stale: when a public Python name
+is not in it, when a row names a Python name that is gone, and when a Rust
+name in it does not exist in the `fastatp` crate. The Rust names are
+checked where there is a Rust toolchain, which CI has.
+
+What is a row: every name in `__all__` of `fastatp`, `fastatp.authz` and
+`fastatp.hooks`; each public method, property and field of a class among
+them; and each parameter that has a default, since an option is a
+feature. A member a class inherits is its base's row, once: `Capability`
+is a `Lexicon`, and `to_json` is a row under `Lexicon`. Rust paths are written from the crate root, so `app::PeerApp` is
+`fastatp::app::PeerApp`.
+
+Names follow each language's conventions, so a row is not a rename
+waiting to happen. A row is one of four kinds:
+
+- **The Rust name.** Often a keyword argument in Python is a builder
+  method in Rust, or a function where Python has a method.
+- **none**, with the reason: an idiom one language has and the other does
+  not need.
+- **not yet**: Rust has no counterpart and should. These are the gaps
+  left; there should be none by the time Rust is the first front end.
+- **Python changes in 0.5.0**, in the note: the two differ and Rust is
+  the better of them, so Python moves in the next release that may break.
+
+Rust has names Python does not (`on_record`, `Hosting`, the `policy`
+enums, the browser gate). They are not rows here: the table reads from
+Python to Rust.
+
+
+## Records and identity
+
+| Python | Rust | Note |
+| --- | --- | --- |
+| `Attestation` | `authz::Attestation` |  |
+| `Attestation.context_id` | `authz::Attestation::context_id` |  |
+| `Attestation.endpoint` | `authz::Attestation::endpoint` |  |
+| `Attestation.ephemeral_did` | `authz::Attestation::ephemeral_did` |  |
+| `Attestation.expires_at` | `authz::Attestation::expires_at` |  |
+| `Attestation.is_expired` | `authz::Attestation::is_expired` |  |
+| `Attestation.is_expired(now=)` | `authz::Attestation::is_expired` | Rust always takes the time, in microseconds since the Unix epoch. |
+| `Attestation.nsid` | `authz::ATTESTATION_COLLECTION` | The collection is a constant in Rust; a record type has no class attribute. |
+| `Attestation.peer_info` | `authz::Attestation::peer` |  |
+| `Attestation.wg_public_key` | `authz::Attestation::wg_public_key` |  |
+| `DIDDocument` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument(alsoKnownAs=)` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument(verificationMethod=)` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument(rotationKeys=)` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument(nextRotationKeyHashes=)` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument.also_known_as` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument.context` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument.from_json_dict` | `json::from_value` | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument.get_verification_method` | `resolver::signing_key` | The key a document signs with; Rust has no lookup of a method by its id. |
+| `DIDDocument.get_verification_method(kid=)` | `resolver::signing_key` | See `get_verification_method`. |
+| `DIDDocument.id` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument.next_rotation_key_hashes` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument.rotation_keys` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument.service` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument.to_json_dict` | `json::to_value` | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument.verification_method` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `build_did_document` | not yet | Rust writes the documents of an `Identity` itself. A builder who serves a document of its own, as the first tutorial does to publish a WireGuard key, has to assemble the `Value` by hand. |
+| `build_did_document(fragment=)` | not yet | See `build_did_document`. |
+| `build_did_document(also_known_as=)` | not yet | See `build_did_document`. |
+| `build_did_document(rotation_keys=)` | not yet | See `build_did_document`. |
+| `build_did_document(next_rotation_key_hashes=)` | not yet | See `build_did_document`. |
+| `build_did_document(pds_endpoint=)` | not yet | See `build_did_document`. |
+| `build_did_document(extra_services=)` | not yet | See `build_did_document`. |
+| `Identity` | `identity::Identity` |  |
+| `Identity.adopt_web` | `identity::IdentityBuilder::adopt_web` |  |
+| `Identity.adopt_web(next_rotation_keys=)` | `identity::IdentityBuilder::next_rotation_keys` |  |
+| `Identity.adopt_web(persist_rotation_key=)` | `identity::IdentityBuilder::persist_rotation_key` |  |
+| `Identity.adopt_web(storage=)` | `identity::IdentityBuilder::storage` |  |
+| `Identity.bootstrap` | `identity::IdentityBuilder::bootstrap`, `identity::Identity::builder` |  |
+| `Identity.bootstrap(domain=)` | `identity::IdentityBuilder::domain` |  |
+| `Identity.bootstrap(state_dir=)` | `identity::IdentityBuilder::state_dir` |  |
+| `Identity.bootstrap(ephemeral_ok=)` | `identity::IdentityBuilder::ephemeral_ok` |  |
+| `Identity.bootstrap(next_rotation_keys=)` | `identity::IdentityBuilder::next_rotation_keys` |  |
+| `Identity.bootstrap(persist_rotation_key=)` | `identity::IdentityBuilder::persist_rotation_key` |  |
+| `Identity.bootstrap(curve=)` | `identity::IdentityBuilder::curve` |  |
+| `Identity.bootstrap(signer=)` | `identity::IdentityBuilder::signer` |  |
+| `Identity.bootstrap(storage=)` | `identity::IdentityBuilder::storage` |  |
+| `Identity.bootstrap(algorithm=)` | `identity::IdentityBuilder::algorithm` |  |
+| `Identity.chain` | `identity::Identity::chain` |  |
+| `Identity.create_server` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
+| `Identity.create_server(resolver=)` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
+| `Identity.create_server(accept_algorithms=)` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
+| `Identity.curve` | `crypto::Signer::algorithm` | Asked of the identity's signer. |
+| `Identity.did` | `identity::Identity::did` |  |
+| `Identity.domain` | `identity::Identity::domain` |  |
+| `Identity.import_repo_car` | `identity::Identity::import_repo_car` |  |
+| `Identity.import_repo_car(verify=)` | `identity::Identity::import_repo_car` | Always given in Rust. |
+| `Identity.peer` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
+| `Identity.peer(resolver=)` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
+| `Identity.peer(authorize=)` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
+| `Identity.peer(accept_algorithms=)` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
+| `Identity.pretty_document` | `identity::Identity::pretty_document` |  |
+| `Identity.repo` | `identity::Identity::repo`, `identity::Identity::repo_mut` |  |
+| `Identity.rotate` | `identity::Identity::rotate` |  |
+| `Identity.rotation_private_key` | `identity::Identity::take_rotation_private_key` | Taken once in Rust, so the key is not left in memory. |
+| `Identity.signer` | `identity::Identity::signer` |  |
+| `Identity.signing_key` | `identity::Identity::signer` | Rust has the signer alone; a software signer gives its key with `Signer::software_key`. |
+| `Identity.state_dir` | `identity::Identity::state_dir` |  |
+| `Identity.storage` | `identity::Identity::storage` |  |
+| `Identity.store` | `identity::Identity::storage` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
+| `Identity.twin_document` | `identity::Identity::twin_document` |  |
+| `Peer` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
+| `Peer(did=)` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
+| `Peer(signing_key=)` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
+| `Peer(resolver=)` | `resolver::Resolver` | Passed to `proof::verify`. |
+| `Peer(authorize=)` | none | Who may send what is the handler's to decide, with the verified record in hand (ADR 0006); `app::PushPolicy` is asked for a pushed proof. |
+| `Peer(accept_algorithms=)` | `proof::Expect::accepting` |  |
+| `Peer.create_repo` | `repo::Repo::create` |  |
+| `Peer.create_repo(store=)` | `repo::Repo::create` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
+| `Peer.create_repo(storage=)` | `repo::Repo::create` |  |
+| `Peer.verify` | `proof::verify` |  |
+| `Peer.verify(expected_signer=)` | `proof::Expect::signer` |  |
+| `Peer.verify(path=)` | `proof::Expect::path` |  |
+| `Peer.verify(context=)` | none | It is handed to `authorize`, which Rust does not have: see `Peer(authorize=)`. |
+| `Peer.verify_detailed` | `proof::verify_detailed` |  |
+| `Peer.verify_detailed(expected_signer=)` | `proof::Expect::signer` |  |
+| `Peer.verify_detailed(path=)` | `proof::Expect::path` |  |
+| `Peer.verify_detailed(context=)` | none | See `Peer.verify(context=)`. |
+| `Signer` | `crypto::HardwareSigner` | The protocol a key in hardware implements. |
+| `Signer.public_key` | `crypto::HardwareSigner::public_key` |  |
+| `Signer.sign` | `crypto::HardwareSigner::sign` |  |
+| `SoftwareSigner` | `crypto::Signer::software`, `crypto::Signer::generate` | The same object as `Signer` in Rust: `Signer::software` and `Signer::hardware` make one. |
+| `SoftwareSigner.public_key` | `crypto::Signer::public_key` |  |
+| `SoftwareSigner.sign` | `crypto::Signer::sign` |  |
+
+## Resolving
+
+| Python | Rust | Note |
+| --- | --- | --- |
+| `DIDResolver` | `resolver::Resolver` |  |
+| `ContinuityResolver` | `resolver::ContinuityResolver` |  |
+| `ContinuityResolver(base=)` | `resolver::ContinuityResolver::new` | Always given in Rust. |
+| `ContinuityResolver(strict=)` | `resolver::ContinuityResolver::strict` |  |
+| `ContinuityResolver(chain_fetch=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
+| `ContinuityResolver(timeout=)` | `resolver::HttpFetch::with_timeout` |  |
+| `PLCResolver` | `resolver::PlcResolver` |  |
+| `PLCResolver(directory=)` | `resolver::PlcResolver::new` | Always given in Rust: the crate names no directory. |
+| `PLCResolver(verify=)` | `resolver::PlcResolver::verify` |  |
+| `PLCResolver(timeout=)` | `resolver::HttpFetch::with_timeout` |  |
+| `PLCResolver(cache_size=)` | `resolver::PlcResolver::cache_size` |  |
+| `PLCResolver(cache_ttl=)` | `resolver::PlcResolver::cache_ttl` |  |
+| `PLCResolver(client=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
+| `PLCResolver.aclose` | none | Nothing to close: it is released when dropped. |
+| `PLCResolver.invalidate` | `resolver::PlcResolver::invalidate` |  |
+| `WebResolver` | `resolver::WebResolver` |  |
+| `WebResolver(timeout=)` | `resolver::HttpFetch::with_timeout` |  |
+| `WebResolver(cache_size=)` | `resolver::WebResolver::cache_size` |  |
+| `WebResolver(client=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
+| `WebResolver(host_policy=)` | `resolver::WebResolver::host_policy` |  |
+| `WebResolver(max_cache_age=)` | `resolver::WebResolver::max_cache_age` |  |
+| `WebResolver.aclose` | none | Nothing to close: it is released when dropped. |
+| `WebResolver.invalidate` | `resolver::WebResolver::invalidate` |  |
+| `web_resolver` | `resolver::ContinuityResolver::new`, `resolver::WebResolver::new` | The two it puts together. |
+| `chain` | `resolver::chain` |  |
+
+## Repos and storage
+
+| Python | Rust | Note |
+| --- | --- | --- |
+| `Repo` | `repo::Repo` |  |
+| `Repo(store=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
+| `Repo(clock=)` | none | Rust mints a revision from the system clock and gives a test no way to replace it. |
+| `Repo(head_cid=)` | `repo::Repo::open` | The head is read from the storage. |
+| `Repo(head_store=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
+| `Repo(on_commit=)` | none | A write returns its `CommitEvent`, and a `PeerServer` announces it: nothing is called back. |
+| `Repo(blobs=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
+| `Repo(storage=)` | `repo::Repo::open` |  |
+| `Repo.add_blob` | `repo::Repo::add_blob` |  |
+| `Repo.advance_seq` | `repo::Repo::advance_seq` |  |
+| `Repo.apply_writes` | `repo::Repo::apply_writes` |  |
+| `Repo.blob_info` | `repo::Repo::blob_info` |  |
+| `Repo.blob_refs` | `repo::Repo::blob_refs` |  |
+| `Repo.collect_garbage` | `repo::Repo::collect_garbage` |  |
+| `Repo.commit` | `repo::Repo::commit` |  |
+| `Repo.commit_car` | `repo::Repo::commit_car` |  |
+| `Repo.commit_cid` | `repo::Repo::commit_cid` |  |
+| `Repo.create` | `repo::Repo::create` |  |
+| `Repo.create(store=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
+| `Repo.create(clock=)` | none | See `Repo(clock=)`. |
+| `Repo.create(head_store=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
+| `Repo.create(on_commit=)` | none | See `Repo(on_commit=)`. |
+| `Repo.create(blobs=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
+| `Repo.create(storage=)` | `repo::Repo::create` |  |
+| `Repo.delete_record` | `repo::Repo::delete_record` |  |
+| `Repo.export_car` | `repo::Repo::export_car` |  |
+| `Repo.frozen` | `repo::Repo::frozen` |  |
+| `Repo.gc_blobs` | `repo::Repo::gc_blobs` |  |
+| `Repo.get_blob` | `repo::Repo::get_blob` |  |
+| `Repo.get_record` | `repo::Repo::get_record` |  |
+| `Repo.import_car` | `repo::Repo::import_car` |  |
+| `Repo.import_car(verify_key=)` | `repo::Import::verify_key` |  |
+| `Repo.import_car(gc=)` | `repo::Import::keep_orphans` | The same choice, asked the other way round. |
+| `Repo.import_car(newer_than=)` | `repo::Import::newer_than` |  |
+| `Repo.list_blobs` | `repo::Repo::list_blobs` |  |
+| `Repo.list_records` | `repo::Repo::list_records` |  |
+| `Repo.open` | `repo::Repo::open` |  |
+| `Repo.open(store=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
+| `Repo.open(head_store=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
+| `Repo.open(clock=)` | none | See `Repo(clock=)`. |
+| `Repo.open(on_commit=)` | none | See `Repo(on_commit=)`. |
+| `Repo.open(blobs=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
+| `Repo.open(storage=)` | `repo::Repo::open` |  |
+| `Repo.prove` | `repo::Repo::prove` |  |
+| `Repo.put_record` | `repo::Repo::put_record` |  |
+| `Repo.read_car` | `repo::Repo::from_car` | Rust gives the repo the CAR holds, frozen, not its parts. |
+| `Repo.read_car(verify_key=)` | `repo::Repo::from_car` | Always given in Rust: a CAR is not read unverified. |
+| `Repo.recommit` | `repo::Repo::recommit` |  |
+| `Repo.record_count` | `repo::Repo::record_count` |  |
+| `Repo.record_count(collection=)` | `repo::Repo::record_count` |  |
+| `Repo.rev` | `repo::Repo::rev` |  |
+| `Repo.root` | `repo::Repo::root` |  |
+| `Repo.seq` | `repo::Repo::seq` |  |
+| `WriteOp` | `repo::WriteOp` |  |
+| `WriteOp.action` | `repo::WriteOp::action` |  |
+| `WriteOp.collection` | `repo::WriteOp::collection` |  |
+| `WriteOp.path` | `repo::WriteOp::path` |  |
+| `WriteOp.record` | `repo::WriteOp::record` |  |
+| `WriteOp.rkey` | `repo::WriteOp::rkey` |  |
+| `RepoMirror` | `mirror::RepoMirror` |  |
+| `RepoMirror(resolver=)` | `mirror::RepoMirror::new` | Always given in Rust. |
+| `RepoMirror(accept_algorithms=)` | `mirror::RepoMirror::accepting` |  |
+| `RepoMirror.apply_commit` | `mirror::RepoMirror::apply_commit` |  |
+| `RepoMirror.apply_sync` | `mirror::RepoMirror::apply_sync` |  |
+| `RepoMirror.get_record` | `mirror::RepoMirror::get_record` |  |
+| `RepoMirror.handle_frame` | `mirror::RepoMirror::handle_frame` |  |
+| `RepoMirror.load_checkpoint` | `mirror::RepoMirror::load_checkpoint` |  |
+| `RepoMirror.rev` | `mirror::RepoMirror::rev` |  |
+| `RepoMirror.signing_keys` | `resolver::signing_key` | The key a resolved document signs with; the mirror resolves it at each verification. |
+| `Storage` | `storage::Storage` |  |
+| `Storage.blobs` | `storage::Storage::blobs` |  |
+| `Storage.blocks` | `storage::Storage::blocks` |  |
+| `Storage.heads` | `storage::Storage::heads` |  |
+| `MemoryStorage` | `storage::Storage::memory` |  |
+| `MemoryStorage(blobs=)` | `storage::Storage::memory_with_blobs` |  |
+| `SqliteStorage` | `storage::Storage::sqlite` |  |
+| `SqliteStorage.blobs` | `storage::Storage::blobs` |  |
+| `SqliteStorage.close` | none | Nothing to close: it is released when dropped. |
+
+## Lexicons
+
+| Python | Rust | Note |
+| --- | --- | --- |
+| `Lexicon` | `lexicon::Lexicon` | A trait, made for a struct by `#[derive(Lexicon)]`. |
+| `Lexicon.cid` | `cid::Cid::from_dag_cbor` | Of the encoded record: `dagcbor::encode(&record.to_value())`. |
+| `Lexicon.from_json_dict` | `lexicon::Lexicon::from_value`, `json::from_value` |  |
+| `Lexicon.nsid` | `lexicon::Lexicon::NSID` |  |
+| `Lexicon.record_key` | `lexicon::Lexicon::lexicon_doc` | Written `#[lexicon(key = "...")]` on the struct, and read back in its document. |
+| `Lexicon.to_dag_cbor` | `lexicon::Lexicon::to_value`, `dagcbor::encode` |  |
+| `Lexicon.to_json` | `lexicon::Lexicon::to_value`, `json::to_value` |  |
+| `Lexicon.to_json_dict` | `lexicon::Lexicon::to_value`, `json::to_value` |  |
+| `Lexicon.to_lexicon_json` | `lexicon::Lexicon::lexicon_json` |  |
+| `parse_record` | `lexicon::Lexicon::from_value`, `lexicon::Catalog::validate_record` | Rust keeps no global registry of record types: a record is read as the type the caller names, or checked against a catalog. |
+
+## The peer server
+
+| Python | Rust | Note |
+| --- | --- | --- |
+| `PeerServer` | `server::PeerServer` |  |
+| `PeerServer(backfill_window=)` | `server::PeerServerBuilder::backfill_window` |  |
+| `PeerServer(identity_resolver=)` | `server::PeerServerBuilder::caller_resolver`, `server::PeerServerBuilder::tunnel_callers` | Each language's own name for the same thing: the object is a `CallerResolver` in both. **Python changes in 0.5.0:** left unset, Python names callers by tunnel address. Rust refuses every gated read until the builder chooses a doorman (`tunnel_callers`), and is right: a server behind a proxy must not believe a source address by default. |
+| `PeerServer(warn_on_proxy=)` | `server::PeerServer::on_refused_read` | Rust hands every refused read to the builder and logs no warning of its own. |
+| `PeerServer(proxy_warn_threshold=)` | `server::PeerServer::on_refused_read` | See `warn_on_proxy=`. |
+| `PeerServer.apply_writes` | `server::RepoHandle::apply_writes` | On the handle of the server's own repo, `PeerServer::primary()`. |
+| `PeerServer.create` | `server::PeerServer::new`, `server::PeerServer::builder` |  |
+| `PeerServer.create(repo=)` | `server::PeerServer::new` | Always given in Rust. |
+| `PeerServer.create(repo_store=)` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
+| `PeerServer.create(storage=)` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
+| `PeerServer.create(backfill_window=)` | `server::PeerServerBuilder::backfill_window` |  |
+| `PeerServer.delete_record` | `server::RepoHandle::delete_record` | On the handle of the server's own repo, `PeerServer::primary()`. |
+| `PeerServer.emit_account` | `server::RepoHandle::emit_account` | On the handle of the server's own repo, `PeerServer::primary()`. |
+| `PeerServer.emit_account(active=)` | `server::RepoHandle::emit_account` | Always given in Rust. |
+| `PeerServer.emit_account(status=)` | `server::RepoHandle::emit_account` | Always given in Rust. |
+| `PeerServer.emit_identity` | `server::RepoHandle::emit_identity` | On the handle of the server's own repo, `PeerServer::primary()`. |
+| `PeerServer.emit_identity(handle=)` | `server::RepoHandle::emit_identity` | Always given in Rust. |
+| `PeerServer.hosted_repo` | `server::PeerServer::hosted` | Rust gives the repo's handle; `RepoHandle::repo` reads it. |
+| `PeerServer.hosts` | `server::PeerServer::hosts` |  |
+| `PeerServer.on_refused_read` | `server::PeerServer::on_refused_read` |  |
+| `PeerServer.put_record` | `server::RepoHandle::put_record` | On the handle of the server's own repo, `PeerServer::primary()`. |
+| `PeerServer.reap_expired` | `server::PeerServer::reap_expired` |  |
+| `PeerServer.reap_expired(now=)` | none | Rust reaps at the time it is asked; a test registers a repo whose time has passed. |
+| `PeerServer.register` | `server::PeerServer::register` |  |
+| `PeerServer.register(public=)` | `server::Hosting::public`, `server::Hosting::gated` |  |
+| `PeerServer.register(owner_pull=)` | `server::Hosting::owner_pull` |  |
+| `PeerServer.register(backfill_window=)` | `server::Hosting::backfill_window` |  |
+| `PeerServer.register(ttl=)` | `server::Hosting::ttl` |  |
+| `PeerServer.register(expires_at=)` | `server::Hosting::expires_at` |  |
+| `PeerServer.repo` | `server::RepoHandle::repo` | On the handle of the server's own repo, `PeerServer::primary()`. |
+| `PeerServer.run` | `server::PeerServer::router` | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `PeerServer.run(host=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `PeerServer.run(port=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `PeerServer.seq` | `server::RepoHandle::seq` | On the handle of the server's own repo, `PeerServer::primary()`. |
+| `PeerServer.serve` | `server::PeerServer::router` | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `PeerServer.serve(host=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `PeerServer.serve(port=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `PeerServer.unregister` | `server::PeerServer::unregister` |  |
+| `RepoHandle` | `server::RepoHandle` |  |
+| `RepoHandle.apply_writes` | `server::RepoHandle::apply_writes` |  |
+| `RepoHandle.delete_record` | `server::RepoHandle::delete_record` |  |
+| `RepoHandle.did` | `server::RepoHandle::did` |  |
+| `RepoHandle.emit_account` | `server::RepoHandle::emit_account` |  |
+| `RepoHandle.emit_account(active=)` | `server::RepoHandle::emit_account` | Always given in Rust. |
+| `RepoHandle.emit_account(status=)` | `server::RepoHandle::emit_account` | Always given in Rust. |
+| `RepoHandle.emit_identity` | `server::RepoHandle::emit_identity` |  |
+| `RepoHandle.emit_identity(handle=)` | `server::RepoHandle::emit_identity` | Always given in Rust. |
+| `RepoHandle.emit_sync` | `server::RepoHandle::emit_sync` |  |
+| `RepoHandle.expire` | `server::RepoHandle::unregister` | Python's second name for `unregister`; Rust has the one. |
+| `RepoHandle.expires_at` | `server::RepoHandle::expires_at` |  |
+| `RepoHandle.owner_pull` | `server::Hosting::owner_pull` | Chosen when the repo is registered; the Rust handle does not say it back. |
+| `RepoHandle.public` | `server::RepoHandle::public` |  |
+| `RepoHandle.put_record` | `server::RepoHandle::put_record` |  |
+| `RepoHandle.repo` | `server::RepoHandle::repo`, `server::RepoHandle::repo_mut` |  |
+| `RepoHandle.seq` | `server::RepoHandle::seq` |  |
+| `RepoHandle.unregister` | `server::RepoHandle::unregister` |  |
+| `DIDServer` | `server::DidServer` |  |
+| `DIDServer(chain_resolver=)` | `server::DidSource::chain` | The source the server is built on answers for documents and chains both. |
+| `DIDServer(shelf_store=)` | `server::DidServer::shelf` |  |
+| `DIDServer(shelf_accept=)` | `server::ShelfStore::accept` |  |
+| `DIDServer.run` | `server::DidServer::router` | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `DIDServer.run(host=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `DIDServer.run(port=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+
+## The peer app
+
+| Python | Rust | Note |
+| --- | --- | --- |
+| `PeerApp` | `app::PeerApp` |  |
+| `PeerApp(reconciler=)` | `app::PeerAppBuilder::wireguard`, `app::PeerApp::reconciler` | The Rust app is given the interface and makes its reconciler. |
+| `PeerApp(resolver=)` | `app::PeerApp::new` | Always given in Rust. |
+| `PeerApp(max_concurrency=)` | `app::PeerAppBuilder::max_concurrency` |  |
+| `PeerApp(queue_size=)` | `app::PeerAppBuilder::queue_size` |  |
+| `PeerApp(dedupe=)` | `app::PeerAppBuilder::dedupe` |  |
+| `PeerApp(dedupe_limit=)` | `app::PeerAppBuilder::dedupe_limit` |  |
+| `PeerApp(wg_interface=)` | `app::PeerAppBuilder::wireguard` | **Python changes in 0.5.0:** with no interface given, Python opens private channels on an in-memory one whose key nothing holds. Rust refuses (`AppError::NoWireGuard`), and is right. |
+| `PeerApp(channel_endpoint=)` | `app::PeerAppBuilder::channel_endpoint` |  |
+| `PeerApp(accept_algorithms=)` | `app::PeerAppBuilder::accepting` |  |
+| `PeerApp.aclose` | `app::PeerApp::close` |  |
+| `PeerApp.admit` | `app::PeerApp::admit` |  |
+| `PeerApp.attest` | `app::PeerApp::attest` |  |
+| `PeerApp.attest(to=)` | `app::push_proof` | Rust signs the attestation with `attest` and pushes its proof as a second step; `Reply::to` does both for a private reply. |
+| `PeerApp.call` | `app::PeerApp::call` |  |
+| `PeerApp.call(correlation=)` | `app::Call::correlation` |  |
+| `PeerApp.call(timeout=)` | `app::Call::timeout` |  |
+| `PeerApp.call(firehose_url=)` | `app::PeerApp::call_url` |  |
+| `PeerApp.call(source=)` | `app::PeerApp::call` |  |
+| `PeerApp.call(collection=)` | `app::Call::collection` |  |
+| `PeerApp.call(rkey=)` | `app::Call::rkey` |  |
+| `PeerApp.call(private=)` | `app::PeerApp::call_private` |  |
+| `PeerApp.call(self_attestation=)` | `app::PrivateCall::new` |  |
+| `PeerApp.call(push_url=)` | `app::PrivateCall::push_to` |  |
+| `PeerApp.call(channel_firehose_url=)` | `app::PeerApp::call_private_url` |  |
+| `PeerApp.call(channel_source=)` | `app::PeerApp::call_private` |  |
+| `PeerApp.emit` | `app::PeerApp::emit` |  |
+| `PeerApp.enable_push_intake` | `app::PeerApp::enable_push_intake` |  |
+| `PeerApp.enable_push_intake(policy=)` | `app::PeerApp::enable_push_intake_with` |  |
+| `PeerApp.enable_push_intake(path=)` | `app::PeerApp::take_pushed` | A builder with a route of its own hands the body to `take_pushed`. |
+| `PeerApp.evict` | `app::PeerApp::evict` |  |
+| `PeerApp.evict(reason=)` | `authz::Reconciler::revoke` | `evict` gives no reason; the app's reconciler (`PeerApp::reconciler`) revokes with one. |
+| `PeerApp.follow` | `app::PeerApp::follow` |  |
+| `PeerApp.follow(source=)` | `app::PeerApp::follow` |  |
+| `PeerApp.follow(firehose_url=)` | `app::PeerApp::follow_url` |  |
+| `PeerApp.follow(start_cursor=)` | `source::WebSocketSource::start_cursor` |  |
+| `PeerApp.follow_attested` | `app::PeerApp::follow_attested` |  |
+| `PeerApp.follow_attested(firehose_url=)` | `app::PeerApp::follow_attested_url` |  |
+| `PeerApp.follow_attested(source=)` | `app::PeerApp::follow_attested` |  |
+| `PeerApp.follow_attested(start_cursor=)` | `source::WebSocketSource::start_cursor` | On a source of the builder's, given to `follow_attested`; `follow_attested_url` starts from the first event held. |
+| `PeerApp.on` | `app::PeerApp::on`, `app::PeerApp::on_record` |  |
+| `PeerApp.on(ordered=)` | `app::PeerApp::on_ordered`, `app::PeerApp::on_record_ordered` |  |
+| `PeerApp.on(admit_issuer=)` | `app::PeerApp::admit` | The handler calls `admit` for the issuer it was handed; Rust has no flag that does it unasked. |
+| `PeerApp.on(advertise=)` | `app::PeerApp::advertise` |  |
+| `PeerApp.on_deprecated_key` | `app::PeerApp::on_deprecated_key` |  |
+| `PeerApp.on_dropped` | `app::PeerApp::on_dropped` |  |
+| `PeerApp.on_follow_ended` | `app::PeerApp::on_follow_ended` |  |
+| `PeerApp.on_refusal` | `app::PeerApp::on_refusal` |  |
+| `PeerApp.open_private_channel` | `app::PeerApp::open_private_channel` |  |
+| `PeerApp.open_private_channel(issuer_wg_public_key=)` | `app::Channel::issuer_key` |  |
+| `PeerApp.open_private_channel(endpoint_host=)` | `app::Channel::endpoint` |  |
+| `PeerApp.open_private_channel(ttl=)` | `app::Channel::ttl` |  |
+| `PeerApp.publish_schemas` | `app::PeerApp::publish_schemas` |  |
+| `PeerApp.reply_private` | `app::PeerApp::reply_private` |  |
+| `PeerApp.reply_private(ttl=)` | `app::Reply::ttl` |  |
+| `PeerApp.reply_private(to=)` | `app::Reply::to` |  |
+| `PeerApp.reply_private(self_attestation_timeout=)` | `app::Reply::self_attestation_timeout` |  |
+| `PeerApp.unfollow` | `app::PeerApp::unfollow` |  |
+| `PeerApp.wg_public_key` | `authz::WireGuardInterface::public_key` | Every Rust interface says its own key, so the app is never told it. Python also takes it as `PeerApp(wg_public_key=)`, for an interface written before it could be asked. |
+| `Envelope` | `app::Envelope` |  |
+| `Envelope.collection` | `app::Envelope::collection` |  |
+| `Envelope.context_id` | `app::Envelope::context_id` |  |
+| `Envelope.issuer_did` | `app::Envelope::issuer_did` |  |
+| `Envelope.received_at` | `app::Envelope::received_at` |  |
+| `Envelope.record` | `app::Envelope::record` |  |
+| `Envelope.record_cid` | `app::Envelope::record_cid` |  |
+| `Envelope.rkey` | `app::Envelope::rkey` |  |
+| `PrivateChannel` | `app::PrivateChannel` |  |
+| `PrivateChannel.close` | `app::PrivateChannel::close` |  |
+| `PrivateChannel.did` | `app::PrivateChannel::did` |  |
+| `PrivateChannel.endpoint_host` | `app::PrivateChannel::attestation` | Read from the attestation the channel makes. |
+| `PrivateChannel.ephemeral_did` | `app::PrivateChannel::did` | Python's second name for `did`. |
+| `PrivateChannel.expires_at` | `app::PrivateChannel::expires_at` |  |
+| `PrivateChannel.handle` | `app::PrivateChannel::handle` |  |
+| `PrivateChannel.issuer_did` | `app::PrivateChannel::issuer_did` |  |
+| `PrivateChannel.put_record` | `app::PrivateChannel::put_record` |  |
+| `PrivateChannel.tunnel_ip` | `authz::overlay_address` | Of `PrivateChannel::wg_public_key`. |
+| `PrivateChannel.wg_private_key` | none | **Python changes in 0.5.0:** the field goes. It is always empty: a channel has no WireGuard key of its own (ADR 0012). |
+| `PrivateChannel.wg_public_key` | `app::PrivateChannel::wg_public_key` |  |
+
+## Errors
+
+| Python | Rust | Note |
+| --- | --- | --- |
+| `FastATPError` | none | Rust has an error type for each module and no common parent; each is a `std::error::Error`. |
+| `CryptoError` | `crypto::CryptoError` |  |
+| `DIDDocumentInvalid` | `resolver::ResolveError::BadDocument` |  |
+| `DIDNotFound` | `resolver::ResolveError::is_not_found` |  |
+| `DIDResolutionTimeout` | `resolver::ResolveError::Timeout` |  |
+| `HeadMoved` | `repo::RepoError::HeadMoved` |  |
+| `LexiconError` | `lexicon::LexiconError` |  |
+| `LexiconExportError` | none | A struct with a field the Lexicon language cannot say does not compile, so there is nothing to raise. |
+| `LexiconValidationError` | `lexicon::LexiconError` |  |
+| `NotAuthorized` | none | Raised by `Peer(authorize=)`, which Rust does not have. |
+| `RepoError` | `repo::RepoError` |  |
+| `SignatureInvalid` | `proof::ProofError::SignatureInvalid` |  |
+| `SignerMismatch` | `proof::VerifyError::SignerMismatch` |  |
+| `UnknownLexicon` | none | Raised by the global registry `parse_record` reads, which Rust does not have. |
+| `VerificationError` | `proof::VerifyError` |  |
+
+## `fastatp.authz`
+
+| Python | Rust | Note |
+| --- | --- | --- |
+| `authz.ACTION_SEND` | `authz::ACTION_SEND` |  |
+| `authz.ACTION_SUBSCRIBE` | `server::ACTION_SUBSCRIBE` |  |
+| `authz.AUTH_NAMESPACE` | none | Rust names each collection under it: `CAPABILITY_COLLECTION`, `REVOCATION_COLLECTION`, `DELEGATION_COLLECTION`, `ATTESTATION_COLLECTION`. |
+| `authz.Capability` | `authz::Capability` |  |
+| `authz.Capability.actions` | `authz::Capability::actions` |  |
+| `authz.Capability.collections` | `authz::Capability::collections` |  |
+| `authz.Capability.expires_at` | `authz::Capability::expires_at` |  |
+| `authz.Capability.is_expired` | `authz::Capability::is_expired` |  |
+| `authz.Capability.is_expired(now=)` | `authz::Capability::is_expired` | Rust always takes the time, in microseconds since the Unix epoch. |
+| `authz.Capability.note` | `authz::Capability::note` |  |
+| `authz.Capability.nsid` | `server::CAPABILITY_COLLECTION` | The collection is a constant in Rust; a record type has no class attribute. |
+| `authz.Capability.subject` | `authz::Capability::subject` |  |
+| `authz.Capability.wg_public_key` | `authz::Capability::wg_public_key` |  |
+| `authz.ChainLink` | not yet | See `walk_delegation_chain`. |
+| `authz.ChainLink.delegation` | not yet | See `walk_delegation_chain`. |
+| `authz.ChainLink.issuer` | not yet | See `walk_delegation_chain`. |
+| `authz.ChainLink.rkey` | not yet | See `walk_delegation_chain`. |
+| `authz.Delegation` | `authz::Delegation` |  |
+| `authz.Delegation.expires_at` | `authz::Delegation::expires_at` |  |
+| `authz.Delegation.is_expired` | `authz::Delegation::is_expired` |  |
+| `authz.Delegation.is_expired(now=)` | `authz::Delegation::is_expired` | Rust always takes the time, in microseconds since the Unix epoch. |
+| `authz.Delegation.issuer` | `authz::Delegation::issuer` |  |
+| `authz.Delegation.note` | `authz::Delegation::note` |  |
+| `authz.Delegation.nsid` | `authz::DELEGATION_COLLECTION` | The collection is a constant in Rust; a record type has no class attribute. |
+| `authz.Delegation.scope` | `authz::Delegation::scope` |  |
+| `authz.Delegation.subject` | `authz::Delegation::subject` |  |
+| `authz.MemoryWireGuardInterface` | `authz::MemoryWireGuard` |  |
+| `authz.MemoryWireGuardInterface.add_peer` | `authz::MemoryWireGuard::add_peer` |  |
+| `authz.MemoryWireGuardInterface.endpoints` | `authz::MemoryWireGuard::endpoints` |  |
+| `authz.MemoryWireGuardInterface.peers` | `authz::MemoryWireGuard::peers` |  |
+| `authz.MemoryWireGuardInterface.public_key` | `authz::MemoryWireGuard::public_key`, `authz::MemoryWireGuard::with_public_key` |  |
+| `authz.MemoryWireGuardInterface.remove_peer` | `authz::MemoryWireGuard::remove_peer` |  |
+| `authz.MemoryWireGuardInterface.set_endpoint` | `authz::MemoryWireGuard::set_endpoint` |  |
+| `authz.OVERLAY_PREFIX` | `authz::OVERLAY_PREFIX` |  |
+| `authz.ReconcileReport` | `authz::ReconcileReport` |  |
+| `authz.ReconcileReport.added` | `authz::ReconcileReport::added` |  |
+| `authz.ReconcileReport.changed` | `authz::ReconcileReport::changed` |  |
+| `authz.ReconcileReport.expired` | `authz::ReconcileReport::expired` |  |
+| `authz.ReconcileReport.failed` | `authz::ReconcileReport::failed` |  |
+| `authz.ReconcileReport.kept` | `authz::ReconcileReport::kept` |  |
+| `authz.ReconcileReport.removed` | `authz::ReconcileReport::removed` |  |
+| `authz.RepoSource` | none | A type for "a repo, or something that has one". Rust takes a `&Repo`. |
+| `authz.Revocation` | `authz::Revocation` |  |
+| `authz.Revocation.capability_cid` | `authz::Revocation::capability_cid` |  |
+| `authz.Revocation.capability_rkey` | `authz::Revocation::capability_rkey` |  |
+| `authz.Revocation.nsid` | `authz::REVOCATION_COLLECTION` | The collection is a constant in Rust; a record type has no class attribute. |
+| `authz.Revocation.reason` | `authz::Revocation::reason` |  |
+| `authz.Revocation.revoked_at` | `authz::Revocation::revoked_at` |  |
+| `authz.Revocation.subject` | `authz::Revocation::subject` |  |
+| `authz.WIREGUARD_SERVICE_TYPE` | `authz::WIREGUARD_SERVICE_TYPE` |  |
+| `authz.WgToolInterface` | `authz::WgTool` |  |
+| `authz.WgToolInterface(run_command=)` | `authz::WgTool::with_runner` |  |
+| `authz.WgToolInterface(check_overlay=)` | `authz::WgTool::with_runner` | `with_runner` does not check the kernel; `new` does. |
+| `authz.WgToolInterface.add_peer` | `authz::WgTool::add_peer` |  |
+| `authz.WgToolInterface.peers` | `authz::WgTool::peers` |  |
+| `authz.WgToolInterface.public_key` | `authz::WgTool::public_key` |  |
+| `authz.WgToolInterface.remove_peer` | `authz::WgTool::remove_peer` |  |
+| `authz.WgToolInterface.set_endpoint` | `authz::WgTool::set_endpoint` |  |
+| `authz.WireGuardInterface` | `authz::WireGuardInterface` | **Python changes in 0.5.0:** `public_key` and `set_endpoint` join the protocol, as the Rust trait has them. Until then an interface may lack them, and an app on one is told its key. |
+| `authz.WireGuardInterface.add_peer` | `authz::WireGuardInterface::add_peer` |  |
+| `authz.WireGuardInterface.peers` | `authz::WireGuardInterface::peers` |  |
+| `authz.WireGuardInterface.remove_peer` | `authz::WireGuardInterface::remove_peer` |  |
+| `authz.WireGuardPeerInfo` | `authz::WireGuardPeer` |  |
+| `authz.WireGuardPeerInfo.allowed_ips` | `authz::WireGuardPeer::allowed_ips` |  |
+| `authz.WireGuardPeerInfo.endpoint` | `authz::WireGuardPeer::endpoint` |  |
+| `authz.WireGuardPeerInfo.public_key` | `authz::WireGuardPeer::public_key` |  |
+| `authz.WireGuardPeerInfo.tunnel_ip` | `authz::WireGuardPeer::tunnel_ip` |  |
+| `authz.WireGuardReconciler` | `authz::Reconciler` |  |
+| `authz.WireGuardReconciler(pinned_pubkeys=)` | `authz::Reconciler::pinned` |  |
+| `authz.WireGuardReconciler.grant` | `authz::Reconciler::grant` |  |
+| `authz.WireGuardReconciler.grant(actions=)` | `authz::Grant::actions` |  |
+| `authz.WireGuardReconciler.grant(collections=)` | `authz::Grant::collections` |  |
+| `authz.WireGuardReconciler.grant(expires_at=)` | `authz::Grant::expires_at` |  |
+| `authz.WireGuardReconciler.grant(note=)` | `authz::Grant::note` |  |
+| `authz.WireGuardReconciler.grant(wg_public_key=)` | `authz::Grant::by_key`, `authz::Grant::wg_public_key` |  |
+| `authz.WireGuardReconciler.reconcile` | `authz::Reconciler::reconcile` |  |
+| `authz.WireGuardReconciler.reconcile(now=)` | `authz::Reconciler::reconcile_at` |  |
+| `authz.WireGuardReconciler.revoke` | `authz::Reconciler::revoke` |  |
+| `authz.WireGuardReconciler.revoke(reason=)` | `authz::Reconciler::revoke` | Always given in Rust. |
+| `authz.WireGuardReconciler.run` | `authz::Reconciler::reconcile` | A loop that calls `reconcile` is the application's, on its own runtime: the crate starts no task. |
+| `authz.WireGuardReconciler.run(interval=)` | none | See `run`. |
+| `authz.build_wireguard_service` | `authz::WireGuardPeer::uri` | Rust gives the `wg://` URI the service entry carries. The entry around it is a `Value` the builder writes: see `build_did_document`. |
+| `authz.build_wireguard_service(endpoint=)` | `authz::WireGuardPeer::endpoint` |  |
+| `authz.check_overlay_support` | `authz::check_overlay_support` |  |
+| `authz.check_overlay_support(proc_root=)` | `authz::check_overlay_support` | Always given in Rust. |
+| `authz.live_capabilities` | `authz::live_capabilities` |  |
+| `authz.live_capabilities(now=)` | `authz::live_capabilities` | Rust always takes the time, in microseconds since the Unix epoch. |
+| `authz.live_delegations` | `authz::live_delegations` |  |
+| `authz.live_delegations(now=)` | `authz::live_delegations` | Rust always takes the time, in microseconds since the Unix epoch. |
+| `authz.live_delegations(issuer=)` | `authz::live_delegations` |  |
+| `authz.overlay_address` | `authz::overlay_address` |  |
+| `authz.parse_wireguard_service` | `authz::WireGuardPeer::from_document` |  |
+| `authz.walk_delegation_chain` | not yet | Rust walks the chain inside `PeerServer::browser_caller` and does not offer the walk on its own, for a doorman that is not the browser gate's. |
+| `authz.walk_delegation_chain(now=)` | not yet | See `walk_delegation_chain`. |
+
+## `fastatp.hooks`
+
+| Python | Rust | Note |
+| --- | --- | --- |
+| `hooks.ANSWERS` | `policy::Next::ALL` |  |
+| `hooks.DeprecatedKey` | `policy::DeprecatedKey` |  |
+| `hooks.DeprecatedKey.algorithm` | `policy::DeprecatedKey::algorithm` |  |
+| `hooks.DeprecatedKey.did` | `policy::DeprecatedKey::did` |  |
+| `hooks.DeprecatedKey.successor` | `policy::DeprecatedKey::successor` |  |
+| `hooks.DeprecatedKey.where` | `policy::DeprecatedKey::seen` | `where` is a keyword in Rust. |
+| `hooks.DeprecatedKeyHandler` | `policy::DeprecatedKeyHandler` |  |
+| `hooks.DroppedHandler` | `policy::DroppedHandler` |  |
+| `hooks.FOLLOW_ENDINGS` | `policy::Ended::ALL` |  |
+| `hooks.FollowEnded` | `policy::FollowEnded` |  |
+| `hooks.FollowEnded.cause` | `policy::FollowEnded::cause` |  |
+| `hooks.FollowEnded.did` | `policy::FollowEnded::did` |  |
+| `hooks.FollowEnded.error` | `policy::FollowEnded::error` |  |
+| `hooks.FollowEndedHandler` | `policy::FollowEndedHandler` |  |
+| `hooks.KEY_PLACES` | `policy::Seen::ALL` |  |
+| `hooks.READ_REFUSALS` | `policy::Unadmitted::ALL` |  |
+| `hooks.REFUSALS` | `policy::Refusal::ALL` |  |
+| `hooks.Refusal` | `policy::Refused` | `policy::Refusal` is the kind of refusal, which Python writes as a string. |
+| `hooks.Refusal.did` | `policy::Refused::did` |  |
+| `hooks.Refusal.error` | `policy::Refused::error` |  |
+| `hooks.Refusal.kind` | `policy::Refused::kind` |  |
+| `hooks.RefusalHandler` | `policy::RefusalHandler` |  |
+| `hooks.RefusedRead` | `policy::RefusedRead` |  |
+| `hooks.RefusedRead.caller` | `policy::RefusedRead::caller` |  |
+| `hooks.RefusedRead.reason` | `policy::RefusedRead::why` |  |
+| `hooks.RefusedRead.repo` | `policy::RefusedRead::repo` |  |
+| `hooks.RefusedReadHandler` | `policy::RefusedReadHandler` |  |
