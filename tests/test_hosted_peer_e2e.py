@@ -95,7 +95,7 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
     assert phases["owner-pull-device2-repo"] == 200
     assert phases["stranger-pull-device2-repo"] == 404
     device2 = builder.handles[report["pen2_did"]].repo
-    assert device2.commit.verify(crypto.decode_did_key(report["pen2_did"]))
+    assert device2.commit.verify(crypto.decode_ecdsa_did_key(report["pen2_did"]))
     d2_note = device2.get_record("com.example.hosted.note", "d2-1")
     assert d2_note is not None and d2_note["text"] == "written on device 2"
     assert live_capabilities(device2) == {}
@@ -106,7 +106,7 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
     synced = await Repo.create(twin, crypto.generate_keypair("k256"))
     await synced.import_car(
         Path(report["files"]["device2-sync"]).read_bytes(),
-        verify_key=crypto.decode_did_key(report["pen_did"]),  # the pen of that moment
+        verify_key=crypto.decode_ecdsa_did_key(report["pen_did"]),  # the pen of that moment
     )
     note = synced.get_record("com.example.hosted.note", "note-1")
     assert note is not None and note["text"] == "hello hosted world"
@@ -132,7 +132,7 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
     assert report["rotated_chain_pages"] == 2
     assert report["next_secret_differs"] is True  # the typed secret is spent
     assert phases["recovery-put-chain"] == 201
-    new_pen = crypto.decode_did_key(report["new_pen_did"])
+    new_pen = crypto.decode_ecdsa_did_key(report["new_pen_did"])
     assert crypto.encode_did_key(builder.head_key(twin)) == report["new_pen_did"]
     # the new pen pulled the repo as its owner BEFORE it had signed anything:
     # the builder's rule reads the chain head, not the hosted head commit

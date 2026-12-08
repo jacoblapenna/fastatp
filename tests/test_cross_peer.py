@@ -87,7 +87,7 @@ def done(identity: Identity) -> None:
 
 def cold_key() -> tuple[crypto.AnyPrivateKey, str]:
     key = crypto.generate_key(crypto.ROTATION_ALGORITHM)
-    return key, crypto.encode_any_did_key(key.public_key())
+    return key, crypto.encode_did_key(key.public_key())
 
 
 def multikey(identity: Identity) -> str:
@@ -373,7 +373,7 @@ async def test_a_post_quantum_identity_goes_back_and_forth(cross_bin, tmp_path):
     # Python loads the Rust peer's post-quantum pen without being told
     identity = await python(tmp_path)
     assert crypto.algorithm_of(identity.signer.public_key) == pq
-    assert crypto.encode_any_multikey(identity.signer.public_key) == minted["pen"]
+    assert crypto.encode_multikey(identity.signer.public_key) == minted["pen"]
     assert identity.repo.commit.verify(identity.signer.public_key)
     identity.chain.verify()
     await identity.repo.put_record(NOTE, "second", {"text": "from python"})

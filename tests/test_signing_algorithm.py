@@ -125,7 +125,7 @@ async def test_a_post_quantum_peer_signs_every_commit_with_its_pen():
     assert crypto.algorithm_of(named) == PQ
     # and a reader of atproto's two curves finds no key it knows there
     with pytest.raises(CryptoError):
-        crypto.decode_multikey(method["publicKeyMultibase"])
+        crypto.decode_ecdsa_multikey(method["publicKeyMultibase"])
 
 
 async def test_a_commit_signature_is_never_a_rotation_signature():
@@ -162,7 +162,7 @@ async def test_a_post_quantum_identity_is_minted_once_and_loaded_from_then_on(tm
     alice = await Identity.bootstrap(domain="alice.example", state_dir=tmp_path, algorithm=PQ)
     await alice.repo.put_record(Note.nsid, "first", Note(text="hello"))
     head = alice.repo.commit.cid()
-    pen = crypto.encode_any_multikey(alice.signer.public_key)
+    pen = crypto.encode_multikey(alice.signer.public_key)
     alice.storage.close()
     meta = json.loads((tmp_path / "identity.json").read_text())
     assert meta["curve"] == PQ and meta["public_key"] == pen
@@ -170,7 +170,7 @@ async def test_a_post_quantum_identity_is_minted_once_and_loaded_from_then_on(tm
 
     # the same state loads without being told the algorithm again
     again = await Identity.bootstrap(domain="alice.example", state_dir=tmp_path)
-    assert crypto.encode_any_multikey(again.signer.public_key) == pen
+    assert crypto.encode_multikey(again.signer.public_key) == pen
     assert again.curve == PQ
     assert again.repo.commit.cid() == head
     await again.repo.put_record(Note.nsid, "second", Note(text="again"))
@@ -184,7 +184,7 @@ async def test_changing_algorithm_is_a_rotation(tmp_path):
     alice = await Identity.bootstrap(
         domain="alice.example",
         state_dir=tmp_path,
-        next_rotation_keys=[crypto.encode_any_did_key(cold.public_key())],
+        next_rotation_keys=[crypto.encode_did_key(cold.public_key())],
     )
     await alice.repo.put_record(Note.nsid, "first", Note(text="hello"))
     assert len(alice.repo.commit.sig) == 64
@@ -196,7 +196,7 @@ async def test_changing_algorithm_is_a_rotation(tmp_path):
     await alice.rotate(
         new_pen,
         cold,
-        next_rotation_keys=[crypto.encode_any_did_key(following.public_key())],
+        next_rotation_keys=[crypto.encode_did_key(following.public_key())],
     )
     # one commit re-vouches for the whole repo under the new key
     assert alice.curve == PQ

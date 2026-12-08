@@ -84,7 +84,7 @@ async def test_tampered_rust_proof_is_refused_by_python(cross_bin, tmp_path):
 
 async def test_rust_repo_car_imports_into_python(cross_bin, tmp_path):
     manifest = _rust_artifacts(cross_bin, tmp_path)
-    verify_key = crypto.decode_multikey(manifest["multikey"])
+    verify_key = crypto.decode_ecdsa_multikey(manifest["multikey"])
 
     target = await Repo.create(manifest["did"], crypto.generate_keypair("k256"))
     await target.import_car((tmp_path / "repo.car").read_bytes(), verify_key=verify_key)

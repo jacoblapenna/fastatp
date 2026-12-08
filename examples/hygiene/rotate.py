@@ -37,7 +37,7 @@ from pathlib import Path
 from fastatp import build_did_document
 from fastatp.crypto import (
     ROTATION_ALGORITHM,
-    encode_any_did_key,
+    encode_did_key,
     generate_key,
     generate_keypair,
     load_key,
@@ -94,7 +94,7 @@ async def main() -> None:
         await identity.rotate(
             new_signing_key,
             rotation_pen,
-            next_rotation_keys=[encode_any_did_key(next_pen.public_key())],
+            next_rotation_keys=[encode_did_key(next_pen.public_key())],
         )  # rejects a wrong or spent pen before mutating
     except DIDDocumentInvalid as exc:
         sys.exit(

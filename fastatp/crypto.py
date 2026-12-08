@@ -55,6 +55,8 @@ __all__ = [
     "decode_any_did_key",
     "decode_any_multikey",
     "decode_did_key",
+    "decode_ecdsa_did_key",
+    "decode_ecdsa_multikey",
     "decode_multikey",
     "encode_any_did_key",
     "encode_any_multikey",
@@ -242,14 +244,35 @@ def _public_key(algorithm: str, raw: bytes) -> AnyPublicKey:
 # --- Multikey / did:key -------------------------------------------------------
 
 
-def encode_multikey(public_key: PublicKey) -> str:
-    """Multibase (base58btc) multicodec-prefixed compressed public key."""
-    curve_name(public_key.curve)  # an ECDSA key on a curve atproto knows
+def encode_multikey(public_key: AnyPublicKey) -> str:
+    """Multibase (base58btc) multicodec-prefixed public key, of any algorithm
+    FastATP knows."""
     return _core.crypto_encode_multikey(*_public_bytes(public_key))
 
 
-def decode_multikey(multikey: str) -> PublicKey:
-    """Decode a Multikey multibase string to a public key."""
+def encode_did_key(public_key: AnyPublicKey) -> str:
+    """The ``did:key`` that names a public key, of any algorithm FastATP knows."""
+    return "did:key:" + encode_multikey(public_key)
+
+
+def decode_any_multikey(multikey: str) -> AnyPublicKey:
+    """Decode a Multikey of any algorithm FastATP knows."""
+    name, raw = _core.crypto_decode_multikey(multikey, False)
+    _warn_if_deprecated(name)
+    return _public_key(name, raw)
+
+
+def decode_any_did_key(did_key: str) -> AnyPublicKey:
+    """Decode a ``did:key`` of any algorithm FastATP knows."""
+    return decode_any_multikey(_did_key_multikey(did_key))
+
+
+def decode_ecdsa_multikey(multikey: str) -> PublicKey:
+    """Decode a Multikey that must name an ECDSA key on one of atproto's two
+    curves; a key of any other algorithm is refused.
+
+    The places that stay ECDSA (a ``did:key`` identity, a delegated key, a
+    browser pen: ADR 0009, decision 5) read keys through this."""
     name, point = _core.crypto_decode_multikey(multikey, True)
     _warn_if_deprecated(name)
     key = _public_key(name, point)
@@ -257,23 +280,60 @@ def decode_multikey(multikey: str) -> PublicKey:
     return key
 
 
-def encode_did_key(public_key: PublicKey) -> str:
-    return "did:key:" + encode_multikey(public_key)
+def decode_ecdsa_did_key(did_key: str) -> PublicKey:
+    """Decode a ``did:key`` that must name an ECDSA key on one of atproto's
+    two curves; a key of any other algorithm is refused."""
+    return decode_ecdsa_multikey(_did_key_multikey(did_key))
+
+
+def _did_key_multikey(did_key: str) -> str:
+    if not did_key.startswith("did:key:"):
+        raise CryptoError("not a did:key")
+    return did_key[len("did:key:") :]
+
+
+# --- earlier names, kept so nothing that imports them breaks -----------------
+def _renamed(old: str, new: str, why: str = "") -> None:
+    warnings.warn(
+        f"fastatp.crypto.{old} is deprecated: use {new}{why}",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+
+
+def decode_multikey(multikey: str) -> PublicKey:
+    """Deprecated: :func:`decode_ecdsa_multikey` under its earlier name.
+
+    The name does not say that it refuses every key but an ECDSA one, and in
+    the Rust crate the same name reads a key of any algorithm. Here it keeps
+    refusing: say which reader is meant with :func:`decode_ecdsa_multikey`
+    or :func:`decode_any_multikey`."""
+    _renamed("decode_multikey", "decode_ecdsa_multikey", _WHICH_READER)
+    return decode_ecdsa_multikey(multikey)
 
 
 def decode_did_key(did_key: str) -> PublicKey:
-    if not did_key.startswith("did:key:"):
-        raise CryptoError("not a did:key")
-    return decode_multikey(did_key[len("did:key:") :])
+    """Deprecated: :func:`decode_ecdsa_did_key` under its earlier name (see
+    :func:`decode_multikey`)."""
+    _renamed("decode_did_key", "decode_ecdsa_did_key", _WHICH_READER)
+    return decode_ecdsa_did_key(did_key)
 
 
-# --- keys of any algorithm ---------------------------------------------------
-#
-# Rotation keys may be ECDSA or ML-DSA-87, and so may a signing key whose
-# builder chose a post-quantum pen (ADR 0009). These functions take and
-# return either. The ECDSA-only functions above stay what atproto's keys go
-# through: a post-quantum key never passes for one of them, and whether a
-# peer accepts one at all is its own setting (accepted_algorithms).
+_WHICH_READER = (
+    ", which refuses the same keys, or the decode_any_ reader for a key of any algorithm"
+)
+
+
+def encode_any_multikey(public_key: AnyPublicKey) -> str:
+    """Deprecated: :func:`encode_multikey`, which takes a key of any algorithm."""
+    _renamed("encode_any_multikey", "encode_multikey")
+    return encode_multikey(public_key)
+
+
+def encode_any_did_key(public_key: AnyPublicKey) -> str:
+    """Deprecated: :func:`encode_did_key`, which takes a key of any algorithm."""
+    _renamed("encode_any_did_key", "encode_did_key")
+    return encode_did_key(public_key)
 
 
 def algorithm_of(key: AnyPrivateKey | AnyPublicKey) -> str:
@@ -314,28 +374,6 @@ def private_key_bytes(private_key: AnyPrivateKey) -> bytes:
     if isinstance(private_key, mldsa.MLDSA87PrivateKey):
         return private_key.private_bytes_raw()
     return private_key.private_numbers().private_value.to_bytes(32, "big")
-
-
-def encode_any_multikey(public_key: AnyPublicKey) -> str:
-    """Multibase (base58btc) multicodec-prefixed public key of any algorithm."""
-    return _core.crypto_encode_multikey(*_public_bytes(public_key))
-
-
-def decode_any_multikey(multikey: str) -> AnyPublicKey:
-    """Decode a Multikey of any algorithm FastATP knows."""
-    name, raw = _core.crypto_decode_multikey(multikey, False)
-    _warn_if_deprecated(name)
-    return _public_key(name, raw)
-
-
-def encode_any_did_key(public_key: AnyPublicKey) -> str:
-    return "did:key:" + encode_any_multikey(public_key)
-
-
-def decode_any_did_key(did_key: str) -> AnyPublicKey:
-    if not did_key.startswith("did:key:"):
-        raise CryptoError("not a did:key")
-    return decode_any_multikey(did_key[len("did:key:") :])
 
 
 def sign_any(private_key: AnyPrivateKey, message: bytes, *, context: bytes = b"") -> bytes:
@@ -461,7 +499,7 @@ class SoftwareSigner:
         return sign_any(self._private_key, message, context=context)
 
     def __repr__(self) -> str:
-        name = encode_any_did_key(self.public_key)
+        name = encode_did_key(self.public_key)
         # a large key is not printed whole
         return f"SoftwareSigner({name if len(name) <= 80 else name[:64] + '...'})"
 
@@ -490,7 +528,7 @@ async def sign_with(signer: Signer, message: bytes) -> bytes:
         # taken as it is and checked
         signature = bytes(raw)
     if not verify_commit_signature(public_key, message, signature):
-        name = encode_any_did_key(public_key)
+        name = encode_did_key(public_key)
         raise CryptoError(
             f"signer {name if len(name) <= 80 else name[:64] + '...'} returned a signature"
             " that does not verify against its own public key; nothing was committed"

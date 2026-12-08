@@ -129,13 +129,13 @@ def test_legacy_2019_verification_methods():
 def test_foreign_multikey_round_trip():
     """Known-answer multikey strings (not self-generated) parse and re-encode
     identically. From MarshalX/atproto@d2e4214 test_did.py:8."""
-    from fastatp.crypto import decode_multikey, encode_multikey
+    from fastatp.crypto import decode_ecdsa_multikey, encode_multikey
 
     for multikey in (
         "zQ3shc6V2kvUxn7hNmPy9JMToKT7u2NH27SnKNxGL1GcBcS4j",  # k256
         "zDnaembgSGUhZULN2Caob4HLJPaxBh92N7rtH21TErzqf8HQo",  # p256
     ):
-        assert encode_multikey(decode_multikey(multikey)) == multikey
+        assert encode_multikey(decode_ecdsa_multikey(multikey)) == multikey
 
 
 # --- syntax strictness pins (differences the interop vectors don't cover) -------

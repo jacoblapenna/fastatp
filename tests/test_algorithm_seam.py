@@ -110,7 +110,7 @@ def test_decoding_a_deprecated_public_key_warns(p256_deprecated):
         warnings.simplefilter("ignore")
         did = crypto.encode_did_key(crypto.generate_keypair("p256").public_key())
     with pytest.warns(DeprecationWarning, match="rotate onto a k256"):
-        crypto.decode_did_key(did)
+        crypto.decode_ecdsa_did_key(did)
 
 
 def test_verifying_with_a_deprecated_key_warns_and_still_verifies(p256_deprecated):
@@ -127,7 +127,7 @@ def test_an_algorithm_that_is_not_deprecated_is_silent(p256_deprecated):
         warnings.simplefilter("error")
         key = crypto.generate_keypair("k256")
         did = crypto.encode_did_key(key.public_key())
-        crypto.decode_did_key(did)
+        crypto.decode_ecdsa_did_key(did)
         signature = crypto.sign_message(key, b"hello")
         assert crypto.verify_signature(key.public_key(), b"hello", signature)
 

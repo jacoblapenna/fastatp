@@ -18,7 +18,7 @@ from fastatp.crypto import (
     PublicKey,
     accepted_algorithms,
     decode_any_multikey,
-    encode_any_multikey,
+    encode_multikey,
 )
 from fastatp.exceptions import CryptoError, DIDDocumentInvalid
 from fastatp.lex.types import base58btc_decode, validate_did
@@ -171,7 +171,7 @@ def build_did_document(
             VerificationMethod(
                 id=f"{did}#{fragment}",
                 controller=did,
-                public_key_multibase=encode_any_multikey(signing_key),
+                public_key_multibase=encode_multikey(signing_key),
             )
         ],
         rotation_keys=list(rotation_keys or []),

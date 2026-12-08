@@ -27,7 +27,7 @@ from fastatp.cid import CID
 from fastatp.crypto import (
     MLDSA87,
     decode_any_did_key,
-    encode_any_did_key,
+    encode_did_key,
     generate_key,
     generate_keypair,
     sign_any,
@@ -49,7 +49,7 @@ assert CID.decode(str(cid)) == cid
 # every algorithm signs, and a signature verifies for its message alone
 for algorithm in ("k256", "p256", MLDSA87):
     key = generate_key(algorithm)
-    public = decode_any_did_key(encode_any_did_key(key.public_key()))
+    public = decode_any_did_key(encode_did_key(key.public_key()))
     signature = sign_any(key, b"signed mail")
     assert verify_any(public, b"signed mail", signature), algorithm
     assert not verify_any(public, b"signed male", signature), algorithm

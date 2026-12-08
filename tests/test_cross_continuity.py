@@ -189,7 +189,7 @@ def test_an_unlisted_key_is_refused_by_both(cross_bin, tmp_path):
     payload = _python_chain(2).to_json()
     thief = crypto.generate_key(crypto.ROTATION_ALGORITHM)
     chain = ContinuityChain.from_json(payload)
-    payload["chain"][1]["rotationKey"] = crypto.encode_any_did_key(thief.public_key())
+    payload["chain"][1]["rotationKey"] = crypto.encode_did_key(thief.public_key())
     payload["chain"][1]["signature"] = base64.b64encode(
         crypto.sign_any(
             thief,
@@ -215,7 +215,7 @@ def test_a_spent_key_listed_again_is_refused_by_both(cross_bin, tmp_path):
         next_rotation_key_hashes=[rotation_key_hash(rotation.public_key())],
     )
     signature = crypto.sign_any(rotation, page_payload(doc, chain.head), context=ROTATION_CONTEXT)
-    chain.pages.append(ChainPage(doc, signature, crypto.encode_any_did_key(rotation.public_key())))
+    chain.pages.append(ChainPage(doc, signature, crypto.encode_did_key(rotation.public_key())))
     _refused_by_both(cross_bin, tmp_path, chain.to_json(), "lists a spent rotation key again")
 
 
@@ -229,7 +229,7 @@ def test_a_spent_key_signing_without_a_listing_is_refused_by_both(cross_bin, tmp
 def test_a_non_hash_in_a_hash_list_is_refused_by_both(cross_bin, tmp_path):
     payload = _python_chain(2).to_json()
     payload["chain"][1]["document"]["nextRotationKeyHashes"] = [
-        crypto.encode_any_did_key(crypto.generate_key(crypto.ROTATION_ALGORITHM).public_key())
+        crypto.encode_did_key(crypto.generate_key(crypto.ROTATION_ALGORITHM).public_key())
     ]
     _refused_by_both(cross_bin, tmp_path, payload, "not a rotation key hash")
 

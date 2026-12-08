@@ -51,7 +51,7 @@ from fastatp.crypto import (
     AnyPublicKey,
     _public_bytes,
     decode_any_did_key,
-    encode_any_did_key,
+    encode_did_key,
     sign_any,
 )
 from fastatp.did.document import DIDDocument, build_did_document
@@ -244,7 +244,7 @@ class ContinuityChain:
             self._pages(), new_document.to_json_dict(), *_public_bytes(public)
         )
         signature = sign_any(rotation_private_key, payload, context=ROTATION_CONTEXT)
-        page = ChainPage(new_document, signature, encode_any_did_key(public))
+        page = ChainPage(new_document, signature, encode_did_key(public))
         self.pages.append(page)
         return page
 
