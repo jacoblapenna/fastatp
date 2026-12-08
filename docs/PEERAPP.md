@@ -413,7 +413,7 @@ requester yet), and it should NOT need a public intake endpoint of its own
 contact via the bulletin board (PHILOSOPHY.md "First contact"): the *requester*
 posts a signed **want ad** on the public board carrying its WG public key +
 reachability; the private service — whose only move is *outbound* (subscribe to
-the board) — sees it, answers with a signed **engagement record** (its channel's
+the board) — sees it, answers with a signed **engagement record** (its interface's
 key + endpoint, same attestation shape as the private-response pattern), and
 both sides admit each other by key. The request architecture is the response
 architecture.

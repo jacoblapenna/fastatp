@@ -416,7 +416,9 @@ pub struct PrivateChannel {
     endpoint: Option<String>,
     expires_at: String,
     issuer_did: String,
-    app: Weak<Inner>,
+    /// The app the channel is part of, kept for as long as the channel
+    /// is held: closing it takes its counterpart off the app's interface.
+    app: Arc<Inner>,
 }
 
 impl std::fmt::Debug for PrivateChannel {
@@ -489,11 +491,9 @@ impl PrivateChannel {
     /// names it.
     pub async fn close(&self) -> Result<(), AppError> {
         self.handle.unregister().await?;
-        if let Some(app) = self.app.upgrade() {
-            let writer = app.server.primary();
-            let _one_at_a_time = writer.authz_lock().await;
-            app.let_go_channel(self.did()).await;
-        }
+        let writer = self.app.server.primary();
+        let _one_at_a_time = writer.authz_lock().await;
+        self.app.let_go_channel(self.did()).await;
         Ok(())
     }
 }
@@ -591,7 +591,9 @@ struct Attestations {
     order: VecDeque<String>,
     /// `context -> (who signed it, the attestation)`, newest last.
     held: HashMap<String, Vec<(String, Attestation)>>,
-    waiting: HashMap<(String, String), oneshot::Sender<Attestation>>,
+    /// Everyone waiting for one, by `(context, who signs it)`: two
+    /// requests may wait for the same attestation.
+    waiting: HashMap<(String, String), Vec<oneshot::Sender<Attestation>>>,
 }
 
 impl Attestations {
@@ -608,9 +610,13 @@ impl Attestations {
                 self.held.remove(&oldest);
             }
         }
-        if let Some(waiter) = self.waiting.remove(&(context, issuer.to_owned())) {
-            // the one waiting gave up at this moment: nobody to tell
-            let _ = waiter.send(attestation);
+        for waiter in self
+            .waiting
+            .remove(&(context, issuer.to_owned()))
+            .unwrap_or_default()
+        {
+            // one that gave up at this moment: nobody to tell
+            let _ = waiter.send(attestation.clone());
         }
     }
 
@@ -989,7 +995,11 @@ impl Inner {
                 return Some(held);
             }
             let (found, waiting) = oneshot::channel();
-            attestations.waiting.insert(key.clone(), found);
+            attestations
+                .waiting
+                .entry(key.clone())
+                .or_default()
+                .push(found);
             waiting
         };
         let found = match limit {
@@ -998,7 +1008,14 @@ impl Inner {
         };
         let found = found.and_then(Result::ok);
         if found.is_none() {
-            lock(&self.attestations).waiting.remove(&key);
+            // this one gave up: the others waiting for the same stay
+            let mut attestations = lock(&self.attestations);
+            if let Some(still) = attestations.waiting.get_mut(&key) {
+                still.retain(|waiter| !waiter.is_closed());
+                if still.is_empty() {
+                    attestations.waiting.remove(&key);
+                }
+            }
         }
         found
     }
@@ -1723,7 +1740,7 @@ impl PeerApp {
                 .or_else(|| self.inner.channel_endpoint.clone()),
             expires_at,
             issuer_did: issuer_did.to_owned(),
-            app: Arc::downgrade(&self.inner),
+            app: Arc::clone(&self.inner),
         })
     }
 

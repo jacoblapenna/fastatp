@@ -250,7 +250,10 @@ class MemoryWireGuardInterface:
         self._peers[validate_wireguard_key(public_key)] = allowed_ips
 
     def set_endpoint(self, public_key: str, endpoint: str) -> None:
-        self._endpoints[validate_wireguard_key(public_key)] = _checked_endpoint(endpoint)
+        validate_wireguard_key(public_key)
+        if public_key not in self._peers:
+            raise EnforcementError(f"no peer {public_key!r} to set an endpoint for: add it first")
+        self._endpoints[public_key] = _checked_endpoint(endpoint)
 
     def remove_peer(self, public_key: str) -> None:
         self._peers.pop(public_key, None)
@@ -331,9 +334,13 @@ class WgToolInterface:
     def public_key(self) -> str:
         """This interface's own public key (``wg show <ifname> public-key``):
         the one key every tunnel to this host is addressed to (ADR 0012)."""
-        return validate_wireguard_key(
-            self._invoke(["wg", "show", self.ifname, "public-key"]).strip()
-        )
+        said = self._invoke(["wg", "show", self.ifname, "public-key"]).strip()
+        if said == "(none)":
+            raise EnforcementError(
+                f"{self.ifname!r} has no private key, so no public key to be reached by: "
+                f"set one (wg set {self.ifname} private-key <file>)"
+            )
+        return validate_wireguard_key(said)
 
     def add_peer(self, public_key: str, allowed_ips: str) -> None:
         validate_wireguard_key(public_key)
@@ -346,9 +353,12 @@ class WgToolInterface:
         """Say where a peer is sent to (``host:port``): what the side that
         sends the first packet needs, and the other side learns from it."""
         validate_wireguard_key(public_key)
-        self._invoke(
-            ["wg", "set", self.ifname, "peer", public_key, "endpoint", _checked_endpoint(endpoint)]
-        )
+        endpoint = _checked_endpoint(endpoint)
+        # `wg set peer K endpoint E` makes K a peer if it is not one, and a
+        # peer is a key that may shake hands: an endpoint never admits
+        if public_key not in self.peers():
+            raise EnforcementError(f"no peer {public_key!r} to set an endpoint for: add it first")
+        self._invoke(["wg", "set", self.ifname, "peer", public_key, "endpoint", endpoint])
 
     def remove_peer(self, public_key: str) -> None:
         validate_wireguard_key(public_key)

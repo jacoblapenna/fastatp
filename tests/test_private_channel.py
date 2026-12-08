@@ -142,6 +142,53 @@ async def test_a_channel_is_reached_through_its_hosts_interface_key():
     # told the key, the same interface serves
     spoken = PeerApp(server, wg_interface=silent, wg_public_key=host_wg)
     assert (await _open(spoken, issuer_did, issuer_wg)).wg_public_key == host_wg
+    # what is not a key is refused when it is given, not at the first channel
+    with pytest.raises(EnforcementError, match="not a valid WireGuard key"):
+        PeerApp(server, wg_interface=silent, wg_public_key="not a key")
+
+
+async def test_an_open_channels_counterpart_stays_through_a_reconcile():
+    """The capability that explains a channel counterpart's key is in the
+    channel's repo, not the app's own, so the app's reconciler would take
+    the key off on its next pass. It is kept while a channel needs it."""
+    from fastatp.authz import MemoryWireGuardInterface, WireGuardReconciler
+
+    key = crypto.generate_keypair("k256")
+    server = await PeerServer.create(Peer(did=TOOL_DID, signing_key=key))
+    interface = MemoryWireGuardInterface()
+    reconciler = WireGuardReconciler(server, interface, resolver=None)
+    app = PeerApp(server, reconciler=reconciler)
+    issuer_did, issuer_wg = _issuer()
+
+    channel = await _open(app, issuer_did, issuer_wg)
+    other = await _open(app, issuer_did, issuer_wg)
+    await reconciler.reconcile()
+    assert set(interface.peers()) == {issuer_wg}
+
+    # closing one channel leaves the key the other still needs...
+    await channel.close()
+    await reconciler.reconcile()
+    assert set(interface.peers()) == {issuer_wg}
+    # ...and closing the last takes it off, and the pin with it
+    await other.close()
+    assert interface.peers() == {}
+    assert issuer_wg not in reconciler.pinned_pubkeys
+
+    # a channel left to end at its TTL stops being held then: the next
+    # reconcile takes the key off
+    await _open(app, issuer_did, issuer_wg, ttl=0.05)
+    await reconciler.reconcile()
+    assert set(interface.peers()) == {issuer_wg}
+    await asyncio.sleep(0.15)
+    await reconciler.reconcile()
+    assert interface.peers() == {}
+
+    # a key the operator pinned is the operator's: a channel never unpins it
+    reconciler.pinned_pubkeys.add(issuer_wg)
+    await (await _open(app, issuer_did, issuer_wg)).close()
+    assert issuer_wg in reconciler.pinned_pubkeys
+    assert set(interface.peers()) == {issuer_wg}
+    await app.aclose()
 
 
 async def test_did_key_issuer_requires_coordinates():

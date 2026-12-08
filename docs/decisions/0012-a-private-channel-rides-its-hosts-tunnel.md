@@ -57,7 +57,8 @@ removed the address allocator, and that sentence is the slip.
    interface is given one or makes one up; a builder with another
    interface says it.
 5. **The follower sets the peer's endpoint when the attestation names
-   one.** The follower is the side that sends the first packet, so it is
+   one and the peer is new to the interface.** A peer that was already
+   there keeps the address it had, whatever a record says about its key. The follower is the side that sends the first packet, so it is
    the side that needs an address to send to, and the attestation is
    where that address is signed. A host learns a follower's address from
    its first packet, as it always did.

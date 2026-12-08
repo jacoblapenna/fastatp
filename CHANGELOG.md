@@ -177,6 +177,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   attested key derives, on port 80, and tells the interface to send that
   peer's WireGuard to the endpoint, when the attestation names one and
   the peer is new to the interface.
+- An open private channel's counterpart stays on the interface through
+  a reconcile (Python). The capability that explains its key is in the
+  channel's repo, not the app's own, so an app with a reconciler removed
+  the key on its next pass and the requester lost its tunnel. The key is
+  kept while a channel needs it. `PrivateChannel.close` takes it off
+  again, unless a capability in the app's repo, another open channel, an
+  attested follow or a pin still needs it; a channel left to end at its
+  TTL stops holding the key then, and the next reconcile removes it.
 - `PeerApp.call` (Python) is answered only by the peer that was called.
   A record of the reply's type with the request's `context_id` from any
   other peer the app followed was returned as the reply. For a private

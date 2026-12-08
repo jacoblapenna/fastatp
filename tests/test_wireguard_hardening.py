@@ -403,17 +403,27 @@ def test_an_interface_says_its_own_key_and_sends_a_peer_where_it_is_told():
 
     def runner(argv: list[str]) -> str:
         calls.append(argv)
-        return f"{own}\n" if argv[-1] == "public-key" else ""
+        if argv[-1] == "public-key":
+            return f"{own}\n"
+        return f"{peer}\tfd00::2/128\n" if argv[-1] == "allowed-ips" else ""
 
     wg = WgToolInterface("wg0", run_command=runner, check_overlay=False)
     assert wg.public_key() == own
     wg.set_endpoint(peer, "host.example:51820")
     wg.set_endpoint(peer, "[fd00::1]:51820")
+    listed = ["wg", "show", "wg0", "allowed-ips"]
     assert calls == [
         ["wg", "show", "wg0", "public-key"],
+        listed,
         ["wg", "set", "wg0", "peer", peer, "endpoint", "host.example:51820"],
+        listed,
         ["wg", "set", "wg0", "peer", peer, "endpoint", "[fd00::1]:51820"],
     ]
+    # `wg set` would make a peer of a key that is not one, and a peer may
+    # shake hands: an endpoint never admits
+    with pytest.raises(EnforcementError, match="add it first"):
+        wg.set_endpoint(own, "host.example:51820")
+    assert calls.pop() == listed
     # an endpoint comes out of a record somebody else signed: anything that
     # is not a host and a port never reaches the tool
     for junk in (
@@ -423,20 +433,28 @@ def test_an_interface_says_its_own_key_and_sends_a_peer_where_it_is_told():
         ":51820",
         "a b:1",
         "-x:1 y",
+        "[fd00::1:51820",
+        "fd00::1:51820",
+        "[nonsense]:51820",
     ):
         with pytest.raises(EnforcementError, match="not a WireGuard endpoint"):
             wg.set_endpoint(peer, junk)
-    assert len(calls) == 3
-    # an interface that answers with something that is not a key is not believed
-    with pytest.raises(FastATPError):
+    assert len(calls) == 5
+    # an interface with no key of its own says so, and one that answers with
+    # something that is not a key is not believed
+    with pytest.raises(EnforcementError, match="has no private key"):
         WgToolInterface(
             "wg0", run_command=lambda argv: "(none)\n", check_overlay=False
         ).public_key()
+    with pytest.raises(FastATPError):
+        WgToolInterface("wg0", run_command=lambda argv: "junk\n", check_overlay=False).public_key()
 
     # the in-memory one is given a key or makes one up, and keeps it
     memory = MemoryWireGuardInterface()
     assert memory.public_key() == memory.public_key() != MemoryWireGuardInterface().public_key()
     assert MemoryWireGuardInterface(public_key=own).public_key() == own
+    with pytest.raises(EnforcementError, match="add it first"):
+        memory.set_endpoint(peer, "host.example:51820")
     memory.add_peer(peer, "fd00::2/128")
     memory.set_endpoint(peer, "host.example:51820")
     assert memory.endpoints() == {peer: "host.example:51820"}

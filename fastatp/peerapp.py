@@ -41,6 +41,7 @@ from fastatp.authz.reconciler import WireGuardReconciler
 from fastatp.authz.wireguard import (
     MemoryWireGuardInterface,
     overlay_address,
+    validate_wireguard_key,
 )
 from fastatp.cid import CID
 from fastatp.crypto import accepted_algorithms, encode_did_key, generate_keypair
@@ -146,6 +147,8 @@ class PrivateChannel:
     endpoint_host: str | None
     expires_at: str
     issuer_did: str
+    # what the app that opened the channel does when it closes
+    _release: Callable[[], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
 
     @property
     def did(self) -> str:
@@ -163,8 +166,13 @@ class PrivateChannel:
         return await self.handle.put_record(collection, rkey, record)
 
     async def close(self) -> None:
-        """Retire the channel now (before its TTL)."""
+        """Retire the channel now (before its TTL): the host stops serving
+        it, and its counterpart's key comes off the interface unless a
+        capability in the app's own repo, another open channel or an
+        attested follow still needs it."""
         await self.handle.unregister()
+        if self._release is not None:
+            await self._release()
 
 
 @dataclass
@@ -419,7 +427,15 @@ class PeerApp:
             reconciler.interface if reconciler else MemoryWireGuardInterface()
         )
         self._channel_endpoint = channel_endpoint
-        self._wg_public_key = wg_public_key
+        # refused here, not when the first channel is opened
+        self._wg_public_key = (
+            validate_wireguard_key(wg_public_key) if wg_public_key is not None else None
+        )
+        # the channels this app has open, by DID: the key the counterpart was
+        # let in by, and the timer that ends the hold when the channel does
+        self._channels: dict[str, tuple[str, asyncio.TimerHandle]] = {}
+        # the keys this app pinned on its reconciler for those channels
+        self._channel_pins: set[str] = set()
         # discovery cache: shipped Attestations seen inbound, by context_id (0015),
         # LRU-bounded so a firehose of attestations can't grow it without bound
         self._attestations: OrderedDict[str, list[tuple[str, Attestation]]] = OrderedDict()
@@ -791,11 +807,13 @@ class PeerApp:
                 raise ValueError(
                     "a did:key issuer must be admitted by public key: pass issuer_wg_public_key"
                 )
-            await recon.grant(
+            _, granted = await recon.grant(
                 issuer_did, wg_public_key=issuer_wg_public_key, actions=(ACTION_SUBSCRIBE,)
             )
         else:
-            await recon.grant(issuer_did, actions=(ACTION_SUBSCRIBE,))  # resolve the doc
+            # resolve the doc
+            _, granted = await recon.grant(issuer_did, actions=(ACTION_SUBSCRIBE,))
+        self._hold_channel_peer(ephemeral_did, granted.wg_public_key, ttl)
 
         expires_at = _iso(datetime.now(UTC) + timedelta(seconds=ttl))
         channel = PrivateChannel(
@@ -806,8 +824,53 @@ class PeerApp:
             endpoint_host=endpoint_host,
             expires_at=expires_at,
             issuer_did=issuer_did,
+            _release=lambda: self._let_go_channel(ephemeral_did),
         )
         return channel
+
+    def _hold_channel_peer(self, channel_did: str, key: str | None, ttl: float) -> None:
+        """Keep an open channel's counterpart on the interface. The
+        capability that explains its key is in the channel's repo, not this
+        app's, so the app's reconciler would take the key off on its next
+        pass: it is pinned for as long as the channel is open."""
+        if key is None:
+            return
+        if self.reconciler is not None and key not in self.reconciler.pinned_pubkeys:
+            self.reconciler.pinned_pubkeys.add(key)
+            self._channel_pins.add(key)
+        # the host stops serving the channel at its TTL: the hold ends with it
+        timer = asyncio.get_running_loop().call_later(ttl, self._end_channel_hold, channel_did)
+        self._channels[channel_did] = (key, timer)
+
+    def _end_channel_hold(self, channel_did: str) -> str | None:
+        """The channel is over: stop pinning its counterpart's key, unless
+        another open channel or an attested follow is on the same key.
+        Returns the key when nothing of this app's holds it any more."""
+        held = self._channels.pop(channel_did, None)
+        if held is None:
+            return None
+        key, timer = held
+        timer.cancel()
+        if any(other[0] == key for other in self._channels.values()):
+            return None
+        if key in self._channel_pins:
+            self._channel_pins.discard(key)
+            if any(followed[0] == key for followed in self._attested.values()):
+                # the follow of that peer needs the pin now
+                self._attested_pins.add(key)
+                return None
+            if self.reconciler is not None:
+                self.reconciler.pinned_pubkeys.discard(key)
+        return key
+
+    async def _let_go_channel(self, channel_did: str) -> None:
+        """A channel was closed: its counterpart's key comes off the
+        interface, unless something else still explains it."""
+        key = self._end_channel_hold(channel_did)
+        if key is None or any(followed[0] == key for followed in self._attested.values()):
+            return
+        if self.reconciler is not None:
+            await self.reconciler._forget_peer(key)
 
     async def attest(
         self, channel: PrivateChannel, context_id: str, *, to: str | None = None
@@ -1164,6 +1227,12 @@ class PeerApp:
         key, added = held
         if any(other[0] == key for other in self._attested.values()):
             return  # another follow is still on the same peer
+        if any(channel[0] == key for channel in self._channels.values()):
+            # an open channel's counterpart: the pin is the channel's now
+            if key in self._attested_pins:
+                self._attested_pins.discard(key)
+                self._channel_pins.add(key)
+            return
         if self.reconciler is None:
             if added:
                 self._wg_interface.remove_peer(key)
@@ -1661,6 +1730,9 @@ class PeerApp:
         for att_fut in self._attestation_waiters.values():
             if not att_fut.done():
                 att_fut.cancel()
+        # no timer outlives the app; an open channel is the server's to end
+        for _key, timer in self._channels.values():
+            timer.cancel()
 
 
 async def push_proof(url: str, proof: bytes, *, timeout: float = 10.0) -> None:

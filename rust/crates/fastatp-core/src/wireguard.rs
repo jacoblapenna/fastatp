@@ -93,10 +93,23 @@ pub fn check_endpoint(endpoint: &str) -> Result<&str, WireGuardError> {
     let Some((host, port)) = endpoint.rsplit_once(':') else {
         return refused();
     };
-    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte);
+    // an IPv6 address in brackets, or a name or an IPv4 address: labels of
+    // letters, digits and hyphens between dots
+    let host_ok = match host.strip_prefix('[') {
+        Some(inside) => inside
+            .strip_suffix(']')
+            .is_some_and(|address| address.parse::<Ipv6Addr>().is_ok()),
+        None => host.split('.').all(|label| {
+            let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(plain)
+        }),
+    };
     let numbered = !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit());
     let in_range = numbered && matches!(port.parse::<u32>(), Ok(1..=65535));
-    if host.is_empty() || !host.bytes().all(plain) || !in_range {
+    if !host_ok || !in_range {
         return refused();
     }
     Ok(endpoint)
@@ -235,6 +248,14 @@ mod tests {
             "a b:1",
             "-x:1 y",
             "host.example:+80",
+            "[fd00::1:1",
+            "fd00::1]:1",
+            "fd00::1:1",
+            "[not-an-address]:1",
+            "[fd00::1]x:1",
+            "a[b]:1",
+            "host..example:1",
+            "-host.example:1",
             "h\u{f6}st.example:1",
         ] {
             assert!(check_endpoint(junk).is_err(), "{junk:?}");

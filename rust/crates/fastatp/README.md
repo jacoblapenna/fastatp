@@ -51,7 +51,9 @@ browser peer signs up, logs in and recovers against. A reply only its
 asker may read goes in a private channel: `reply_private` opens a gated
 repo of its own behind the app's one WireGuard interface, lets the
 asker's key in, and attests to where it is, and `call_private` is the
-asker's side of that.
+asker's side of that. Both need the app's interface
+(`PeerApp::builder(..).wireguard(..)`), and the server that hosts a
+channel needs `tunnel_callers`, or nobody is let in to read it.
 
 ```rust
 use fastatp::dagcbor::Value;

@@ -696,6 +696,9 @@ impl WireGuardInterface for MemoryWireGuard {
     fn set_endpoint(&self, public_key: &str, endpoint: &str) -> Result<(), AuthzError> {
         wireguard::key_bytes(public_key)?;
         let endpoint = wireguard::check_endpoint(endpoint)?;
+        if !self.peers()?.contains_key(public_key) {
+            return Err(no_such_peer(public_key));
+        }
         self.sent_to()
             .insert(public_key.to_owned(), endpoint.to_owned());
         Ok(())
@@ -839,7 +842,13 @@ impl WireGuardInterface for WgTool {
     fn public_key(&self) -> Result<String, AuthzError> {
         let said = self.invoke(&["wg", "show", &self.ifname, "public-key"])?;
         let key = said.trim();
-        // an interface with no key set says "(none)": that is not a key
+        if key == "(none)" {
+            return Err(AuthzError::Enforcement(format!(
+                "{:?} has no private key, so no public key to be reached by: set one \
+                 (wg set {} private-key <file>)",
+                self.ifname, self.ifname
+            )));
+        }
         wireguard::key_bytes(key)?;
         Ok(key.to_owned())
     }
@@ -847,6 +856,11 @@ impl WireGuardInterface for WgTool {
     fn set_endpoint(&self, public_key: &str, endpoint: &str) -> Result<(), AuthzError> {
         wireguard::key_bytes(public_key)?;
         let endpoint = wireguard::check_endpoint(endpoint)?;
+        // `wg set peer K endpoint E` makes K a peer if it is not one, and a
+        // peer is a key that may shake hands: an endpoint never admits
+        if !self.peers()?.contains_key(public_key) {
+            return Err(no_such_peer(public_key));
+        }
         self.invoke(&[
             "wg",
             "set",
@@ -858,6 +872,12 @@ impl WireGuardInterface for WgTool {
         ])?;
         Ok(())
     }
+}
+
+fn no_such_peer(public_key: &str) -> AuthzError {
+    AuthzError::Enforcement(format!(
+        "no peer {public_key:?} to set an endpoint for: add it first"
+    ))
 }
 
 /// An allowed-ips value as the set it is, written with commas or spaces,
