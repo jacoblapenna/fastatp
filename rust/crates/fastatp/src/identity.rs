@@ -21,7 +21,7 @@
 //! They are the files the Python package writes, so a device can switch
 //! between a Python peer and a Rust one with no migration.
 //!
-//! The pen may live in hardware: give the builder a [`Pen::hardware`], and
+//! The pen may live in hardware: give the builder a [`Signer::hardware`], and
 //! nothing is minted, no key bytes are written, and the state directory
 //! records only the pen's public key. Loading such an identity needs the
 //! pen again, and one whose public key is not the recorded one is refused.
@@ -57,7 +57,7 @@
 //!     .state_dir(state.path())
 //!     .bootstrap()
 //!     .await?;
-//! assert_eq!(loaded.pen().multikey(), minted.pen().multikey());
+//! assert_eq!(loaded.signer().multikey(), minted.signer().multikey());
 //! # Ok::<(), fastatp::identity::IdentityError>(())
 //! # }).unwrap();
 //! ```
@@ -79,8 +79,8 @@ use fastatp_core::dagcbor::Value;
 use thiserror::Error;
 
 use crate::json;
-use crate::pen::Pen;
 use crate::repo::{Import, Repo, RepoError};
+use crate::signer::Signer;
 use crate::storage::{Head, Storage, StorageError};
 
 const META: &str = "identity.json";
@@ -296,17 +296,17 @@ fn new_meta(kind: &str, did: &str, domain: Option<&str>, algorithm: Algorithm) -
 /// Persist the pen the only way it can be: a software key as bytes, a
 /// hardware pen as its public key alone (the application brings the pen
 /// back on the next load). `meta` is updated and written.
-fn write_pen(sdir: &Path, pen: &Pen, meta: &mut Meta) -> Result<(), IdentityError> {
-    let key = pen.software_key();
+fn write_signer(sdir: &Path, signer: &Signer, meta: &mut Meta) -> Result<(), IdentityError> {
+    let key = signer.software_key();
     let kind = if key.is_some() {
         "software"
     } else {
         "external"
     };
     meta.insert("pen".into(), kind.into());
-    meta.insert("public_key".into(), pen.multikey().into());
+    meta.insert("public_key".into(), signer.multikey().into());
     // a rotation may move to a key of another algorithm
-    meta.insert("curve".into(), pen.algorithm().name().into());
+    meta.insert("curve".into(), signer.algorithm().name().into());
     if let Some(key) = key {
         write_secret(&sdir.join(SIGNING_KEY), key.secret_bytes().as_slice())?;
     }
@@ -316,7 +316,7 @@ fn write_pen(sdir: &Path, pen: &Pen, meta: &mut Meta) -> Result<(), IdentityErro
         serde_json::Value::Object(meta.clone()).to_string(),
     )?;
     if key.is_none() {
-        remove_if_there(&sdir.join(SIGNING_KEY))?; // ...the old software pen goes
+        remove_if_there(&sdir.join(SIGNING_KEY))?; // ...the old software signer goes
     }
     Ok(())
 }
@@ -374,7 +374,7 @@ pub struct IdentityBuilder {
     next_rotation_keys: Option<Vec<String>>,
     persist_rotation_key: bool,
     algorithm: Option<Algorithm>,
-    pen: Option<Pen>,
+    signer: Option<Signer>,
     storage: Option<Storage>,
 }
 
@@ -442,8 +442,8 @@ impl IdentityBuilder {
     /// The pen to sign with, in place of a minted key. For a pen in
     /// hardware, nothing secret is written, and it must be given again on
     /// every load.
-    pub fn pen(mut self, pen: Pen) -> Self {
-        self.pen = Some(pen);
+    pub fn signer(mut self, signer: Signer) -> Self {
+        self.signer = Some(signer);
         self
     }
 
@@ -468,7 +468,7 @@ impl IdentityBuilder {
             return self.mint_did_web(&domain, None, None).await;
         };
         if sdir.join(META).exists() {
-            return load(&sdir, self.pen, self.storage).await;
+            return load(&sdir, self.signer, self.storage).await;
         }
         fs::create_dir_all(&sdir)?;
         self.mint_did_web(&domain, Some(&sdir), None).await
@@ -492,7 +492,7 @@ impl IdentityBuilder {
     ///
     /// Needs a domain and a state directory, and refuses a state directory
     /// that already holds an identity: adoption is a one-time migration.
-    pub async fn adopt_web(self, pen: Pen) -> Result<Identity, IdentityError> {
+    pub async fn adopt_web(self, signer: Signer) -> Result<Identity, IdentityError> {
         let domain = self
             .domain
             .clone()
@@ -505,43 +505,43 @@ impl IdentityBuilder {
             return Err(IdentityError::AlreadyAdopted(sdir));
         }
         fs::create_dir_all(&sdir)?;
-        self.mint_did_web(&domain, Some(&sdir), Some(pen)).await
+        self.mint_did_web(&domain, Some(&sdir), Some(signer)).await
     }
 
-    fn mint_pen(&self) -> Pen {
-        Pen::generate(self.algorithm.unwrap_or(SIGNING_ALGORITHM.into()))
+    fn mint_signer(&self) -> Signer {
+        Signer::generate(self.algorithm.unwrap_or(SIGNING_ALGORITHM.into()))
     }
 
     async fn bootstrap_did_key(self) -> Result<Identity, IdentityError> {
         let sdir = self.state_dir.clone();
         if let Some(sdir) = &sdir {
             if sdir.join(META).exists() {
-                return load(sdir, self.pen, self.storage).await;
+                return load(sdir, self.signer, self.storage).await;
             }
         }
-        let pen = self.pen.clone().unwrap_or_else(|| self.mint_pen());
-        if !matches!(pen.algorithm(), Algorithm::Ecdsa(_)) {
-            return Err(IdentityError::DomainRequired(pen.algorithm()));
+        let signer = self.signer.clone().unwrap_or_else(|| self.mint_signer());
+        if !matches!(signer.algorithm(), Algorithm::Ecdsa(_)) {
+            return Err(IdentityError::DomainRequired(signer.algorithm()));
         }
-        let did = pen.did_key();
+        let did = signer.did_key();
         let storage = storage_for(sdir.as_deref(), self.storage)?;
         let repo = match &sdir {
             // no state directory means no marker file: the storage itself
             // says whether this pen's repo exists already (a hardware pen
             // on a durable storage boots this way every time)
             None if storage.heads.load(&did).await?.is_some() => {
-                Repo::open(&*did, Some(pen.clone()), storage).await?
+                Repo::open(&*did, Some(signer.clone()), storage).await?
             }
-            _ => Repo::create(&*did, pen.clone(), storage).await?,
+            _ => Repo::create(&*did, signer.clone(), storage).await?,
         };
         if let Some(sdir) = &sdir {
             let written = fs::create_dir_all(sdir)
                 .map_err(IdentityError::from)
                 .and_then(|()| {
-                    write_pen(
+                    write_signer(
                         sdir,
-                        &pen,
-                        &mut new_meta("did:key", &did, None, pen.algorithm()),
+                        &signer,
+                        &mut new_meta("did:key", &did, None, signer.algorithm()),
                     )
                 });
             if let Err(error) = written {
@@ -551,7 +551,7 @@ impl IdentityBuilder {
         }
         Ok(Identity {
             did,
-            pen,
+            signer,
             repo,
             domain: None,
             chain: None,
@@ -564,11 +564,11 @@ impl IdentityBuilder {
         self,
         domain: &str,
         sdir: Option<&Path>,
-        brought: Option<Pen>,
+        brought: Option<Signer>,
     ) -> Result<Identity, IdentityError> {
-        let pen = brought
-            .or_else(|| self.pen.clone())
-            .unwrap_or_else(|| self.mint_pen());
+        let signer = brought
+            .or_else(|| self.signer.clone())
+            .unwrap_or_else(|| self.mint_signer());
         let mut rotation_private = None;
         let hashes = match &self.next_rotation_keys {
             Some(keys) if keys.is_empty() => return Err(IdentityError::NoRotationKeys),
@@ -581,10 +581,10 @@ impl IdentityBuilder {
                 vec![hash]
             }
         };
-        let chain = Chain::create(domain, &pen.multikey(), &hashes, true)?;
+        let chain = Chain::create(domain, &signer.multikey(), &hashes, true)?;
         let did = format!("did:web:{domain}");
         let storage = storage_for(sdir, self.storage)?;
-        let repo = Repo::create(&*did, pen.clone(), storage).await?;
+        let repo = Repo::create(&*did, signer.clone(), storage).await?;
         if let Some(sdir) = sdir {
             let write = || -> Result<(), IdentityError> {
                 write_chain(sdir, &chain)?;
@@ -602,10 +602,10 @@ impl IdentityBuilder {
                 // identity.json last: it is what bootstrap treats as "an
                 // identity lives here", so nothing is loadable until
                 // everything is written
-                write_pen(
+                write_signer(
                     sdir,
-                    &pen,
-                    &mut new_meta("did:web", &did, Some(domain), pen.algorithm()),
+                    &signer,
+                    &mut new_meta("did:web", &did, Some(domain), signer.algorithm()),
                 )
             };
             if let Err(error) = write() {
@@ -615,7 +615,7 @@ impl IdentityBuilder {
         }
         Ok(Identity {
             did,
-            pen,
+            signer,
             repo,
             domain: Some(domain.to_owned()),
             chain: Some(chain),
@@ -644,7 +644,7 @@ async fn undo_mint(repo: &Repo) {
 
 async fn load(
     sdir: &Path,
-    given: Option<Pen>,
+    given: Option<Signer>,
     storage: Option<Storage>,
 ) -> Result<Identity, IdentityError> {
     let mut meta = read_meta(sdir)?;
@@ -661,31 +661,31 @@ async fn load(
         .map(|chain| doc_signing_multikey(chain.head()))
         .transpose()?;
 
-    let pen = if meta_str(&meta, "pen") == Some("external") {
+    let signer = if meta_str(&meta, "pen") == Some("external") {
         let recorded = recorded.clone().unwrap_or_default();
-        let Some(pen) = given else {
+        let Some(signer) = given else {
             return Err(IdentityError::PenNeeded { did, recorded });
         };
-        if pen.multikey() != recorded {
+        if signer.multikey() != recorded {
             return Err(IdentityError::WrongPen {
                 did,
-                given: pen.multikey(),
+                given: signer.multikey(),
                 recorded,
             });
         }
         // a rotation onto hardware writes the marker before removing the old
         // software key; a crash between the two leaves that key here
         remove_if_there(&sdir.join(SIGNING_KEY))?;
-        pen
-    } else if let Some(pen) = given {
-        if pen.software_key().is_some() || head_key.as_deref() != Some(&pen.multikey()) {
+        signer
+    } else if let Some(signer) = given {
+        if signer.software_key().is_some() || head_key.as_deref() != Some(&signer.multikey()) {
             return Err(IdentityError::SoftwarePen(did));
         }
         // a rotation onto this hardware pen was interrupted after the chain
         // named it and before the pen was recorded: the pen is in hand, so
         // finish the rotation now
-        write_pen(sdir, &pen, &mut meta)?;
-        pen
+        write_signer(sdir, &signer, &mut meta)?;
+        signer
     } else {
         // The key is read as the key it must be, never as whatever the
         // bytes happen to be on a curve recorded beside them: the chain
@@ -716,15 +716,15 @@ async fn load(
             };
             return Err(IdentityError::Inconsistent { did, named });
         };
-        Pen::software(key)
+        Signer::software(key)
     };
-    if chain.is_none() && !matches!(pen.algorithm(), Algorithm::Ecdsa(_)) {
+    if chain.is_none() && !matches!(signer.algorithm(), Algorithm::Ecdsa(_)) {
         // no mint writes such a state: a did:key of this pen is longer
         // than a DID may be
-        return Err(IdentityError::DomainRequired(pen.algorithm()));
+        return Err(IdentityError::DomainRequired(signer.algorithm()));
     }
 
-    let pen_key = pen.multikey();
+    let pen_key = signer.multikey();
     if let (Some(pages), Some(head_key)) = (&mut chain, &head_key) {
         if head_key != &pen_key {
             // the chain was extended but the pen it names was never
@@ -756,7 +756,7 @@ async fn load(
         // the pen's key was written and its marker was not (a rotation
         // interrupted between the two), or the marker predates recording
         // it: finish the record
-        write_pen(sdir, &pen, &mut meta)?;
+        write_signer(sdir, &signer, &mut meta)?;
         if recorded.is_some() && head_key.as_deref() == Some(pen_key.as_str()) {
             // another pen was recorded and the chain has moved to this one:
             // the rotation finished here spent the rotation key, and
@@ -767,10 +767,10 @@ async fn load(
 
     let storage = storage_for(Some(sdir), storage)?;
     fold_legacy_head(sdir, &did, &storage).await?;
-    let repo = Repo::open(&*did, Some(pen.clone()), storage).await?;
+    let repo = Repo::open(&*did, Some(signer.clone()), storage).await?;
     Ok(Identity {
         did,
-        pen,
+        signer,
         repo,
         domain: meta_str(&meta, "domain").map(str::to_owned),
         chain,
@@ -783,7 +783,7 @@ async fn load(
 /// `did:web` identity) its self-certifying continuity chain.
 pub struct Identity {
     did: String,
-    pen: Pen,
+    signer: Signer,
     repo: Repo,
     domain: Option<String>,
     chain: Option<Chain>,
@@ -803,8 +803,8 @@ impl Identity {
     }
 
     /// What this identity signs with.
-    pub fn pen(&self) -> &Pen {
-        &self.pen
+    pub fn signer(&self) -> &Signer {
+        &self.signer
     }
 
     /// The identity's repo.
@@ -861,7 +861,7 @@ impl Identity {
         let (domain, chain) = self.web()?;
         Ok(build_document(
             &format!("did:web:{domain}"),
-            &self.pen.multikey(),
+            &self.signer.multikey(),
             &[chain.twin_did()?],
             &[],
         ))
@@ -874,7 +874,7 @@ impl Identity {
 
     // --- rotation ------------------------------------------------------------
 
-    /// Turn the page: sign a new document (naming the new pen) with the cold
+    /// Turn the page: sign a new document (naming the new signer) with the cold
     /// rotation key, append it to the chain, switch the serving pen, and
     /// re-sign the repo head under it.
     ///
@@ -893,7 +893,7 @@ impl Identity {
     /// under the new one.
     pub async fn rotate(
         &mut self,
-        new_pen: Pen,
+        new_signer: Signer,
         rotation_private_key: &AnyPrivateKey,
         next_rotation_keys: &[String],
     ) -> Result<(), IdentityError> {
@@ -906,7 +906,7 @@ impl Identity {
         // prove the new pen before anything changes: a hardware pen that is
         // unavailable, or signs with a key other than the one it reports,
         // fails here, with the chain, the state_dir and the head untouched
-        new_pen.sign(b"fastatp: rotation probe").await?;
+        new_signer.sign(b"fastatp: rotation probe").await?;
         if next_rotation_keys.is_empty() {
             return Err(IdentityError::NoRotationKeys);
         }
@@ -920,7 +920,7 @@ impl Identity {
             .collect();
         let new_document = build_document(
             &chain.twin_did()?,
-            &new_pen.multikey(),
+            &new_signer.multikey(),
             &also_known_as,
             &rotation_hashes(next_rotation_keys)?,
         );
@@ -935,7 +935,7 @@ impl Identity {
         // dropped). The repo head loads by content address either way.
         if let Some(sdir) = &self.state_dir {
             write_chain(sdir, &chain)?;
-            write_pen(sdir, &new_pen, &mut read_meta(sdir)?)?;
+            write_signer(sdir, &new_signer, &mut read_meta(sdir)?)?;
             let persisted = sdir.join(ROTATION_KEY);
             if persisted.exists() {
                 // the persisted rotation key just signed: it is spent, and
@@ -950,8 +950,8 @@ impl Identity {
         }
         self.chain = Some(chain);
         self.rotation_private_key = None;
-        self.pen = new_pen.clone();
-        self.repo.set_pen(Some(new_pen));
+        self.signer = new_signer.clone();
+        self.repo.set_signer(Some(new_signer));
         self.repo.recommit().await?; // re-sign the head under the new key
         Ok(())
     }
@@ -971,7 +971,7 @@ impl Identity {
             self.repo.import_car(data, Import::default()).await?;
             return Ok(());
         }
-        let key = self.pen.public_key();
+        let key = self.signer.public_key();
         let signed = Import {
             verify_key: Some(&key),
             ..Import::default()
@@ -986,7 +986,7 @@ impl std::fmt::Debug for Identity {
         // never the rotation key: only whether one is waiting to be taken
         f.debug_struct("Identity")
             .field("did", &self.did)
-            .field("pen", &self.pen)
+            .field("signer", &self.signer)
             .field("state_dir", &self.state_dir)
             .field("holds_rotation_key", &self.rotation_private_key.is_some())
             .finish_non_exhaustive()

@@ -9,8 +9,8 @@ use std::fs;
 use std::path::Path;
 
 use fastatp::crypto::{
-    encode_did_key, sign_message, AnyPrivateKey, CryptoError, HardwareSigner, Pen, PrivateKey,
-    PublicKey, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
+    encode_did_key, sign_message, AnyPrivateKey, CryptoError, HardwareSigner, PrivateKey,
+    PublicKey, Signer, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
 };
 use fastatp::dagcbor::Value;
 use fastatp::did::rotation_key_hash;
@@ -54,16 +54,16 @@ impl HardwareSigner for Device {
     }
 }
 
-fn device() -> (Pen, PrivateKey) {
+fn device() -> (Signer, PrivateKey) {
     let key = PrivateKey::generate(SIGNING_ALGORITHM);
-    (Pen::hardware(Device(key.clone())), key)
+    (Signer::hardware(Device(key.clone())), key)
 }
 
 #[test]
 fn a_did_key_peer_needs_nothing_and_a_state_dir_makes_it_last() {
     run(async {
         let ephemeral = Identity::builder().bootstrap().await.unwrap();
-        assert_eq!(ephemeral.did(), ephemeral.pen().did_key());
+        assert_eq!(ephemeral.did(), ephemeral.signer().did_key());
         assert!(ephemeral.chain().is_none() && ephemeral.state_dir().is_none());
         assert!(matches!(
             ephemeral.pretty_document().unwrap_err(),
@@ -98,7 +98,7 @@ fn a_did_key_peer_needs_nothing_and_a_state_dir_makes_it_last() {
         let (cold, next) = cold_key();
         let mut again = again;
         let refused = again
-            .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
+            .rotate(Signer::generate(SIGNING_ALGORITHM), &cold, &[next])
             .await;
         assert!(matches!(refused.unwrap_err(), IdentityError::NotDidWeb));
     });
@@ -176,7 +176,7 @@ fn a_did_web_is_minted_once_and_loaded_from_then_on() {
         assert_eq!(recorded["domain"], "alice.example");
         assert_eq!(recorded["curve"], SIGNING_ALGORITHM.name());
         assert_eq!(recorded["pen"], "software");
-        assert_eq!(recorded["public_key"], minted.pen().multikey());
+        assert_eq!(recorded["public_key"], minted.signer().multikey());
         assert_eq!(
             fs::read(state.path().join("signing.key")).unwrap().len(),
             32
@@ -202,7 +202,7 @@ fn a_did_web_is_minted_once_and_loaded_from_then_on() {
         drop(minted);
         let mut loaded = web(state.path()).bootstrap().await.unwrap();
         assert_eq!(
-            loaded.pen().multikey(),
+            loaded.signer().multikey(),
             recorded["public_key"].as_str().unwrap()
         );
         assert_eq!(
@@ -257,7 +257,7 @@ fn a_rotation_key_minted_off_the_box_never_reaches_it() {
         ));
         // a signing key cannot sign a chain page, so a chain committed only
         // to one could never rotate
-        let signing = Pen::generate(SIGNING_ALGORITHM).did_key();
+        let signing = Signer::generate(SIGNING_ALGORITHM).did_key();
         assert!(matches!(
             refused(vec![signing]).await,
             IdentityError::BadRotationKey(_)
@@ -281,7 +281,7 @@ fn persisting_the_rotation_key_is_an_explicit_choice_and_a_rotation_spends_it() 
 
         let (_, next) = cold_key();
         identity
-            .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
+            .rotate(Signer::generate(SIGNING_ALGORITHM), &cold, &[next])
             .await
             .unwrap();
         assert!(
@@ -302,9 +302,9 @@ fn rotation_turns_the_page_and_the_old_keys_are_done() {
             .await
             .unwrap();
         let first_cold = identity.take_rotation_private_key().unwrap();
-        let old_pen = identity.pen().clone();
+        let old_pen = identity.signer().clone();
         let (second_cold, second_did) = cold_key();
-        let new_pen = Pen::generate(SIGNING_ALGORITHM);
+        let new_pen = Signer::generate(SIGNING_ALGORITHM);
 
         // every check runs before anything changes
         let (stranger, _) = cold_key();
@@ -318,7 +318,7 @@ fn rotation_turns_the_page_and_the_old_keys_are_done() {
         assert!(matches!(wrong.unwrap_err(), IdentityError::Continuity(_)));
         let none = identity.rotate(new_pen.clone(), &first_cold, &[]).await;
         assert!(matches!(none.unwrap_err(), IdentityError::NoRotationKeys));
-        assert_eq!(identity.pen().multikey(), old_pen.multikey());
+        assert_eq!(identity.signer().multikey(), old_pen.multikey());
         assert_eq!(identity.chain().unwrap().pages.len(), 1);
 
         identity
@@ -328,7 +328,7 @@ fn rotation_turns_the_page_and_the_old_keys_are_done() {
         let chain = identity.chain().unwrap();
         chain.verify().unwrap();
         assert_eq!(chain.pages.len(), 2);
-        assert_eq!(identity.pen().multikey(), new_pen.multikey());
+        assert_eq!(identity.signer().multikey(), new_pen.multikey());
         // the head is re-signed: it verifies under the new key, not the old
         assert!(identity.repo().commit().verify(&new_pen.public_key()));
         assert!(!identity.repo().commit().verify(&old_pen.public_key()));
@@ -351,7 +351,7 @@ fn rotation_turns_the_page_and_the_old_keys_are_done() {
         let (_, third_did) = cold_key();
         let spent = identity
             .rotate(
-                Pen::generate(SIGNING_ALGORITHM),
+                Signer::generate(SIGNING_ALGORITHM),
                 &first_cold,
                 std::slice::from_ref(&third_did),
             )
@@ -360,10 +360,14 @@ fn rotation_turns_the_page_and_the_old_keys_are_done() {
 
         drop(identity);
         let mut loaded = web(state.path()).bootstrap().await.unwrap();
-        assert_eq!(loaded.pen().multikey(), new_pen.multikey());
+        assert_eq!(loaded.signer().multikey(), new_pen.multikey());
         assert_eq!(loaded.chain().unwrap().pages.len(), 2);
         loaded
-            .rotate(Pen::generate(SIGNING_ALGORITHM), &second_cold, &[third_did])
+            .rotate(
+                Signer::generate(SIGNING_ALGORITHM),
+                &second_cold,
+                &[third_did],
+            )
             .await
             .unwrap();
         assert_eq!(loaded.chain().unwrap().pages.len(), 3);
@@ -395,7 +399,7 @@ fn a_rotation_interrupted_before_its_pen_was_written_is_rolled_back() {
             .await
             .unwrap();
         let cold = identity.take_rotation_private_key().unwrap();
-        let pen = identity.pen().clone();
+        let pen = identity.signer().clone();
         drop(identity);
         // the box as it was before the rotation: its pen, its marker, and a
         // repo head signed by that pen
@@ -404,7 +408,7 @@ fn a_rotation_interrupted_before_its_pen_was_written_is_rolled_back() {
         let mut identity = web(&state).bootstrap().await.unwrap();
         let (_, next) = cold_key();
         identity
-            .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
+            .rotate(Signer::generate(SIGNING_ALGORITHM), &cold, &[next])
             .await
             .unwrap();
         drop(identity);
@@ -412,7 +416,7 @@ fn a_rotation_interrupted_before_its_pen_was_written_is_rolled_back() {
         fs::copy(state.join("chain.json"), crashed.join("chain.json")).unwrap();
 
         let loaded = web(&crashed).bootstrap().await.unwrap();
-        assert_eq!(loaded.pen().multikey(), pen.multikey());
+        assert_eq!(loaded.signer().multikey(), pen.multikey());
         assert_eq!(
             loaded.chain().unwrap().pages.len(),
             1,
@@ -447,8 +451,8 @@ fn a_rotation_onto_a_key_of_another_curve_loads_again() {
         let (state, crashed) = (dir.path().join("state"), dir.path().join("crashed"));
         let mut identity = web(&state).bootstrap().await.unwrap();
         let cold = identity.take_rotation_private_key().unwrap();
-        let new_pen = Pen::generate(other_curve());
-        assert_ne!(new_pen.algorithm(), identity.pen().algorithm());
+        let new_pen = Signer::generate(other_curve());
+        assert_ne!(new_pen.algorithm(), identity.signer().algorithm());
         drop(identity);
         copy_dir(&state, &crashed);
 
@@ -461,7 +465,7 @@ fn a_rotation_onto_a_key_of_another_curve_loads_again() {
         drop(identity);
         assert_eq!(meta(&state)["curve"], new_pen.algorithm().name());
         let loaded = web(&state).bootstrap().await.unwrap();
-        assert_eq!(loaded.pen().multikey(), new_pen.multikey());
+        assert_eq!(loaded.signer().multikey(), new_pen.multikey());
         assert!(loaded.repo().commit().verify(&new_pen.public_key()));
 
         // a crash after the new key was written and before its marker was:
@@ -471,7 +475,7 @@ fn a_rotation_onto_a_key_of_another_curve_loads_again() {
         fs::copy(state.join("signing.key"), crashed.join("signing.key")).unwrap();
         assert_ne!(meta(&crashed)["curve"], new_pen.algorithm().name());
         let finished = web(&crashed).bootstrap().await.unwrap();
-        assert_eq!(finished.pen().multikey(), new_pen.multikey());
+        assert_eq!(finished.signer().multikey(), new_pen.multikey());
         assert_eq!(finished.chain().unwrap().pages.len(), 2);
         assert_eq!(meta(&crashed)["curve"], new_pen.algorithm().name());
         assert_eq!(meta(&crashed)["public_key"], new_pen.multikey());
@@ -600,17 +604,17 @@ fn a_rotation_that_cannot_be_written_leaves_the_identity_as_it_was() {
         let state = tempfile::tempdir().unwrap();
         let mut identity = web(state.path()).bootstrap().await.unwrap();
         let cold = identity.take_rotation_private_key().unwrap();
-        let pen = identity.pen().multikey();
+        let pen = identity.signer().multikey();
         // the chain file's place is taken by a directory: the write fails
         fs::remove_file(state.path().join("chain.json")).unwrap();
         fs::create_dir(state.path().join("chain.json")).unwrap();
         let (_, next) = cold_key();
         let failed = identity
-            .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
+            .rotate(Signer::generate(SIGNING_ALGORITHM), &cold, &[next])
             .await;
         assert!(matches!(failed.unwrap_err(), IdentityError::Io(_)));
         assert_eq!(identity.chain().unwrap().pages.len(), 1);
-        assert_eq!(identity.pen().multikey(), pen);
+        assert_eq!(identity.signer().multikey(), pen);
     });
 }
 
@@ -620,11 +624,11 @@ fn a_pen_in_hardware_leaves_no_key_on_the_box() {
         let state = tempfile::tempdir().unwrap();
         let (pen, key) = device();
         let mut identity = web(state.path())
-            .pen(pen.clone())
+            .signer(pen.clone())
             .bootstrap()
             .await
             .unwrap();
-        assert!(identity.pen().software_key().is_none());
+        assert!(identity.signer().software_key().is_none());
         assert!(!state.path().join("signing.key").exists());
         let recorded = meta(state.path());
         assert_eq!(recorded["pen"], "external");
@@ -645,13 +649,13 @@ fn a_pen_in_hardware_leaves_no_key_on_the_box() {
         let (stranger, _) = device();
         assert!(matches!(
             web(state.path())
-                .pen(stranger)
+                .signer(stranger)
                 .bootstrap()
                 .await
                 .unwrap_err(),
             IdentityError::WrongPen { .. }
         ));
-        let loaded = web(state.path()).pen(pen).bootstrap().await.unwrap();
+        let loaded = web(state.path()).signer(pen).bootstrap().await.unwrap();
         assert_eq!(
             loaded.repo().get_record(NOTE, "a").unwrap(),
             Some(note("signed by the device"))
@@ -663,7 +667,7 @@ fn a_pen_in_hardware_leaves_no_key_on_the_box() {
         let (other, _) = device();
         assert!(matches!(
             web(software.path())
-                .pen(other)
+                .signer(other)
                 .bootstrap()
                 .await
                 .unwrap_err(),
@@ -692,9 +696,13 @@ fn an_identity_rotates_onto_a_hardware_pen_and_off_it() {
         assert_eq!(meta(state.path())["pen"], "external");
         drop(identity);
 
-        let mut loaded = web(state.path()).pen(hardware).bootstrap().await.unwrap();
+        let mut loaded = web(state.path())
+            .signer(hardware)
+            .bootstrap()
+            .await
+            .unwrap();
         let (_, third_did) = cold_key();
-        let software = Pen::generate(SIGNING_ALGORITHM);
+        let software = Signer::generate(SIGNING_ALGORITHM);
         loaded
             .rotate(software.clone(), &second_cold, &[third_did])
             .await
@@ -702,7 +710,7 @@ fn an_identity_rotates_onto_a_hardware_pen_and_off_it() {
         assert_eq!(meta(state.path())["pen"], "software");
         drop(loaded);
         let back = web(state.path()).bootstrap().await.unwrap();
-        assert_eq!(back.pen().multikey(), software.multikey());
+        assert_eq!(back.signer().multikey(), software.multikey());
         back.chain().unwrap().verify().unwrap();
     });
 }
@@ -725,8 +733,8 @@ fn a_pen_that_cannot_sign_as_itself_changes_nothing() {
         let state = tempfile::tempdir().unwrap();
         let mut identity = web(state.path()).bootstrap().await.unwrap();
         let cold = identity.take_rotation_private_key().unwrap();
-        let pen = identity.pen().multikey();
-        let lying = Pen::hardware(Lying(
+        let pen = identity.signer().multikey();
+        let lying = Signer::hardware(Lying(
             PrivateKey::generate(SIGNING_ALGORITHM),
             PrivateKey::generate(SIGNING_ALGORITHM),
         ));
@@ -735,11 +743,11 @@ fn a_pen_that_cannot_sign_as_itself_changes_nothing() {
             .rotate(lying, &cold, std::slice::from_ref(&next))
             .await;
         assert!(matches!(refused.unwrap_err(), IdentityError::Crypto(_)));
-        assert_eq!(identity.pen().multikey(), pen);
+        assert_eq!(identity.signer().multikey(), pen);
         assert_eq!(identity.chain().unwrap().pages.len(), 1);
         // the rotation key was not spent by the refused attempt
         identity
-            .rotate(Pen::generate(SIGNING_ALGORITHM), &cold, &[next])
+            .rotate(Signer::generate(SIGNING_ALGORITHM), &cold, &[next])
             .await
             .unwrap();
     });
@@ -749,7 +757,7 @@ fn a_pen_that_cannot_sign_as_itself_changes_nothing() {
 fn adoption_brings_the_key_and_happens_once() {
     run(async {
         let state = tempfile::tempdir().unwrap();
-        let existing = Pen::generate(SIGNING_ALGORITHM);
+        let existing = Signer::generate(SIGNING_ALGORITHM);
         // the repo the DID already had, somewhere else
         let mut old_home = fastatp::repo::Repo::create(
             "did:web:alice.example",
@@ -765,7 +773,7 @@ fn adoption_brings_the_key_and_happens_once() {
 
         let mut adopted = web(state.path()).adopt_web(existing.clone()).await.unwrap();
         assert_eq!(adopted.did(), "did:web:alice.example");
-        assert_eq!(adopted.pen().multikey(), existing.multikey());
+        assert_eq!(adopted.signer().multikey(), existing.multikey());
         assert!(adopted.take_rotation_private_key().is_some());
         adopted
             .import_repo_car(&old_home.export_car().unwrap(), true)
@@ -777,7 +785,7 @@ fn adoption_brings_the_key_and_happens_once() {
         );
 
         // a repo signed by someone else is not this identity's
-        let stranger = Pen::generate(SIGNING_ALGORITHM);
+        let stranger = Signer::generate(SIGNING_ALGORITHM);
         let theirs =
             fastatp::repo::Repo::create("did:web:alice.example", stranger, Storage::memory())
                 .await
@@ -802,7 +810,7 @@ fn adoption_brings_the_key_and_happens_once() {
         let nowhere = Identity::builder().domain("alice.example");
         assert!(matches!(
             nowhere
-                .adopt_web(Pen::generate(SIGNING_ALGORITHM))
+                .adopt_web(Signer::generate(SIGNING_ALGORITHM))
                 .await
                 .unwrap_err(),
             IdentityError::Missing(_)
@@ -843,7 +851,7 @@ fn the_repo_can_live_in_the_builders_own_storage() {
         let (pen, _) = device();
         let storage = Storage::memory();
         let mut first = Identity::builder()
-            .pen(pen.clone())
+            .signer(pen.clone())
             .storage(storage.clone())
             .bootstrap()
             .await
@@ -854,7 +862,7 @@ fn the_repo_can_live_in_the_builders_own_storage() {
             .await
             .unwrap();
         let second = Identity::builder()
-            .pen(pen)
+            .signer(pen)
             .storage(storage)
             .bootstrap()
             .await

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fastatp::app::{AppError, Envelope, PeerApp};
-use fastatp::crypto::{Pen, SIGNING_ALGORITHM};
+use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::policy::{DeprecatedKey, Ended, FollowEnded, Next, Refusal, Refused, Seen};
 use fastatp::repo::Repo;
@@ -32,7 +32,7 @@ fn note(text: &str) -> Value {
 }
 
 async fn server() -> PeerServer {
-    let pen = Pen::generate(SIGNING_ALGORITHM);
+    let pen = Signer::generate(SIGNING_ALGORITHM);
     let repo = Repo::create(pen.did_key(), pen, Storage::memory_with_blobs())
         .await
         .unwrap();
@@ -924,7 +924,7 @@ impl fastatp::resolver::Resolver for Documents {
 async fn post_quantum_server(domain: &str, documents: &Documents) -> PeerServer {
     use fastatp::crypto::POST_QUANTUM_SIGNING_ALGORITHM;
 
-    let pen = Pen::generate(POST_QUANTUM_SIGNING_ALGORITHM);
+    let pen = Signer::generate(POST_QUANTUM_SIGNING_ALGORITHM);
     let did = format!("did:web:{domain}");
     let document = Value::map(vec![
         ("id", Value::from(did.as_str())),

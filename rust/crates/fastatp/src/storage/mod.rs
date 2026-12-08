@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use fastatp_core::cid::Cid;
 
-use crate::pen::BoxFuture;
+use crate::signer::BoxFuture;
 
 #[cfg(feature = "sqlite")]
 mod sqlite;

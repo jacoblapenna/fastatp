@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fastatp::crypto::{encode_did_key, AnyPrivateKey, Pen, ROTATION_ALGORITHM, SIGNING_ALGORITHM};
+use fastatp::crypto::{
+    encode_did_key, AnyPrivateKey, Signer, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
+};
 use fastatp::dagcbor::Value;
 use fastatp::identity::Identity;
 use fastatp::json;
@@ -61,7 +63,7 @@ impl Fetch for Net {
     }
 }
 
-fn document(did: &str, pen: &Pen) -> Value {
+fn document(did: &str, pen: &Signer) -> Value {
     Value::map(vec![
         ("id", Value::from(did)),
         (
@@ -82,7 +84,7 @@ const URL: &str = "https://alice.example/.well-known/did.json";
 #[test]
 fn a_did_key_resolves_from_its_own_name() {
     run(async {
-        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let pen = Signer::generate(SIGNING_ALGORITHM);
         let document = KeyResolver.resolve(&pen.did_key()).await.unwrap();
         assert_eq!(signing_key(&document).unwrap(), pen.public_key());
         let miss = KeyResolver.resolve(DID).await.unwrap_err();
@@ -93,7 +95,7 @@ fn a_did_key_resolves_from_its_own_name() {
 #[test]
 fn a_did_web_is_fetched_checked_and_cached_as_long_as_allowed() {
     run(async {
-        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let pen = Signer::generate(SIGNING_ALGORITHM);
         let net = Arc::new(Net::default());
         net.serve(URL, 200, Some("max-age=60"), &document(DID, &pen));
         let resolver = WebResolver::new(net.clone());
@@ -129,7 +131,7 @@ fn a_did_web_is_fetched_checked_and_cached_as_long_as_allowed() {
 #[test]
 fn a_did_web_that_is_missing_wrong_or_slow_says_which() {
     run(async {
-        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let pen = Signer::generate(SIGNING_ALGORITHM);
         let net = Arc::new(Net::default());
         let resolver = WebResolver::new(net.clone());
 
@@ -243,11 +245,14 @@ fn a_twin_backs_the_served_key_through_a_rotation() {
         let resolver = continuity(&net);
 
         let document = resolver.resolve(DID).await.unwrap();
-        assert_eq!(signing_key(&document).unwrap(), identity.pen().public_key());
+        assert_eq!(
+            signing_key(&document).unwrap(),
+            identity.signer().public_key()
+        );
 
         // the owner rotates: a longer chain, and the new key resolves
         let next = encode_did_key(&AnyPrivateKey::generate(ROTATION_ALGORITHM).public_key());
-        let new_pen = Pen::generate(SIGNING_ALGORITHM);
+        let new_pen = Signer::generate(SIGNING_ALGORITHM);
         identity
             .rotate(new_pen.clone(), &rotation, &[next])
             .await
@@ -276,7 +281,7 @@ fn a_swapped_key_a_missing_chain_and_a_foreign_chain_fail_closed() {
         );
 
         // whoever took the domain serves their own key and keeps the alias
-        let thief = Pen::generate(SIGNING_ALGORITHM);
+        let thief = Signer::generate(SIGNING_ALGORITHM);
         let method = document(DID, &thief)
             .get("verificationMethod")
             .cloned()
@@ -316,7 +321,7 @@ fn a_swapped_key_a_missing_chain_and_a_foreign_chain_fail_closed() {
 #[test]
 fn a_plain_did_web_passes_unless_continuity_is_required() {
     run(async {
-        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let pen = Signer::generate(SIGNING_ALGORITHM);
         let net = Arc::new(Net::default());
         net.serve(URL, 200, None, &document(DID, &pen));
         continuity(&net).resolve(DID).await.unwrap();
@@ -332,7 +337,7 @@ fn a_plain_did_web_passes_unless_continuity_is_required() {
 #[test]
 fn a_chain_of_resolvers_passes_on_a_miss_and_stops_at_a_refusal() {
     run(async {
-        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let pen = Signer::generate(SIGNING_ALGORITHM);
         let net = Arc::new(Net::default());
         net.serve(URL, 200, None, &document(DID, &pen));
         let both = chain(vec![
@@ -403,7 +408,7 @@ fn a_did_plc_asks_the_directory_it_was_given() {
         assert!(matches!(forged, ResolveError::Plc { .. }) && !forged.is_not_found());
 
         // trusting the directory's own rendering, when asked to
-        let pen = Pen::generate(SIGNING_ALGORITHM);
+        let pen = Signer::generate(SIGNING_ALGORITHM);
         net.serve(
             &format!("https://plc.example/{did}"),
             200,

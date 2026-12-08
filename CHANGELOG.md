@@ -32,7 +32,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
   - `fastatp::storage`: `Storage::sqlite` (the `sqlite` feature, on by
     default), `Storage::memory`, and the `BlockStore`, `HeadStore` and
     `BlobStore` traits for a builder's own database.
-  - `fastatp::crypto`: `Pen`, a signing key in memory or behind a
+  - `fastatp::crypto`: `Signer`, a signing key in memory or behind a
     `HardwareSigner`, and the key types and encodings.
   - `fastatp::json`: records between JSON and the data model.
   - `fastatp::resolver`: `KeyResolver`, `WebResolver`, `PlcResolver`,
@@ -116,7 +116,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
     needs a `did:web` identity, because its `did:key` is longer than a
     DID may be; without a domain the mint is refused. A given key
     decides its own algorithm (`Peer(signing_key=...)`,
-    `Repo.create`, `Pen::software`), and moving an identity to another
+    `Repo.create`, `Signer::software`), and moving an identity to another
     algorithm is an ordinary `rotate`.
   - Accepting: a peer verifies only the algorithms it accepts, and that
     is what atproto verifies unless its builder says otherwise, whatever
@@ -142,11 +142,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
   - Python: `crypto.verify_commit_signature`, and `SoftwareSigner`,
     `as_signer`, `Commit.verify`, `Repo.create` and
     `build_did_document` take a key of either kind.
-  - Rust: a `Pen` is asked the same way whatever its algorithm.
-    `Pen::generate` and `Pen::software` take any algorithm;
-    `Pen::public_key` gives an `AnyPublicKey`, `Pen::algorithm` its
-    algorithm, `Pen::software_key` the key of a software pen, and
-    `Pen::sign` the signature a commit carries. None of them panics or
+  - Rust: a `Signer` (the type that holds a peer's pen) is asked the
+    same way whatever its algorithm.
+    `Signer::generate` and `Signer::software` take any algorithm;
+    `Signer::public_key` gives an `AnyPublicKey`, `Signer::algorithm` its
+    algorithm, `Signer::software_key` the key of a software pen, and
+    `Signer::sign` the signature a commit carries. None of them panics or
     refuses a pen for its algorithm. `AnyPublicKey::ecdsa` gives the
     ECDSA key when it is one, for the functions typed to atproto's two
     curves, and an `AnyPublicKey` compares and prints.
