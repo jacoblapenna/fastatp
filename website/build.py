@@ -488,10 +488,36 @@ def rust_missing(required: bool) -> list[str]:
     return []
 
 
+RUST_HEAD = (
+    '<link rel="stylesheet" href="/tokens.css">'
+    '<link rel="stylesheet" href="/header.css">'
+    '<link rel="stylesheet" href="/rustdoc.css">'
+)
+RUST_BODY = re.compile(r'<body class="rustdoc[^>]*>')
+
+
 def rust_reference(out: Path) -> None:
-    """Carry rustdoc's output into the site, if cargo has made it."""
-    if rust_built():
-        shutil.copytree(RUST_DOC, out / RUST_URL.strip("/"), ignore=shutil.ignore_patterns(".lock"))
+    """Carry rustdoc's output into the site, if cargo has made it, and give
+    each of its pages the site's header, so a reader who went into the Rust
+    reference has the same way out as from any other page. The pages stay
+    rustdoc's own under it. A page that only redirects is left as it is."""
+    if not rust_built():
+        return
+    to = out / RUST_URL.strip("/")
+    shutil.copytree(RUST_DOC, to, ignore=shutil.ignore_patterns(".lock"))
+    shutil.copyfile(HERE / "rustdoc.css", out / "rustdoc.css")
+    top = (
+        f'<div class="site-top">{header("/api/")}'
+        f'<p class="langs">API reference: <a href="/api/">Python</a> · <strong>Rust</strong></p>'
+        "</div>"
+    )
+    for page in to.rglob("*.html"):
+        text = page.read_text()
+        body = RUST_BODY.search(text)
+        if body is None or "</head>" not in text:
+            continue
+        text = text[: body.end()] + top + text[body.end() :]
+        page.write_text(text.replace("</head>", RUST_HEAD + "</head>", 1))
 
 
 def handler_rows(reference: list[site_api.ApiPage]) -> list[str]:

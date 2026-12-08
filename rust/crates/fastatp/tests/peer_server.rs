@@ -160,7 +160,7 @@ fn the_sync_routes_serve_the_primary_repo() {
         assert_eq!(checkpoint.header("x-fastatp-rev"), Some(repo.rev()));
         assert_eq!(checkpoint.body, repo.export_car().unwrap());
         let opened = Event::open_checkpoint(&checkpoint.body).unwrap();
-        assert!(opened.commit.verify(&repo.pen().unwrap().public_key()));
+        assert!(opened.commit.verify_any(&repo.pen().unwrap().public_key()));
 
         let listed = json_body(&server.handle(Request::get(LIST_REPOS_PATH)).await);
         assert_eq!(
@@ -188,7 +188,7 @@ fn the_sync_routes_serve_the_primary_repo() {
             Some("application/vnd.ipld.car")
         );
         let key = repo.pen().unwrap().public_key();
-        let proved = verify_proof(&proof.body, &key.clone().into(), None).unwrap();
+        let proved = verify_proof(&proof.body, &key.clone(), None).unwrap();
         assert_eq!(
             (proved.did.as_str(), proved.rkey.as_str()),
             (did.as_str(), "one")

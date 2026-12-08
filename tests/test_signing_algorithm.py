@@ -270,7 +270,7 @@ async def test_a_mirror_follows_a_post_quantum_repo_only_when_told_to_accept_it(
         await default.load_checkpoint(car)
     assert refused.value.algorithm == PQ
     assert isinstance(refused.value, RepoError)
-    assert hooks.refusal_kind(refused.value) == "bad-event"
+    assert hooks.refusal_kind(refused.value) == "algorithm-not-accepted"
     assert default.commit is None
 
 
@@ -351,7 +351,9 @@ async def test_two_post_quantum_peers_follow_each_other_and_a_default_peer_refus
     async def never(note: Note, mail: Envelope) -> None:
         heard.append(note.text)
 
-    @c.on_refusal("bad-event")
+    c.on_refusal("bad-event")(lambda refusal: pytest.fail("it has a kind of its own"))
+
+    @c.on_refusal("algorithm-not-accepted")
     async def why(refusal: hooks.Refusal) -> str:
         told.append(refusal)
         return "ignore"

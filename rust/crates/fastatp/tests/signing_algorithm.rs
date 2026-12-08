@@ -72,35 +72,37 @@ fn a_post_quantum_pen_says_what_it_is_and_signs_commits() {
     run(async {
         let pen = Pen::generate(POST_QUANTUM_SIGNING_ALGORITHM);
         assert_eq!(pen.algorithm(), POST_QUANTUM_SIGNING_ALGORITHM);
-        assert!(pen.software_key().is_none());
-        assert!(pen.software_any_key().is_some());
-        let signature = pen.sign_commit(b"hello").await.unwrap();
+        assert!(pen.software_key().is_some());
+        let signature = pen.sign(b"hello").await.unwrap();
         assert_eq!(signature.len(), MLDSA87_SIGNATURE_LEN);
-        assert!(pen.any_public_key().verify_commit(b"hello", &signature));
-        // it has no 64-byte ECDSA signature to give, and says so
-        let refused = pen.sign(b"hello").await.unwrap_err().to_string();
-        assert!(refused.contains("mldsa-87"), "{refused}");
-        // a large key is not printed whole
+        let key = pen.public_key();
+        assert!(key.verify_commit(b"hello", &signature));
+        assert_eq!(key.algorithm(), POST_QUANTUM_SIGNING_ALGORITHM);
+        // it is not an ECDSA key, and says so without a panic
+        assert!(key.ecdsa().is_none());
+        // a large key is not printed whole, as a pen or by itself
         assert!(format!("{pen:?}").len() < 200);
+        assert!(format!("{key:?}").len() < 200);
 
-        // the default pen is what it was, through either set of names
+        // the default pen is asked the same way, and is what it was
         let pen = Pen::generate(SIGNING_ALGORITHM);
         assert_eq!(pen.algorithm(), SIGNING_ALGORITHM.into());
-        assert_eq!(pen.curve(), SIGNING_ALGORITHM);
         assert!(pen.software_key().is_some());
         let compact = pen.sign(b"hello").await.unwrap();
-        assert_eq!(pen.sign_commit(b"hello").await.unwrap(), compact.to_vec());
-        assert_eq!(
-            pen.did_key(),
-            fastatp::crypto::encode_did_key(&pen.public_key())
+        assert_eq!(compact.len(), 64);
+        let key = pen.public_key();
+        assert!(key.verify_commit(b"hello", &compact));
+        let ecdsa = key.ecdsa().expect("the default pen is ECDSA");
+        assert!(fastatp::crypto::verify_signature(ecdsa, b"hello", &compact));
+        assert_eq!(pen.did_key(), fastatp::crypto::encode_did_key(ecdsa));
+        // one key is itself, typed either way, and no other
+        assert_eq!(key, *ecdsa);
+        assert_ne!(key, Pen::generate(SIGNING_ALGORITHM).public_key());
+        assert_ne!(
+            key,
+            Pen::generate(POST_QUANTUM_SIGNING_ALGORITHM).public_key()
         );
     });
-}
-
-#[test]
-#[should_panic(expected = "any_public_key")]
-fn a_post_quantum_pen_has_no_ecdsa_public_key() {
-    Pen::generate(POST_QUANTUM_SIGNING_ALGORITHM).public_key();
 }
 
 #[test]
@@ -206,7 +208,7 @@ fn a_mirror_follows_a_post_quantum_repo_only_when_told_to_accept_it() {
             MirrorError::AlgorithmNotAccepted { did, algorithm }
                 if did == alice.did() && *algorithm == POST_QUANTUM_SIGNING_ALGORITHM
         ));
-        assert_eq!(refused.refusal(), Refusal::BadEvent);
+        assert_eq!(refused.refusal(), Refusal::AlgorithmNotAccepted);
         assert!(refused.to_string().contains("mldsa-87"));
         assert!(default.commit().is_none());
     });
@@ -241,7 +243,7 @@ mod kept {
                 .unwrap();
             let head = alice.repo().commit().clone();
             assert_eq!(head.sig.len(), MLDSA87_SIGNATURE_LEN);
-            assert!(head.verify_any(&alice.pen().any_public_key()));
+            assert!(head.verify_any(&alice.pen().public_key()));
 
             // the document names the key where it names any signing key
             let document = alice.pretty_document().unwrap();
@@ -312,7 +314,7 @@ mod kept {
             // one commit re-vouches for the whole repo under the new key
             let head = alice.repo().commit().clone();
             assert_eq!(head.sig.len(), MLDSA87_SIGNATURE_LEN);
-            assert!(head.verify_any(&new_pen.any_public_key()));
+            assert!(head.verify_any(&new_pen.public_key()));
             assert!(alice.repo().get_record(NOTE, "first").unwrap().is_some());
 
             // a follower that does not accept the new algorithm refuses the

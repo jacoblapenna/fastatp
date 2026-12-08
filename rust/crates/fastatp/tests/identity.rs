@@ -330,8 +330,8 @@ fn rotation_turns_the_page_and_the_old_keys_are_done() {
         assert_eq!(chain.pages.len(), 2);
         assert_eq!(identity.pen().multikey(), new_pen.multikey());
         // the head is re-signed: it verifies under the new key, not the old
-        assert!(identity.repo().commit().verify(&new_pen.public_key()));
-        assert!(!identity.repo().commit().verify(&old_pen.public_key()));
+        assert!(identity.repo().commit().verify_any(&new_pen.public_key()));
+        assert!(!identity.repo().commit().verify_any(&old_pen.public_key()));
         assert_eq!(
             identity.repo().get_record(NOTE, "a").unwrap(),
             Some(note("before"))
@@ -419,7 +419,7 @@ fn a_rotation_interrupted_before_its_pen_was_written_is_rolled_back() {
             "the unserved page is dropped"
         );
         loaded.chain().unwrap().verify().unwrap();
-        assert!(loaded.repo().commit().verify(&pen.public_key()));
+        assert!(loaded.repo().commit().verify_any(&pen.public_key()));
         assert_eq!(
             loaded.repo().get_record(NOTE, "a").unwrap(),
             Some(note("kept"))
@@ -448,7 +448,7 @@ fn a_rotation_onto_a_key_of_another_curve_loads_again() {
         let mut identity = web(&state).bootstrap().await.unwrap();
         let cold = identity.take_rotation_private_key().unwrap();
         let new_pen = Pen::generate(other_curve());
-        assert_ne!(new_pen.curve(), identity.pen().curve());
+        assert_ne!(new_pen.algorithm(), identity.pen().algorithm());
         drop(identity);
         copy_dir(&state, &crashed);
 
@@ -459,21 +459,21 @@ fn a_rotation_onto_a_key_of_another_curve_loads_again() {
             .await
             .unwrap();
         drop(identity);
-        assert_eq!(meta(&state)["curve"], new_pen.curve().name());
+        assert_eq!(meta(&state)["curve"], new_pen.algorithm().name());
         let loaded = web(&state).bootstrap().await.unwrap();
         assert_eq!(loaded.pen().multikey(), new_pen.multikey());
-        assert!(loaded.repo().commit().verify(&new_pen.public_key()));
+        assert!(loaded.repo().commit().verify_any(&new_pen.public_key()));
 
         // a crash after the new key was written and before its marker was:
         // the chain names the key, so it is read as that key, whatever
         // curve the stale marker still records
         fs::copy(state.join("chain.json"), crashed.join("chain.json")).unwrap();
         fs::copy(state.join("signing.key"), crashed.join("signing.key")).unwrap();
-        assert_ne!(meta(&crashed)["curve"], new_pen.curve().name());
+        assert_ne!(meta(&crashed)["curve"], new_pen.algorithm().name());
         let finished = web(&crashed).bootstrap().await.unwrap();
         assert_eq!(finished.pen().multikey(), new_pen.multikey());
         assert_eq!(finished.chain().unwrap().pages.len(), 2);
-        assert_eq!(meta(&crashed)["curve"], new_pen.curve().name());
+        assert_eq!(meta(&crashed)["curve"], new_pen.algorithm().name());
         assert_eq!(meta(&crashed)["public_key"], new_pen.multikey());
     });
 }

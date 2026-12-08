@@ -48,7 +48,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use fastatp_core::car;
 use fastatp_core::cid::Cid;
 use fastatp_core::commit::{Commit, CommitError};
-use fastatp_core::crypto::{AnyPublicKey, PublicKey};
+use fastatp_core::crypto::AnyPublicKey;
 use fastatp_core::dagcbor::{self, DagCborError, Value};
 use fastatp_core::mst::{self, MstError};
 use fastatp_core::repo::{read_car, RepoError as CoreRepoError};
@@ -195,9 +195,10 @@ impl BlobRef {
 /// How [`Repo::import_car`] takes a checkpoint.
 #[derive(Debug, Clone, Default)]
 pub struct Import<'a> {
-    /// Check the commit's signature against this key. A frozen repo takes
-    /// only verified imports.
-    pub verify_key: Option<&'a PublicKey>,
+    /// Check the commit's signature against this key, of whatever
+    /// algorithm the owner's pen is ([`Pen::public_key`] gives it). A
+    /// frozen repo takes only verified imports.
+    pub verify_key: Option<&'a AnyPublicKey>,
     /// Refuse a checkpoint whose head rev is not strictly greater than this
     /// one (normally the repo's current rev), before any state changes.
     pub newer_than: Option<&'a str>,
@@ -1120,21 +1121,7 @@ impl Repo {
     /// owner's. [`Import::newer_than`] refuses a replayed or older copy in
     /// the same parse.
     pub async fn import_car(&mut self, data: &[u8], import: Import<'_>) -> Result<(), RepoError> {
-        let key = import.verify_key.cloned().map(AnyPublicKey::from);
-        self.import_checked(data, key.as_ref(), &import).await
-    }
-
-    /// [`Repo::import_car`], with the commit's signature checked against a
-    /// key of any algorithm the core implements (ADR 0009): what a repo
-    /// signed by a post-quantum pen is imported with. `key` is the key that
-    /// is checked; [`Import::verify_key`] is not read.
-    pub async fn import_car_signed_by(
-        &mut self,
-        data: &[u8],
-        key: &AnyPublicKey,
-        import: Import<'_>,
-    ) -> Result<(), RepoError> {
-        self.import_checked(data, Some(key), &import).await
+        self.import_checked(data, import.verify_key, &import).await
     }
 
     async fn import_checked(

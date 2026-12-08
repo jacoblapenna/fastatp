@@ -985,10 +985,13 @@ async fn two_post_quantum_apps_follow_each_other_and_a_default_app_refuses_them(
     let mut heard = collect(&carol, NOTE);
     let told = Arc::new(Mutex::new(Vec::new()));
     let record = told.clone();
-    carol.on_refusal(Refusal::BadEvent, move |refused: &Refused<'_>| {
-        record.lock().unwrap().push(refused.error.to_string());
-        Next::Ignore
-    });
+    carol.on_refusal(
+        Refusal::AlgorithmNotAccepted,
+        move |refused: &Refused<'_>| {
+            record.lock().unwrap().push(refused.error.to_string());
+            Next::Ignore
+        },
+    );
 
     bob.follow(&alice.did(), Local::of(&alice)).await.unwrap();
     alice.follow(&bob.did(), Local::of(&bob)).await.unwrap();

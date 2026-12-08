@@ -87,11 +87,19 @@ The default is atproto's two curves, whatever the peer's own pen is.
   refused with an error that names the algorithm and says the peer has
   not chosen to accept it.
 - To a follower's `on_refusal` handler (ADR 0006, decision 3) this is a
-  `"bad-event"`, which is what an unreadable signing key already was,
-  and its default stays `"ignore"`. The error the handler is given is
-  its own type (`AlgorithmNotAccepted`), so a builder can tell it apart
-  and, say, unfollow. Whether it deserves a kind of its own is for the
-  audit of hooks to say.
+  kind of its own, `"algorithm-not-accepted"`, and its default is
+  `"ignore"`. The error the handler is given is its own type too
+  (`AlgorithmNotAccepted`) and names the algorithm. This record first
+  left it a `"bad-event"` and the question to the audit of hooks; the
+  maintainer settled it before either shipped (2026-12-07): `"bad-event"`
+  is for what the library cannot tell apart, and this it can. It is the
+  kind when a document offers no signing key of an accepted algorithm,
+  as the item above says, and then every commit from that producer is
+  refused the same way, so it is worth knowing about by name. A handler
+  registered for `"bad-event"` is not asked about it: the new kind is
+  not carried over to old handlers. Nothing in a release is lost by
+  that, since no peer could sign this way, and no handler could be given
+  this error, before the release that adds the kind.
 - The set can be widened (atproto's curves and ML-DSA-87) or replaced (a
   peer that accepts ML-DSA-87 only, and so refuses every ECDSA signature,
   atproto's included).
@@ -175,11 +183,17 @@ does not want to live in that window now has a way out of it.
   recorded its curve, `curve`, under the algorithm's name. A library from
   before this decision refuses such a file by that name instead of
   misreading the key.
-- In the `fastatp` crate, the pen's ECDSA-typed accessors (`public_key`,
-  `curve`, `sign`) cannot describe an ML-DSA-87 pen and cannot change
-  within 0.4. On such a pen `sign` is an error and the other two panic;
-  the any-algorithm accessors beside them work for every pen. A breaking
-  release can fold the two sets into one.
+- In the `fastatp` crate a pen has one set of accessors, and each
+  answers for every pen: `public_key` gives a key of any algorithm,
+  `algorithm` names it, and `sign` gives the signature a commit carries.
+  This record first kept a second, ECDSA-typed set beside them
+  (`public_key`, `curve`, `sign`) that panicked or failed on an
+  ML-DSA-87 pen, on the belief that the first set was published and
+  could not change within 0.4. It was not: no release of the crate had
+  a pen in it. The maintainer had the two folded into one before the
+  release that first carries them (2026-12-07), which breaks nobody. A
+  caller who needs an ECDSA key asks the key for one and is answered
+  with none when it is not, never with a panic.
 - The algorithm seam test still holds: outside the seam, code asks for
   "the post-quantum signing algorithm" or "the algorithms atproto
   accepts" by those names.
