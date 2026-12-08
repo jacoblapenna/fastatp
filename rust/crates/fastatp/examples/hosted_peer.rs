@@ -21,9 +21,10 @@
 //!     that is not newer than what is held, and replaces the hosted
 //!     state.
 //!
-//! The host never holds a user's pen and never signs for one: every repo
-//! it hosts is frozen, and every byte it serves was signed by a key it
-//! does not have. It can drop or delay. It cannot forge.
+//! The host never holds a user's pen and never signs for one: every
+//! user's repo it hosts is frozen, and every byte of one it serves was
+//! signed by a key it does not have. It can drop or delay. It cannot
+//! forge. (The one pen it does hold is its own, for its own repo.)
 //!
 //! Run: cargo run -p fastatp --example hosted_peer -- 8100 8101 shelf.example
 //!
@@ -59,11 +60,17 @@ struct Builder {
 /// The identity's signing key right now, from the head of its shelved
 /// chain. It is read again on every use, so a rotation (a longer chain put
 /// on the shelf) counts at once and the host never holds on to an old pen.
+///
+/// The chain is found by the DID's last part, so its head must also be the
+/// document of that very DID: a DID of another domain that only ends the
+/// same way is not shelved here, and gets no key.
 fn head_key(shelved: &Documents, twin_did: &str) -> Option<AnyPublicKey> {
     let slug = twin_did.rsplit(':').next()?;
     // the table is in memory: this future is ready when it is made
     let chain = pollster::block_on(shelved.chain(slug)).ok()??;
-    signing_key(chain.head()).ok()
+    let head = chain.head();
+    let named = head.get("id").and_then(|id| id.as_str());
+    (named == Some(twin_did)).then(|| signing_key(head).ok())?
 }
 
 fn answer(status: StatusCode, body: serde_json::Value) -> Response {

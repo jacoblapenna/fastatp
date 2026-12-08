@@ -193,7 +193,8 @@ fn a_nonce_is_good_once_and_a_bad_signature_still_spends_it() {
         assert_eq!(server.handle(late).await.status, 404);
 
         // a nonce the gate never minted
-        let made_up = "bm90LWEtbm9uY2UtdGhpcy1nYXRlLW1pbnRlZA";
+        let made_up = BrowserGate::new().issue();
+        let made_up = made_up.as_str();
         let sig = sign(&pen, made_up, ROOT).await;
         let stranger = knock(
             GET_REPO_PATH,
@@ -204,6 +205,30 @@ fn a_nonce_is_good_once_and_a_bad_signature_still_spends_it() {
             Some(ROOT),
         );
         assert_eq!(server.handle(stranger).await.status, 404);
+    });
+}
+
+#[test]
+fn a_spent_nonce_takes_no_room_from_one_still_waiting() {
+    run(async {
+        let gate = BrowserGate::new();
+        let server = PeerServer::builder(new_repo("did:web:host.example").await)
+            .browser_gate(gate.clone())
+            .build();
+        let pen = pen();
+
+        // a browser is handed a nonce, and before it answers the gate
+        // hands out and takes back more than it ever keeps waiting
+        let first = gate.issue();
+        for _ in 0..5000 {
+            let spent = gate.issue();
+            let bad = knock(GET_REPO_PATH, ROOT, &pen.did_key(), &spent, "AA", None);
+            assert!(server.browser_caller(&bad).await.is_none());
+        }
+        // each of those was spent, so the first was never pushed out
+        let sig = sign(&pen, &first, ROOT).await;
+        let late = knock(GET_REPO_PATH, ROOT, &pen.did_key(), &first, &sig, None);
+        assert!(server.browser_caller(&late).await.is_some());
     });
 }
 
@@ -261,6 +286,20 @@ fn a_delegation_in_another_name_or_past_its_time_vouches_for_nobody() {
         };
         handle
             .put_record(DELEGATION_COLLECTION, "3kaaaaaaaaa25", stale.to_value())
+            .await
+            .unwrap();
+        assert_eq!(server.handle(honest(&server, &pen).await).await.status, 404);
+
+        // nor does one whose expiry is not a time at all: it is not read
+        // as a delegation with no expiry
+        let Value::Map(mut fields) = Delegation::new(ROOT, pen.did_key()).to_value() else {
+            unreachable!("a record is a map");
+        };
+        fields.push(("expires_at".into(), Value::Integer(4_102_444_800)));
+        let malformed = Value::Map(fields);
+        assert!(Delegation::from_value(&malformed).is_none());
+        handle
+            .put_record(DELEGATION_COLLECTION, "3kaaaaaaaaa26", malformed)
             .await
             .unwrap();
         assert_eq!(server.handle(honest(&server, &pen).await).await.status, 404);

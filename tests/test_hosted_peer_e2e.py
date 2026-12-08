@@ -249,7 +249,12 @@ async def test_hosted_peer_end_to_end_against_the_rust_host(tmp_path):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=120)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=120)
+        except TimeoutError:
+            proc.kill()  # a client that hung must not outlive the test
+            await proc.wait()
+            raise
         assert proc.returncode == 0, f"client failed:\n{err.decode()}\n{out.decode()}"
 
         report = json.loads((tmp_path / "report.json").read_text())

@@ -379,10 +379,16 @@ impl Delegation {
         if !is_a(value, DELEGATION_COLLECTION) {
             return None;
         }
+        // an expiry that is there and is not text is not "no expiry": the
+        // record is not a delegation, and so speaks for nobody
+        let expires_at = match value.get("expires_at") {
+            None | Some(Value::Null) => None,
+            Some(expiry) => Some(expiry.as_str()?.to_owned()),
+        };
         Some(Delegation {
             subject: text(value, "subject")?,
             issuer: text(value, "issuer")?,
-            expires_at: text(value, "expires_at"),
+            expires_at,
             scope: text(value, "scope"),
             note: text(value, "note"),
         })

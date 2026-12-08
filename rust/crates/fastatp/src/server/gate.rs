@@ -208,8 +208,13 @@ impl BrowserGate {
     /// True exactly once for a nonce that is still good. One that is
     /// unknown, spent or too old is false.
     fn consume(&self, nonce: &str) -> bool {
-        let deadline = self.pending().deadline.remove(nonce);
-        // its place in the order is dropped when it reaches the front
+        let mut pending = self.pending();
+        let deadline = pending.deadline.remove(nonce);
+        if deadline.is_some() {
+            // a spent nonce gives up its place at once, so only nonces
+            // still waiting count toward the most that are kept
+            pending.order.retain(|waiting| waiting != nonce);
+        }
         deadline.is_some_and(|deadline| deadline > Instant::now())
     }
 

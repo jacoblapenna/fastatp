@@ -807,5 +807,17 @@ fn a_host_keeps_a_repo_from_the_checkpoint_its_owner_pushed() {
         // and it is hosted once
         let again = Repo::from_car(&did, &pushed, &key, storage).await;
         assert!(matches!(again, Err(RepoError::AlreadyExists(held)) if held == did));
+
+        // a checkpoint padded with blocks its commit does not reach is the
+        // owner's state all the same, and the padding is not kept
+        let (roots, mut blocks) = fastatp::car::decode_car(&pushed).unwrap();
+        let padding = b"signed by nobody".to_vec();
+        blocks.push((Cid::from_raw(&padding), padding));
+        let padded = fastatp::car::encode_car(&roots, &blocks);
+        let hosted = Repo::from_car(&did, &padded, &key, Storage::memory())
+            .await
+            .unwrap();
+        assert_eq!(hosted.rev(), owned.rev());
+        assert_no_garbage(&hosted);
     });
 }

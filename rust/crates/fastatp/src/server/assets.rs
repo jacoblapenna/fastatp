@@ -94,7 +94,13 @@ impl BrowserAssets {
     /// be read.
     pub fn load(directory: impl AsRef<Path>) -> Result<Self, AssetsError> {
         let directory = directory.as_ref();
-        let stamped = std::fs::read_to_string(directory.join(VERSION_FILE)).unwrap_or_default();
+        let stamped = match std::fs::read_to_string(directory.join(VERSION_FILE)) {
+            Ok(stamped) => stamped,
+            // no stamp is no bundle; a stamp that cannot be read is a
+            // fault of its own, and is not called a missing build
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
         let bundled = stamped.trim();
         if bundled.is_empty() {
             return Err(AssetsError::NotBuilt(directory.to_owned()));

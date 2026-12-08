@@ -456,7 +456,11 @@ impl Repo {
             // one that head reaches
             return Err(RepoError::AlreadyExists(did));
         }
-        Repo::open(did, None, storage).await
+        let repo = Repo::open(did, None, storage).await?;
+        // a checkpoint may carry blocks its own commit does not reach: the
+        // signature says nothing for those, and a host does not keep them
+        repo.collect_orphans(blocks.into_iter().map(|(cid, _)| cid).collect())?;
+        Ok(repo)
     }
 
     /// Remove the tree blocks a genesis added and will not use, except any

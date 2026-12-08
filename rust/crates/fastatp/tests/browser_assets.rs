@@ -113,6 +113,13 @@ fn a_directory_with_no_bundle_is_refused() {
         BrowserAssets::load(&never_built),
         Err(AssetsError::NotBuilt(at)) if at == never_built
     ));
+    // a stamp that is there and cannot be read is not called a missing build
+    std::fs::create_dir(directory.path().join("VERSION")).unwrap();
+    assert!(matches!(
+        BrowserAssets::load(directory.path()),
+        Err(AssetsError::Io(_))
+    ));
+    std::fs::remove_dir(directory.path().join("VERSION")).unwrap();
     // files with no stamp are not a bundle either
     std::fs::write(directory.path().join("fastatp_wasm.js"), "x").unwrap();
     assert!(matches!(
