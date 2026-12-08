@@ -255,16 +255,22 @@ def encode_did_key(public_key: AnyPublicKey) -> str:
     return "did:key:" + encode_multikey(public_key)
 
 
-def decode_any_multikey(multikey: str) -> AnyPublicKey:
-    """Decode a Multikey of any algorithm FastATP knows."""
+def decode_multikey(multikey: str) -> AnyPublicKey:
+    """Decode a Multikey of any algorithm FastATP knows.
+
+    Where the key must be an ECDSA one, read it with
+    :func:`decode_ecdsa_multikey`, which refuses any other."""
     name, raw = _core.crypto_decode_multikey(multikey, False)
     _warn_if_deprecated(name)
     return _public_key(name, raw)
 
 
-def decode_any_did_key(did_key: str) -> AnyPublicKey:
-    """Decode a ``did:key`` of any algorithm FastATP knows."""
-    return decode_any_multikey(_did_key_multikey(did_key))
+def decode_did_key(did_key: str) -> AnyPublicKey:
+    """Decode a ``did:key`` of any algorithm FastATP knows.
+
+    Where the key must be an ECDSA one, read it with
+    :func:`decode_ecdsa_did_key`, which refuses any other."""
+    return decode_multikey(_did_key_multikey(did_key))
 
 
 def decode_ecdsa_multikey(multikey: str) -> PublicKey:
@@ -293,35 +299,24 @@ def _did_key_multikey(did_key: str) -> str:
 
 
 # --- earlier names, kept so nothing that imports them breaks -----------------
-def _renamed(old: str, new: str, why: str = "") -> None:
+def _renamed(old: str, new: str) -> None:
     warnings.warn(
-        f"fastatp.crypto.{old} is deprecated: use {new}{why}",
+        f"fastatp.crypto.{old} is deprecated: use {new}",
         DeprecationWarning,
         stacklevel=3,
     )
 
 
-def decode_multikey(multikey: str) -> PublicKey:
-    """Deprecated: :func:`decode_ecdsa_multikey` under its earlier name.
-
-    The name does not say that it refuses every key but an ECDSA one, and in
-    the Rust crate the same name reads a key of any algorithm. Here it keeps
-    refusing: say which reader is meant with :func:`decode_ecdsa_multikey`
-    or :func:`decode_any_multikey`."""
-    _renamed("decode_multikey", "decode_ecdsa_multikey", _WHICH_READER)
-    return decode_ecdsa_multikey(multikey)
+def decode_any_multikey(multikey: str) -> AnyPublicKey:
+    """Deprecated: :func:`decode_multikey`, which reads a key of any algorithm."""
+    _renamed("decode_any_multikey", "decode_multikey")
+    return decode_multikey(multikey)
 
 
-def decode_did_key(did_key: str) -> PublicKey:
-    """Deprecated: :func:`decode_ecdsa_did_key` under its earlier name (see
-    :func:`decode_multikey`)."""
-    _renamed("decode_did_key", "decode_ecdsa_did_key", _WHICH_READER)
-    return decode_ecdsa_did_key(did_key)
-
-
-_WHICH_READER = (
-    ", which refuses the same keys, or the decode_any_ reader for a key of any algorithm"
-)
+def decode_any_did_key(did_key: str) -> AnyPublicKey:
+    """Deprecated: :func:`decode_did_key`, which reads a key of any algorithm."""
+    _renamed("decode_any_did_key", "decode_did_key")
+    return decode_did_key(did_key)
 
 
 def encode_any_multikey(public_key: AnyPublicKey) -> str:

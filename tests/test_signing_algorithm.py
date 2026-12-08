@@ -121,7 +121,7 @@ async def test_a_post_quantum_peer_signs_every_commit_with_its_pen():
     document = alice.pretty_document().to_json_dict()
     method = document["verificationMethod"][0]
     assert method["id"].endswith("#atproto") and method["type"] == "Multikey"
-    named = crypto.decode_any_multikey(method["publicKeyMultibase"])
+    named = crypto.decode_multikey(method["publicKeyMultibase"])
     assert crypto.algorithm_of(named) == PQ
     # and a reader of atproto's two curves finds no key it knows there
     with pytest.raises(CryptoError):

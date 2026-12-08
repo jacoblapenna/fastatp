@@ -59,7 +59,7 @@ from fastatp.crypto import (
     _algorithm_name,
     algorithm_of,
     as_signer,
-    decode_any_did_key,
+    decode_did_key,
     encode_did_key,
     encode_multikey,
     generate_key,
@@ -120,7 +120,7 @@ def _rotation_hashes(keys: list[str]) -> list[str]:
             hashes.append(entry)
             continue
         try:
-            key = decode_any_did_key(entry)
+            key = decode_did_key(entry)
         except CryptoError as e:
             raise IdentityError(f"bad rotation key {entry[:40]}...: {e}") from None
         if algorithm_of(key) != ROTATION_ALGORITHM:

@@ -50,7 +50,7 @@ from fastatp.crypto import (
     AnyPrivateKey,
     AnyPublicKey,
     _public_bytes,
-    decode_any_did_key,
+    decode_did_key,
     encode_did_key,
     sign_any,
 )
@@ -213,7 +213,7 @@ class ContinuityChain:
         """Hashes of every rotation key that has signed a page: none may be
         listed again."""
         return {
-            rotation_key_hash(decode_any_did_key(page.rotation_key))
+            rotation_key_hash(decode_did_key(page.rotation_key))
             for page in self.pages[1:]
             if page.rotation_key is not None
         }

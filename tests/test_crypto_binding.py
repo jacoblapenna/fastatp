@@ -138,7 +138,7 @@ def test_multikeys_come_back_as_cryptography_keys():
         multikey = crypto.encode_multikey(public)
         for decoded in (
             crypto.decode_ecdsa_multikey(multikey),
-            crypto.decode_any_multikey(multikey),
+            crypto.decode_multikey(multikey),
         ):
             assert isinstance(decoded, ec.EllipticCurvePublicKey)
             assert crypto.curve_name(decoded.curve) == curve
@@ -147,7 +147,7 @@ def test_multikeys_come_back_as_cryptography_keys():
             public.public_numbers()
         )
     cold = crypto.generate_key(crypto.MLDSA87).public_key()
-    decoded = crypto.decode_any_multikey(crypto.encode_multikey(cold))
+    decoded = crypto.decode_multikey(crypto.encode_multikey(cold))
     assert isinstance(decoded, mldsa.MLDSA87PublicKey)
     assert decoded.public_bytes_raw() == cold.public_bytes_raw()
 
@@ -162,7 +162,7 @@ def test_multikeys_come_back_as_cryptography_keys():
     ],
 )
 def test_bad_multikeys_are_crypto_errors(multikey, message):
-    for decode in (crypto.decode_ecdsa_multikey, crypto.decode_any_multikey):
+    for decode in (crypto.decode_ecdsa_multikey, crypto.decode_multikey):
         with pytest.raises(CryptoError, match=message):
             decode(multikey)
     with pytest.raises(CryptoError, match="not a did:key"):
@@ -183,7 +183,7 @@ def test_a_multikey_over_a_point_off_the_curve_is_refused(curve, prefix):
             break
     assert off_curve is not None
     multikey = "z" + base58btc_encode(prefix + off_curve)
-    for decode in (crypto.decode_ecdsa_multikey, crypto.decode_any_multikey):
+    for decode in (crypto.decode_ecdsa_multikey, crypto.decode_multikey):
         with pytest.raises(CryptoError, match="invalid public key point"):
             decode(multikey)
     with pytest.raises(CryptoError, match="invalid public key point"):

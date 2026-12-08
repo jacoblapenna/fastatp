@@ -81,9 +81,7 @@ def test_rust_rotated_chain_verifies_under_python(rust_genesis):
     assert len(chain.pages) == 2
     # the post-quantum rotation key Rust revealed is the one its genesis hashed
     assert chain.pages[1].rotation_key == rust_genesis["rotation_did"]
-    assert (
-        crypto.algorithm_of(crypto.decode_any_did_key(rust_genesis["rotation_did"])) == "mldsa-87"
-    )
+    assert crypto.algorithm_of(crypto.decode_did_key(rust_genesis["rotation_did"])) == "mldsa-87"
     genesis_key = chain.genesis.get_verification_method().public_key_multibase
     head_key = chain.head.get_verification_method().public_key_multibase
     assert genesis_key != head_key  # page two rotated the signing key
