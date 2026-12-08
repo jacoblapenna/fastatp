@@ -16,11 +16,15 @@
 //!   send, which the `axum` feature carries over a WebSocket.
 //! - [`BrowserGate`]: how a peer server learns which browser is asking,
 //!   by a signed, single-use challenge and never a login.
+//! - [`BrowserAssets`]: serves a built browser peer bundle from a
+//!   directory you name, and only one built from this crate's release.
 
+mod assets;
 mod did;
 mod gate;
 mod peer;
 
+pub use assets::{AssetsError, BrowserAssets};
 pub use did::{DidServer, DidSource, Documents, ShelfStore};
 pub use fastatp_core::serve::{
     Refusal, FIREHOSE_PATH, GET_BLOB_PATH, GET_LATEST_COMMIT_PATH, GET_RECORD_PATH, GET_REPO_PATH,
@@ -153,6 +157,12 @@ impl Response {
             status,
             &serde_json::json!({"error": error, "message": message}),
         )
+    }
+
+    /// Set the body.
+    pub fn with_body(mut self, body: impl Into<Vec<u8>>) -> Self {
+        self.body = body.into();
+        self
     }
 
     /// Add a header.
