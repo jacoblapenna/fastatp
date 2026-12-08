@@ -33,6 +33,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   twin, so a peer can add to the document it serves. The same options
   give the same document in both languages, and a test holds a Python
   peer granting a Rust one by the document it serves.
+- `authz::walk_delegation_chain` (Rust) answers "is this pen vouched for
+  by that DID, right now" with the chain of delegation records that says
+  so, as Python's function of the same name does. It reads the repos an
+  `authz::DelegationSource` gives it: a `Repo`, a `RepoMirror`, several
+  of either, a `PeerServer` for the repos it hosts, or a type of the
+  builder's own. The browser gate walked the chain already, and now does
+  it with this; a doorman of the builder's own can too. The same repos
+  give the same chain in both languages, held by a test.
 - `PeerServer::hosted` (Rust) gives the handle of a repo the server
   hosts, by DID, as Python's `hosted_repo` gives the repo.
   `authz::Delegation::is_expired` (Rust) says whether a delegation has

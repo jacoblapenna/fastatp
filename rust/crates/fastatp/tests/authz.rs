@@ -10,12 +10,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fastatp::authz::{
-    check_overlay_support, live_capabilities, overlay_address, Attestation, AuthzError, Capability,
-    Grant, MemoryWireGuard, Reconciler, Revocation, WgTool, WireGuardInterface, WireGuardPeer,
-    ACTION_SUBSCRIBE, CAPABILITY_COLLECTION, REVOCATION_COLLECTION,
+    check_overlay_support, live_capabilities, overlay_address, walk_delegation_chain, Attestation,
+    AuthzError, Capability, Delegation, Grant, MemoryWireGuard, Reconciler, Revocation, WgTool,
+    WireGuardInterface, WireGuardPeer, ACTION_SUBSCRIBE, CAPABILITY_COLLECTION,
+    DELEGATION_COLLECTION, REVOCATION_COLLECTION,
 };
 use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
+use fastatp::mirror::RepoMirror;
 use fastatp::repo::Repo;
 use fastatp::resolver::{KeyResolver, ResolveError, Resolver};
 use fastatp::server::{AddressLookup, Hosting, PeerServer, RepoHandle, Request, GET_REPO_PATH};
@@ -780,5 +782,88 @@ fn the_doorman_names_a_caller_by_the_tunnel_address_a_capability_derives() {
             .with_query("did", &private_did)
             .with_remote(address);
         assert_eq!(closed.handle(read).await.status, 404);
+    });
+}
+
+// --- the delegation walk ------------------------------------------------------
+
+async fn vouch(repo: &mut Repo, subject: &str, expires_at: Option<&str>) -> String {
+    let rkey = fastatp::tid::generate_tid();
+    let delegation = Delegation {
+        expires_at: expires_at.map(str::to_owned),
+        ..Delegation::new(repo.did(), subject)
+    };
+    repo.put_record(DELEGATION_COLLECTION, &rkey, delegation.to_value())
+        .await
+        .unwrap();
+    rkey
+}
+
+const NOW: i64 = 1_800_000_000_000_000;
+
+#[test]
+fn a_walk_gives_the_links_from_the_root_down_to_the_pen() {
+    run(async {
+        let (mut root, mut one) = (repo().await, repo().await);
+        let (root_did, one_did) = (root.did().to_owned(), one.did().to_owned());
+        let (pen, lapsed) = (did_key(), did_key());
+        let first = vouch(&mut root, &one_did, None).await;
+        let second = vouch(&mut one, &pen, None).await;
+        vouch(&mut root, &lapsed, Some("2020-01-01T00:00:00Z")).await;
+        // a loop: the pen's delegator is vouched for by what it vouches for
+        vouch(&mut one, &root_did, None).await;
+        let repos = vec![root, one];
+
+        let chain = walk_delegation_chain(&pen, &root_did, &repos, NOW).await;
+        let chain = chain.unwrap();
+        let said: Vec<_> = chain
+            .iter()
+            .map(|link| (&link.issuer, &link.rkey, &link.delegation.subject))
+            .collect();
+        assert_eq!(
+            said,
+            [(&root_did, &first, &one_did), (&one_did, &second, &pen)]
+        );
+        assert_eq!(chain[1].delegation, Delegation::new(&one_did, &pen));
+
+        // the root's own key is not a delegation question
+        let own = walk_delegation_chain(&root_did, &root_did, &repos, NOW).await;
+        assert_eq!(own, Some(Vec::new()));
+        // expired, never vouched for, and a root nobody can read: all one answer
+        for nobody in [lapsed, did_key()] {
+            let chain = walk_delegation_chain(&nobody, &root_did, &repos, NOW).await;
+            assert_eq!(chain, None);
+        }
+        // one repo answers for itself alone, so the second link cannot be read
+        let alone = walk_delegation_chain(&pen, &root_did, &repos[0], NOW).await;
+        assert_eq!(alone, None);
+        let unread = walk_delegation_chain(&pen, &root_did, &repos[1..], NOW).await;
+        assert_eq!(unread, None);
+    });
+}
+
+#[test]
+fn a_walk_reads_a_server_s_hosted_repos_and_a_mirror_of_one() {
+    run(async {
+        let mut root = repo().await;
+        let root_did = root.did().to_owned();
+        let pen = did_key();
+        let rkey = vouch(&mut root, &pen, None).await;
+        let car = root.export_car().unwrap();
+        let server = PeerServer::new(root);
+
+        let hosted = walk_delegation_chain(&pen, &root_did, &server, NOW).await;
+        assert_eq!(hosted.unwrap()[0].rkey, rkey);
+        // a repo this server does not host vouches for nobody
+        assert_eq!(
+            walk_delegation_chain(&pen, &did_key(), &server, NOW).await,
+            None
+        );
+
+        // a counterparty holds a verified mirror, and reads the same link
+        let mut mirror = RepoMirror::new(&root_did, KeyResolver);
+        mirror.load_checkpoint(&car).await.unwrap();
+        let mirrored = walk_delegation_chain(&pen, &root_did, &mirror, NOW).await;
+        assert_eq!(mirrored.unwrap()[0].rkey, rkey);
     });
 }

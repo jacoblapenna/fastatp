@@ -448,10 +448,10 @@ Python to Rust.
 | `authz.Capability.nsid` | `server::CAPABILITY_COLLECTION` | The collection is a constant in Rust; a record type has no class attribute. |
 | `authz.Capability.subject` | `authz::Capability::subject` |  |
 | `authz.Capability.wg_public_key` | `authz::Capability::wg_public_key` |  |
-| `authz.ChainLink` | not yet | See `walk_delegation_chain`. |
-| `authz.ChainLink.delegation` | not yet | See `walk_delegation_chain`. |
-| `authz.ChainLink.issuer` | not yet | See `walk_delegation_chain`. |
-| `authz.ChainLink.rkey` | not yet | See `walk_delegation_chain`. |
+| `authz.ChainLink` | `authz::ChainLink` |  |
+| `authz.ChainLink.delegation` | `authz::ChainLink::delegation` |  |
+| `authz.ChainLink.issuer` | `authz::ChainLink::issuer` |  |
+| `authz.ChainLink.rkey` | `authz::ChainLink::rkey` |  |
 | `authz.Delegation` | `authz::Delegation` |  |
 | `authz.Delegation.expires_at` | `authz::Delegation::expires_at` |  |
 | `authz.Delegation.is_expired` | `authz::Delegation::is_expired` |  |
@@ -476,7 +476,7 @@ Python to Rust.
 | `authz.ReconcileReport.failed` | `authz::ReconcileReport::failed` |  |
 | `authz.ReconcileReport.kept` | `authz::ReconcileReport::kept` |  |
 | `authz.ReconcileReport.removed` | `authz::ReconcileReport::removed` |  |
-| `authz.RepoSource` | none | A type for "a repo, or something that has one". Rust takes a `&Repo`. |
+| `authz.RepoSource` | `authz::DelegationSource` | Python takes a function from a DID to its repo. Rust takes a trait that answers with the repo's live delegations, so a source need not hold a whole repo. |
 | `authz.Revocation` | `authz::Revocation` |  |
 | `authz.Revocation.capability_cid` | `authz::Revocation::capability_cid` |  |
 | `authz.Revocation.capability_rkey` | `authz::Revocation::capability_rkey` |  |
@@ -527,8 +527,8 @@ Python to Rust.
 | `authz.live_delegations(issuer=)` | `authz::live_delegations` |  |
 | `authz.overlay_address` | `authz::overlay_address` |  |
 | `authz.parse_wireguard_service` | `authz::WireGuardPeer::from_document` |  |
-| `authz.walk_delegation_chain` | not yet | Rust walks the chain inside `PeerServer::browser_caller` and does not offer the walk on its own, for a doorman that is not the browser gate's. |
-| `authz.walk_delegation_chain(now=)` | not yet | See `walk_delegation_chain`. |
+| `authz.walk_delegation_chain` | `authz::walk_delegation_chain` | The repos to read are an `authz::DelegationSource`: a `Repo`, a `RepoMirror`, several of either, a `PeerServer` for the repos it hosts, or a type of the builder's own. |
+| `authz.walk_delegation_chain(now=)` | `authz::walk_delegation_chain` | Rust always takes the time, in microseconds since the Unix epoch. |
 
 ## `fastatp.hooks`
 
