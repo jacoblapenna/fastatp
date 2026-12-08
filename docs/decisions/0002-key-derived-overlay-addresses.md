@@ -62,7 +62,9 @@ Consequences in the code:
   names no service. A builder who changes it gets an isolated network whose
   peers can never talk to peers at large, which is what a VPN-like
   deployment wants and what an app whose users should meet other apps'
-  users must never do.
+  users must never do. Since 0.4.6 the prefix is written once, in the
+  Rust core (`OVERLAY_PREFIX` in `fastatp-core`'s `wireguard` module);
+  Python's `OVERLAY_PREFIX` is read from it.
 
 ## Why not the alternatives
 

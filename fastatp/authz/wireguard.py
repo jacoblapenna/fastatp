@@ -33,13 +33,10 @@ the local kernel must allow an IPv6 address on a virtual interface, which
 from __future__ import annotations
 
 import base64
-import binascii
-import hashlib
 import ipaddress
 import pathlib
 import shutil
 import subprocess
-import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -47,6 +44,7 @@ from typing import Protocol
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import x25519
 
+from fastatp import _core
 from fastatp.did.document import DIDDocument, Service
 from fastatp.exceptions import EnforcementError
 
@@ -58,12 +56,18 @@ WIREGUARD_SERVICE_ID = "#wireguard"
 # plus the first 64 bits of SHA-256 of its raw WireGuard public key, so any
 # two peers agree on each other's address with nothing crossing the wire.
 #
-# Change this to make an isolated network: peers built with a different
-# prefix can never talk to peers at large. That is what a VPN-like deployment
-# that must never see outside peers wants, and what an app whose users should
-# meet other apps' users must never do. It names no service and is not a
+# A different prefix makes an isolated network: peers built with one can
+# never talk to peers at large. That is what a VPN-like deployment that must
+# never see outside peers wants, and what an app whose users should meet
+# other apps' users must never do. It names no service and is not a
 # registry: it is a protocol constant, like a port number.
-OVERLAY_PREFIX = ipaddress.IPv6Network("fd5a:7a7f:9c3e::/64")
+#
+# The prefix is written once, in the core (`OVERLAY_PREFIX` in
+# `rust/crates/fastatp-core/src/wireguard.rs`), so the two languages cannot
+# come to differ, and a Rust peer always uses it. Python reads this name each
+# time it derives an address, so assigning it moves Python peers only: an
+# isolated network that has Rust peers changes the core's.
+OVERLAY_PREFIX = ipaddress.IPv6Network((_core.WIREGUARD_OVERLAY_PREFIX + bytes(8), 64))
 
 
 def overlay_address(wg_public_key: str) -> str:
@@ -71,9 +75,8 @@ def overlay_address(wg_public_key: str) -> str:
     plus the first 64 bits of SHA-256 over the raw 32-byte key. Deterministic,
     collision-resistant (a 1-in-2^64 event), and computed identically by
     every peer, which is why no address is ever assigned or published."""
-    raw = base64.b64decode(validate_wireguard_key(wg_public_key))
-    interface_id = int.from_bytes(hashlib.sha256(raw).digest()[:8], "big")
-    return str(ipaddress.IPv6Address(int(OVERLAY_PREFIX.network_address) | interface_id))
+    prefix = OVERLAY_PREFIX.network_address.packed[:8]
+    return _core.wireguard_overlay_address(prefix, wg_public_key)
 
 
 def check_overlay_support(ifname: str, *, proc_root: str = "/proc") -> None:
@@ -100,12 +103,7 @@ def check_overlay_support(ifname: str, *, proc_root: str = "/proc") -> None:
 
 def validate_wireguard_key(key: str) -> str:
     """A WireGuard static key: 32 bytes, standard base64 (44 chars)."""
-    try:
-        raw = base64.b64decode(key, validate=True)
-    except (binascii.Error, ValueError):
-        raise EnforcementError(f"not a valid WireGuard key: {key!r}") from None
-    if len(raw) != 32:
-        raise EnforcementError(f"WireGuard keys are 32 bytes, got {len(raw)}")
+    _core.wireguard_check_key(key)
     return key
 
 
@@ -155,9 +153,7 @@ def build_wireguard_uri(wg_public_key: str, host: str | None = None) -> str:
     Used both in the DID-document service entry and in a channel/self
     attestation.
     """
-    validate_wireguard_key(wg_public_key)
-    query = urllib.parse.urlencode({"pubkey": wg_public_key})
-    return f"wg://{host or ''}?{query}"
+    return _core.wireguard_build_uri(wg_public_key, host)
 
 
 def parse_wireguard_uri(uri: str, *, context: str = "endpoint") -> WireGuardPeerInfo:
@@ -167,20 +163,8 @@ def parse_wireguard_uri(uri: str, *, context: str = "endpoint") -> WireGuardPeer
     ignored: the address it names is not the one the key derives, and a peer
     acting on it would configure the wrong address and never connect.
     """
-    parsed = urllib.parse.urlparse(uri)
-    if parsed.scheme != "wg":
-        raise EnforcementError(f"{context} must be a wg:// URI")
-    params = urllib.parse.parse_qs(parsed.query)
-    pubkey = params.get("pubkey", [""])[0]
-    if not pubkey:
-        raise EnforcementError(f"{context} is missing pubkey")
-    if "ip" in params:
-        raise EnforcementError(
-            f"{context} carries an ip; overlay addresses are derived from the key since "
-            "0.3 and never published — republish the entry without it"
-        )
-    validate_wireguard_key(pubkey)
-    return WireGuardPeerInfo(public_key=pubkey, endpoint=parsed.netloc or None)
+    public_key, endpoint = _core.wireguard_parse_uri(uri, context)
+    return WireGuardPeerInfo(public_key=public_key, endpoint=endpoint)
 
 
 def build_wireguard_service(wg_public_key: str, endpoint: str | None = None) -> Service:

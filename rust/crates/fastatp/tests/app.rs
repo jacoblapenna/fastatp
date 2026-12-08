@@ -1115,3 +1115,236 @@ mod typed {
         assert!(catalog.validate_record(&note("far too long")).is_err());
     }
 }
+
+mod admission {
+    use super::*;
+    use fastatp::authz::{
+        overlay_address, Attestation, Grant, MemoryWireGuard, WireGuardInterface,
+        ATTESTATION_COLLECTION, CAPABILITY_COLLECTION, REVOCATION_COLLECTION,
+    };
+
+    const KEY: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+
+    fn on_wireguard(server: PeerServer) -> (PeerApp, Arc<MemoryWireGuard>) {
+        let interface = Arc::new(MemoryWireGuard::new());
+        let app = PeerApp::builder(server, KeyResolver)
+            .wireguard(interface.clone())
+            .build();
+        (app, interface)
+    }
+
+    #[tokio::test]
+    async fn admitting_signs_a_capability_and_evicting_takes_it_away() {
+        let (alice, interface) = on_wireguard(server().await);
+        let bob = app().await;
+
+        let (rkey, capability) = alice.admit(&bob.did(), Grant::by_key(KEY)).await.unwrap();
+        assert_eq!(capability.subject, bob.did());
+        let allowed = format!("{}/128", overlay_address(KEY).unwrap());
+        assert_eq!(interface.peers().unwrap().get(KEY), Some(&allowed));
+        let held = alice.server().primary();
+        let record = held.repo().await.get_record(CAPABILITY_COLLECTION, &rkey);
+        assert_eq!(record.unwrap(), Some(capability.to_value()));
+
+        let revocation = alice.evict(&bob.did()).await.unwrap().unwrap();
+        assert_eq!(revocation.reason.as_deref(), Some("revoked"));
+        assert!(interface.peers().unwrap().is_empty());
+        let repo = held.repo().await;
+        assert_eq!(repo.record_count(Some(CAPABILITY_COLLECTION)), 0);
+        assert_eq!(repo.record_count(Some(REVOCATION_COLLECTION)), 1);
+        drop(repo);
+        // nothing left to take away
+        assert_eq!(alice.evict(&bob.did()).await.unwrap(), None);
+
+        // an app with no interface has nothing to enforce a grant with
+        let admitted = bob.admit(&alice.did(), Grant::by_key(KEY)).await;
+        assert!(matches!(admitted, Err(AppError::NoWireGuard)));
+        assert!(matches!(
+            bob.evict(&alice.did()).await,
+            Err(AppError::NoWireGuard)
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_attestation_is_published_signed_and_followed_to_the_repo_it_points_at() {
+        let alice = app().await;
+        let (bob, interface) = on_wireguard(server().await);
+
+        // alice has a second repo, and says where it is in her own
+        let channel = app().await;
+        let pointer = Attestation::new(
+            "request-1",
+            channel.did(),
+            KEY,
+            "2099-01-01T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
+        let mut attested = collect(&bob, ATTESTATION_COLLECTION);
+        bob.follow(&alice.did(), Local::of(&alice)).await.unwrap();
+        let rkey = alice.attest(&pointer).await.unwrap();
+
+        // bob gets it as a verified record of alice's: nobody else can
+        // write in her repo
+        let mail = next(&mut attested).await;
+        assert_eq!(
+            (mail.issuer_did.clone(), mail.rkey.clone()),
+            (alice.did(), rkey)
+        );
+        let received = Attestation::from_value(&mail.record).unwrap();
+        assert_eq!(received, pointer);
+
+        let mut notes = collect(&bob, NOTE);
+        let followed = bob
+            .follow_attested(&received, Local::of(&channel))
+            .await
+            .unwrap();
+        assert_eq!(followed, channel.did());
+        assert!(interface.peers().unwrap().contains_key(KEY));
+        channel
+            .emit(NOTE, "reply", note("only for bob"))
+            .await
+            .unwrap();
+        assert_eq!(next(&mut notes).await.issuer_did, channel.did());
+
+        // one whose time has passed is refused, and one with no host
+        // needs to be told where
+        let stale = Attestation {
+            expires_at: "2020-01-01T00:00:00.000Z".into(),
+            ..pointer.clone()
+        };
+        let refused = bob.follow_attested(&stale, Local::of(&channel)).await;
+        assert!(matches!(refused, Err(AppError::AttestationExpired(_))));
+        let nowhere = bob.follow_attested_url(&pointer, None).await;
+        assert!(matches!(nowhere, Err(AppError::NoEndpoint(_))));
+
+        for app in [alice, bob, channel] {
+            app.close().await;
+        }
+    }
+
+    /// A source that never opens.
+    struct Unreachable;
+
+    impl FrameSource for Unreachable {
+        fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
+            Box::pin(async {
+                Err(SourceError::Connect {
+                    url: "nowhere".into(),
+                    reason: "unreachable".into(),
+                })
+            })
+        }
+
+        fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn close(&mut self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reconcile_keeps_the_peers_no_capability_explains_on_purpose() {
+        const PINNED: &str = "IB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgE=";
+        const STRAY: &str = "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqo=";
+        let interface = Arc::new(MemoryWireGuard::new());
+        let bob = PeerApp::builder(server().await, KeyResolver)
+            .wireguard(interface.clone())
+            .pinned_peers([PINNED])
+            .build();
+        let channel = app().await;
+        let pointer = Attestation::new(
+            "request-1",
+            channel.did(),
+            KEY,
+            "2099-01-01T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
+        for key in [PINNED, STRAY] {
+            interface.add_peer(key, "fd5a::1/128").unwrap();
+        }
+
+        // a follow that does not open leaves no peer behind, and one that
+        // cannot be tried changes nothing
+        let failed = bob.follow_attested(&pointer, Unreachable).await;
+        assert!(failed.is_err());
+        assert!(bob.follow_attested_url(&pointer, None).await.is_err());
+        assert!(!interface.peers().unwrap().contains_key(KEY));
+        // and a peer that was there already gets back what it had
+        interface.add_peer(KEY, "fd5a::9/128").unwrap();
+        assert!(bob.follow_attested(&pointer, Unreachable).await.is_err());
+        assert_eq!(interface.peers().unwrap()[KEY], "fd5a::9/128");
+        interface.remove_peer(KEY).unwrap();
+
+        bob.follow_attested(&pointer, Local::of(&channel))
+            .await
+            .unwrap();
+        let report = bob.reconciler().unwrap().reconcile().await.unwrap();
+        // the followed channel's peer and the pinned one stay; the stray goes
+        assert_eq!(report.removed, [STRAY]);
+        let there = interface.peers().unwrap();
+        assert_eq!(there.keys().collect::<Vec<_>>(), [KEY, PINNED]);
+
+        // following it again, by whatever key, opens nothing and so
+        // changes nothing
+        let other = Attestation::new(
+            "request-1",
+            channel.did(),
+            STRAY,
+            "2099-01-01T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
+        bob.follow_attested(&other, Unreachable).await.unwrap();
+        let there = interface.peers().unwrap();
+        assert_eq!(there.keys().collect::<Vec<_>>(), [KEY, PINNED]);
+
+        // the peer is there for the follow, and goes when it ends
+        bob.unfollow(&channel.did()).await;
+        let there = interface.peers().unwrap();
+        assert_eq!(there.keys().collect::<Vec<_>>(), [PINNED]);
+        // unless a capability names the same key by then
+        bob.follow_attested(&pointer, Local::of(&channel))
+            .await
+            .unwrap();
+        bob.admit(&channel.did(), Grant::by_key(KEY)).await.unwrap();
+        bob.close().await;
+        let there = interface.peers().unwrap();
+        assert_eq!(there.keys().collect::<Vec<_>>(), [KEY, PINNED]);
+
+        channel.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_grants_at_once_leave_one_capability_and_one_peer() {
+        const OTHER: &str = "IB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgE=";
+        let (alice, interface) = on_wireguard(server().await);
+        let bob = app().await.did();
+        for _ in 0..20 {
+            let (first, second) = (alice.clone(), alice.clone());
+            let (one, two) = (bob.clone(), bob.clone());
+            let a = tokio::spawn(async move { first.admit(&one, Grant::by_key(KEY)).await });
+            let b = tokio::spawn(async move { second.admit(&two, Grant::by_key(OTHER)).await });
+            let (a, b) = (a.await.unwrap().unwrap(), b.await.unwrap().unwrap());
+
+            let held = alice.server().primary();
+            let repo = held.repo().await;
+            assert_eq!(repo.record_count(Some(CAPABILITY_COLLECTION)), 1);
+            // whichever was written last is the one that holds, and its
+            // key is the one on the interface
+            let (rkey, capability) = if a.0 > b.0 { a } else { b };
+            let record = repo.get_record(CAPABILITY_COLLECTION, &rkey).unwrap();
+            assert_eq!(record, Some(capability.to_value()));
+            drop(repo);
+            let there: Vec<String> = interface.peers().unwrap().into_keys().collect();
+            assert_eq!(Some(there), capability.wg_public_key.map(|key| vec![key]));
+
+            // and one eviction cuts bob off entirely
+            alice.evict(&bob).await.unwrap();
+            assert!(interface.peers().unwrap().is_empty());
+        }
+    }
+}

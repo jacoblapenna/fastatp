@@ -45,8 +45,60 @@ To upgrade safely within one minor line, pin with `~=`, for example
   - `advertise::<L>()` chooses a lexicon to publish and
     `publish_schemas()` writes each chosen document into the app's repo.
 
+- Capabilities in the `fastatp` crate: who may reach a peer, as signed
+  records, and the WireGuard peer list that enforces them. Nothing
+  changes for a Python user.
+  - `fastatp::authz` has the `Capability`, `Revocation` and `Attestation`
+    records, as Python writes them, and a `Reconciler` over a repo and a
+    WireGuard interface: `grant` signs a capability and then adds the
+    peer, `revoke` deletes the record, leaves a revocation and removes
+    the peer, and `reconcile` ends what expired and makes the interface
+    match the live records. Three things stay on the interface whatever
+    is revoked or reconciled: a key that is pinned, a key another live
+    grant still names, and, while a live record names no key at all,
+    every peer, since one of them may be that record's. The interface is
+    a trait: `WgTool` drives the `wg` tool and `MemoryWireGuard` is for
+    tests.
+  - `PeerApp` has `admit`, `evict`, `attest` and `follow_attested`, for
+    an app built with `PeerApp::builder(..).wireguard(interface)`.
+    `pinned_peers` names keys it never removes.
+  - `PeerServerBuilder::tunnel_callers()` is a doorman for gated repos
+    that names a caller by the overlay address its request came from:
+    the subject of a live capability whose key derives that address.
+    It is chosen, not the default: a server built without it, and
+    without a `caller_resolver`, still refuses every read of a gated
+    repo. Choose it only where an overlay address can reach the server
+    through its WireGuard interface alone, which holds when that
+    interface owns the overlay prefix, and never behind a proxy that
+    passes on a source address somebody else wrote. `PeerServer::tunnel_caller` is the same answer for a resolver
+    of your own to fall back on.
+
+### Changed
+
+- What two peers must agree on about WireGuard (what a key is, the
+  overlay address it derives, and the `wg://` URI) is decided in the
+  core, for both languages. `fastatp.authz.wireguard` answers as it did,
+  and `OVERLAY_PREFIX` still decides the prefix.
+
 ### Fixed
 
+- Revoking a grant no longer cuts off another grantee that shares its
+  WireGuard key (two DIDs on one machine). `WireGuardReconciler.revoke`
+  removed the key from the interface whoever else it still admitted;
+  it now stays while a live capability names it, as a superseded key
+  already did.
+- Revoking a capability that names no key (one written before 0.3) no
+  longer asks the grantee's DID document which key to remove. A key the
+  document names today is not one the grantor signed for; what no live
+  record explains is pruned instead.
+- `PeerApp.follow_attested` keeps the channel's peer through a
+  reconcile. No capability in the app's own repo explains that peer, so
+  the app's reconciler removed it on its next pass and the follow lost
+  its tunnel. The peer is kept for as long as the follow lasts and comes
+  off when it ends, unless a live capability names the same key, the
+  key is pinned, or another attested follow is on the same peer. A
+  follow that does not open leaves the interface as it was, and one with
+  no host to follow changes nothing.
 - `PeerApp.publish_schemas` (Python) writes a lexicon as atproto
   publishes one: a `com.atproto.lexicon.schema` record whose key is the
   lexicon's NSID and which carries its `$type`. It wrote each under a

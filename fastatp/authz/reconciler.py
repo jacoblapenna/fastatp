@@ -259,19 +259,34 @@ class WireGuardReconciler:
         return revocation
 
     async def _remove_subject_peer(self, did: str, cap: Capability | None = None) -> None:
+        """Take the peer of a record that has just ended off the interface.
+
+        A key another live grant still names stays: two DIDs on one machine
+        share a key, and ending one's grant must not cut off the other. So
+        does a pinned key, and so does every peer while a live record names
+        no key. A record that named no key (written before 0.3)
+        cannot say which peer it opened, and no document is asked: a key the
+        document names today is not one the grantor signed for. What no live
+        record explains is pruned in its place. That is the enforcement diff
+        only (no expiry sweep, no record writes), so it is not re-entrant
+        with the revoke that already committed the deletion.
+        """
         info = self._peer_info_from_cap(cap) if cap is not None else None
         if info is None:
-            try:
-                info = await self._peer_info(did)  # did:web: resolve to find the key
-            except Exception:
-                # cannot resolve the subject anymore: prune any interface peer no
-                # live capability explains. This is the enforcement diff ONLY (no
-                # expiry sweep, no record writes) so it is not re-entrant with the
-                # in-flight revoke that already committed the deletion record.
-                await self._apply_desired(ReconcileReport())
-                return
-        if info.public_key not in self.pinned_pubkeys:
-            self.interface.remove_peer(info.public_key)
+            await self._apply_desired(ReconcileReport())
+            return
+        await self._forget_peer(info.public_key)
+
+    async def _forget_peer(self, public_key: str) -> None:
+        """Take ``public_key`` off the interface if nothing explains it."""
+        # while a live record names no key, any peer may be the one it
+        # opened, so none is removed: the same rule a reconcile keeps
+        explained = any(
+            live.wg_public_key is None or live.wg_public_key == public_key
+            for _rkey, live in live_capabilities(_repo_of(self.writer)).values()
+        )
+        if not explained and public_key not in self.pinned_pubkeys:
+            self.interface.remove_peer(public_key)
 
     # --- reconcile -----------------------------------------------------------------
 

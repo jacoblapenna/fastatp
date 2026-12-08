@@ -413,6 +413,11 @@ class PeerApp:
         self._attestation_waiters: dict[tuple[str, str], asyncio.Future[Attestation]] = {}
         self._registrations: dict[str, _Registration] = {}
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
+        # the attested peers being followed, by the DID followed: the key,
+        # and whether this app added it to the interface
+        self._attested: dict[str, tuple[str, bool]] = {}
+        # the keys this app pinned on its reconciler for those follows
+        self._attested_pins: set[str] = set()
         self._refusal_handlers: dict[str, hooks.RefusalHandler] = {}
         self._deprecated_key_handlers: dict[str, hooks.DeprecatedKeyHandler] = {}
         self._follow_ended_handler: hooks.FollowEndedHandler | None = None
@@ -858,14 +863,20 @@ class PeerApp:
         verified against the poster's DID when it was received; here we only
         refuse an expired one (consumer-advisory TTL). Returns the
         ephemeral DID now being followed.
+
+        The peer is on the interface for as long as the follow lasts. When
+        it ends (``unfollow``, ``aclose``, or the firehose ending) the key
+        comes off again, unless a live capability in this app's repo names
+        it or it was pinned already. The expiry is asked once, here: a
+        follow that is open when it passes stays open.
         """
         from fastatp.server.peer_server import FIREHOSE_PATH
 
         if attestation.is_expired():
             raise ValueError(f"attestation for {attestation.context_id!r} has expired")
         info = attestation.peer_info()
-        self._wg_interface.add_peer(info.public_key, info.allowed_ips)  # reachability
 
+        # everything that can be refused is, before the interface changes
         if source is None:
             url = firehose_url
             if url is None:
@@ -876,12 +887,45 @@ class PeerApp:
                 url = f"ws://{info.endpoint}{FIREHOSE_PATH}"
             sep = "&" if "?" in url else "?"
             firehose_url = f"{url}{sep}did={attestation.ephemeral_did}"
-        await self.follow(
-            attestation.ephemeral_did,
-            source=source,
-            firehose_url=firehose_url,
-            start_cursor=start_cursor,
+
+        # already followed: nothing opens, so nothing changes
+        if attestation.ephemeral_did in self._followed:
+            return attestation.ephemeral_did
+
+        # what the interface held for this key before, if anything
+        before = self._wg_interface.peers().get(info.public_key)
+        self._wg_interface.add_peer(info.public_key, info.allowed_ips)  # reachability
+        # no capability in this app's repo explains the channel's peer, so a
+        # reconcile would take it off again: it is kept while the follow lasts
+        pinned = self.reconciler is not None and (
+            info.public_key not in self.reconciler.pinned_pubkeys
         )
+        if pinned:
+            self.reconciler.pinned_pubkeys.add(info.public_key)
+            self._attested_pins.add(info.public_key)
+        was = self._attested.get(attestation.ephemeral_did)
+        self._attested[attestation.ephemeral_did] = (info.public_key, before is None)
+        try:
+            await self.follow(
+                attestation.ephemeral_did,
+                source=source,
+                firehose_url=firehose_url,
+                start_cursor=start_cursor,
+            )
+        except BaseException:
+            # a follow that did not open leaves the interface as it was
+            if was is None:
+                del self._attested[attestation.ephemeral_did]
+            else:
+                self._attested[attestation.ephemeral_did] = was
+            if pinned:
+                self.reconciler.pinned_pubkeys.discard(info.public_key)
+                self._attested_pins.discard(info.public_key)
+            if before is None:
+                self._wg_interface.remove_peer(info.public_key)
+            else:
+                self._wg_interface.add_peer(info.public_key, before)
+            raise
         return attestation.ephemeral_did
 
     def _cache_attestation(self, issuer_did: str, attestation: Attestation) -> None:
@@ -1052,6 +1096,26 @@ class PeerApp:
         with contextlib.suppress(asyncio.CancelledError):
             await task
         await source.close()
+        await self._let_go_attested(producer_did)
+
+    async def _let_go_attested(self, producer_did: str) -> None:
+        """The follow of ``producer_did`` is over: if it was an attested
+        peer's, its key comes off the interface, unless something else
+        still explains it."""
+        held = self._attested.pop(producer_did, None)
+        if held is None:
+            return
+        key, added = held
+        if any(other[0] == key for other in self._attested.values()):
+            return  # another follow is still on the same peer
+        if self.reconciler is None:
+            if added:
+                self._wg_interface.remove_peer(key)
+            return
+        if key in self._attested_pins:
+            self._attested_pins.discard(key)
+            self.reconciler.pinned_pubkeys.discard(key)
+        await self.reconciler._forget_peer(key)
 
     async def _ingest(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> None:
         try:
@@ -1127,6 +1191,7 @@ class PeerApp:
         """Take a follow off the books from inside its own task."""
         if self._followed.pop(producer_did, None) is not None:
             await source.close()
+            await self._let_go_attested(producer_did)
 
     async def _follow_ended(self, source: FrameSource, ended: hooks.FollowEnded) -> None:
         """A follow ended that nobody asked to end: forget it, so it can be
@@ -1137,6 +1202,7 @@ class PeerApp:
         del self._followed[ended.did]
         with contextlib.suppress(Exception):
             await source.close()
+        await self._let_go_attested(ended.did)
         await hooks.tell(self._follow_ended_handler, "on_follow_ended", ended)
 
     async def _ask_deprecated_key(self, seen: hooks.DeprecatedKey) -> bool:

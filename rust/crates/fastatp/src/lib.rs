@@ -25,6 +25,11 @@
 //! - `app` (with the `http` feature): `PeerApp`, a peer as an
 //!   application. It writes records, follows other peers, and hands
 //!   the records that verified to the handler registered for their type.
+//!   It admits and evicts other peers, and follows a repo an attestation
+//!   points at.
+//! - [`authz`]: who may reach a peer, as signed capability records, and
+//!   the WireGuard peer list that enforces them. A grant is a record and
+//!   then a peer on the interface; a revocation is the record gone.
 //! - [`mirror`]: a verified copy of another peer's repo, kept from the
 //!   firehose frames and checkpoints it is fed.
 //! - [`source`]: where a mirror's frames come from. With the `http`
@@ -79,6 +84,7 @@ pub use fastatp_core::{car, cid, dagcbor, tid};
 
 #[cfg(feature = "http")]
 pub mod app;
+pub mod authz;
 pub mod identity;
 pub mod json;
 pub mod lexicon;

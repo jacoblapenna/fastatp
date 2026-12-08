@@ -24,8 +24,7 @@ pub use fastatp_core::serve::{
     LIST_BLOBS_PATH, LIST_REPOS_PATH, REV_HEADER, SEQ_HEADER,
 };
 pub use fastatp_core::shelf::{ShelfRefusal, SHELF_INTAKE_PATH};
-#[cfg(feature = "http")]
-pub(crate) use peer::now_iso;
+pub(crate) use peer::{now_iso, now_micros};
 pub use peer::{
     CallerResolver, Hosting, PeerServer, PeerServerBuilder, PeerServerError, RepoHandle, RepoRead,
     RepoWrite, ResolvedCaller, Subscription, ACTION_SUBSCRIBE, CAPABILITY_COLLECTION,

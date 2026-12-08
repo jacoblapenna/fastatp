@@ -263,6 +263,24 @@ def syntax_grapheme_len(value: str) -> int:
     """How many extended grapheme clusters ``value`` holds, which is what
     ``maxGraphemes`` and ``minGraphemes`` count."""
 
+WIREGUARD_OVERLAY_PREFIX: bytes
+"""The eight bytes of the /64 every FastATP peer's overlay address is in."""
+
+def wireguard_check_key(key: str) -> None:
+    """Raise ``EnforcementError`` unless ``key`` is a WireGuard key: 32
+    bytes in padded base64."""
+
+def wireguard_overlay_address(prefix: bytes, key: str) -> str:
+    """The overlay address ``key`` derives under the /64 whose eight bytes
+    are ``prefix``."""
+
+def wireguard_build_uri(key: str, host: str | None) -> str:
+    """The ``wg://[host]?pubkey=..`` URI for ``key``."""
+
+def wireguard_parse_uri(uri: str, context: str) -> tuple[str, str | None]:
+    """The key and the host (or None) of a ``wg://`` URI. ``context`` says
+    what the URI is, for the error."""
+
 def authz_is_expired(expires_at: str | None, now_micros: int) -> bool:
     """Whether a grant with this ``expiresAt`` has expired at ``now_micros``
     (microseconds since the Unix epoch). None never expires; a value that is
