@@ -147,43 +147,200 @@ fn strings(items: &[String]) -> Value {
     Value::Array(items.iter().map(|s| Value::from(s.as_str())).collect())
 }
 
-/// The exact document structure `fastatp.did.document.build_did_document`
-/// emits via `to_json_dict()` — every field present, empty lists included
-/// (`rotationKeys` is always `[]` on a chain page), except
-/// `nextRotationKeyHashes`, which Python omits when empty. The slug hashes
-/// these bytes.
+/// One entry of a DID document's `service` list: something the DID's
+/// owner can be reached at, and what kind of thing answers there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Service {
+    /// The entry's id, a fragment such as `#atproto_pds`.
+    pub id: String,
+    /// What answers at the endpoint (the document's `type`).
+    pub kind: String,
+    /// Where it answers (the document's `serviceEndpoint`).
+    pub endpoint: String,
+}
+
+impl Service {
+    /// The entry with this id, type and endpoint.
+    pub fn new(
+        id: impl Into<String>,
+        kind: impl Into<String>,
+        endpoint: impl Into<String>,
+    ) -> Self {
+        Service {
+            id: id.into(),
+            kind: kind.into(),
+            endpoint: endpoint.into(),
+        }
+    }
+
+    fn value(&self) -> Value {
+        Value::map(vec![
+            ("id", Value::from(self.id.as_str())),
+            ("type", Value::from(self.kind.as_str())),
+            ("serviceEndpoint", Value::from(self.endpoint.as_str())),
+        ])
+    }
+}
+
+/// The id of the service entry that says where a DID's repo is served.
+pub const PDS_SERVICE_ID: &str = "#atproto_pds";
+/// The type of the service entry that says where a DID's repo is served.
+pub const PDS_SERVICE_TYPE: &str = "AtprotoPersonalDataServer";
+
+/// Builds an atproto-shaped DID document: the DID, the public key that
+/// signs for it, and whatever else its owner publishes. The caller stores
+/// and serves the result; nothing here opens a socket.
+///
+/// Every field is present in what [`build`](Self::build) gives, empty
+/// lists included, except `nextRotationKeyHashes`, which is left out when
+/// empty: the same document, byte for byte, in every language.
+#[derive(Debug, Clone)]
+pub struct DocumentBuilder {
+    did: String,
+    signing_multikey: String,
+    fragment: String,
+    also_known_as: Vec<String>,
+    rotation_keys: Vec<String>,
+    next_rotation_key_hashes: Vec<String>,
+    pds_endpoint: Option<String>,
+    services: Vec<Service>,
+}
+
+impl DocumentBuilder {
+    /// A document for `did` whose records `signing_key` signs. Only the
+    /// public half of a key ever goes in a document.
+    pub fn new(did: impl Into<String>, signing_key: &AnyPublicKey) -> Self {
+        Self::with_multikey(did, encode_multikey(signing_key))
+    }
+
+    /// The same, from a signing key already written as a multikey.
+    pub fn with_multikey(did: impl Into<String>, signing_multikey: impl Into<String>) -> Self {
+        DocumentBuilder {
+            did: did.into(),
+            signing_multikey: signing_multikey.into(),
+            fragment: "atproto".to_owned(),
+            also_known_as: Vec::new(),
+            rotation_keys: Vec::new(),
+            next_rotation_key_hashes: Vec::new(),
+            pds_endpoint: None,
+            services: Vec::new(),
+        }
+    }
+
+    /// The fragment the signing key is listed under (`atproto` unless
+    /// said otherwise).
+    pub fn fragment(mut self, fragment: impl Into<String>) -> Self {
+        self.fragment = fragment.into();
+        self
+    }
+
+    /// The other names this DID goes by, such as its twin.
+    pub fn also_known_as<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.also_known_as = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// The document's `rotationKeys`. A continuity chain page never lists
+    /// any (ADR 0004); this is for a document that is not one.
+    pub fn rotation_keys<I, S>(mut self, keys: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.rotation_keys = keys.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// The hashes of the rotation keys allowed to sign the next page of a
+    /// continuity chain.
+    pub fn next_rotation_key_hashes<I, S>(mut self, hashes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.next_rotation_key_hashes = hashes.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Where the DID's repo is served: the first entry of `service`.
+    pub fn pds_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.pds_endpoint = Some(endpoint.into());
+        self
+    }
+
+    /// One more service entry, after the ones already given.
+    pub fn service(mut self, service: Service) -> Self {
+        self.services.push(service);
+        self
+    }
+
+    /// The document, or why `did` is not a DID.
+    pub fn build(self) -> Result<Value, ContinuityError> {
+        crate::syntax::did(&self.did)
+            .map_err(|e| ContinuityError::BadDocument(format!("DID document id: {e}")))?;
+        Ok(self.document())
+    }
+
+    fn document(&self) -> Value {
+        let did = self.did.as_str();
+        let pds = self
+            .pds_endpoint
+            .as_deref()
+            .map(|endpoint| Service::new(PDS_SERVICE_ID, PDS_SERVICE_TYPE, endpoint));
+        let services = pds.iter().chain(&self.services).map(Service::value);
+        let mut fields = vec![
+            (
+                "@context",
+                Value::Array(vec![
+                    Value::from(DID_CONTEXT),
+                    Value::from(MULTIKEY_CONTEXT),
+                ]),
+            ),
+            ("id", Value::from(did)),
+            ("alsoKnownAs", strings(&self.also_known_as)),
+            (
+                "verificationMethod",
+                Value::Array(vec![Value::map(vec![
+                    ("id", Value::from(format!("{did}#{}", self.fragment))),
+                    ("type", Value::from("Multikey")),
+                    ("controller", Value::from(did)),
+                    (
+                        "publicKeyMultibase",
+                        Value::from(self.signing_multikey.as_str()),
+                    ),
+                ])]),
+            ),
+            ("rotationKeys", strings(&self.rotation_keys)),
+            ("service", Value::Array(services.collect())),
+        ];
+        if !self.next_rotation_key_hashes.is_empty() {
+            fields.push((
+                "nextRotationKeyHashes",
+                strings(&self.next_rotation_key_hashes),
+            ));
+        }
+        Value::map(fields)
+    }
+}
+
+/// The document of a continuity chain page: the DID, its signing key, its
+/// other names and the hashes of its next rotation keys, with no rotation
+/// key and no service. The slug hashes these bytes, so this is
+/// [`DocumentBuilder`] with nothing else set. `did` is taken as given.
 pub fn build_document(
     did: &str,
     signing_multikey: &str,
     also_known_as: &[String],
     next_rotation_key_hashes: &[String],
 ) -> Value {
-    let mut fields = vec![
-        (
-            "@context",
-            Value::Array(vec![
-                Value::from(DID_CONTEXT),
-                Value::from(MULTIKEY_CONTEXT),
-            ]),
-        ),
-        ("id", Value::from(did)),
-        ("alsoKnownAs", strings(also_known_as)),
-        (
-            "verificationMethod",
-            Value::Array(vec![Value::map(vec![
-                ("id", Value::from(format!("{did}#atproto"))),
-                ("type", Value::from("Multikey")),
-                ("controller", Value::from(did)),
-                ("publicKeyMultibase", Value::from(signing_multikey)),
-            ])]),
-        ),
-        ("rotationKeys", Value::Array(vec![])),
-        ("service", Value::Array(vec![])),
-    ];
-    if !next_rotation_key_hashes.is_empty() {
-        fields.push(("nextRotationKeyHashes", strings(next_rotation_key_hashes)));
-    }
-    Value::map(fields)
+    DocumentBuilder::with_multikey(did, signing_multikey)
+        .also_known_as(also_known_as.iter().cloned())
+        .next_rotation_key_hashes(next_rotation_key_hashes.iter().cloned())
+        .document()
 }
 
 /// Canonical DAG-CBOR bytes of a document (the slug's hash input).

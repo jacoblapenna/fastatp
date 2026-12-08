@@ -1,11 +1,18 @@
 //! A Rust peer on real sockets, on the `fastatp` crate alone: its DID
 //! server behind axum, and its resolvers over reqwest.
 //!
-//!   serve-did <state_dir> <domain> <port>
+//!   serve-did <state_dir> <domain> <port> [wg_public_key wg_endpoint]
 //!       Mint or load the did:web identity in `state_dir`, serve its
 //!       documents and chain on 127.0.0.1:<port> with the shelf intake on,
 //!       print one JSON line (`did`, `key`, `slug`) when listening, and
-//!       serve until killed.
+//!       serve until killed. With a WireGuard key, its document says
+//!       where its repo is served and publishes the key.
+//!   document
+//!       Build the DID document the JSON on stdin asks for (`did`, `key`
+//!       and any of `fragment`, `also_known_as`, `rotation_keys`,
+//!       `next_rotation_key_hashes`, `pds_endpoint`, `wireguard` as
+//!       `[key, endpoint|null]`, `services` as `[id, type, endpoint]`
+//!       triples) and print it as JSON.
 //!   resolve <did> [strict]
 //!       Resolve a did:key or did:web, its continuity twin checked; print
 //!       the document as JSON. Exit 1 with the refusal otherwise.
@@ -47,8 +54,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fastatp::app::{push_proof, Call, PeerApp};
-use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
+use fastatp::authz::WireGuardPeer;
+use fastatp::crypto::{decode_multikey, Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
+use fastatp::did::{DocumentBuilder, Service};
 use fastatp::identity::Identity;
 use fastatp::json;
 use fastatp::mirror::{MirrorError, RepoMirror};
@@ -63,6 +72,52 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 const NOTE: &str = "com.example.crossSyncNote";
 
+/// Build the document stdin asks for, on the `fastatp` crate alone.
+pub fn document(args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err("document (the options are JSON on stdin)".into());
+    }
+    let asked: serde_json::Value =
+        serde_json::from_reader(std::io::stdin()).map_err(|e| e.to_string())?;
+    let text = |name: &str| asked.get(name).and_then(|v| v.as_str());
+    let list = |name: &str| -> Vec<String> {
+        let items = asked.get(name).and_then(|v| v.as_array());
+        let strings = items.into_iter().flatten().filter_map(|v| v.as_str());
+        strings.map(str::to_owned).collect()
+    };
+    let key = decode_multikey(text("key").ok_or("key is required")?).map_err(|e| e.to_string())?;
+    let mut builder = DocumentBuilder::new(text("did").ok_or("did is required")?, &key)
+        .also_known_as(list("also_known_as"))
+        .rotation_keys(list("rotation_keys"))
+        .next_rotation_key_hashes(list("next_rotation_key_hashes"));
+    if let Some(fragment) = text("fragment") {
+        builder = builder.fragment(fragment);
+    }
+    if let Some(endpoint) = text("pds_endpoint") {
+        builder = builder.pds_endpoint(endpoint);
+    }
+    if let Some(wireguard) = asked.get("wireguard").and_then(|v| v.as_array()) {
+        let key = wireguard.first().and_then(|v| v.as_str()).unwrap_or("");
+        let mut peer = WireGuardPeer::new(key).map_err(|e| e.to_string())?;
+        if let Some(endpoint) = wireguard.get(1).and_then(|v| v.as_str()) {
+            peer = peer.at(endpoint);
+        }
+        builder = builder.service(peer.service().map_err(|e| e.to_string())?);
+    }
+    for service in asked
+        .get("services")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let part = |i: usize| service.get(i).and_then(|v| v.as_str()).unwrap_or("");
+        builder = builder.service(Service::new(part(0), part(1), part(2)));
+    }
+    let document = builder.build().map_err(|e| e.to_string())?;
+    println!("{}", json::from_value(&document));
+    Ok(())
+}
+
 pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -71,8 +126,12 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
 }
 
 pub fn serve_did(args: &[String]) -> Result<(), String> {
-    let [state, domain, port] = args else {
-        return Err("serve-did <state_dir> <domain> <port>".into());
+    let (state, domain, port, wireguard) = match args {
+        [state, domain, port] => (state, domain, port, None),
+        [state, domain, port, key, endpoint] => (state, domain, port, Some((key, endpoint))),
+        _ => {
+            return Err("serve-did <state_dir> <domain> <port> [wg_public_key wg_endpoint]".into())
+        }
     };
     let port: u16 = port.parse().map_err(|_| "port must be a number")?;
     runtime()?.block_on(async {
@@ -84,6 +143,19 @@ pub fn serve_did(args: &[String]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let documents = Arc::new(Documents::new());
         documents.publish(&identity).map_err(|e| e.to_string())?;
+        if let Some((key, endpoint)) = wireguard {
+            let peer = WireGuardPeer::new(key.as_str())
+                .map_err(|e| e.to_string())?
+                .at(endpoint.as_str());
+            let document = identity
+                .document_builder()
+                .map_err(|e| e.to_string())?
+                .pds_endpoint(format!("http://127.0.0.1:{port}"))
+                .service(peer.service().map_err(|e| e.to_string())?)
+                .build()
+                .map_err(|e| e.to_string())?;
+            documents.put_document("", document);
+        }
         let server = DidServer::new(domain.as_str(), documents.clone()).shelf(documents);
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))

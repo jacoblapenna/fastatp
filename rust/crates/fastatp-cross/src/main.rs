@@ -75,6 +75,7 @@ fn main() -> ExitCode {
         Some("lexicon") => lexicon::run(&args[1..]),
         Some("peer") => peer::run(&args[1..]),
         Some("serve-did") => net::serve_did(&args[1..]),
+        Some("document") => net::document(&args[1..]),
         Some("resolve") => net::resolve(&args[1..]),
         Some("serve-peer") => net::serve_peer(&args[1..]),
         Some("follow") => net::follow(&args[1..]),
