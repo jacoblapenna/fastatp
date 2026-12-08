@@ -512,6 +512,48 @@ fn the_wg_tool_is_driven_by_command_lines() {
 }
 
 #[test]
+fn the_wg_tool_says_its_own_key_and_where_a_peer_is_sent() {
+    let ran: Arc<Mutex<Vec<String>>> = Arc::default();
+    let keyed = Arc::new(Mutex::new(true));
+    let (log, has_key) = (ran.clone(), keyed.clone());
+    let tool = WgTool::with_runner("wg0", move |argv| {
+        log.lock().unwrap().push(argv.join(" "));
+        match (argv[1].as_str(), argv[3].as_str()) {
+            ("show", "public-key") if *has_key.lock().unwrap() => Ok(format!("{KEY_C}\n")),
+            ("show", "public-key") => Ok("(none)\n".to_owned()),
+            ("show", _) => Ok(format!("{KEY_A}\tfd5a::1/128\n")),
+            _ => Ok(String::new()),
+        }
+    });
+
+    assert_eq!(tool.public_key().unwrap(), KEY_C);
+    // an interface with no key of its own has none to be reached by
+    *keyed.lock().unwrap() = false;
+    let keyless = tool.public_key().unwrap_err().to_string();
+    assert!(keyless.contains("has no private key"), "{keyless}");
+
+    tool.set_endpoint(KEY_A, "host.example:51820").unwrap();
+    assert_eq!(
+        ran.lock().unwrap().last().unwrap(),
+        &format!("wg set wg0 peer {KEY_A} endpoint host.example:51820")
+    );
+    // `wg set` would make a peer of a key that is not one: an endpoint
+    // never admits, and what is not an endpoint never reaches the tool
+    let ran_before = ran.lock().unwrap().len();
+    let absent = tool.set_endpoint(KEY_B, "host.example:51820").unwrap_err();
+    assert!(absent.to_string().contains("add it first"));
+    assert!(tool.set_endpoint(KEY_A, "host.example; rm").is_err());
+    let set: Vec<String> = ran.lock().unwrap()[ran_before..].to_vec();
+    assert_eq!(set, ["wg show wg0 allowed-ips"]);
+
+    let memory = MemoryWireGuard::new();
+    assert!(memory.set_endpoint(KEY_A, "host.example:51820").is_err());
+    memory.add_peer(KEY_A, "fd5a::1/128").unwrap();
+    memory.set_endpoint(KEY_A, "host.example:51820").unwrap();
+    assert_eq!(memory.endpoints()[KEY_A], "host.example:51820");
+}
+
+#[test]
 fn a_kernel_with_ipv6_off_is_named_with_the_fix() {
     let proc_root = std::env::temp_dir().join(format!("fastatp-proc-{}", std::process::id()));
     let knob = proc_root.join("sys/net/ipv6/conf/all");

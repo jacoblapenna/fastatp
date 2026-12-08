@@ -32,6 +32,9 @@
 //!   follow
 //!       A Rust mirror following a firehose over a WebSocket (see
 //!       `net.rs`).
+//!   channel
+//!       A Rust peer app on a real WireGuard interface, answering and
+//!       asking privately (see `channel.rs`).
 //!   app
 //!       A Rust `PeerApp` that serves, follows a peer and answers its
 //!       records (see `net.rs`).
@@ -51,6 +54,7 @@ use fastatp_core::dagcbor::Value;
 use fastatp_core::repo::{verify_proof, Repo};
 
 mod authz;
+mod channel;
 mod lexicon;
 mod net;
 mod peer;
@@ -75,10 +79,11 @@ fn main() -> ExitCode {
         Some("serve-peer") => net::serve_peer(&args[1..]),
         Some("follow") => net::follow(&args[1..]),
         Some("app") => net::app(&args[1..]),
+        Some("channel") => channel::run(&args[1..]),
         _ => Err(
             "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
                   verify-resolved|verify-chain|any-did-key|sign-any|verify-any|authz|lexicon|peer|\
-                  serve-did|resolve|serve-peer|follow|app> ..."
+                  serve-did|resolve|serve-peer|follow|app|channel> ..."
                 .into(),
         ),
     };

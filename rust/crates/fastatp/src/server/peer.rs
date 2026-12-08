@@ -1638,7 +1638,8 @@ pub(crate) fn now_iso() -> String {
     iso(now_micros())
 }
 
-fn iso(micros: i64) -> String {
+/// A time, in microseconds since 1970, as atproto writes one.
+pub(crate) fn iso(micros: i64) -> String {
     let (seconds, fraction) = (micros.div_euclid(1_000_000), micros.rem_euclid(1_000_000));
     let (days, second_of_day) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
     // days since 1970-01-01 to a civil date (Howard Hinnant's algorithm)

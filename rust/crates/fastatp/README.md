@@ -47,8 +47,13 @@ be named by, so a peer server with a `BrowserGate` names it by a knock:
 a nonce good once, signed by the browser's pen, with no login and
 nothing issued. `BrowserAssets` serves the built browser peer, and
 [`examples/hosted_peer.rs`](examples/hosted_peer.rs) is a host the
-browser peer signs up, logs in and recovers against. Private channels arrive
-release by release.
+browser peer signs up, logs in and recovers against. A reply only its
+asker may read goes in a private channel: `reply_private` opens a gated
+repo of its own behind the app's one WireGuard interface, lets the
+asker's key in, and attests to where it is, and `call_private` is the
+asker's side of that. Both need the app's interface
+(`PeerApp::builder(..).wireguard(..)`), and the server that hosts a
+channel needs `tunnel_callers`, or nobody is let in to read it.
 
 ```rust
 use fastatp::dagcbor::Value;

@@ -281,6 +281,10 @@ def wireguard_parse_uri(uri: str, context: str) -> tuple[str, str | None]:
     """The key and the host (or None) of a ``wg://`` URI. ``context`` says
     what the URI is, for the error."""
 
+def wireguard_check_endpoint(endpoint: str) -> str:
+    """``endpoint`` when it is a ``host:port`` fit to hand to WireGuard;
+    ``EnforcementError`` for anything else."""
+
 def authz_is_expired(expires_at: str | None, now_micros: int) -> bool:
     """Whether a grant with this ``expiresAt`` has expired at ``now_micros``
     (microseconds since the Unix epoch). None never expires; a value that is

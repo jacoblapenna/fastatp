@@ -53,8 +53,7 @@
 //! - the atproto wire format: [`cid`], [`tid`], [`dagcbor`], [`car`], and
 //!   [`json`] for records as JSON.
 //!
-//! Private channels arrive release by release. Within a minor
-//! version this crate's API only grows.
+//! Within a minor version this crate's API only grows.
 //!
 //! A peer written in Rust and one written in Python keep the same files:
 //! the same state directory and the same SQLite tables. A device can switch

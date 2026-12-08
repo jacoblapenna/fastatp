@@ -1495,16 +1495,13 @@ mod admission {
             .unwrap();
         assert_eq!(next(&mut notes).await.issuer_did, channel.did());
 
-        // one whose time has passed is refused, and one with no host
-        // needs to be told where
+        // one whose time has passed is refused
         let stale = Attestation {
             expires_at: "2020-01-01T00:00:00.000Z".into(),
             ..pointer.clone()
         };
         let refused = bob.follow_attested(&stale, Local::of(&channel)).await;
         assert!(matches!(refused, Err(AppError::AttestationExpired(_))));
-        let nowhere = bob.follow_attested_url(&pointer, None).await;
-        assert!(matches!(nowhere, Err(AppError::NoEndpoint(_))));
 
         for app in [alice, bob, channel] {
             app.close().await;
@@ -1633,6 +1630,315 @@ mod admission {
             // and one eviction cuts bob off entirely
             alice.evict(&bob).await.unwrap();
             assert!(interface.peers().unwrap().is_empty());
+        }
+    }
+}
+
+mod channels {
+    use std::net::IpAddr;
+
+    use super::*;
+    use fastatp::app::{Call, Channel, PrivateCall, Reply};
+    use fastatp::authz::{
+        overlay_address, Attestation, Grant, MemoryWireGuard, WireGuardInterface,
+        ATTESTATION_COLLECTION,
+    };
+
+    const ASK: &str = "com.example.ask";
+    /// The key of the service's interface, and of the requester's.
+    const HOST: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+    const REQUESTER: &str = "IB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgE=";
+
+    fn typed(record_type: &str, context_id: &str) -> Value {
+        Value::map(vec![
+            ("$type", Value::from(record_type)),
+            ("context_id", Value::from(context_id)),
+        ])
+    }
+
+    /// An app on an interface whose own key is `key`, whose server names
+    /// a caller by the tunnel address it comes from.
+    async fn on_interface(key: &str) -> (PeerApp, Arc<MemoryWireGuard>) {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let repo = Repo::create(pen.did_key(), pen, Storage::memory_with_blobs())
+            .await
+            .unwrap();
+        let server = PeerServer::builder(repo).tunnel_callers().build();
+        let interface = Arc::new(MemoryWireGuard::with_public_key(key).unwrap());
+        let app = PeerApp::builder(server, KeyResolver)
+            .wireguard(interface.clone())
+            .channel_endpoint("host.example:51820")
+            .build();
+        (app, interface)
+    }
+
+    fn address(key: &str) -> IpAddr {
+        IpAddr::V6(overlay_address(key).unwrap())
+    }
+
+    /// A read of the repo `did` on `host`, from the tunnel address `key`
+    /// derives.
+    async fn read(host: &PeerApp, did: &str, key: &str) -> u16 {
+        let request = Request::get(GET_REPO_PATH)
+            .with_query("did", did)
+            .with_remote(address(key));
+        host.server().handle(request).await.status
+    }
+
+    /// The firehose of the one channel a server hosts, read from a tunnel
+    /// address: which channel is not known until it is opened.
+    struct Through {
+        server: PeerServer,
+        from: IpAddr,
+        feed: Option<Subscription>,
+    }
+
+    impl Through {
+        fn to(host: &PeerApp, key: &str) -> Self {
+            Through {
+                server: host.server().clone(),
+                from: address(key),
+                feed: None,
+            }
+        }
+
+        fn channel(&self) -> String {
+            let own = self.server.primary().did().to_owned();
+            let hosted = self.server.hosts().into_iter().find(|did| *did != own);
+            hosted.unwrap_or_default()
+        }
+    }
+
+    impl FrameSource for Through {
+        fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
+            Box::pin(async move {
+                let request = Request::get(FIREHOSE_PATH)
+                    .with_query("did", self.channel())
+                    .with_query("cursor", "0")
+                    .with_remote(self.from);
+                self.feed = Some(self.server.subscribe(&request).await);
+                Ok(())
+            })
+        }
+
+        fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
+            Box::pin(async move {
+                match self.feed.as_mut() {
+                    Some(feed) => Ok(feed.next().await),
+                    None => Ok(None),
+                }
+            })
+        }
+
+        fn advance(&mut self, _cursor: i64) {}
+
+        fn checkpoint<'a>(
+            &'a mut self,
+            _did: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn close(&mut self) -> BoxFuture<'_, ()> {
+            Box::pin(async move { self.feed = None })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_channel_is_a_repo_of_its_own_behind_its_hosts_one_key() {
+        let (service, interface) = on_interface(HOST).await;
+        let requester = app().await.did();
+
+        // a did:key has no document to read a key from, and an app with
+        // no interface has no key to be reached by: nothing is made
+        let keyless = service
+            .open_private_channel(&requester, Channel::new())
+            .await;
+        assert!(matches!(keyless, Err(AppError::NoIssuerKey(did)) if did == requester));
+        let bare = app().await;
+        let opened = Channel::new().issuer_key(REQUESTER);
+        let nowhere = bare.open_private_channel(&requester, opened.clone()).await;
+        assert!(matches!(nowhere, Err(AppError::NoWireGuard)));
+        assert_eq!(service.server().hosts(), [service.did()]);
+        assert!(interface.peers().unwrap().is_empty());
+
+        let channel = service
+            .open_private_channel(&requester, opened.clone())
+            .await
+            .unwrap();
+        let other = service
+            .open_private_channel(&requester, opened)
+            .await
+            .unwrap();
+        // two repos, each with a signing key of its own...
+        assert_ne!(channel.did(), other.did());
+        assert!(channel.did().starts_with("did:key:"));
+        // ...and one way in: the interface's own key (ADR 0012)
+        assert_eq!(channel.wg_public_key(), HOST);
+        assert_eq!(other.wg_public_key(), HOST);
+        assert_eq!(channel.issuer_did(), requester);
+        // the requester is on the interface, and the host is no peer of itself
+        let there: Vec<String> = interface.peers().unwrap().into_keys().collect();
+        assert_eq!(there, [REQUESTER]);
+
+        // what the attestation points at is the host, and the channel by name
+        let pointer = channel.attestation("request-1").unwrap();
+        assert_eq!(pointer.ephemeral_did, channel.did());
+        assert_eq!(pointer.wg_public_key, HOST);
+        assert_eq!(pointer.expires_at, channel.expires_at());
+        let peer = pointer.peer().unwrap();
+        assert_eq!(peer.endpoint.as_deref(), Some("host.example:51820"));
+        assert!(!pointer.is_expired(0));
+
+        // the requester reads it from its tunnel address, and nobody else
+        // does: the doorman reads the channel's own capability
+        channel
+            .put_record(THANKS, "reply", typed(THANKS, "request-1"))
+            .await
+            .unwrap();
+        assert_eq!(read(&service, channel.did(), REQUESTER).await, 200);
+        assert_eq!(read(&service, channel.did(), HOST).await, 404);
+        // being let into a channel opens nothing else on the host
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let beside = Repo::create(pen.did_key(), pen, Storage::memory())
+            .await
+            .unwrap();
+        let gated = beside.did().to_owned();
+        let hosting = fastatp::server::Hosting::gated();
+        service.server().register(beside, hosting).await.unwrap();
+        assert_eq!(read(&service, &gated, REQUESTER).await, 404);
+
+        // the app's own repo holds no capability for the requester, and a
+        // reconcile of it leaves an open channel's counterpart alone
+        let report = service.reconciler().unwrap().reconcile().await.unwrap();
+        assert!(report.removed.is_empty());
+        assert!(interface.peers().unwrap().contains_key(REQUESTER));
+
+        // closing one channel leaves the key the other still needs...
+        channel.close().await.unwrap();
+        assert_eq!(read(&service, channel.did(), REQUESTER).await, 404);
+        assert!(interface.peers().unwrap().contains_key(REQUESTER));
+        assert_eq!(read(&service, other.did(), REQUESTER).await, 200);
+        // ...and closing the last takes it off
+        other.close().await.unwrap();
+        assert!(interface.peers().unwrap().is_empty());
+
+        // a counterpart the app's own repo admits stays when its channel closes
+        service
+            .admit(&requester, Grant::by_key(REQUESTER))
+            .await
+            .unwrap();
+        let again = Channel::new().issuer_key(REQUESTER);
+        let third = service
+            .open_private_channel(&requester, again)
+            .await
+            .unwrap();
+        third.close().await.unwrap();
+        assert!(interface.peers().unwrap().contains_key(REQUESTER));
+
+        for app in [service, bare] {
+            app.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_private_call_is_answered_in_a_channel_only_the_caller_reads() {
+        let (service, service_interface) = on_interface(HOST).await;
+        let (requester, requester_interface) = on_interface(REQUESTER).await;
+
+        // the service answers every ask privately, and follows the requester
+        let replies = service.clone();
+        service.on(ASK, move |mail| {
+            let replies = replies.clone();
+            async move {
+                let context_id = mail.context_id().unwrap_or_default().to_owned();
+                let reply = typed(THANKS, &context_id);
+                replies.reply_private(&mail, reply, Reply::new()).await?;
+                Ok(())
+            }
+        });
+        service
+            .follow(&requester.did(), Local::of(&requester))
+            .await
+            .unwrap();
+
+        // the requester says how it is reached: its interface's own key
+        let of_itself = Attestation::new(
+            "one",
+            requester.did(),
+            REQUESTER,
+            "2099-01-01T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
+        let mut public = collect(&requester, THANKS);
+        let call = Call::reply(THANKS).timeout(Duration::from_secs(20));
+        let reply = requester
+            .call_private(
+                &service.did(),
+                typed(ASK, "one"),
+                Local::of(&service),
+                Through::to(&service, REQUESTER),
+                call,
+                PrivateCall::new(of_itself),
+            )
+            .await
+            .unwrap();
+
+        // the reply is the channel's record, not one in the service's own repo
+        let channel: Vec<String> = service
+            .server()
+            .hosts()
+            .into_iter()
+            .filter(|did| *did != service.did())
+            .collect();
+        assert_eq!(vec![reply.issuer_did.clone()], channel);
+        assert_eq!(reply.context_id(), Some("one"));
+        assert_eq!(next(&mut public).await.issuer_did, channel[0]);
+        let own = service.server().primary();
+        assert_eq!(own.repo().await.record_count(Some(THANKS)), 0);
+        // what the service's own repo says is where the channel is
+        assert_eq!(
+            own.repo().await.record_count(Some(ATTESTATION_COLLECTION)),
+            1
+        );
+
+        // each end has the other's interface key as a peer, and the
+        // requester was told where to send
+        let at_service: Vec<String> = service_interface.peers().unwrap().into_keys().collect();
+        assert_eq!(at_service, [REQUESTER]);
+        let at_requester: Vec<String> = requester_interface.peers().unwrap().into_keys().collect();
+        assert_eq!(at_requester, [HOST]);
+        let sent_to = requester_interface.endpoints();
+        assert_eq!(
+            sent_to.get(HOST).map(String::as_str),
+            Some("host.example:51820")
+        );
+        // a stranger's tunnel address reads nothing
+        assert_eq!(read(&service, &channel[0], HOST).await, 404);
+        assert_eq!(read(&service, &channel[0], REQUESTER).await, 200);
+
+        // a request nobody attested for gets no private reply: the
+        // service has no key to admit its sender by
+        let stranger = app().await;
+        let mut asked = reply.clone();
+        asked.issuer_did = stranger.did();
+        asked.record = typed(ASK, "two");
+        (asked.collection, asked.rkey) = (ASK.into(), "two".into());
+        let brief = Reply::new().self_attestation_timeout(Duration::from_millis(50));
+        let unanswered = service
+            .reply_private(&asked, typed(THANKS, "two"), brief)
+            .await;
+        assert!(matches!(
+            unanswered,
+            Err(AppError::NoSelfAttestation { issuer, context })
+                if issuer == stranger.did() && context == "two"
+        ));
+        // the app's own repo and the one channel: nothing was opened for it
+        assert_eq!(service.server().hosts().len(), 2);
+
+        for app in [service, requester, stranger] {
+            app.close().await;
         }
     }
 }

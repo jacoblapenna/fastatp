@@ -70,7 +70,7 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use fastatp_core::sync::decode_frame;
 use futures_util::FutureExt;
@@ -83,7 +83,7 @@ use crate::authz::{
     WireGuardPeer, ATTESTATION_COLLECTION,
 };
 use crate::cid::Cid;
-use crate::crypto::AcceptedAlgorithms;
+use crate::crypto::{AcceptedAlgorithms, Signer, SIGNING_ALGORITHM};
 use crate::dagcbor::Value;
 use crate::lexicon::Lexicon;
 use crate::mirror::{MirrorError, RepoMirror};
@@ -92,13 +92,15 @@ use crate::policy::{
     Next, Refusal, RefusalHandler, Refused, Seen,
 };
 use crate::proof::{self, Expect, VerifyError};
-use crate::repo::CommitEvent;
+use crate::repo::{CommitEvent, Repo};
 use crate::resolver::Resolver;
 use crate::server::{
-    now_iso, now_micros, Method, PeerServer, PeerServerError, Request, Response, FIREHOSE_PATH,
+    iso, now_iso, now_micros, Hosting, Method, PeerServer, PeerServerError, RepoHandle, Request,
+    Response, FIREHOSE_PATH,
 };
 use crate::signer::BoxFuture;
 use crate::source::{FrameSource, SourceError, WebSocketSource};
+use crate::storage::Storage;
 
 /// A verified record, as a handler receives it.
 ///
@@ -204,10 +206,23 @@ pub enum AppError {
     /// An attestation whose time has passed.
     #[error("the attestation for {0:?} has expired")]
     AttestationExpired(String),
-    /// An attestation that names no host, and no URL was given in its
-    /// place.
-    #[error("the attestation for {0:?} names no host: give the firehose URL")]
-    NoEndpoint(String),
+    /// A private channel was asked for a `did:key`, which has no DID
+    /// document, and its WireGuard key was not said
+    /// ([`Channel::issuer_key`]).
+    #[error("{0} has no DID document to read a WireGuard key from: say the key it is admitted by")]
+    NoIssuerKey(String),
+    /// A private reply needs the requester's own attestation, which says
+    /// the WireGuard key to admit it by, and none came.
+    #[error(
+        "no attestation from {issuer} for {context:?}: the requester publishes the \
+         WireGuard key it is reached by before it can be admitted by it"
+    )]
+    NoSelfAttestation {
+        /// Who asked.
+        issuer: String,
+        /// What it asked under.
+        context: String,
+    },
     /// A request to [`call`](PeerApp::call) with: it has no text in the
     /// field a reply is matched to it by.
     #[error("the request has no text in {0:?} to match a reply to it by")]
@@ -336,6 +351,330 @@ impl Call {
     }
 }
 
+/// How a private channel is opened ([`PeerApp::open_private_channel`]).
+#[derive(Debug, Clone)]
+pub struct Channel {
+    issuer_key: Option<String>,
+    endpoint: Option<String>,
+    ttl: Duration,
+}
+
+impl Default for Channel {
+    fn default() -> Self {
+        Channel::new()
+    }
+}
+
+impl Channel {
+    /// A channel that lasts ten minutes, for a counterpart whose
+    /// WireGuard key is read from its DID document.
+    pub fn new() -> Self {
+        Channel {
+            issuer_key: None,
+            endpoint: None,
+            ttl: Duration::from_secs(600),
+        }
+    }
+
+    /// The WireGuard key a `did:key` counterpart is admitted by. It has
+    /// no DID document to read one from, so the key comes from the
+    /// attestation it published of itself. A counterpart with a document
+    /// is admitted by the key in its document, and this is not read.
+    pub fn issuer_key(mut self, wg_public_key: impl Into<String>) -> Self {
+        self.issuer_key = Some(wg_public_key.into());
+        self
+    }
+
+    /// Where this host's WireGuard interface is sent to, as `host:port`,
+    /// for the attestation to say, in place of the app's own
+    /// ([`PeerAppBuilder::channel_endpoint`]).
+    pub fn endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = Some(endpoint.into());
+        self
+    }
+
+    /// How long the channel lasts. When the time has passed the host
+    /// stops serving it, to its counterpart as to anyone.
+    pub fn ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = ttl;
+        self
+    }
+}
+
+/// A private repo opened for one counterpart: a new `did:key` and repo,
+/// hosted gated beside the app's own for a time, that only the
+/// counterpart may read.
+///
+/// The channel has a signing key and no WireGuard key (ADR 0012). It is
+/// reached through its host's interface, under the host's key, and told
+/// apart from the host's other repos by its DID. Write to it with
+/// [`put_record`](Self::put_record); say where it is with
+/// [`attestation`](Self::attestation) and [`PeerApp::attest`].
+pub struct PrivateChannel {
+    handle: RepoHandle,
+    wg_public_key: String,
+    endpoint: Option<String>,
+    expires_at: String,
+    issuer_did: String,
+    /// The app the channel is part of, kept for as long as the channel
+    /// is held: closing it takes its counterpart off the app's interface.
+    app: Arc<Inner>,
+}
+
+impl std::fmt::Debug for PrivateChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateChannel")
+            .field("did", &self.did())
+            .field("wg_public_key", &self.wg_public_key)
+            .field("endpoint", &self.endpoint)
+            .field("expires_at", &self.expires_at)
+            .field("issuer_did", &self.issuer_did)
+            .finish()
+    }
+}
+
+impl PrivateChannel {
+    /// The channel's DID: a `did:key`, made for it.
+    pub fn did(&self) -> &str {
+        self.handle.did()
+    }
+
+    /// The channel's repo as the server hosts it.
+    pub fn handle(&self) -> &RepoHandle {
+        &self.handle
+    }
+
+    /// The WireGuard key the channel is reached through: its host's
+    /// interface's.
+    pub fn wg_public_key(&self) -> &str {
+        &self.wg_public_key
+    }
+
+    /// When the host stops serving the channel, as atproto writes a time.
+    pub fn expires_at(&self) -> &str {
+        &self.expires_at
+    }
+
+    /// The one counterpart the channel admits.
+    pub fn issuer_did(&self) -> &str {
+        &self.issuer_did
+    }
+
+    /// Write a record in the channel.
+    pub async fn put_record(
+        &self,
+        collection: &str,
+        rkey: &str,
+        record: Value,
+    ) -> Result<Option<CommitEvent>, AppError> {
+        Ok(self.handle.put_record(collection, rkey, record).await?)
+    }
+
+    /// The pointer to this channel for `context_id`: its DID, the key and
+    /// the endpoint of the interface it is reached through, and when it
+    /// ends. It is nobody's word until an app signs it into its repo
+    /// ([`PeerApp::attest`]).
+    pub fn attestation(&self, context_id: impl Into<String>) -> Result<Attestation, AppError> {
+        Attestation::new(
+            context_id,
+            self.did(),
+            &self.wg_public_key,
+            &self.expires_at,
+            self.endpoint.as_deref(),
+        )
+        .map_err(|error| AuthzError::from(error).into())
+    }
+
+    /// End the channel now, before its time: the host stops serving it,
+    /// and its counterpart's key comes off the interface unless a
+    /// capability in the app's own repo, or another open channel, still
+    /// names it.
+    pub async fn close(&self) -> Result<(), AppError> {
+        self.handle.unregister().await?;
+        let writer = self.app.server.primary();
+        let _one_at_a_time = writer.authz_lock().await;
+        self.app.let_go_channel(self.did()).await;
+        Ok(())
+    }
+}
+
+/// A channel this app has open: the key its counterpart was admitted
+/// by, and when the host stops serving it.
+struct OpenChannel {
+    key: Option<String>,
+    until: SystemTime,
+}
+
+/// How a private reply is made ([`PeerApp::reply_private`]).
+#[derive(Debug, Clone)]
+pub struct Reply {
+    ttl: Duration,
+    to: Option<String>,
+    wait: Duration,
+}
+
+impl Default for Reply {
+    fn default() -> Self {
+        Reply::new()
+    }
+}
+
+impl Reply {
+    /// A reply in a channel that lasts ten minutes, waiting up to two
+    /// seconds for the requester's own attestation.
+    pub fn new() -> Self {
+        Reply {
+            ttl: Duration::from_secs(600),
+            to: None,
+            wait: Duration::from_secs(2),
+        }
+    }
+
+    /// How long the reply's channel lasts.
+    pub fn ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = ttl;
+        self
+    }
+
+    /// Push the signed attestation to this push intake as well as
+    /// publishing it: how a peer with no public firehose answers on a
+    /// board the requester watches.
+    pub fn to(mut self, url: impl Into<String>) -> Self {
+        self.to = Some(url.into());
+        self
+    }
+
+    /// How long to wait for the requester's attestation of itself when
+    /// it has not come yet. It is often pushed beside the request, and
+    /// the two may arrive in either order.
+    pub fn self_attestation_timeout(mut self, wait: Duration) -> Self {
+        self.wait = wait;
+        self
+    }
+}
+
+/// What a private call adds to a call ([`PeerApp::call_private`]).
+#[derive(Debug, Clone)]
+pub struct PrivateCall {
+    self_attestation: Attestation,
+    push_url: Option<String>,
+}
+
+impl PrivateCall {
+    /// A private call by a requester reached as `self_attestation` says:
+    /// its own DID and the WireGuard key of its own interface, so the
+    /// peer can admit it by that key.
+    pub fn new(self_attestation: Attestation) -> Self {
+        PrivateCall {
+            self_attestation,
+            push_url: None,
+        }
+    }
+
+    /// Push the request and the attestation to this push intake as well
+    /// as publishing them: for a requester the peer does not follow.
+    pub fn push_to(mut self, url: impl Into<String>) -> Self {
+        self.push_url = Some(url.into());
+        self
+    }
+}
+
+/// The most contexts attestations are remembered for. Past it the one
+/// heard of longest ago is forgotten.
+const ATTESTATIONS_KEPT: usize = 4096;
+
+/// The attestations this app has taken in, by what they belong to, and
+/// who is waiting for one.
+#[derive(Default)]
+struct Attestations {
+    /// The contexts, the one heard of longest ago first.
+    order: VecDeque<String>,
+    /// `context -> (who signed it, the attestation)`, newest last.
+    held: HashMap<String, Vec<(String, Attestation)>>,
+    /// Everyone waiting for one, by `(context, who signs it)`: two
+    /// requests may wait for the same attestation.
+    waiting: HashMap<(String, String), Vec<oneshot::Sender<Attestation>>>,
+}
+
+impl Attestations {
+    fn keep(&mut self, issuer: &str, attestation: Attestation) {
+        let context = attestation.context_id.clone();
+        self.order.retain(|known| *known != context);
+        self.order.push_back(context.clone());
+        let from = self.held.entry(context.clone()).or_default();
+        // one from each signer: the newest
+        from.retain(|(signer, _)| signer != issuer);
+        from.push((issuer.to_owned(), attestation.clone()));
+        while self.order.len() > ATTESTATIONS_KEPT {
+            if let Some(oldest) = self.order.pop_front() {
+                self.held.remove(&oldest);
+            }
+        }
+        for waiter in self
+            .waiting
+            .remove(&(context, issuer.to_owned()))
+            .unwrap_or_default()
+        {
+            // one that gave up at this moment: nobody to tell
+            let _ = waiter.send(attestation.clone());
+        }
+    }
+
+    /// The newest attestation for `context` signed by `issuer` whose
+    /// time has not passed.
+    fn find(&self, context: &str, issuer: &str) -> Option<Attestation> {
+        let now = now_micros();
+        let from = self.held.get(context)?.iter().rev();
+        from.filter(|(signer, _)| signer == issuer)
+            .map(|(_, attestation)| attestation)
+            .find(|attestation| !attestation.is_expired(now))
+            .cloned()
+    }
+}
+
+/// What a call writes and what it waits by, read from its request.
+struct Asked {
+    correlation: String,
+    collection: String,
+    rkey: String,
+}
+
+impl Asked {
+    fn of(request: &Value, call: &Call) -> Result<Self, AppError> {
+        let correlation = request
+            .get(&call.correlation)
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::NoCorrelation(call.correlation.clone()))?
+            .to_owned();
+        let collection = match &call.collection {
+            Some(collection) => collection.clone(),
+            None => request
+                .get("$type")
+                .and_then(Value::as_str)
+                .ok_or(AppError::Untyped)?
+                .to_owned(),
+        };
+        let rkey = call
+            .rkey
+            .clone()
+            .unwrap_or_else(fastatp_core::tid::generate_tid);
+        Ok(Asked {
+            correlation,
+            collection,
+            rkey,
+        })
+    }
+}
+
+/// A private call whose peer has answered with a channel: what is left
+/// is to follow the channel and wait for the reply in it.
+struct Engaged<'a> {
+    attestation: Attestation,
+    waiting: oneshot::Receiver<Envelope>,
+    deadline: Option<tokio::time::Instant>,
+    _on_the_books: Waiting<'a>,
+}
+
 /// A call waiting for its reply.
 struct Waiter {
     /// The peer whose reply it is: nobody else's record answers.
@@ -367,9 +706,20 @@ pub struct PeerAppBuilder {
     accepted: AcceptedAlgorithms,
     wireguard: Option<Arc<dyn WireGuardInterface>>,
     pinned: BTreeSet<String>,
+    channel_endpoint: Option<String>,
 }
 
 impl PeerAppBuilder {
+    /// Where this host's WireGuard interface is sent to, as `host:port`:
+    /// what the attestation of a private channel says, so a counterpart
+    /// that has never reached this host knows where to send its first
+    /// packet. It is the operator's to say; the app has no way to know
+    /// what address the world sees it at.
+    pub fn channel_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.channel_endpoint = Some(endpoint.into());
+        self
+    }
+
     /// WireGuard public keys this app never takes off its interface,
     /// whatever its records say: peers that are there for another reason.
     pub fn pinned_peers<K: Into<String>>(
@@ -444,6 +794,9 @@ impl PeerAppBuilder {
                 handlers: RwLock::new(HashMap::new()),
                 wireguard: self.wireguard,
                 pinned: self.pinned,
+                channel_endpoint: self.channel_endpoint,
+                channels: Mutex::new(BTreeMap::new()),
+                attestations: Mutex::new(Attestations::default()),
                 attested: Mutex::new(BTreeMap::new()),
                 advertised: Mutex::new(BTreeMap::new()),
                 on_refusal: RwLock::new(HashMap::new()),
@@ -471,6 +824,12 @@ struct Inner {
     wireguard: Option<Arc<dyn WireGuardInterface>>,
     /// Keys the app never takes off its interface.
     pinned: BTreeSet<String>,
+    /// What a private channel's attestation says of where to send.
+    channel_endpoint: Option<String>,
+    /// The private channels this app has open, by their DID.
+    channels: Mutex<BTreeMap<String, OpenChannel>>,
+    /// The attestations taken in, and who waits for one.
+    attestations: Mutex<Attestations>,
     /// The key of each attested peer this app follows, by the DID
     /// followed.
     attested: Mutex<BTreeMap<String, String>>,
@@ -575,8 +934,90 @@ impl Inner {
         Some(
             Reconciler::shared(self.server.primary(), interface, self.resolver.clone())
                 .pinned(self.pinned.iter().cloned())
-                .pinned(attested),
+                .pinned(attested)
+                .pinned(self.channel_keys()),
         )
+    }
+
+    /// The keys the counterparts of open channels were admitted by. The
+    /// capability that explains each is in its channel's repo and not in
+    /// the app's own, so a reconcile of the app's repo would take the key
+    /// off the interface while the channel is being read. A channel whose
+    /// time has passed is no longer open, and is forgotten here.
+    fn channel_keys(&self) -> BTreeSet<String> {
+        let now = SystemTime::now();
+        let mut channels = lock(&self.channels);
+        channels.retain(|_, channel| channel.until > now);
+        let keys = channels.values().filter_map(|channel| channel.key.clone());
+        keys.collect()
+    }
+
+    /// The channel `did` is over: its counterpart's key comes off the
+    /// interface, unless something else still explains it. The caller
+    /// holds the primary repo's authz lock.
+    async fn let_go_channel(&self, did: &str) {
+        let Some(OpenChannel { key: Some(key), .. }) = lock(&self.channels).remove(did) else {
+            return;
+        };
+        // made after the removal, so the key is no longer pinned by it
+        let Some(reconciler) = self.reconciler() else {
+            return;
+        };
+        if let Err(left) = reconciler.forget(&key).await {
+            log::error!("the peer of a channel that closed is still on the interface: {left}");
+        }
+    }
+
+    /// Remember an attestation that came in, whether or not a handler is
+    /// registered for it: it is how a private reply finds its requester
+    /// and a private call finds its reply.
+    fn note_attestation(&self, envelope: &Envelope) {
+        if envelope.record_type() != Some(ATTESTATION_COLLECTION) {
+            return;
+        }
+        if let Some(attestation) = Attestation::from_value(&envelope.record) {
+            lock(&self.attestations).keep(&envelope.issuer_did, attestation);
+        }
+    }
+
+    /// The attestation for `context` that `issuer` signed: one already
+    /// taken in, or the next to come within `limit`.
+    async fn await_attestation(
+        &self,
+        context: &str,
+        issuer: &str,
+        limit: Option<Duration>,
+    ) -> Option<Attestation> {
+        let key = (context.to_owned(), issuer.to_owned());
+        let waiting = {
+            let mut attestations = lock(&self.attestations);
+            if let Some(held) = attestations.find(context, issuer) {
+                return Some(held);
+            }
+            let (found, waiting) = oneshot::channel();
+            attestations
+                .waiting
+                .entry(key.clone())
+                .or_default()
+                .push(found);
+            waiting
+        };
+        let found = match limit {
+            Some(limit) => tokio::time::timeout(limit, waiting).await.ok(),
+            None => Some(waiting.await),
+        };
+        let found = found.and_then(Result::ok);
+        if found.is_none() {
+            // this one gave up: the others waiting for the same stay
+            let mut attestations = lock(&self.attestations);
+            if let Some(still) = attestations.waiting.get_mut(&key) {
+                still.retain(|waiter| !waiter.is_closed());
+                if still.is_empty() {
+                    attestations.waiting.remove(&key);
+                }
+            }
+        }
+        found
     }
 
     /// The follow of `did` is over: if it was an attested peer's, its key
@@ -715,6 +1156,7 @@ impl PeerApp {
             accepted: AcceptedAlgorithms::default(),
             wireguard: None,
             pinned: BTreeSet::new(),
+            channel_endpoint: None,
         }
     }
 
@@ -1081,7 +1523,8 @@ impl PeerApp {
     ///
     /// The attested peer's key is added to this app's WireGuard interface
     /// first, so it can be reached, and taken off again if the follow
-    /// does not open. An app built without an interface adds nothing and
+    /// does not open. A peer added here is sent to the endpoint the
+    /// attestation names, when it names one. An app built without an interface adds nothing and
     /// goes on, for a source that needs no tunnel. An attestation whose
     /// time has passed is refused.
     ///
@@ -1109,7 +1552,10 @@ impl PeerApp {
 
     /// As [`follow_attested`](Self::follow_attested), over a WebSocket,
     /// from the first event the firehose still holds. With no `url`, the
-    /// firehose is the one at the host the attestation names.
+    /// firehose is the one at the overlay address the attested key
+    /// derives: the host, inside the tunnel, on port 80. Give the URL for
+    /// a host that serves somewhere else. The attestation's endpoint is
+    /// where WireGuard sends, and never was where HTTP is asked.
     pub async fn follow_attested_url(
         &self,
         attestation: &Attestation,
@@ -1117,10 +1563,13 @@ impl PeerApp {
     ) -> Result<String, AppError> {
         // everything that can be refused is, before the interface changes
         let peer = self.attested_peer(attestation)?;
-        let url = match (url, &peer.endpoint) {
-            (Some(url), _) => url.to_owned(),
-            (None, Some(host)) => format!("ws://{host}{FIREHOSE_PATH}"),
-            (None, None) => return Err(AppError::NoEndpoint(attestation.context_id.clone())),
+        let url = match url {
+            Some(url) => url.to_owned(),
+            None => {
+                let address =
+                    crate::authz::overlay_address(&peer.public_key).map_err(AuthzError::from)?;
+                format!("ws://[{address}]{FIREHOSE_PATH}")
+            }
         };
         // the host may serve several repos: say which
         let joiner = if url.contains('?') { '&' } else { '?' };
@@ -1164,6 +1613,16 @@ impl PeerApp {
                 let allowed_ips = peer.allowed_ips().map_err(AuthzError::from)?;
                 before = interface.peers()?.remove(&peer.public_key);
                 interface.add_peer(&peer.public_key, &allowed_ips)?;
+                // this side sends the first packet, so it needs somewhere
+                // to send it. Only for a peer this call added: one that
+                // was here keeps the address it had, whatever a record
+                // says about its key
+                if let (None, Some(endpoint)) = (&before, &peer.endpoint) {
+                    if let Err(refused) = interface.set_endpoint(&peer.public_key, endpoint) {
+                        interface.remove_peer(&peer.public_key)?;
+                        return Err(refused.into());
+                    }
+                }
             }
             // kept through a reconcile: no capability here explains it
             was = lock(&self.inner.attested).insert(did.clone(), peer.public_key.clone());
@@ -1189,6 +1648,320 @@ impl PeerApp {
             return Err(error);
         }
         Ok(attestation.ephemeral_did.clone())
+    }
+
+    // --- private channels -----------------------------------------------
+
+    /// Open a private channel that only `issuer_did` may read: a new
+    /// `did:key` and repo, hosted gated on this app's server for
+    /// `channel`'s time, with a capability for `issuer_did` in it and
+    /// that peer's WireGuard key on this app's interface.
+    ///
+    /// The channel is reached through this host's own interface, under
+    /// the interface's own key (ADR 0012): that key is what the channel's
+    /// [`attestation`](PrivateChannel::attestation) says, and the channel
+    /// is told apart from the host's other repos by its DID. For the
+    /// server to let the counterpart in, build it with
+    /// [`PeerServerBuilder::tunnel_callers`](crate::server::PeerServerBuilder::tunnel_callers).
+    ///
+    /// The counterpart's key stays on the interface while the channel is
+    /// open, through a [`reconcile`](Reconciler::reconcile) of the app's
+    /// own repo, which holds no capability that explains it. Closing the
+    /// channel takes it off; a channel left to run out leaves it until
+    /// the next reconcile.
+    ///
+    /// Fails, before anything is made, for an app built without an
+    /// interface, an interface that cannot say its key, and a `did:key`
+    /// counterpart whose key was not given ([`Channel::issuer_key`]).
+    pub async fn open_private_channel(
+        &self,
+        issuer_did: &str,
+        channel: Channel,
+    ) -> Result<PrivateChannel, AppError> {
+        let interface = self.inner.wireguard.clone();
+        let interface = interface.ok_or(AppError::NoWireGuard)?;
+        let wg_public_key = interface.public_key()?;
+        let documentless = issuer_did.starts_with("did:key:");
+        let grant = match &channel.issuer_key {
+            Some(key) if documentless => Grant::by_key(key),
+            None if documentless => return Err(AppError::NoIssuerKey(issuer_did.to_owned())),
+            // a DID with a document: the key is read from it, whatever
+            // key came with the request
+            _ => Grant::default(),
+        };
+        let until = SystemTime::now().checked_add(channel.ttl);
+        let until =
+            until.ok_or_else(|| AuthzError::Enforcement("the channel never ends".into()))?;
+        let ttl_micros = i64::try_from(channel.ttl.as_micros()).unwrap_or(i64::MAX);
+        let expires_at = iso(now_micros().saturating_add(ttl_micros));
+
+        // the channel signs as the app's own repo does: a follower that
+        // accepts the one accepts the other
+        let primary = self.inner.server.primary();
+        let algorithm = {
+            let repo = primary.repo().await;
+            repo.signer()
+                .map_or(SIGNING_ALGORITHM.into(), Signer::algorithm)
+        };
+        let pen = Signer::generate(algorithm);
+        let repo = Repo::create(pen.did_key(), pen, Storage::memory())
+            .await
+            .map_err(PeerServerError::from)?;
+        let hosting = Hosting::gated().expires_at(until);
+        let handle = self.inner.server.register(repo, hosting).await?;
+
+        let granted = {
+            // one change to the interface at a time, the app's own included
+            let _one_at_a_time = primary.authz_lock().await;
+            let reconciler =
+                Reconciler::shared(handle.clone(), interface, self.inner.resolver.clone());
+            let granted = reconciler.grant(issuer_did, grant).await;
+            if let Ok((_, capability)) = &granted {
+                let open = OpenChannel {
+                    key: capability.wg_public_key.clone(),
+                    until,
+                };
+                lock(&self.inner.channels).insert(handle.did().to_owned(), open);
+            }
+            granted
+        };
+        if let Err(refused) = granted {
+            // nobody can read it, so it is not left hosted
+            if let Err(left) = handle.unregister().await {
+                log::error!("a channel that admitted nobody is still hosted: {left}");
+            }
+            return Err(refused.into());
+        }
+        Ok(PrivateChannel {
+            handle,
+            wg_public_key,
+            endpoint: channel
+                .endpoint
+                .or_else(|| self.inner.channel_endpoint.clone()),
+            expires_at,
+            issuer_did: issuer_did.to_owned(),
+            app: Arc::clone(&self.inner),
+        })
+    }
+
+    /// Answer a request privately: open a channel only the requester may
+    /// read, write `record` in it, and publish a signed attestation that
+    /// ties the channel to the request's `context_id`. Gives the channel.
+    ///
+    /// The requester is admitted by the WireGuard key in the attestation
+    /// it published of itself for that `context_id`, which this app took
+    /// in from the firehose it follows or from a push. If none has come,
+    /// one is waited for, for as long as `reply` says.
+    pub async fn reply_private(
+        &self,
+        request: &Envelope,
+        record: Value,
+        reply: Reply,
+    ) -> Result<PrivateChannel, AppError> {
+        let context = request.context_id();
+        let context = context.ok_or_else(|| AppError::NoCorrelation("context_id".into()))?;
+        let collection = record.get("$type").and_then(Value::as_str);
+        let collection = collection.ok_or(AppError::Untyped)?.to_owned();
+        let issuer = &request.issuer_did;
+        let wait = Some(reply.wait);
+        let of_itself = self.inner.await_attestation(context, issuer, wait).await;
+        let of_itself = of_itself.ok_or_else(|| AppError::NoSelfAttestation {
+            issuer: issuer.clone(),
+            context: context.to_owned(),
+        })?;
+        let opened = Channel::new()
+            .issuer_key(of_itself.peer()?.public_key)
+            .ttl(reply.ttl);
+        let channel = self.open_private_channel(issuer, opened).await?;
+        let published = async {
+            let rkey = fastatp_core::tid::generate_tid();
+            channel.put_record(&collection, &rkey, record).await?;
+            self.attest_to(&channel.attestation(context)?, reply.to.as_deref())
+                .await
+        };
+        if let Err(failed) = published.await {
+            // a channel nobody was told of is not left open
+            if let Err(left) = channel.close().await {
+                log::error!("a channel that was never attested is still open: {left}");
+            }
+            return Err(failed);
+        }
+        Ok(channel)
+    }
+
+    /// [`attest`](Self::attest), and push the signed record to the push
+    /// intake at `to` as well when there is one.
+    async fn attest_to(&self, attestation: &Attestation, to: Option<&str>) -> Result<(), AppError> {
+        let rkey = self.attest(attestation).await?;
+        if let Some(url) = to {
+            self.push_own(url, ATTESTATION_COLLECTION, &rkey).await?;
+        }
+        Ok(())
+    }
+
+    /// Push the proof of a record in this app's own repo to `url`.
+    async fn push_own(&self, url: &str, collection: &str, rkey: &str) -> Result<(), AppError> {
+        let proof = {
+            let primary = self.inner.server.primary();
+            let repo = primary.repo().await;
+            repo.prove(collection, rkey)
+                .map_err(PeerServerError::from)?
+        };
+        push_proof(url, &proof).await
+    }
+
+    /// [`call`](Self::call), with the reply read from a private channel
+    /// that only this app is admitted to.
+    ///
+    /// The request is published beside this app's attestation of itself
+    /// (`private`), which says the WireGuard key the peer admits it by.
+    /// The peer answers with an attestation of its own for the same
+    /// `context_id`, pointing at a channel; this app follows that channel
+    /// from `channel` ([`follow_attested`](Self::follow_attested)), and
+    /// the first record of the reply type in it that carries the
+    /// request's `context_id` is the reply. Only the peer's attestation
+    /// is waited for, and only the channel it points at answers.
+    ///
+    /// The call's timeout covers both waits, the attestation and the
+    /// reply, as one.
+    pub async fn call_private(
+        &self,
+        peer_did: &str,
+        request: Value,
+        source: impl FrameSource + 'static,
+        channel: impl FrameSource + 'static,
+        call: Call,
+        private: PrivateCall,
+    ) -> Result<Envelope, AppError> {
+        let engaged = self
+            .ask_privately(peer_did, request, source, &call, &private)
+            .await?;
+        let Engaged {
+            attestation,
+            waiting,
+            deadline,
+            _on_the_books,
+        } = engaged;
+        self.follow_attested(&attestation, channel).await?;
+        self.answered(waiting, deadline, call.timeout).await
+    }
+
+    /// As [`call_private`](Self::call_private), over WebSockets: the peer
+    /// is followed at `url`, and the channel at `channel_url`, or where
+    /// its attestation says when that is `None`
+    /// ([`follow_attested_url`](Self::follow_attested_url)).
+    pub async fn call_private_url(
+        &self,
+        peer_did: &str,
+        request: Value,
+        url: impl Into<String>,
+        channel_url: Option<&str>,
+        call: Call,
+        private: PrivateCall,
+    ) -> Result<Envelope, AppError> {
+        let source = WebSocketSource::new(url);
+        let engaged = self
+            .ask_privately(peer_did, request, source, &call, &private)
+            .await?;
+        let Engaged {
+            attestation,
+            waiting,
+            deadline,
+            _on_the_books,
+        } = engaged;
+        self.follow_attested_url(&attestation, channel_url).await?;
+        self.answered(waiting, deadline, call.timeout).await
+    }
+
+    /// The first half of a private call: follow the peer, publish the
+    /// request and this app's attestation of itself, and wait for the
+    /// peer's attestation of a channel. The reply is then waited for from
+    /// that channel and from nowhere else.
+    async fn ask_privately(
+        &self,
+        peer_did: &str,
+        request: Value,
+        source: impl FrameSource + 'static,
+        call: &Call,
+        private: &PrivateCall,
+    ) -> Result<Engaged<'_>, AppError> {
+        let asked = Asked::of(&request, call)?;
+        let deadline = call
+            .timeout
+            .map(|limit| tokio::time::Instant::now() + limit);
+        let timed_out = || AppError::CallTimedOut(call.timeout.unwrap_or_default());
+
+        // watching the peer before this app says anything
+        self.follow(peer_did, source).await?;
+        self.emit(&asked.collection, &asked.rkey, request).await?;
+        let of_itself = self.attest(&private.self_attestation).await?;
+        if let Some(url) = &private.push_url {
+            self.push_own(url, &asked.collection, &asked.rkey).await?;
+            self.push_own(url, ATTESTATION_COLLECTION, &of_itself)
+                .await?;
+        }
+
+        let left = deadline.map(|at| at.saturating_duration_since(tokio::time::Instant::now()));
+        let attestation = self
+            .inner
+            .await_attestation(&asked.correlation, peer_did, left)
+            .await
+            .ok_or_else(timed_out)?;
+        // the reply is the channel's: the repo the peer's signed
+        // attestation points at
+        let key = (call.reply_type.clone(), asked.correlation);
+        let (waiting, on_the_books) = self.wait_for(key, &attestation.ephemeral_did)?;
+        Ok(Engaged {
+            attestation,
+            waiting,
+            deadline,
+            _on_the_books: on_the_books,
+        })
+    }
+
+    /// Put a call on the books: the next record of this type and context
+    /// from `from` is its reply.
+    fn wait_for(
+        &self,
+        key: (String, String),
+        from: &str,
+    ) -> Result<(oneshot::Receiver<Envelope>, Waiting<'_>), AppError> {
+        let (reply, waiting) = oneshot::channel();
+        let mut waiters = lock(&self.inner.waiters);
+        if waiters.contains_key(&key) {
+            return Err(AppError::CallPending {
+                reply_type: key.0,
+                correlation: key.1,
+            });
+        }
+        let from = from.to_owned();
+        waiters.insert(key.clone(), Waiter { from, reply });
+        // off the books however this ends: answered, timed out, dropped
+        Ok((
+            waiting,
+            Waiting {
+                app: &self.inner,
+                key,
+            },
+        ))
+    }
+
+    /// Wait for a call's reply until `deadline`. `limit` is the whole
+    /// time the call was given, for the error to say.
+    async fn answered(
+        &self,
+        waiting: oneshot::Receiver<Envelope>,
+        deadline: Option<tokio::time::Instant>,
+        limit: Option<Duration>,
+    ) -> Result<Envelope, AppError> {
+        let answered = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, waiting)
+                .await
+                .map_err(|_| AppError::CallTimedOut(limit.unwrap_or_default()))?,
+            None => waiting.await,
+        };
+        // the sender goes only when the app closes
+        answered.map_err(|_| AppError::Closed)
     }
 
     // --- following ------------------------------------------------------
@@ -1368,54 +2141,18 @@ impl PeerApp {
         source: impl FrameSource + 'static,
         call: Call,
     ) -> Result<Envelope, AppError> {
-        let correlation = request
-            .get(&call.correlation)
-            .and_then(Value::as_str)
-            .ok_or_else(|| AppError::NoCorrelation(call.correlation.clone()))?
-            .to_owned();
-        let collection = match &call.collection {
-            Some(collection) => collection.clone(),
-            None => request
-                .get("$type")
-                .and_then(Value::as_str)
-                .ok_or(AppError::Untyped)?
-                .to_owned(),
-        };
-        let rkey = call
-            .rkey
-            .clone()
-            .unwrap_or_else(fastatp_core::tid::generate_tid);
+        let asked = Asked::of(&request, &call)?;
+        let deadline = call
+            .timeout
+            .map(|limit| tokio::time::Instant::now() + limit);
 
         // following before the request goes out
         self.follow(peer_did, source).await?;
 
-        let key = (call.reply_type.clone(), correlation);
-        let (reply, waiting) = oneshot::channel();
-        {
-            let mut waiters = lock(&self.inner.waiters);
-            if waiters.contains_key(&key) {
-                return Err(AppError::CallPending {
-                    reply_type: key.0,
-                    correlation: key.1,
-                });
-            }
-            let from = peer_did.to_owned();
-            waiters.insert(key.clone(), Waiter { from, reply });
-        }
-        // off the books however this ends: answered, timed out, dropped
-        let _waiting = Waiting {
-            app: &self.inner,
-            key,
-        };
-        self.emit(&collection, &rkey, request).await?;
-        let answered = match call.timeout {
-            Some(limit) => tokio::time::timeout(limit, waiting)
-                .await
-                .map_err(|_| AppError::CallTimedOut(limit))?,
-            None => waiting.await,
-        };
-        // the sender goes only when the app closes
-        answered.map_err(|_| AppError::Closed)
+        let key = (call.reply_type.clone(), asked.correlation);
+        let (waiting, _on_the_books) = self.wait_for(key, peer_did)?;
+        self.emit(&asked.collection, &asked.rkey, request).await?;
+        self.answered(waiting, deadline, call.timeout).await
     }
 
     /// As [`call`](Self::call), following the peer on the firehose at
@@ -1537,6 +2274,7 @@ impl PeerApp {
             }
         };
         self.inner.answer(&envelope);
+        self.inner.note_attestation(&envelope);
         match queue.try_send(envelope) {
             Ok(()) => Ok(true),
             // shed, never grow without bound, and say so: to the builder,
@@ -1846,6 +2584,7 @@ impl Following {
             // queue, so a full one cannot cost a call its reply
             if let Some(app) = self.app.upgrade() {
                 app.answer(&envelope);
+                app.note_attestation(&envelope);
             }
             match self.queue.try_send(envelope) {
                 Ok(()) => {}

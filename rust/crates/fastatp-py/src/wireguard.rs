@@ -59,3 +59,13 @@ pub fn wireguard_parse_uri(
 ) -> PyResult<(String, Option<String>)> {
     wireguard::parse_uri(&text(uri)?, &text(context)?).map_err(refused)
 }
+
+/// `endpoint` when it is a `host:port` fit to hand to WireGuard, and an
+/// error when it is anything else.
+#[pyfunction]
+pub fn wireguard_check_endpoint(endpoint: &Bound<'_, PyString>) -> PyResult<String> {
+    let endpoint = text(endpoint)?;
+    wireguard::check_endpoint(&endpoint)
+        .map(str::to_owned)
+        .map_err(refused)
+}

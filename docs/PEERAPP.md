@@ -327,7 +327,8 @@ conveniences):
    verify it."
 2. A producer sends its request to the service's firehose.
 3. The handler spins up an **ephemeral channel** — a fresh `did:key` + repo +
-   hosted firehose — and **admits the issuer to that channel**
+   hosted firehose, behind the WireGuard interface the service already has
+   (ADR 0012) — and **admits the issuer to that channel**
    (`channel.admit(ctx.issuer_did)` on the NEW channel — distinct from the
    `admit_issuer=True` flag, which admits to the *current* app). It does the work
    and posts the response there.
@@ -385,9 +386,16 @@ WireGuard admission needs each end's WG **public** key, and
 `WireGuardReconciler.grant` gets it by resolving the grantee's DID *document*.
 An ephemeral `did:key` has no document, so a tunnel to/from it can't be set up
 by resolution — both ends' keys travel out-of-band instead: the **requester's**
-key in the **request** (so the channel can `admit` it), the **channel's** key +
-endpoint in the **attestation** (signed by the service's main DID — anti-spoof
-+ reachability in one record). That requires `grant` to accept a public key
+key in the **request** (so the channel can `admit` it), the **host's**
+interface key + endpoint in the **attestation** (signed by the service's main
+DID — anti-spoof + reachability in one record). A channel has a signing key of
+its own and no WireGuard key: an interface has one key, so every channel a
+service opens is reached through that one, at the overlay address it derives,
+and told apart by its DID (`?did=`). The app reads the key from its interface
+(`wg show <if> public-key`), or takes it as `PeerApp(wg_public_key=...)`. The
+requester's `follow_attested` adds that key, points WireGuard at the
+attestation's endpoint, and asks for the channel inside the tunnel
+(ADR 0012). That requires `grant` to accept a public key
 directly. Cheap ephemeral repos then require **multi-repo hosting + whole-repo
 TTL**, and the mechanism + one-line API (`reply_private`, `call(private=True)`)
 sit on top.
@@ -405,7 +413,7 @@ requester yet), and it should NOT need a public intake endpoint of its own
 contact via the bulletin board (PHILOSOPHY.md "First contact"): the *requester*
 posts a signed **want ad** on the public board carrying its WG public key +
 reachability; the private service — whose only move is *outbound* (subscribe to
-the board) — sees it, answers with a signed **engagement record** (its channel's
+the board) — sees it, answers with a signed **engagement record** (its interface's
 key + endpoint, same attestation shape as the private-response pattern), and
 both sides admit each other by key. The request architecture is the response
 architecture.

@@ -35,6 +35,8 @@ pub use gate::{
     challenge_message, BrowserGate, ChallengeError, GateError, CHALLENGE_LABEL, CHALLENGE_PATH,
     MAX_NONCE_LEN,
 };
+#[cfg(feature = "http")]
+pub(crate) use peer::iso;
 pub(crate) use peer::{now_iso, now_micros};
 pub use peer::{
     AddressLookup, CallerResolver, Hosting, PeerServer, PeerServerBuilder, PeerServerError,
