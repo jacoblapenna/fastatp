@@ -1,0 +1,106 @@
+# 0011: Lexicons in the Rust front end
+
+- Date: 2026-12-07
+- Status: accepted
+- Tenets served: ship primitives, not applications (4); symmetric peers
+  (3)
+
+## Problem
+
+In Python a builder writes a Pydantic class and has a lexicon: the class
+checks records, and `to_lexicon_json()` exports a `lexicon: 1` document
+anyone can resolve. The `fastatp` crate has nothing like it. A Rust peer
+handles records as untyped values and checks them by hand.
+
+ADR 0005 put "lexicon format and limit checks" in the core and left "the
+Pydantic authoring surface" in Python, with the line between them "found
+by doing the work". This record says where it was found.
+
+## Decisions
+
+### 1. Python stays on Pydantic
+
+Whether a record is valid for a Python builder's class is Pydantic's
+answer, and stays so. The maintainer, 2026-12-07: "I really like pydantic
+lexicons, and I think python developers will too." Replacing Pydantic's
+validation with the core's would take away the thing that makes the
+Python surface what it is. What Python asks the core for is unchanged:
+the string formats and the grapheme count.
+
+### 2. The Rust peer's checker is in the core, and reads lexicon documents
+
+`fastatp_core::lexicon` says whether a document is a well-formed lexicon
+and whether a value is valid for a definition in a catalog of them,
+following refs and unions across documents. It works on data-model
+values and opens nothing (tenet 5).
+
+One checker that reads documents was chosen over checks generated per
+struct: it is tested directly against the vendored interop vectors
+(`tests/vectors/lexicon`), and it validates records of a lexicon the
+builder did not write, from its JSON alone, which Python does with
+`LexiconCatalog`.
+
+### 3. A struct becomes a lexicon with a derive
+
+`#[derive(Lexicon)]` on a struct gives it its lexicon document, built
+from its fields, and turns it into and out of a record. Validity is not
+the derive's to decide: it hands the document and the value to the
+checker of decision 2. A type with no Lexicon equivalent (a float, a
+map) is refused when the program is compiled.
+
+Only this direction is built. Generating Rust structs from lexicon JSON
+is not: a record of someone else's lexicon is checked by the catalog and
+read as a value.
+
+### 4. The derive is its own crate, `fastatp-macros`
+
+Rust requires a derive macro to live in a crate of its own kind. It is
+published with the other two under the one version, and `fastatp`
+re-exports it, so a builder depends on `fastatp` alone. crates.io allows
+trusted publishing only for a crate that exists, so its first version is
+published by hand, once, as CONTRIBUTING describes.
+
+## What keeps the two languages together
+
+There are now two things that say whether a record is valid for a
+lexicon: Pydantic in Python and the core's checker in Rust. That is the
+exception decision 1 makes to "one implementation", and it is held three
+ways:
+
+- both pass the same interop vectors, valid and invalid;
+- the string formats and grapheme count under both are the core's;
+- a test defines one lexicon in Pydantic and in Rust and requires the
+  same exported document, and the same answer on the same records,
+  apart from the differences listed below, which it names one by one.
+
+Where the two are found to differ on an edge no vector covers, the
+atproto reference implementation's behaviour decides (AGENTS.md), and
+the edge gets a test.
+
+## Known differences
+
+These were found by the test above. They are recorded, not accepted:
+each is a place where Python is looser than the reference, and whether
+Python tightens is a decision still to be made, on its own, since it
+changes what a released Python class accepts. Until then the test pins
+each so that none grows unseen.
+
+- A Pydantic class written by hand reads a field in Pydantic's lax
+  mode: `"14"` is taken for an integer, `true` for the integer 1, and 1
+  for a boolean. The core refuses all three, and so do the Pydantic
+  models `LexiconCatalog` builds from a document, which are strict. The
+  cross-language test names these records.
+- A Python field typed `X | None` takes an explicit `null`; the document
+  it exports does not list the field as nullable, and the core refuses a
+  null there.
+- A `cid-link` field in Python also takes a bare CID string; the core
+  takes a link only, as the data model has it.
+- Python stops checking inside a definition that refers to itself; the
+  core checks to the depth of the value.
+
+## Consequences
+
+- New public names in the `fastatp` crate, all additive, under
+  `fastatp::lexicon`.
+- A third published crate. The release workflow and the version test
+  cover it.

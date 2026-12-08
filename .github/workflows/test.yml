@@ -238,7 +238,7 @@ jobs:
         run: |
           cargo clippy --locked -p fastatp --all-targets --no-default-features -- -D warnings
           cargo test --locked -p fastatp --no-default-features
-          for feature in sqlite http axum; do
+          for feature in sqlite http axum derive; do
             cargo clippy --locked -p fastatp --all-targets --no-default-features --features "$feature" -- -D warnings
             cargo test --locked -p fastatp --no-default-features --features "$feature"
           done
@@ -247,7 +247,7 @@ jobs:
       - name: Browser bindings build for wasm32
         run: cargo build --locked -p fastatp-wasm --target wasm32-unknown-unknown
       - name: The published crates package and build as crates.io would (dry run)
-        run: cargo publish --dry-run --locked -p fastatp-core -p fastatp
+        run: cargo publish --dry-run --locked -p fastatp-core -p fastatp-macros -p fastatp
 
   browser-peer:
     # builds the real WASM bundle and runs the tests that need it: the bundle

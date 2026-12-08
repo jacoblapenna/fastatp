@@ -32,6 +32,9 @@
 //!   firehose over a WebSocket and reconnects from the cursor it reached.
 //! - [`proof`]: checking a record proof against a resolver: signed mail,
 //!   verified by whoever holds it.
+//! - [`lexicon`]: a struct that is a record type, with
+//!   `#[derive(Lexicon)]` (the `derive` feature), and a catalog of lexicon
+//!   documents that says whether a record is valid for one.
 //! - [`policy`]: the decisions a builder can take over, by name.
 //! - [`storage`]: where a repo is kept. SQLite is built in (the `sqlite`
 //!   feature, on by default), memory is for tests, and three small traits
@@ -78,6 +81,7 @@ pub use fastatp_core::{car, cid, dagcbor, tid};
 pub mod app;
 pub mod identity;
 pub mod json;
+pub mod lexicon;
 pub mod mirror;
 pub mod policy;
 pub mod proof;
