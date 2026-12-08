@@ -27,6 +27,7 @@ async fn fresh() -> Result<Repo, String> {
 pub fn run(args: &[String]) -> Result<(), String> {
     match args {
         [grant, out, subject, key] if grant == "grant" => pollster::block_on(async {
+            std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
             let server = PeerServer::new(fresh().await?);
             let handle = server.primary();
             let reconciler = Reconciler::new(handle.clone(), MemoryWireGuard::new(), KeyResolver);

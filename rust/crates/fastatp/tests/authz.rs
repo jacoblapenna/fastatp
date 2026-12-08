@@ -256,6 +256,16 @@ fn a_superseded_key_another_grant_still_names_stays() {
         let there = me.on_interface();
         assert_eq!(there.keys().collect::<Vec<_>>(), [KEY_A, KEY_C]);
 
+        // the same when a grant is revoked: dave shares carol's key, and
+        // cutting dave off must not cut carol off
+        let dave = did_key();
+        me.reconciler
+            .grant(&dave, Grant::by_key(KEY_A))
+            .await
+            .unwrap();
+        me.reconciler.revoke(&dave, "revoked").await.unwrap();
+        assert!(me.on_interface().contains_key(KEY_A));
+
         // and a pinned key is never taken off, whatever the records say
         let pinned = me.reconciler.clone().pinned([KEY_A]);
         pinned.revoke(&carol, "revoked").await.unwrap();
@@ -265,6 +275,9 @@ fn a_superseded_key_another_grant_still_names_stays() {
             Vec::<String>::new()
         );
         assert!(me.on_interface().contains_key(KEY_A));
+        // unpinned, with nobody left to name it, it goes
+        me.reconciler.reconcile().await.unwrap();
+        assert!(!me.on_interface().contains_key(KEY_A));
     });
 }
 
@@ -356,14 +369,77 @@ fn a_record_that_names_no_key_is_reported_and_nothing_is_cut() {
         assert!(report.removed.is_empty());
         assert!(me.on_interface().contains_key(KEY_B));
 
-        // granting again writes a record that does name the key
+        // granting again writes a record that does name the key, and what
+        // no record explains any more is pruned with the keyless one
+        me.interface.add_peer(KEY_C, &allowed(KEY_C)).unwrap();
         me.reconciler
             .grant(BOB_WEB, Grant::default())
             .await
             .unwrap();
+        assert_eq!(me.on_interface().keys().collect::<Vec<_>>(), [KEY_B]);
         let report = me.reconciler.reconcile().await.unwrap();
         assert!(report.failed.is_empty());
         assert_eq!(report.kept, [BOB_WEB]);
+    });
+}
+
+#[test]
+fn revoking_a_keyless_record_asks_no_document_which_key_to_cut() {
+    run(async {
+        let me = peer().await;
+        let keyless = Capability {
+            subject: BOB_WEB.to_owned(),
+            actions: vec![ACTION_SUBSCRIBE.to_owned()],
+            collections: None,
+            expires_at: None,
+            note: None,
+            wg_public_key: None,
+        };
+        me.handle
+            .put_record(CAPABILITY_COLLECTION, "3kaaaaaaaaa22", keyless.to_value())
+            .await
+            .unwrap();
+        // bob's document now names the key carol was granted by: it is
+        // not a key the grantor ever signed for bob
+        let carol = did_key();
+        me.documents.set(Some(KEY_C));
+        me.reconciler
+            .grant(&carol, Grant::by_key(KEY_C))
+            .await
+            .unwrap();
+        me.interface.add_peer(KEY_B, &allowed(KEY_B)).unwrap();
+
+        me.reconciler.revoke(BOB_WEB, "revoked").await.unwrap();
+        // carol keeps her tunnel; the peer no record explains is gone
+        assert_eq!(me.on_interface().keys().collect::<Vec<_>>(), [KEY_C]);
+    });
+}
+
+#[test]
+fn one_key_granted_in_two_repos_names_whoever_the_repo_asked_for_says() {
+    run(async {
+        let server = PeerServer::builder(repo().await).tunnel_callers().build();
+        let (alice, carol) = (did_key(), did_key());
+        let mut hosted = Vec::new();
+        // two DIDs on one machine, each granted in a repo of its own
+        for subject in [&alice, &carol] {
+            let private = repo().await;
+            let did = private.did().to_owned();
+            let gated = server.register(private, Hosting::gated()).await.unwrap();
+            Reconciler::new(gated, MemoryWireGuard::new(), KeyResolver)
+                .grant(subject, Grant::by_key(KEY_A))
+                .await
+                .unwrap();
+            hosted.push((did, subject.clone()));
+        }
+        let address = IpAddr::V6(overlay_address(KEY_A).unwrap());
+        for (did, subject) in hosted {
+            let read = Request::get(GET_REPO_PATH)
+                .with_query("did", &did)
+                .with_remote(address);
+            assert_eq!(server.tunnel_caller(&read).await.unwrap().did(), subject);
+            assert_eq!(server.handle(read).await.status, 200);
+        }
     });
 }
 

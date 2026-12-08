@@ -253,6 +253,9 @@ struct Host {
     window: usize,
     stream: Mutex<Stream>,
     announced: async_lock::Mutex<bool>,
+    /// Held across a grant or a revocation in this repo: each reads the
+    /// live capabilities and then writes, and two must not interleave.
+    authz: async_lock::Mutex<()>,
 }
 
 impl Host {
@@ -266,6 +269,7 @@ impl Host {
             window: hosting.backfill_window.unwrap_or(window),
             stream: Mutex::new(Stream::default()),
             announced: async_lock::Mutex::new(false),
+            authz: async_lock::Mutex::new(()),
         }
     }
 
@@ -698,16 +702,28 @@ impl PeerServer {
     /// from the repos each time, so a revoked grant names nobody the
     /// moment its record is gone. The caller is proved by the repo that
     /// granted it and by no other: a grant makes nobody an owner of
-    /// another repo.
+    /// another repo. When one key is granted in several repos here, the
+    /// repo the request asks for is the one that says who the caller is.
+    ///
+    /// Every hosted repo's capabilities are read on each call, which
+    /// suits a peer hosting a few repos. A host of many keeps its own
+    /// index of address to repo in a [`CallerResolver`], and confirms a
+    /// hit against the records before naming anyone.
     pub async fn tunnel_caller(&self, request: &Request) -> Option<ResolvedCaller> {
         let std::net::IpAddr::V6(address) = request.remote? else {
             return None;
         };
-        let hosts: Vec<Arc<Host>> = {
+        let mut hosts: Vec<Arc<Host>> = {
             let hosts = self.inner.hosts.read();
             let hosts = hosts.unwrap_or_else(|poisoned| poisoned.into_inner());
             hosts.values().cloned().collect()
         };
+        // the repo being asked for speaks first: one key may be granted
+        // under different DIDs in different repos, and the caller is
+        // whoever the repo it is reading says it is
+        let asked = request.query.iter().find(|(name, _)| name == "did");
+        let asked = asked.map_or(self.inner.primary.did.as_str(), |(_, did)| did.as_str());
+        hosts.sort_by_key(|host| host.did != asked);
         let now = SystemTime::now();
         for host in hosts.iter().filter(|host| !host.is_expired(now)) {
             let repo = host.repo.read().await;
@@ -1344,6 +1360,11 @@ impl RepoHandle {
     /// When the repo is retired, if it is hosted for a time.
     pub fn expires_at(&self) -> Option<SystemTime> {
         self.host.expires_at
+    }
+
+    /// Held across one grant or revocation in this repo.
+    pub(crate) async fn authz_lock(&self) -> async_lock::MutexGuard<'_, ()> {
+        self.host.authz.lock().await
     }
 
     /// The repo, to read. Writers wait while this is held.

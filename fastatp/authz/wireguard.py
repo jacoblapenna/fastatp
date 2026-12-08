@@ -61,7 +61,9 @@ WIREGUARD_SERVICE_ID = "#wireguard"
 # that must never see outside peers wants, and what an app whose users should
 # meet other apps' users must never do. It names no service and is not a
 # registry: it is a protocol constant, like a port number.
-OVERLAY_PREFIX = ipaddress.IPv6Network("fd5a:7a7f:9c3e::/64")
+#
+# The prefix itself is the core's, so the two languages cannot come to differ.
+OVERLAY_PREFIX = ipaddress.IPv6Network((_core.WIREGUARD_OVERLAY_PREFIX + bytes(8), 64))
 
 
 def overlay_address(wg_public_key: str) -> str:

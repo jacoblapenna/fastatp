@@ -511,3 +511,38 @@ async def test_by_key_grant_rejects_did_web(grantor):
     with pytest.raises(AuthzError, match="did:key"):
         await reconciler.grant(ALICE, wg_public_key=CAROL_KEY)
     assert interface.peers() == {}  # nothing committed, nothing opened
+
+
+async def test_revoking_keeps_a_key_another_grant_still_names(grantor):
+    """Two DIDs on one machine share a WireGuard key: cutting one off must
+    not cut off the other."""
+    _server, interface, reconciler = grantor
+    first, second = (
+        crypto.encode_did_key(crypto.generate_keypair("k256").public_key()) for _ in range(2)
+    )
+    await reconciler.grant(first, wg_public_key=CAROL_KEY)
+    await reconciler.grant(second, wg_public_key=CAROL_KEY)
+
+    await reconciler.revoke(first)
+    assert CAROL_KEY in interface.peers()
+    await reconciler.revoke(second)
+    assert interface.peers() == {}
+
+
+async def test_revoking_a_keyless_record_asks_no_document_which_key_to_cut(grantor):
+    """A record written before 0.3 names no key. The key the grantee's
+    document names today is not one the grantor signed for, so it is not cut
+    on the document's word: what no live record explains is pruned."""
+    server, interface, reconciler = grantor
+    await server.put_record(
+        Capability.nsid,
+        generate_tid(),
+        Capability(subject=BOB, actions=[ACTION_SUBSCRIBE]),
+    )
+    # bob's document names BOB_KEY, and somebody else holds a live grant by it
+    other = _did_key_subject()
+    await reconciler.grant(other, wg_public_key=BOB_KEY)
+    interface.add_peer(ALICE_KEY, "fd5a::1/128")  # a peer no record explains
+
+    await reconciler.revoke(BOB)
+    assert set(interface.peers()) == {BOB_KEY}

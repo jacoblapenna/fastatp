@@ -7,9 +7,19 @@ use pyo3::prelude::*;
 use pyo3::types::PyString;
 use pyo3::{import_exception, PyErr};
 
-use crate::syntax::text;
-
 import_exception!(fastatp.exceptions, EnforcementError);
+
+/// A Python string as text. One that is not Unicode text (a lone
+/// surrogate) is no key, host or URI, and is refused sooner than altered.
+fn text(value: &Bound<'_, PyString>) -> PyResult<String> {
+    match value.to_str() {
+        Ok(text) => Ok(text.to_owned()),
+        Err(_) => Err(EnforcementError::new_err(format!(
+            "not Unicode text: {}",
+            value.to_string_lossy()
+        ))),
+    }
+}
 
 fn refused(error: WireGuardError) -> PyErr {
     EnforcementError::new_err(error.to_string())

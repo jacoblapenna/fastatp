@@ -864,8 +864,8 @@ class PeerApp:
         if attestation.is_expired():
             raise ValueError(f"attestation for {attestation.context_id!r} has expired")
         info = attestation.peer_info()
-        self._wg_interface.add_peer(info.public_key, info.allowed_ips)  # reachability
 
+        # everything that can be refused is, before the interface changes
         if source is None:
             url = firehose_url
             if url is None:
@@ -876,12 +876,31 @@ class PeerApp:
                 url = f"ws://{info.endpoint}{FIREHOSE_PATH}"
             sep = "&" if "?" in url else "?"
             firehose_url = f"{url}{sep}did={attestation.ephemeral_did}"
-        await self.follow(
-            attestation.ephemeral_did,
-            source=source,
-            firehose_url=firehose_url,
-            start_cursor=start_cursor,
+
+        added = info.public_key not in self._wg_interface.peers()
+        self._wg_interface.add_peer(info.public_key, info.allowed_ips)  # reachability
+        # no capability in this app's repo explains the channel's peer, so a
+        # reconcile would take it off again: it is kept for as long as the
+        # app runs
+        pinned = self.reconciler is not None and (
+            info.public_key not in self.reconciler.pinned_pubkeys
         )
+        if pinned:
+            self.reconciler.pinned_pubkeys.add(info.public_key)
+        try:
+            await self.follow(
+                attestation.ephemeral_did,
+                source=source,
+                firehose_url=firehose_url,
+                start_cursor=start_cursor,
+            )
+        except BaseException:
+            # a follow that did not open leaves no peer behind
+            if pinned:
+                self.reconciler.pinned_pubkeys.discard(info.public_key)
+            if added:
+                self._wg_interface.remove_peer(info.public_key)
+            raise
         return attestation.ephemeral_did
 
     def _cache_attestation(self, issuer_did: str, attestation: Attestation) -> None:

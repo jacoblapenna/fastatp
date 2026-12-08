@@ -263,6 +263,9 @@ def syntax_grapheme_len(value: str) -> int:
     """How many extended grapheme clusters ``value`` holds, which is what
     ``maxGraphemes`` and ``minGraphemes`` count."""
 
+WIREGUARD_OVERLAY_PREFIX: bytes
+"""The eight bytes of the /64 every FastATP peer's overlay address is in."""
+
 def wireguard_check_key(key: str) -> None:
     """Raise ``EnforcementError`` unless ``key`` is a WireGuard key: 32
     bytes in padded base64."""

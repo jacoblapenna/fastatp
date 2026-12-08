@@ -121,6 +121,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(syntax::syntax_cid, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_at_uri, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_grapheme_len, module)?)?;
+    module.add(
+        "WIREGUARD_OVERLAY_PREFIX",
+        pyo3::types::PyBytes::new(module.py(), &fastatp_core::wireguard::OVERLAY_PREFIX),
+    )?;
     module.add_function(wrap_pyfunction!(wireguard::wireguard_check_key, module)?)?;
     module.add_function(wrap_pyfunction!(
         wireguard::wireguard_overlay_address,

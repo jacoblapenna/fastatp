@@ -77,7 +77,7 @@ fn main() -> ExitCode {
         Some("app") => net::app(&args[1..]),
         _ => Err(
             "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
-                  verify-resolved|verify-chain|any-did-key|sign-any|verify-any|lexicon|peer|\
+                  verify-resolved|verify-chain|any-did-key|sign-any|verify-any|authz|lexicon|peer|\
                   serve-did|resolve|serve-peer|follow|app> ..."
                 .into(),
         ),

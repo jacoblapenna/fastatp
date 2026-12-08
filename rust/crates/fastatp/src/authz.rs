@@ -783,9 +783,12 @@ impl Reconciler {
     }
 
     /// Never take these public keys off the interface, whatever the
-    /// records say: peers that are there for another reason.
+    /// records say: peers that are there for another reason. Added to
+    /// any already pinned.
     pub fn pinned<K: Into<String>>(mut self, public_keys: impl IntoIterator<Item = K>) -> Self {
-        self.pinned = Arc::new(public_keys.into_iter().map(Into::into).collect());
+        let mut pinned = (*self.pinned).clone();
+        pinned.extend(public_keys.into_iter().map(Into::into));
+        self.pinned = Arc::new(pinned);
         self
     }
 
@@ -841,6 +844,9 @@ impl Reconciler {
             None => self.document_peer(did).await?,
         };
         let allowed_ips = peer.allowed_ips()?;
+        // one grant or revocation in this repo at a time: two that read
+        // "no grant yet" together would each write one
+        let _one_at_a_time = self.writer.authz_lock().await;
         let capability = Capability {
             subject: did.to_owned(),
             actions: grant.actions,
@@ -870,32 +876,42 @@ impl Reconciler {
         self.interface.add_peer(&peer.public_key, &allowed_ips)?;
 
         if let Some((_, _, old)) = existing {
-            match old.wg_public_key {
-                // the superseded key goes with its record, unless another
-                // live grant still names it: two DIDs on one machine
-                // share a key
-                Some(old_key) if old_key != peer.public_key && !self.pinned.contains(&old_key) => {
-                    let still_named = self
-                        .live_now()
-                        .await
-                        .iter()
-                        .any(|(_, _, held)| held.wg_public_key.as_deref() == Some(&old_key));
-                    if !still_named {
-                        self.interface.remove_peer(&old_key)?;
-                    }
-                }
-                Some(_) => {}
-                // a record that named no key cannot say which peer it
-                // opened: prune whatever no live record explains
-                None => self.apply_desired(&mut ReconcileReport::default()).await?,
+            if old.wg_public_key.as_deref() != Some(&peer.public_key) {
+                self.release(old.wg_public_key.as_deref()).await?;
             }
         }
         Ok((rkey, capability))
     }
 
+    /// Take the peer of a record that has just ended off the interface.
+    ///
+    /// A key another live grant still names stays: two DIDs on one
+    /// machine share a key, and ending one's grant must not cut off the
+    /// other. So does a pinned key. A record that named no key cannot say
+    /// which peer it opened, and no document is asked: a key the document
+    /// names today is not one the grantor signed for. What no live record
+    /// explains is pruned in its place.
+    async fn release(&self, key: Option<&str>) -> Result<(), AuthzError> {
+        let Some(key) = key else {
+            return self.apply_desired(&mut ReconcileReport::default()).await;
+        };
+        let still_named = self
+            .live_now()
+            .await
+            .iter()
+            .any(|(_, _, held)| held.wg_public_key.as_deref() == Some(key));
+        if !still_named && !self.pinned.contains(key) {
+            self.interface.remove_peer(key)?;
+        }
+        Ok(())
+    }
+
     /// Withdraw `did`'s authorization: end the record, then the tunnel.
     /// Gives the revocation, or `None` when `did` held no live grant.
+    /// The peer stays on the interface when another live grant names the
+    /// same key, or the key is [`pinned`](Self::pinned).
     pub async fn revoke(&self, did: &str, reason: &str) -> Result<Option<Revocation>, AuthzError> {
+        let _one_at_a_time = self.writer.authz_lock().await;
         let held = self
             .live_now()
             .await
@@ -916,17 +932,7 @@ impl Reconciler {
             ])
             .await?;
 
-        let peer = match capability.peer() {
-            Some(peer) => Some(peer),
-            // a record that named no key: the document may still say
-            None => self.document_peer(did).await.ok(),
-        };
-        match peer {
-            Some(peer) if self.pinned.contains(&peer.public_key) => {}
-            Some(peer) => self.interface.remove_peer(&peer.public_key)?,
-            // nothing names the key: prune whatever no live record explains
-            None => self.apply_desired(&mut ReconcileReport::default()).await?,
-        }
+        self.release(capability.wg_public_key.as_deref()).await?;
         Ok(Some(revocation))
     }
 
@@ -947,6 +953,7 @@ impl Reconciler {
     /// As [`reconcile`](Self::reconcile), with the time given
     /// (microseconds since the Unix epoch).
     pub async fn reconcile_at(&self, now_micros: i64) -> Result<ReconcileReport, AuthzError> {
+        let _one_at_a_time = self.writer.authz_lock().await;
         let mut report = ReconcileReport::default();
         let expired: Vec<_> = {
             let repo = self.writer.repo().await;

@@ -58,7 +58,7 @@
 //! The app runs on tokio: each follow is a task, and so is each handler
 //! call. It is here with the `http` feature, which is on by default.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -209,9 +209,20 @@ pub struct PeerAppBuilder {
     dedupe_limit: usize,
     accepted: AcceptedAlgorithms,
     wireguard: Option<Arc<dyn WireGuardInterface>>,
+    pinned: BTreeSet<String>,
 }
 
 impl PeerAppBuilder {
+    /// WireGuard public keys this app never takes off its interface,
+    /// whatever its records say: peers that are there for another reason.
+    pub fn pinned_peers<K: Into<String>>(
+        mut self,
+        public_keys: impl IntoIterator<Item = K>,
+    ) -> Self {
+        self.pinned.extend(public_keys.into_iter().map(Into::into));
+        self
+    }
+
     /// The WireGuard interface this app admits and evicts on
     /// ([`PeerApp::admit`], [`PeerApp::evict`]) and adds a channel's peer
     /// to ([`PeerApp::follow_attested`]). Which interface is the
@@ -275,6 +286,8 @@ impl PeerAppBuilder {
                 resolver: self.resolver,
                 handlers: RwLock::new(HashMap::new()),
                 wireguard: self.wireguard,
+                pinned: self.pinned,
+                attested: Mutex::new(BTreeSet::new()),
                 advertised: Mutex::new(BTreeMap::new()),
                 on_refusal: RwLock::new(HashMap::new()),
                 on_deprecated_key: RwLock::new(None),
@@ -297,6 +310,10 @@ struct Inner {
     resolver: Arc<dyn Resolver>,
     handlers: RwLock<HashMap<String, Registration>>,
     wireguard: Option<Arc<dyn WireGuardInterface>>,
+    /// Keys the app never takes off its interface.
+    pinned: BTreeSet<String>,
+    /// The keys of the attested peers this app follows.
+    attested: Mutex<BTreeSet<String>>,
     /// The lexicon documents to publish, by NSID.
     advertised: Mutex<BTreeMap<&'static str, Value>>,
     on_refusal: RwLock<HashMap<Refusal, Arc<dyn RefusalHandler>>>,
@@ -421,6 +438,7 @@ impl PeerApp {
             dedupe_limit: 100_000,
             accepted: AcceptedAlgorithms::default(),
             wireguard: None,
+            pinned: BTreeSet::new(),
         }
     }
 
@@ -742,14 +760,20 @@ impl PeerApp {
     /// on its WireGuard interface. Call its
     /// [`reconcile`](Reconciler::reconcile) on a timer of your own for
     /// grants that expire to be ended when they do.
+    ///
+    /// It never removes a key the app was built to keep
+    /// ([`PeerAppBuilder::pinned_peers`]) or the peer of an attestation
+    /// the app is following: no capability in this repo explains either,
+    /// and a reconcile would otherwise take them off the interface.
     pub fn reconciler(&self) -> Result<Reconciler, AppError> {
         let interface = self.inner.wireguard.clone().ok_or(AppError::NoWireGuard)?;
         let writer = self.inner.server.primary();
-        Ok(Reconciler::shared(
-            writer,
-            interface,
-            self.inner.resolver.clone(),
-        ))
+        let attested = lock(&self.inner.attested).clone();
+        Ok(
+            Reconciler::shared(writer, interface, self.inner.resolver.clone())
+                .pinned(self.inner.pinned.iter().cloned())
+                .pinned(attested),
+        )
     }
 
     /// Let `did` reach this app: sign a capability into this app's repo,
@@ -783,19 +807,24 @@ impl PeerApp {
     /// firehose from `source`. Gives the DID now followed.
     ///
     /// The attested peer's key is added to this app's WireGuard interface
-    /// first, so it can be reached; an app built without an interface
-    /// adds nothing and goes on, for a source that needs no tunnel. An
-    /// attestation whose time has passed is refused. That it was signed
-    /// by the peer it claims to be from was checked when it arrived, as
-    /// for any record handed to a handler.
+    /// first, so it can be reached, and taken off again if the follow
+    /// does not open. An app built without an interface adds nothing and
+    /// goes on, for a source that needs no tunnel. An attestation whose
+    /// time has passed is refused.
+    ///
+    /// Whose word the attestation is, is the caller's to know. One read
+    /// from a record a handler was given ([`Envelope::issuer_did`] signed
+    /// it) is that peer's word. One built from anything else is nobody's,
+    /// and following it puts a key of somebody's choosing on the
+    /// interface. Adding a key lets its holder reach this machine over
+    /// the tunnel; it opens no gated repo, which still takes a capability.
     pub async fn follow_attested(
         &self,
         attestation: &Attestation,
         source: impl FrameSource + 'static,
     ) -> Result<String, AppError> {
-        self.reach(attestation)?;
-        self.follow(&attestation.ephemeral_did, source).await?;
-        Ok(attestation.ephemeral_did.clone())
+        let peer = self.attested_peer(attestation)?;
+        self.follow_reached(attestation, &peer, source).await
     }
 
     /// As [`follow_attested`](Self::follow_attested), over a WebSocket,
@@ -806,8 +835,9 @@ impl PeerApp {
         attestation: &Attestation,
         url: Option<&str>,
     ) -> Result<String, AppError> {
-        let peer = self.reach(attestation)?;
-        let url = match (url, peer.endpoint) {
+        // everything that can be refused is, before the interface changes
+        let peer = self.attested_peer(attestation)?;
+        let url = match (url, &peer.endpoint) {
             (Some(url), _) => url.to_owned(),
             (None, Some(host)) => format!("ws://{host}{FIREHOSE_PATH}"),
             (None, None) => return Err(AppError::NoEndpoint(attestation.context_id.clone())),
@@ -816,22 +846,47 @@ impl PeerApp {
         let joiner = if url.contains('?') { '&' } else { '?' };
         let url = format!("{url}{joiner}did={}", attestation.ephemeral_did);
         let source = WebSocketSource::new(url).start_cursor(0);
-        self.follow(&attestation.ephemeral_did, source).await?;
-        Ok(attestation.ephemeral_did.clone())
+        self.follow_reached(attestation, &peer, source).await
     }
 
-    /// Check an attestation is still good and add its peer to the
-    /// interface, if this app has one.
-    fn reach(&self, attestation: &Attestation) -> Result<WireGuardPeer, AppError> {
+    /// The peer an attestation points at, if the attestation is still
+    /// good. Changes nothing.
+    fn attested_peer(&self, attestation: &Attestation) -> Result<WireGuardPeer, AppError> {
         if attestation.is_expired(now_micros()) {
             return Err(AppError::AttestationExpired(attestation.context_id.clone()));
         }
-        let peer = attestation.peer()?;
+        Ok(attestation.peer()?)
+    }
+
+    /// Add `peer` to the interface, if this app has one, and follow the
+    /// attested repo. A peer this call added is removed if the follow
+    /// does not open; one that was already there is left as it was.
+    async fn follow_reached(
+        &self,
+        attestation: &Attestation,
+        peer: &WireGuardPeer,
+        source: impl FrameSource + 'static,
+    ) -> Result<String, AppError> {
+        let mut added = false;
         if let Some(interface) = &self.inner.wireguard {
             let allowed_ips = peer.allowed_ips().map_err(AuthzError::from)?;
+            added = !interface.peers()?.contains_key(&peer.public_key);
             interface.add_peer(&peer.public_key, &allowed_ips)?;
         }
-        Ok(peer)
+        // kept through a reconcile: no capability here explains it
+        let tracked = lock(&self.inner.attested).insert(peer.public_key.clone());
+        if let Err(error) = self.follow(&attestation.ephemeral_did, source).await {
+            if tracked {
+                lock(&self.inner.attested).remove(&peer.public_key);
+            }
+            if let (true, Some(interface)) = (added, &self.inner.wireguard) {
+                if let Err(left) = interface.remove_peer(&peer.public_key) {
+                    log::error!("a peer added for a follow that failed is still there: {left}");
+                }
+            }
+            return Err(error);
+        }
+        Ok(attestation.ephemeral_did.clone())
     }
 
     // --- following ------------------------------------------------------

@@ -35,8 +35,9 @@ the type is made into one or read from one. A `PeerApp` takes a
 handler for such a type (`on_record`) and publishes the lexicons it
 was told to with `advertise` (`publish_schemas`). It lets another
 peer in with `admit`, which signs a capability record into its repo
-and adds the peer's WireGuard key to the interface you gave it, and
-cuts it off with `evict`: the record is the authorization, and there is
+and adds the peer's WireGuard key to the interface you built the app
+with (`PeerApp::builder(..).wireguard(..)`, without which neither call
+does anything but fail), and cuts it off with `evict`: the record is the authorization, and there is
 no token. Private channels arrive release by release.
 
 ```rust

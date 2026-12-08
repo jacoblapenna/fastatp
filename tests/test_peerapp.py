@@ -596,3 +596,61 @@ async def test_push_intake_off_by_default(two_apps):
     async with httpx.AsyncClient(transport=transport, base_url="http://tool") as client:
         resp = await client.post(PUSH_INTAKE_PATH, content=b"x")
         assert resp.status_code == 404  # route absent — nothing to probe
+
+
+async def test_a_followed_attestation_survives_a_reconcile_and_a_failed_one_leaves_nothing():
+    """The peer added for an attested channel has no capability in the app's
+    repo, so a reconcile must be told to keep it; and a follow that does not
+    open, or cannot be tried, leaves no peer on the interface."""
+    import base64
+
+    from fastatp import Peer, PeerApp, PeerServer, crypto
+    from fastatp.authz import MemoryWireGuardInterface, WireGuardReconciler
+    from fastatp.authz.attestation import build_attestation
+
+    key = crypto.generate_keypair("k256")
+    server = await PeerServer.create(
+        Peer(did=crypto.encode_did_key(key.public_key()), signing_key=key)
+    )
+    interface = MemoryWireGuardInterface()
+    app = PeerApp(server, reconciler=WireGuardReconciler(server, interface, resolver=None))
+    channel_key = crypto.generate_keypair("k256")
+    channel_did = crypto.encode_did_key(channel_key.public_key())
+    wg_key = base64.b64encode(bytes(range(1, 33))).decode()
+    pointer = build_attestation(
+        context_id="request-1",
+        ephemeral_did=channel_did,
+        wg_public_key=wg_key,
+        expires_at="2099-01-01T00:00:00.000Z",
+    )
+
+    # no host and no URL: refused before the interface is touched
+    with pytest.raises(ValueError, match="no endpoint host"):
+        await app.follow_attested(pointer)
+    assert interface.peers() == {}
+
+    class Unreachable:
+        async def open(self) -> None:
+            raise OSError("unreachable")
+
+    with pytest.raises(OSError):
+        await app.follow_attested(pointer, source=Unreachable())
+    assert interface.peers() == {}
+    assert wg_key not in app.reconciler.pinned_pubkeys
+
+    class Quiet:
+        async def open(self) -> None: ...
+        async def next(self):
+            await asyncio.Event().wait()
+
+        def advance(self, cursor: int) -> None: ...
+        async def checkpoint(self, did: str):
+            return None
+
+        async def close(self) -> None: ...
+
+    await app.follow_attested(pointer, source=Quiet())
+    assert wg_key in interface.peers()
+    await app.reconciler.reconcile()
+    assert wg_key in interface.peers()
+    await app.aclose()

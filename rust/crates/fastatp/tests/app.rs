@@ -1222,4 +1222,98 @@ mod admission {
             app.close().await;
         }
     }
+
+    /// A source that never opens.
+    struct Unreachable;
+
+    impl FrameSource for Unreachable {
+        fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
+            Box::pin(async {
+                Err(SourceError::Connect {
+                    url: "nowhere".into(),
+                    reason: "unreachable".into(),
+                })
+            })
+        }
+
+        fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn close(&mut self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reconcile_keeps_the_peers_no_capability_explains_on_purpose() {
+        const PINNED: &str = "IB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgE=";
+        const STRAY: &str = "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqo=";
+        let interface = Arc::new(MemoryWireGuard::new());
+        let bob = PeerApp::builder(server().await, KeyResolver)
+            .wireguard(interface.clone())
+            .pinned_peers([PINNED])
+            .build();
+        let channel = app().await;
+        let pointer = Attestation::new(
+            "request-1",
+            channel.did(),
+            KEY,
+            "2099-01-01T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
+        for key in [PINNED, STRAY] {
+            interface.add_peer(key, "fd5a::1/128").unwrap();
+        }
+
+        // a follow that does not open leaves no peer behind, and one that
+        // cannot be tried changes nothing
+        let failed = bob.follow_attested(&pointer, Unreachable).await;
+        assert!(failed.is_err());
+        assert!(bob.follow_attested_url(&pointer, None).await.is_err());
+        assert!(!interface.peers().unwrap().contains_key(KEY));
+
+        bob.follow_attested(&pointer, Local::of(&channel))
+            .await
+            .unwrap();
+        let report = bob.reconciler().unwrap().reconcile().await.unwrap();
+        // the followed channel's peer and the pinned one stay; the stray goes
+        assert_eq!(report.removed, [STRAY]);
+        let there = interface.peers().unwrap();
+        assert_eq!(there.keys().collect::<Vec<_>>(), [KEY, PINNED]);
+
+        bob.close().await;
+        channel.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_grants_at_once_leave_one_capability_and_one_peer() {
+        const OTHER: &str = "IB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgE=";
+        let (alice, interface) = on_wireguard(server().await);
+        let bob = app().await.did();
+        for _ in 0..20 {
+            let (first, second) = (alice.clone(), alice.clone());
+            let (one, two) = (bob.clone(), bob.clone());
+            let a = tokio::spawn(async move { first.admit(&one, Grant::by_key(KEY)).await });
+            let b = tokio::spawn(async move { second.admit(&two, Grant::by_key(OTHER)).await });
+            let (a, b) = (a.await.unwrap().unwrap(), b.await.unwrap().unwrap());
+
+            let held = alice.server().primary();
+            let repo = held.repo().await;
+            assert_eq!(repo.record_count(Some(CAPABILITY_COLLECTION)), 1);
+            // whichever was written last is the one that holds, and its
+            // key is the one on the interface
+            let (rkey, capability) = if a.0 > b.0 { a } else { b };
+            let record = repo.get_record(CAPABILITY_COLLECTION, &rkey).unwrap();
+            assert_eq!(record, Some(capability.to_value()));
+            drop(repo);
+            let there: Vec<String> = interface.peers().unwrap().into_keys().collect();
+            assert_eq!(Some(there), capability.wg_public_key.map(|key| vec![key]));
+
+            // and one eviction cuts bob off entirely
+            alice.evict(&bob).await.unwrap();
+            assert!(interface.peers().unwrap().is_empty());
+        }
+    }
 }
