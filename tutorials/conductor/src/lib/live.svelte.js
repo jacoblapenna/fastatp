@@ -40,7 +40,8 @@ export const VISIBLE = ['run', 'restart', 'stop', 'commit', 'say', 'concept', 'c
 export const view = $state({ back: 0 });
 
 export function visibleUpTo(manifest, cursor) {
-  return manifest ? manifest.steps.slice(0, cursor + 1).filter((s) => VISIBLE.includes(s.kind)) : [];
+  // a setup command is run on the way to the first thing shown: not a press
+  return manifest ? manifest.steps.slice(0, cursor + 1).filter((s) => VISIBLE.includes(s.kind) && !s.setup) : [];
 }
 
 // The two buttons, and the keys that press them.
@@ -298,6 +299,7 @@ export function scriptState(manifest, cursor) {
   for (const name of manifest.machines) s.layout[name] = 'open';
   let answered = false; // the step before this one was a key concept: its question is answered
   for (const step of manifest.steps.slice(0, cursor + 1)) {
+    if (step.setup) continue; // run on the way: the caption and the code on show stay as they were
     if (answered) s.ask = '';
     answered = step.kind === 'concept';
     if (step.kind === 'chapter') [s.chapter, s.part, s.section, s.say, s.code, s.ask] = [step, '', '', '', null, ''];
@@ -322,6 +324,9 @@ export function scriptState(manifest, cursor) {
       for (const name of step.machines) s.layout[name] = step.action === 'collapse' ? 'collapsed' : 'open';
     }
   }
-  s.step = manifest.steps[cursor] ?? null;
+  // while a setup command runs, the screen stays on what it last showed
+  let at = cursor;
+  while (at > 0 && manifest.steps[at]?.setup) at -= 1;
+  s.step = manifest.steps[at] ?? null;
   return s;
 }

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The whole docker surface of this tutorial:
 #   ./lab.sh up [machine...]     build the image and boot alice, bob and eve, or the machines named
-#   ./lab.sh conductor [SCORE]   boot a guide's cast with the demo engine playing it, its page on http://localhost:8080
-#   ./lab.sh test [SCORE]        clean, boot the demo engine, play a guide with nobody watching, report (AGENTS.md)
+#   ./lab.sh conductor [GUIDE]   boot a guide's cast with the demo engine playing it, its page on http://localhost:8080
+#   ./lab.sh test [GUIDE]        clean, boot the demo engine, play a guide with nobody watching, report (AGENTS.md)
 #   ./lab.sh logs alice          what alice's process prints (Ctrl-C to stop watching)
 #   ./lab.sh alice <command...>  run a command on alice's machine (curl, python follow.py, wg show, ...)
 #   ./lab.sh restart alice       reboot alice's machine
@@ -14,6 +14,8 @@ cd "$(dirname "$0")"
 self="$PWD/$(basename "$0")"   # this script by its whole path, so it can call itself from here
 # a guide's name, checked before anything is built or cleaned: a typo stops here, not in the conductor
 guide() { [ -f "../$1.md" ] || { echo "no guide called $1: give its name without .md, like CONDUCTOR_AND_ORCHESTRA" >&2; exit 1; }; }
+# with no guide named, the first one plays; GETTING_STARTED is the page that lists its five parts
+first() { case "${1:-}" in ""|GETTING_STARTED) echo PEER ;; *) echo "$1" ;; esac; }
 MACHINES="alice bob eve concierge bank hoot jitney cab-17 geese"   # every machine compose.yml knows
 # a cue's words from the guide, one line per cue, read with sed so the host needs no Python
 cue() { sed -n "s/^<!-- @demo $1 \(.*\) -->$/\1/p" "../$SCORE.md"; }
@@ -21,7 +23,7 @@ machines() { for m in "$@"; do case " $MACHINES " in *" $m "*) ;; *) echo "no ma
 case "${1:-}" in
   up)      mkdir -p state; cast=("${@:2}"); [ ${#cast[@]} -gt 0 ] || cast=(alice bob eve); machines "${cast[@]}"
            docker compose up --build -d --wait "${cast[@]}" ;;
-  conductor) mkdir -p state; export SCORE="${2:-${SCORE:-GETTING_STARTED}}"
+  conductor) mkdir -p state; SCORE="$(first "${2:-${SCORE:-}}")"; export SCORE
            guide "$SCORE"
            # the guide's cast boots, and only it (<!-- @demo machines alice bob eve -->)
            read -ra cast <<< "$(cue machines | head -1)"; [ ${#cast[@]} -gt 0 ] || cast=(alice bob eve); machines "${cast[@]}"
@@ -33,7 +35,7 @@ case "${1:-}" in
            docker compose --profile '*' rm -sf "${others[@]}" >/dev/null 2>&1 || true
            CONDUCTOR=did:web:conductor.stage docker compose --profile conductor up --build -d --wait conductor "${cast[@]}"
            echo "the conductor is up: open http://localhost:8080" ;;
-  test)    export SCORE="${2:-GETTING_STARTED}"; guide "$SCORE"; "$self" clean >/dev/null 2>&1; "$self" conductor >/dev/null
+  test)    SCORE="$(first "${2:-}")"; export SCORE; guide "$SCORE"; "$self" clean >/dev/null 2>&1; "$self" conductor >/dev/null
            # a guide with an app has turns the viewer takes in it: hands.py takes them, in a
            # headless Chrome on this computer, where the page is (<!-- @demo you ... -->)
            hands=""; if [ -n "$(cue app)" ]; then

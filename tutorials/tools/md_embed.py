@@ -1,7 +1,7 @@
 """Keep a guide's embedded source files equal to the files themselves.
 
-python md_embed.py --check GETTING_STARTED.md     exit 1 and say which block drifted
-python md_embed.py --write GETTING_STARTED.md     replace each block with the file
+python tutorials/tools/md_embed.py --check tutorials/PEER.md     exit 1 and say which block drifted
+python tutorials/tools/md_embed.py --write tutorials/PEER.md     replace each block with the file
 
 A section headed ``### `name.py`: ...`` whose first fenced ```python block
 quotes ``lab/name.py`` is that file, shown in full. The guide is read as

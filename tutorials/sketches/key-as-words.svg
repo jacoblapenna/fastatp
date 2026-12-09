@@ -1,0 +1,28 @@
+<!-- a key a person keeps: the same 32 bytes as hex and as 24 words, and where the words go -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" role="img" aria-label="one key shown as 64 hex characters and as 24 words; the words go to a password manager or paper, never a file beside the app">
+  <!-- theme:start (written by brand/make.py from tokens.css; do not edit) -->
+  <style>
+    :root { --fb-border: #cdd2d8; --fb-danger: #b3243f; --fb-highlight: #ff9a3d; --fb-surface-raised: #eceef0; --fb-terminal-bg: #f0f1f3; --fb-text: #15181b; --fb-text-muted: #58616b; --fb-verified: #256f1c; }
+    @media (prefers-color-scheme: dark) { :root { --fb-border: #333a42; --fb-danger: #ff7a85; --fb-highlight: #ff9a3d; --fb-surface-raised: #20242a; --fb-terminal-bg: #0a0c0e; --fb-text: #eceef0; --fb-text-muted: #939ba5; --fb-verified: #8fd16a; } }
+  </style>
+  <rect x="0" y="0" width="320" height="200" rx="8" fill="var(--color-terminal-bg, var(--fb-terminal-bg, #f0f1f3))" />
+  <!-- theme:end -->
+  <rect x="12" y="14" width="296" height="26" rx="6" fill="var(--color-surface-raised, var(--fb-surface-raised, #eceef0))" stroke="var(--color-border, var(--fb-border, #cdd2d8))" />
+  <text x="160" y="31" text-anchor="middle" font-size="10" font-family="ui-monospace, Menlo, Consolas, monospace" fill="var(--color-text, var(--fb-text, #15181b))">d2375303b9c1c96d...0aaf60e92e62c297</text>
+  <text x="160" y="53" text-anchor="middle" font-size="9" font-family="system-ui, sans-serif" fill="var(--color-text-muted, var(--fb-text-muted, #58616b))">64 hex characters: one slip, and nothing says so</text>
+  <path d="M160 58 V72" fill="none" stroke="var(--color-text-muted, var(--fb-text-muted, #58616b))" stroke-width="2" marker-end="url(#a)" />
+  <rect x="12" y="74" width="296" height="26" rx="6" fill="none" stroke="var(--color-highlight, var(--fb-highlight, #ff9a3d))" stroke-width="2" />
+  <text x="160" y="91" text-anchor="middle" font-size="10" font-family="ui-monospace, Menlo, Consolas, monospace" fill="var(--color-text, var(--fb-text, #15181b))">skirt inform vault tornado ... jelly</text>
+  <text x="160" y="113" text-anchor="middle" font-size="9" font-family="system-ui, sans-serif" fill="var(--color-text-muted, var(--fb-text-muted, #58616b))">24 words: the last one is a checksum</text>
+  <path d="M80 118 V138" fill="none" stroke="var(--color-verified, var(--fb-verified, #256f1c))" stroke-width="2" marker-end="url(#a)" />
+  <path d="M160 118 V138" fill="none" stroke="var(--color-verified, var(--fb-verified, #256f1c))" stroke-width="2" marker-end="url(#a)" />
+  <path d="M250 118 V138" fill="none" stroke="var(--color-danger, var(--fb-danger, #b3243f))" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#a)" />
+  <rect x="22" y="140" width="116" height="26" rx="6" fill="none" stroke="var(--color-verified, var(--fb-verified, #256f1c))" stroke-width="2" />
+  <text x="80" y="157" text-anchor="middle" font-size="9" font-family="ui-monospace, Menlo, Consolas, monospace" fill="var(--color-text, var(--fb-text, #15181b))">password manager</text>
+  <rect x="146" y="140" width="60" height="26" rx="6" fill="none" stroke="var(--color-verified, var(--fb-verified, #256f1c))" stroke-width="2" />
+  <text x="176" y="157" text-anchor="middle" font-size="9" font-family="ui-monospace, Menlo, Consolas, monospace" fill="var(--color-text, var(--fb-text, #15181b))">paper</text>
+  <rect x="214" y="140" width="94" height="26" rx="6" fill="none" stroke="var(--color-danger, var(--fb-danger, #b3243f))" stroke-dasharray="5 4" />
+  <text x="261" y="157" text-anchor="middle" font-size="9" font-family="ui-monospace, Menlo, Consolas, monospace" fill="var(--color-danger, var(--fb-danger, #b3243f))">a file nearby</text>
+  <text x="160" y="187" text-anchor="middle" font-size="9" font-family="system-ui, sans-serif" fill="var(--color-text-muted, var(--fb-text-muted, #58616b))">the app shows the words once, then forgets them</text>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke" /></marker></defs>
+</svg>

@@ -38,7 +38,7 @@ from fastatp import DIDServer, Identity, WebResolver, build_did_document, dagcbo
 from fastatp.cid import CID
 from fastatp.tid import generate_tid
 
-SCORE = os.environ.get("SCORE", "GETTING_STARTED")
+SCORE = os.environ.get("SCORE", "PEER")
 with open(f"{SCORE}.json", encoding="utf-8") as f:
     score = json.load(f)
 steps = score["steps"]
@@ -354,6 +354,8 @@ async def perform(step: dict) -> None:
     auto = state["mode"] == "playing"
     hurrying = state["until"] is not None  # catching up to a chosen chapter: no pauses at all
     pace = 0 if hurrying or not auto else 1 / state["speed"]  # stepping: the viewer sets the pace
+    if step.get("setup"):
+        pace = 0  # where an earlier guide left the machines: run on the way, not shown
     if kind in ("run", "restart", "stop"):
         command = step.get("cmd", "")
         for literal, value in subs.items():  # an rkey the guide printed, swapped for this run's
@@ -567,7 +569,7 @@ async def director() -> None:
         step = steps[state["cursor"]]
         await perform(step)
         if state["mode"] == "step" and (
-            step["kind"] in PAUSES or state["cursor"] + 1 >= len(steps)
+            (step["kind"] in PAUSES and not step.get("setup")) or state["cursor"] + 1 >= len(steps)
         ):
             state["mode"] = "paused"  # one visible step per press of Next
             await status()

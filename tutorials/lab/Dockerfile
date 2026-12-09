@@ -67,7 +67,8 @@ RUN uv pip install --system --no-deps /wheel/*.whl && rm -rf /wheel
 ENV PYTHONUNBUFFERED=1
 WORKDIR /srv
 COPY tutorials/lab/entrypoint.sh tutorials/lab/lexicons.py tutorials/lab/dids.py tutorials/lab/peer.py \
-     tutorials/lab/pair.py tutorials/lab/follow.py tutorials/lab/tail.py tutorials/lab/verify.py tutorials/lab/blocks.py ./
+     tutorials/lab/pair.py tutorials/lab/follow.py tutorials/lab/tail.py tutorials/lab/verify.py tutorials/lab/blocks.py \
+     tutorials/lab/words.py tutorials/lab/words.txt tutorials/lab/rotate.py tutorials/lab/chain.py ./
 # Backstage, for `./lab.sh conductor` only: this machine's player in the demo engine.
 COPY tutorials/lab/backstage.py tutorials/lab/player.py ./
 COPY tutorials/lab/music.py tutorials/lab/orchestra.py tutorials/lab/trace.py tutorials/lab/replay.py ./
@@ -90,9 +91,17 @@ RUN npx vite build
 
 # The conductor: a peer of its own, the scores built from the guides, and the page.
 FROM machine AS conductor
-COPY tutorials/conductor/conductor.py tutorials/tools/md_manifest.py tutorials/tools/play.py tutorials/GETTING_STARTED.md tutorials/CONDUCTOR_AND_ORCHESTRA.md tutorials/HOOT.md tutorials/GEESE.md ./
+COPY tutorials/conductor/conductor.py tutorials/tools/md_manifest.py tutorials/tools/play.py ./
 COPY tutorials/sketches ./sketches
-RUN python md_manifest.py GETTING_STARTED.md > GETTING_STARTED.json
+# One line per guide: its markdown, and the score built from it. The five
+# parts of Getting Started come first, in order.
+COPY tutorials/PEER.md tutorials/FOLLOWER.md tutorials/ROTATION.md tutorials/PRIVATE.md tutorials/ADMISSION.md \
+     tutorials/CONDUCTOR_AND_ORCHESTRA.md tutorials/HOOT.md tutorials/GEESE.md ./
+RUN python md_manifest.py PEER.md > PEER.json
+RUN python md_manifest.py FOLLOWER.md > FOLLOWER.json
+RUN python md_manifest.py ROTATION.md > ROTATION.json
+RUN python md_manifest.py PRIVATE.md > PRIVATE.json
+RUN python md_manifest.py ADMISSION.md > ADMISSION.json
 RUN python md_manifest.py CONDUCTOR_AND_ORCHESTRA.md > CONDUCTOR_AND_ORCHESTRA.json
 RUN python md_manifest.py HOOT.md > HOOT.json
 RUN python md_manifest.py GEESE.md > GEESE.json

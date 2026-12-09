@@ -28,9 +28,16 @@ def _tool(name: str):
 
 
 # Every guide, and how many lab files it quotes in full. CI plays each one
-# (the tutorial job in .github/workflows/test.yml has the same list).
+# (the tutorial job in .github/workflows/test.yml has the same list). The
+# first five are the parts of Getting Started, in order: a part quotes the
+# files it adds, and names the ones an earlier part already quoted.
+STARTED = ("PEER.md", "FOLLOWER.md", "ROTATION.md", "PRIVATE.md", "ADMISSION.md")
 GUIDES = {
-    "GETTING_STARTED.md": 8,
+    "PEER.md": 7,
+    "FOLLOWER.md": 1,
+    "ROTATION.md": 2,
+    "PRIVATE.md": 1,
+    "ADMISSION.md": 0,
     "CONDUCTOR_AND_ORCHESTRA.md": 4,
     "HOOT.md": 8,
     "GEESE.md": 1,
@@ -80,14 +87,19 @@ def test_a_guide_is_a_playable_score(guide):
     concepts = [s for s in steps if s["kind"] == "concept"]
     assert concepts[0]["title"].startswith("the words in this guide")
     assert 4 <= concepts[0]["body"].count("\n- **") + 1 <= 8
-    assert kinds.index("concept") < min(kinds.index(k) for k in OUTCOMES if k in kinds)
+    # (a setup command is not shown: it only puts the machines where an
+    # earlier guide left them)
+    acts = next(i for i, s in enumerate(steps) if s["kind"] in OUTCOMES and not s.get("setup"))
+    assert kinds.index("concept") < acts
     # chapters played by number, each with its card's words, a key concept,
     # and something the play checks
     assert [c["number"] for c in score["chapters"]] == list(range(1, len(score["chapters"]) + 1))
     assert all(c["blurb"] and c["concepts"] for c in score["chapters"])
     starts = [c["start"] for c in score["chapters"]] + [len(steps)]
     for a, b in pairwise(starts):
-        assert any(s["kind"] in OUTCOMES for s in steps[a:b]), steps[a]["title"]
+        assert any(s["kind"] in OUTCOMES and not s.get("setup") for s in steps[a:b]), steps[a][
+            "title"
+        ]
     # the pictures under the key concepts are the guide's own images, exist, and fit
     named = [s["sketch"] for s in concepts if "sketch" in s]
     assert named and len(set(named)) == len(named)
@@ -98,7 +110,7 @@ def test_a_guide_is_a_playable_score(guide):
     # a question every handful of presses, answered by what is shown next:
     # something on the machines or a key concept, never told by a caption
     asks = [i for i, s in enumerate(steps) if s["kind"] == "ask"]
-    presses = [i for i, s in enumerate(steps) if s["kind"] in md_manifest.VISIBLE]
+    presses = [i for i, s in enumerate(steps) if md_manifest.visible(s)]
     gaps = [presses.index(b) - presses.index(a) for a, b in pairwise(asks)]
     assert asks and max(gaps, default=0) <= 14, gaps
     for i in asks:
@@ -116,69 +128,279 @@ def test_a_guide_is_a_playable_score(guide):
             assert code["focus"] in score["files"][code["file"]]["text"]
 
 
-def test_getting_started_is_a_playable_score():
-    """The conductor's score is the markdown itself: every ./lab.sh line is a
-    step for one of the cast, and the directives parse."""
+def _started() -> dict[str, dict]:
     md_manifest = _tool("md_manifest")
-    score = md_manifest.parse((TUTORIALS / "GETTING_STARTED.md").read_text())
-    kinds = [s["kind"] for s in score["steps"]]
-    assert kinds.count("run") > 30 and "restart" in kinds and "concept" in kinds
-    machines = {s["machine"] for s in score["steps"] if s["kind"] == "run"}
-    assert machines == {"alice", "bob", "eve"}
-    captures = [s["capture"] for s in score["steps"] if "capture" in s]
-    assert "CH" in captures and "AT" in captures  # the channel DID and alice's tunnel address
-    captions = " ".join(s["text"] for s in score["steps"] if s["kind"] == "say")
-    assert "Your rkey will differ" not in captions
-    assert score["machines"] == ["alice", "bob", "eve"]
-    assert score["peer"] == "peer.py"  # guide one's machines run the plain peer
-    assert score["peers"] == {"alice": "peer.py", "bob": "peer.py", "eve": "peer.py"}
-    # four chapters
-    assert [c["title"] for c in score["chapters"]][2:] == [
-        "The private side",
-        "Admission and eviction",
+    return {
+        name.removesuffix(".md"): md_manifest.parse((TUTORIALS / name).read_text())
+        for name in STARTED
+    }
+
+
+def test_getting_started_is_five_playable_scores():
+    """Getting Started is five short guides, each a score of its own: every
+    ./lab.sh line is a step for one of its cast, and the directives parse."""
+    parts = _started()
+    assert [(n, [c["title"] for c in p["chapters"]]) for n, p in parts.items()] == [
+        ("PEER", ["An identity of its own", "A signed record", "Inside the repo"]),
+        ("FOLLOWER", ["Checkpoint, then tail", "A delete, a reboot, and the wire"]),
+        ("ROTATION", ["Two keys", "A new pen"]),
+        ("PRIVATE", ["Public, and absent", "Bob pairs, and knocks"]),
+        ("ADMISSION", ["Alice admits bob", "Through the tunnel", "Eviction, and the wire"]),
     ]
-    assert all(c["commands"] for c in score["chapters"])
-    named = [s["sketch"] for s in score["steps"] if s["kind"] == "concept" and "sketch" in s]
-    assert len(named) >= 9
-    # the opening caption and the two drawings in the prose are pictures too
-    captioned = [s["sketch"] for s in score["steps"] if s["kind"] == "say" and "sketch" in s]
+    for name, score in parts.items():
+        cast = ["alice", "bob"] if name == "ROTATION" else ["alice", "bob", "eve"]
+        assert score["machines"] == cast, name
+        assert set(score["peers"].values()) == {"peer.py"}, name  # the plain peer
+        assert all(c["commands"] for c in score["chapters"]), name
+        # a short guide: a sitting, not an afternoon
+        assert sum(c["presses"] for c in score["chapters"]) <= 65, name
+        captions = " ".join(s["text"] for s in score["steps"] if s["kind"] == "say")
+        assert "Your rkey will differ" not in captions
+        # a caption can point at what it talks about
+        assert any(s.get("point") for s in score["steps"] if s["kind"] == "say"), name
+    every = [s for p in parts.values() for s in p["steps"]]
+    assert sum(1 for s in every if s["kind"] == "run") > 45
+    assert {s["machine"] for s in every if s["kind"] == "run"} == {"alice", "bob", "eve"}
+    assert sum(1 for s in every if s["kind"] == "ask") >= 28
+    assert sum(1 for s in every if s["kind"] == "concept" and "sketch" in s) >= 16
+    # the channel's DID and alice's tunnel address, wherever a command needs them
+    for name in ("PRIVATE", "ADMISSION"):
+        assert {s["capture"] for s in parts[name]["steps"] if "capture" in s} == {"CH", "AT"}
+
+    # a part quotes the files it adds, and still knows the ones it only runs
+    assert {n: set(p["files"]) for n, p in parts.items()} == {
+        "PEER": {
+            "lexicons.py",
+            "dids.py",
+            "words.py",
+            "peer.py",
+            "verify.py",
+            "blocks.py",
+            "tail.py",
+        },
+        "FOLLOWER": {"follow.py", "peer.py", "blocks.py"},
+        "ROTATION": {"rotate.py", "chain.py", "words.py", "peer.py", "verify.py"},
+        "PRIVATE": {"pair.py", "peer.py", "follow.py"},
+        "ADMISSION": {"peer.py", "follow.py", "pair.py"},
+    }
+    lab = TUTORIALS / "lab"
+    for name, score in parts.items():
+        for file, shown in score["files"].items():
+            assert shown["text"] == (lab / file).read_text().rstrip("\n"), (name, file)
+    shown = {
+        n: {s["code"]["file"] for s in p["steps"] if s["kind"] == "run" and "code" in s}
+        for n, p in parts.items()
+    }
+    assert {"peer.py", "verify.py", "blocks.py", "tail.py"} <= shown["PEER"]
+    assert {"peer.py", "follow.py", "blocks.py"} <= shown["FOLLOWER"]
+    assert {"peer.py", "rotate.py", "chain.py", "verify.py"} <= shown["ROTATION"]
+    assert {"peer.py", "follow.py", "pair.py"} <= shown["PRIVATE"]
+    assert {"peer.py", "follow.py"} <= shown["ADMISSION"]
+
+    # part 1: the opening caption and the drawing in the prose are pictures too
+    peer = parts["PEER"]["steps"]
+    captioned = [s["sketch"] for s in peer if s["kind"] == "say" and "sketch" in s]
     assert "sketches/lan.svg" in captioned and "sketches/block-store.svg" in captioned
-    asks = [s for s in score["steps"] if s["kind"] == "ask"]
-    assert len(asks) >= 20
-    starts = [c["start"] for c in score["chapters"]]
-    # the Setup key concepts play where the thing they explain happens
-    titles = [s["title"] for s in score["steps"] if s["kind"] == "concept"]
+    # a key concept plays where the thing it explains happens
     first_commit = next(
-        i for i, s in enumerate(score["steps"]) if s["kind"] == "run" and "/commit" in s["cmd"]
+        i for i, s in enumerate(peer) if s["kind"] == "run" and "/commit" in s["cmd"]
     )
     lexicon = next(
-        s["id"]
-        for s in score["steps"]
-        if s["kind"] == "concept" and s["title"].startswith("a lexicon")
+        s["id"] for s in peer if s["kind"] == "concept" and s["title"].startswith("a lexicon")
     )
-    assert first_commit < lexicon < starts[1]
+    assert first_commit < lexicon < parts["PEER"]["chapters"][2]["start"]
+    assert peer[first_commit]["code"] == {"file": "peer.py", "focus": "async def commit("}
+    titles = [s["title"] for s in parts["ADMISSION"]["steps"] if s["kind"] == "concept"]
     assert any(t.startswith("authorization in FastATP is declarative") for t in titles)
-    # every lab file is known, and a command shows the file it runs beside its machine
-    assert set(score["files"]) >= {
-        "lexicons.py",
-        "dids.py",
-        "peer.py",
-        "pair.py",
-        "follow.py",
-        "tail.py",
-        "verify.py",
-        "blocks.py",
-    }
-    shown = {s["code"]["file"] for s in score["steps"] if s["kind"] == "run" and "code" in s}
-    assert {"peer.py", "follow.py", "tail.py", "verify.py", "blocks.py", "pair.py"} <= shown
-    write = next(s for s in score["steps"] if s["kind"] == "run" and "/commit" in s["cmd"])
-    assert write["code"] == {"file": "peer.py", "focus": "async def commit("}  # the cue above it
     # nothing a section says last is lost: its closing paragraph is a caption
-    captions_list = [s["text"] for s in score["steps"] if s["kind"] == "say"]
-    assert any(c.startswith("That is a conversation") for c in captions_list)
-    # a caption can point at what it talks about, and a cue can keep a fold open
-    assert any(s.get("point") for s in score["steps"] if s["kind"] == "say")
-    assert any(s["kind"] == "layout" and s["action"] == "open" for s in score["steps"])
+    said = [s["text"] for s in parts["FOLLOWER"]["steps"] if s["kind"] == "say"]
+    assert any(c.startswith("That is a conversation") for c in said)
+    # the wire is opened where a part looks at it
+    for name in ("FOLLOWER", "ADMISSION"):
+        assert any(
+            s["kind"] == "layout" and s["action"] == "open" and "wire" in s["targets"]
+            for s in parts[name]["steps"]
+        )
+
+
+def test_a_later_part_starts_from_where_the_one_before_left_the_machines():
+    """A part plays on fresh machines on its own. `@demo setup` above a bash
+    block is the few commands that put them where the part before ended: the
+    show runs them at once, with no press of Next, and the headless play
+    holds each to exit 0 like any other command."""
+    md_manifest = _tool("md_manifest")
+    page = """<!-- @demo machines alice bob -->
+<!-- @demo start -->
+<!-- @demo chapter 1 "One" -->
+Where this starts.
+
+<!-- @demo setup -->
+```bash
+cd lab
+./lab.sh up
+./lab.sh alice python verify.py
+AT=$(./lab.sh alice true)
+```
+
+<!-- @demo code peer.py "x" -->
+```bash
+./lab.sh bob python verify.py
+```
+<!-- @demo end -->
+"""
+    score = md_manifest.parse(page)
+    runs = [s for s in score["steps"] if s["kind"] == "run"]
+    assert [bool(s.get("setup")) for s in runs] == [True, True, False]
+    assert "code" not in runs[0] and runs[1]["capture"] == "AT"  # nothing is on show yet
+    assert runs[2]["code"] == {"file": "peer.py", "focus": "x"}  # the cue waited for its block
+    assert [md_manifest.visible(s) for s in runs] == [False, False, True]
+    assert score["chapters"][0]["commands"] == 1  # the one the viewer sees
+    assert score["chapters"][0]["presses"] == 3  # the chapter, the caption, that command
+    for bad in (
+        page.replace("./lab.sh alice python verify.py\n", "./lab.sh restart alice\n"),
+        page.replace("./lab.sh alice python verify.py\n", "./lab.sh alice python follow.py\n"),
+        page.replace(
+            "cd lab\n./lab.sh up\n./lab.sh alice python verify.py\nAT=$(./lab.sh alice true)",
+            "cd lab",
+        ),
+        "<!-- @demo machines alice -->\n<!-- @demo start -->\n<!-- @demo setup -->\n",
+        # a setup command has to work: it cannot be one the guide means to fail
+        page.replace("<!-- @demo setup -->", "<!-- @demo fails -->\n<!-- @demo setup -->"),
+    ):
+        with pytest.raises(SystemExit, match="setup"):
+            md_manifest.parse(bad)
+
+    parts = _started()
+    setups = {
+        name: [(s["machine"], s["cmd"].split()[0]) for s in p["steps"] if s.get("setup")]
+        for name, p in parts.items()
+    }
+    assert setups == {
+        "PEER": [],  # the first part starts from nothing
+        "FOLLOWER": [("alice", "curl")],
+        "ROTATION": [("alice", "curl")],
+        "PRIVATE": [("alice", "curl")],
+        "ADMISSION": [("bob", "python"), ("alice", "curl"), ("alice", "curl")],
+    }
+    for name, score in parts.items():
+        steps = score["steps"]
+        # set up inside the first chapter, so choosing any chapter plays it first
+        assert all(
+            s["id"] < (score["chapters"][1:] or [{"start": len(steps)}])[0]["start"]
+            for s in steps
+            if s.get("setup")
+        ), name
+
+
+def test_a_part_names_a_file_an_earlier_part_quotes():
+    """A file section (a heading naming name.py) with its line on what the file
+    is for and no code is a file an earlier guide quotes in full. The screen still shows
+    it beside the machine that runs it, so the score takes its text from the
+    lab."""
+    md_manifest = _tool("md_manifest")
+    page = (
+        "### `verify.py`: anyone, later, offline\n\nWhat it is for.\n\n[Part 1](PEER.md) has it.\n"
+    )
+    shown = md_manifest.parse(page)["files"]["verify.py"]
+    assert shown["gloss"] == "What it is for."
+    assert shown["text"] == (TUTORIALS / "lab" / "verify.py").read_text().rstrip("\n")
+    with pytest.raises(SystemExit, match="no nothing\\.py"):
+        md_manifest.parse(page.replace("verify.py", "nothing.py"))
+
+
+def test_the_show_can_run_a_command_where_a_person_would_type():
+    """`@demo run` directly above a bash block stands in for it: what the show
+    runs where a person pastes something in. A fails cue and a code cue above
+    it are its own, and the listing under the block is held to what it prints."""
+    md_manifest = _tool("md_manifest")
+    page = """<!-- @demo machines alice -->
+<!-- @demo start -->
+<!-- @demo fails -->
+<!-- @demo code rotate.py "refused" -->
+<!-- @demo run alice: echo words | python rotate.py alice.lan -->
+```bash
+./lab.sh alice python rotate.py alice.lan
+```
+
+```text
+refused
+```
+
+```bash
+./lab.sh alice true
+```
+<!-- @demo end -->
+"""
+    first, second = (s for s in md_manifest.parse(page)["steps"] if s["kind"] == "run")
+    assert first["cmd"] == "echo words | python rotate.py alice.lan" and first["fails"]
+    assert first["code"] == {"file": "rotate.py", "focus": "refused"}
+    assert first["listings"] == [{"text": "refused", "from": [first["id"]]}]
+    assert "fails" not in second and second["cmd"] == "true"  # the cues were used up
+    # it is one command, so a cue cannot name a second
+    with pytest.raises(SystemExit, match="one command"):
+        md_manifest.parse(page.replace("<!-- @demo fails -->", "<!-- @demo fails 2 -->"))
+
+
+def test_a_key_is_twenty_four_words(monkeypatch):
+    """words.py is how the lab shows a rotation key to a person: 24 words from
+    the BIP39 English list, the last carrying a checksum, and back again."""
+    import hashlib
+
+    lab = TUTORIALS / "lab"
+    listed = (lab / "words.txt").read_bytes()
+    # the list as BIP39 publishes it: 2048 words, byte for byte
+    assert hashlib.sha256(listed).hexdigest() == (
+        "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
+    )
+    monkeypatch.syspath_prepend(str(lab))
+    monkeypatch.delitem(sys.modules, "words", raising=False)
+    words = __import__("words")
+    assert len(words.WORDS) == 2048
+    # BIP39's own test vectors for 256 bits
+    assert words.to_words(bytes(32)) == "abandon " * 23 + "art"
+    assert words.to_words(b"\x7f" * 32).split()[-1] == "title"
+    assert words.to_words(b"\xff" * 32) == "zoo " * 23 + "vote"
+    key = bytes(range(32))
+    spoken = words.to_words(key)
+    assert words.from_words(spoken) == key
+    assert words.from_words(spoken.upper().replace(" ", "\n")) == key  # however it is typed
+    said = spoken.split()
+    for wrong, why in (
+        (said[:23], "24 words"),
+        ([*said[:5], "fastatp", *said[6:]], "word 6"),
+        ([said[1], said[0], *said[2:]], "do not add up"),
+    ):
+        with pytest.raises(ValueError, match=why):
+            words.from_words(" ".join(wrong))
+    with pytest.raises(ValueError, match="32 bytes"):
+        words.to_words(b"short")
+    # and the play compares a listing's words by shape, as it does a key
+    play = _tool("play")
+    listing = f"[alice.lan]   {words.to_words(bytes(32))}\n[alice.lan] serving"
+    printed = [f"[alice.lan]   {spoken}", "[alice.lan] serving on http://alice.lan"]
+    assert play.listing_problems(listing, printed) == []
+    assert play.listing_problems(
+        listing, ["[alice.lan]   " + key.hex(), printed[1]]
+    )  # hex is not words
+
+
+def test_every_guide_is_built_and_played():
+    """A guide is wired in three places: its score is built into the
+    conductor's image, CI plays it, and GUIDES here names it. One missing
+    and a guide stops being checked without anything failing."""
+    names = [g.removesuffix(".md") for g in GUIDES]
+    dockerfile = (TUTORIALS / "lab" / "Dockerfile").read_text()
+    built = re.findall(r"^RUN python md_manifest\.py (\w+)\.md > \1\.json$", dockerfile, re.M)
+    assert built == names
+    workflow = (TUTORIALS.parent / ".github" / "workflows" / "test.yml").read_text()
+    played = re.search(r"^\s+guide: \[([^\]]+)\]$", workflow, re.M)
+    assert played and [g.strip() for g in played.group(1).split(",")] == names
+    # and the series as the README lists it, in the same order
+    # (Getting Started's own row is its front page, which is not a score)
+    table = re.findall(r"^\| [\d.]+ \| \[(\w+)\.md\]", (TUTORIALS / "README.md").read_text(), re.M)
+    assert table == ["GETTING_STARTED", *names]
+    # with no guide named, lab.sh plays the first
+    assert f"echo {names[0]} ;;" in (TUTORIALS / "lab" / "lab.sh").read_text()
 
 
 @pytest.mark.parametrize("guide", GUIDES)
@@ -233,35 +455,36 @@ def test_a_cue_carries_its_whole_step(guide):
     if guide == "GEESE.md":
         assert {"say", "concept", "heading", "run", "you", "open", "chapter", "ask"} <= seen
         return
-    assert {
-        "say",
-        "concept",
-        "heading",
-        "run",
-        "stop",
-        "restart",
-        "wait",
-        "collapse",
-        "open",
-        "chapter",
-        "ask",
-    } <= seen
+    # the five parts of Getting Started
+    assert {"say", "concept", "heading", "run", "chapter", "ask"} <= seen
+    also = {
+        "PEER.md": {"stop", "collapse"},
+        "FOLLOWER.md": {"stop", "restart", "wait", "open", "close"},
+        "ROTATION.md": {"restart"},
+        "PRIVATE.md": {"stop", "expand", "open"},
+        "ADMISSION.md": {"stop", "wait", "open", "close"},
+    }
+    assert also[guide] <= seen
 
 
 def test_the_words_a_concept_defines_are_the_shows_glossary():
     """A key concept that lists words, one `- **Word**: line` each, defines them for the
     whole show, and so does a glossary region the show never says: the page marks each
     word where a caption uses it and shows its line on hover."""
-    md_manifest = _tool("md_manifest")
-    score = md_manifest.parse((TUTORIALS / "GETTING_STARTED.md").read_text())
-    words = {g["word"]: g["text"] for g in score["glossary"]}
-    assert {"Peer", "DID document", "Commit", "Channel", "Doorman"} <= set(words)  # concepts
-    assert {"Pen", "Tunnel", "Kernel", "Loopback"} <= set(words)  # the glossary region
-    assert not {"Drop", "Hub"} & set(words)  # a drop is a commit; the host of a channel is a peer
-    assert len(words) == len(score["glossary"])  # no word defined twice
-    captions = " ".join(s["text"] for s in score["steps"] if s["kind"] == "say")
-    assert "dotted word" not in captions  # the glossary is never said
-    assert all(text and "\n" not in text for text in words.values())
+    for name, score in _started().items():
+        words = {g["word"]: g["text"] for g in score["glossary"]}
+        assert {"Peer", "DID document", "Commit"} <= set(words), name  # the first concept
+        assert {"Tunnel", "Kernel", "Loopback"} <= set(words), name  # the glossary region
+        # one name for each key, in every part: the pen signs, the rotation key replaces it
+        assert {"Pen", "Rotation key", "Twin", "Chain"} <= set(words), name
+        assert words["Pen"].startswith("FastATP's name for the signing key"), name
+        assert not {"Drop", "Hub"} & set(words)  # a drop is a commit; a channel's host is a peer
+        assert len(words) == len(score["glossary"]), name  # no word defined twice
+        captions = " ".join(s["text"] for s in score["steps"] if s["kind"] == "say")
+        assert "dotted word" not in captions  # the glossary is never said
+        assert all(text and "\n" not in text for text in words.values())
+        if name in ("PRIVATE", "ADMISSION"):  # the private side's words come with it
+            assert {"Channel", "Gated repo", "Doorman", "Capability"} <= set(words), name
 
 
 def test_the_score_says_how_each_command_is_meant_to_end():
@@ -301,9 +524,17 @@ def test_the_score_says_how_each_command_is_meant_to_end():
     assert "could not run" in play.verdict(refused, 1, ["[player] could not run this: OSError()"])
     assert "could not run" in play.verdict(works, 1, ["[player] restarted while this ran"])
 
-    guide = md_manifest.parse((TUTORIALS / "GETTING_STARTED.md").read_text())
-    meant = [s["cmd"].split()[0] for s in guide["steps"] if s.get("fails")]
-    assert meant and set(meant) <= {"python", "ping"}  # followers refused, pings unanswered
+    meant = {
+        name: [s["cmd"].split()[0] for s in score["steps"] if s.get("fails")]
+        for name, score in _started().items()
+    }
+    assert meant == {
+        "PEER": [],
+        "FOLLOWER": [],
+        "ROTATION": ["sh", "sed"],  # made-up words, then spent ones, piped to rotate.py
+        "PRIVATE": ["python"] * 3,  # followers refused
+        "ADMISSION": ["ping", "python", "ping", "python"],  # and pings nobody answers
+    }
 
 
 def test_a_listing_is_held_to_what_the_commands_print():
@@ -375,11 +606,14 @@ what bob's follower went on to print
     assert play.listing_problems("checkpoint: rev 3mz23h6bwy242, verified", printed)
     assert play.listing_problems("checkpoint: rev 3mz23h6bwy242, ..., verified", printed) == []
 
-    guide = md_manifest.parse((TUTORIALS / "GETTING_STARTED.md").read_text())
-    listings = [x for s in guide["steps"] for x in s.get("listings", [])]
-    # the count is the guide's own: a listing added or removed changes it on purpose,
-    # and one the parser stops seeing fails here and not silently in the play
-    assert len(listings) == 24 and all(x["from"] for x in listings)
+    # the counts are the guides' own: a listing added or removed changes one on
+    # purpose, and one the parser stops seeing fails here and not silently in the play
+    counted = {}
+    for name, score in _started().items():
+        listings = [x for s in score["steps"] for x in s.get("listings", [])]
+        assert all(x["from"] for x in listings)
+        counted[name] = len(listings)
+    assert counted == {"PEER": 9, "FOLLOWER": 5, "ROTATION": 8, "PRIVATE": 4, "ADMISSION": 6}
 
 
 def test_the_favicon_is_the_brand_goose():

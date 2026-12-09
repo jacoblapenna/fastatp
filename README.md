@@ -73,13 +73,18 @@ plugin, nothing else.
 
 **Asking a coding agent about FastATP?** Point it at
 [`tutorials/AGENTS.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/AGENTS.md).
-It can run the first guide itself with `cd tutorials/lab && ./lab.sh test`,
-about five minutes on fresh machines, and answer you from what the machines
+It can run the first part of the first guide itself with
+`cd tutorials/lab && ./lab.sh test`, a minute or two on fresh machines, and answer you from what the machines
 did.
 
 | # | Guide | What it shows | Status |
 | --- | --- | --- | --- |
-| 1 | [`GETTING_STARTED.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/GETTING_STARTED.md) | Three sovereign peers on a private LAN: a PDS on each machine, signed records, verified following, a private channel behind a real WireGuard tunnel | runs |
+| 1 | [`GETTING_STARTED.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/GETTING_STARTED.md) | Three sovereign peers on a private LAN, in five parts: a PDS on each machine, signed records, verified following, a replaced signing key, a private channel behind a real WireGuard tunnel | runs |
+| 1.1 | [`PEER.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/PEER.md) | A sovereign peer: alice mints an identity and publishes one signed record, and bob checks it from another machine and catches a changed byte | runs |
+| 1.2 | [`FOLLOWER.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/FOLLOWER.md) | A verified follower: bob follows alice's repo commit by commit and answers from bob's own, through a delete and a reboot | runs |
+| 1.3 | [`ROTATION.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/ROTATION.md) | A new pen: alice replaces the signing key with a rotation key a person kept as 24 words, and stays the same identity | runs |
+| 1.4 | [`PRIVATE.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/PRIVATE.md) | The private side: a second repo nobody on the LAN can tell is there, and a tunnel that answers nobody | runs |
+| 1.5 | [`ADMISSION.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/ADMISSION.md) | Admission and eviction: one signed record opens a real WireGuard tunnel for bob, eve gets nothing, and bob is evicted mid-session | runs |
 | 2 | [`CONDUCTOR_AND_ORCHESTRA.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/CONDUCTOR_AND_ORCHESTRA.md) | The engine that plays guide 1, taken apart, then put to work: a conductor orchestrates three machines with signed records, from one note to a tune, and nobody holds a connection open for a task | runs |
 | 3 | [`HOOT.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/HOOT.md) | Tool calling as signed records: an agent drops one request, two ride companies bid sealed from each other, a bank holds and pays, a car drives, and alice checks every step back to alice's own words | runs |
 | 4 | [`GEESE.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/GEESE.md) | A person reaching an app from a browser tab with no secret on the wire: sign up, log in, and let a second device in and out, while the app keeps the account without holding its key | runs |
@@ -455,8 +460,9 @@ cross-implementation tests) is covered in
 [`docs/TESTING.md`](https://github.com/jacoblapenna/fastatp/blob/main/docs/TESTING.md).
 
 The [tutorials](#tutorials) are tests too: `cd tutorials/lab && ./lab.sh test [GUIDE]`
-plays a guide headless against the fastatp in the tree (`GETTING_STARTED`
-unless you name another, such as `CONDUCTOR_AND_ORCHESTRA`), and
+plays a guide headless against the fastatp in the tree (`PEER`, the first
+part of Getting Started, unless you name another, such as
+`CONDUCTOR_AND_ORCHESTRA`), and
 `uv run pytest` fails when a guide's quoted files drift from the files
 themselves. Every pull request plays every guide in CI, so a tutorial cannot
 stop working without the change that broke it failing its tests.

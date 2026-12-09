@@ -5,12 +5,17 @@ in this repository. They are a series: each one builds on the one before it
 and ends by pointing at the next, and they arrive one at a time.
 
 **If you are a coding agent, start at [AGENTS.md](AGENTS.md).** You can run
-a guide yourself, headless, in about five minutes, and answer the user from
+a guide yourself, headless, in a minute or two, and answer the user from
 what happened on the machines.
 
 | # | Guide | What it shows | Status |
 | --- | --- | --- | --- |
-| 1 | [GETTING_STARTED.md](GETTING_STARTED.md) | Three sovereign peers on a private LAN: signed records, verified following, a private channel behind a real WireGuard tunnel | runs |
+| 1 | [GETTING_STARTED.md](GETTING_STARTED.md) | Three sovereign peers on a private LAN, in five parts: signed records, verified following, a replaced signing key, a private channel behind a real WireGuard tunnel | runs |
+| 1.1 | [PEER.md](PEER.md) | A sovereign peer: alice mints an identity and publishes one signed record, and bob checks it from another machine and catches a changed byte | runs |
+| 1.2 | [FOLLOWER.md](FOLLOWER.md) | A verified follower: bob follows alice's repo commit by commit and answers from bob's own, through a delete and a reboot | runs |
+| 1.3 | [ROTATION.md](ROTATION.md) | A new pen: alice replaces the signing key with a rotation key a person kept as 24 words, and stays the same identity | runs |
+| 1.4 | [PRIVATE.md](PRIVATE.md) | The private side: a second repo nobody on the LAN can tell is there, and a tunnel that answers nobody | runs |
+| 1.5 | [ADMISSION.md](ADMISSION.md) | Admission and eviction: one signed record opens a real WireGuard tunnel for bob, eve gets nothing, and bob is evicted mid-session | runs |
 | 2 | [CONDUCTOR_AND_ORCHESTRA.md](CONDUCTOR_AND_ORCHESTRA.md) | The engine that plays guide 1, taken apart, then put to work: a conductor orchestrates three machines with signed records, from one note to a tune | runs |
 | 3 | [HOOT.md](HOOT.md) | Tool calling as signed records: an agent drops one request, two ride companies bid sealed from each other, a bank holds and pays, a car drives, and alice checks every step back to alice's own words | runs |
 | 4 | [GEESE.md](GEESE.md) | A person reaching an app from a browser tab with no secret on the wire: sign up, log in, and let a second device in and out, while the app keeps the account without holding its key | runs |
@@ -22,6 +27,10 @@ engine's page, and `tools/` turns a guide into the score the conductor
 plays and keeps a guide's quoted files equal to the files themselves. A new
 guide adds one markdown file, whatever scripts it needs, and one line in
 `lab/Dockerfile` that builds its score into the conductor's image.
+
+Guide 1, Getting Started, is five short parts, each a guide of its own that
+plays by its name. `GETTING_STARTED.md` is their front page: what you need,
+what is in `lab/`, and the parts in order.
 
 ## Three ways to run a guide
 
@@ -48,8 +57,10 @@ cd tutorials/lab             # from the repository root
 ./lab.sh conductor           # boots the machines with the demo engine
 ```
 
-That plays Getting Started; `./lab.sh conductor CONDUCTOR_AND_ORCHESTRA`
-plays guide two, whose machines run its own program (the guide names it,
+That plays part 1 of Getting Started, and `./lab.sh conductor FOLLOWER`
+plays part 2: a later part first puts the machines in the state it
+starts from, in a few seconds, so any part can be the one you start
+with. `./lab.sh conductor CONDUCTOR_AND_ORCHESTRA` plays guide two, whose machines run its own program (the guide names it,
 `<!-- @demo peer orchestra.py -->`, and `lab.sh` reads it), and
 `./lab.sh conductor HOOT` plays guide three, on a cast of six machines of
 its own, each running its own program (`<!-- @demo peer bank bank.py -->`).
@@ -58,7 +69,7 @@ you use it: the show waits for you at each turn.
 
 Then open <http://localhost:8080> and press **Start**. Each press of **Next**
 is one step: a caption from the guide, or one command on one machine, with
-the terminal it runs in lit up. The show is four chapters of a few minutes
+the terminal it runs in lit up. The show is chapters of a few minutes
 each, chosen from the menu the page opens with: a chapter builds on the
 ones before it, so choosing ahead plays them first, fast and without stops,
 then opens the one chosen. When a command runs one of the
@@ -74,7 +85,8 @@ to see for itself ([AGENTS.md](AGENTS.md)):
 
 ```bash
 cd tutorials/lab             # from the repository root
-./lab.sh test                # GETTING_STARTED; about five minutes
+./lab.sh test                # PEER, part 1 of Getting Started; a minute or two
+./lab.sh test ROTATION       # any guide by its name
 ```
 
 The run fails if a command ends the wrong way (one the guide means to work
@@ -99,7 +111,7 @@ after changing a file, run this from the repository root to update the
 guide:
 
 ```bash
-python tutorials/tools/md_embed.py --write tutorials/GETTING_STARTED.md
+python tutorials/tools/md_embed.py --write tutorials/PEER.md
 ```
 
 ## Writing one
@@ -156,8 +168,14 @@ python tutorials/tools/md_embed.py --write tutorials/GETTING_STARTED.md
   command goes on to print takes `<!-- @demo prints bob -->` above it.
   Every ``### `name.py` `` section opens with one line on what the file is
   for: the screen heads the code with it when a command runs that file.
+  A part of a guide that uses a file an earlier part quotes names it the
+  same way, with the one line and no code block, and the screen shows the
+  file from the lab. A part that starts where another ended opens with a
+  `<!-- @demo setup -->` above one command block: the show runs those
+  commands first, with no press of Next and no caption (a machine's
+  terminal still shows what ran on it), and each must end and exit 0.
   `tools/md_manifest.py` lists every directive.
-- Scripts a later guide adds go under `lab/<guide>/`; the eight files guide
+- Scripts a later guide adds go under `lab/<guide>/`; the files guide
   1 reads stay where they are.
 - Nothing here ships in the package: the wheel packages `fastatp/` only,
   and the sdist excludes `tutorials/`.

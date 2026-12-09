@@ -15,6 +15,25 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Added
+
+- A new part of the first tutorial, `tutorials/ROTATION.md`: alice replaces
+  a signing key that may have been copied, using the rotation key a person
+  kept off the machine, and stays the same identity. The lab now prints
+  that key as 24 words (`tutorials/lab/words.py`), `rotate.py` spends it
+  and prints the next one, and `chain.py` shows a peer's key history as a
+  reader checks it.
+
+### Changed
+
+- The first tutorial is five short guides in place of one long one:
+  `PEER.md`, `FOLLOWER.md`, `ROTATION.md`, `PRIVATE.md` and `ADMISSION.md`,
+  each played by its own name (`./lab.sh conductor FOLLOWER`).
+  `tutorials/GETTING_STARTED.md` is now their front page. A later part
+  first puts the machines in the state it starts from, so any part
+  can be played on its own, and CI plays the five side by side.
+  `./lab.sh conductor` and `./lab.sh test` with no guide named play part 1.
+
 ## [0.4.6] - 2026-12-08
 
 ### Added

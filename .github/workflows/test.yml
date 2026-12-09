@@ -439,14 +439,17 @@ jobs:
     #
     # One entry per guide: a new tutorial adds its file's name here (and its
     # score to tutorials/lab/Dockerfile, and its name to GUIDES in
-    # tests/test_tutorials.py), in the pull request that adds it.
+    # tests/test_tutorials.py), in the pull request that adds it. Getting
+    # Started is five entries, one per part: each part's score first puts
+    # the machines in the state it starts from, so the five play side by
+    # side and none waits for another.
     name: tutorial ${{ matrix.guide }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        guide: [GETTING_STARTED, CONDUCTOR_AND_ORCHESTRA, HOOT, GEESE]
+        guide: [PEER, FOLLOWER, ROTATION, PRIVATE, ADMISSION, CONDUCTOR_AND_ORCHESTRA, HOOT, GEESE]
     env:
       GUIDE: ${{ matrix.guide }}
       # every build in this job, the play's own `up --build` included, goes to
@@ -504,19 +507,21 @@ jobs:
           # the build wrote the layers it used beside the old folder: keep only those
           rm -rf "$LAB_CACHE"
           mv "$LAB_CACHE-new" "$LAB_CACHE"
+          echo "the lab's image: built in ${SECONDS}s"
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
-      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
-        # the install below compiles fastatp._core from this tree
-        run: rustup toolchain install --no-self-update && rustc --version
-      - name: Install (from uv.lock)
+      - name: Install the runner's tools (from uv.lock)
         # before the play: a guide's turns in its app are taken by hands.py,
-        # and the page check after it, both talking to Chrome over a websocket
-        run: uv sync --locked
+        # and the page check after it, both talking to Chrome over a
+        # websocket. Neither imports fastatp (the machines run it, from the
+        # image built above), so it is not compiled a second time here.
+        run: uv sync --locked --no-install-project
       - name: Play the guide headless
-        run: tutorials/lab/lab.sh test "$GUIDE"
+        run: |
+          tutorials/lab/lab.sh test "$GUIDE"
+          echo "$GUIDE: booted and played in ${SECONDS}s"
       - name: Look at the page the show was played on
         # the runner image ships Chrome; the check says so by name if it is gone
         run: uv run --no-sync python tutorials/tools/page_check.py http://localhost:8080
