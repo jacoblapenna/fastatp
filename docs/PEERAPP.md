@@ -466,7 +466,12 @@ deliberately re-attached to the **repo**, or they evaporate:
   the DID). Network enforcement still gates the building; the room check is
   app-layer code grounded in the same WG keys — new security-critical code,
   hence a required gate test (admitted-to-A requesting B is refused), because
-  no existing test thinks to ask.
+  no existing test thinks to ask. How the doorman knows who is asking is the
+  builder's choice, and it is asked for by name:
+  `PeerServer.create(peer, identity_resolver=TunnelIdentityResolver())` for a
+  peer that admits over WireGuard. A server given no resolver names nobody,
+  and its gated repos refuse everyone: a server behind a proxy must never
+  believe a source address it was not told to.
 - **Position — the page numbers.** The firehose numbers events (`seq`) and a
   cursor means "I got up to page 47." One server = one repo = one book, so page
   numbers mean position. Interleave ten repos through one shared counter and

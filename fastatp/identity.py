@@ -241,7 +241,9 @@ class Identity:
     ) -> PeerServer:
         """A PeerServer hosting this identity's durable repo.
         ``accept_algorithms`` is its peer's (:class:`fastatp.peer.Peer`), and
-        so a :class:`PeerApp`'s built on it."""
+        so a :class:`PeerApp`'s built on it. Anything else is the server's:
+        ``identity_resolver=TunnelIdentityResolver()`` for one whose gated
+        repos are read over WireGuard (with none, they refuse everyone)."""
         from fastatp.server.peer_server import PeerServer
 
         peer = self.peer(resolver=resolver, accept_algorithms=accept_algorithms)
