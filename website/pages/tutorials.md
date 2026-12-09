@@ -23,7 +23,7 @@ You need git and Docker with the compose plugin.
 ```bash
 git clone https://github.com/jacoblapenna/fastatp
 cd fastatp/tutorials/lab
-./lab.sh conductor GETTING_STARTED
+./lab.sh conductor
 ```
 
 Then open <http://localhost:8080> and press **Start**. `./lab.sh clean`

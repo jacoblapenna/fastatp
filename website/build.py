@@ -157,7 +157,8 @@ def source_pages() -> dict[str, str]:
 
 
 # A row of the guide table in tutorials/README.md: | 3 | [HOOT.md](HOOT.md) | what | runs |
-GUIDE_ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(\w+)\s*\|\s*$")
+# A guide in parts lists them under it, numbered 1.1, 1.2 and so on.
+GUIDE_ROW = re.compile(r"^\|\s*(\d+(?:\.\d+)?)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(\w+)\s*\|\s*$")
 GUIDE_LINK = re.compile(r"\[([A-Z_]+)\.md\]\(\1\.md\)")
 
 
@@ -193,7 +194,12 @@ def guides() -> list[Guide]:
 def guide_list(series: list[Guide]) -> str:
     rows = []
     for g in series:
-        if g.name:
+        if "." in g.number:  # a part of the guide above it: a bullet under that guide
+            rows.append(
+                f"   - [{g.title}](../../tutorials/{g.name}.md): {g.shows}.\n"
+                f"     Watch it with `./lab.sh conductor {g.name}`."
+            )
+        elif g.name:
             rows.append(
                 f"{g.number}. [{g.title}](../../tutorials/{g.name}.md): {g.shows}.\n"
                 f"   Watch it with `./lab.sh conductor {g.name}`."

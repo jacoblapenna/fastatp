@@ -6,7 +6,8 @@ on the user's machine, and you can run it yourself and read what happened.
 
 ```bash
 cd tutorials/lab         # from the repository root
-./lab.sh test            # GETTING_STARTED.md, on fresh machines; about five minutes
+./lab.sh test            # PEER.md, part 1 of Getting Started, on fresh machines; a minute or two
+./lab.sh test FOLLOWER   # part 2; then ROTATION, PRIVATE and ADMISSION, in any order
 ./lab.sh test CONDUCTOR_AND_ORCHESTRA   # guide two, the same way
 ./lab.sh test HOOT                      # guide three: six machines, tool calling as records
 ./lab.sh test GEESE                     # guide four: an app in the browser; needs uv sync and Chrome
@@ -16,6 +17,11 @@ Then tell the user what you saw, in their terms: which machine ran what,
 what was refused and why, and which key concepts the run reached. They can
 ask you about any step, and you can run it again or by hand to answer
 ([README.md](README.md) has the other ways to run a guide).
+
+Getting Started is five parts, each played by its own name and none
+needing another played first: a later part begins by putting the machines
+where the part before it left them, which the output lists as its first
+commands. To see all of Getting Started, run the five.
 
 `./lab.sh test` deletes the lab's state (`lab/state/`, throwaway keys and
 repos), boots the guide's machines and the demo engine in Docker, and plays the
@@ -77,7 +83,6 @@ updates a guide after the lab changes).
   the request that ended it: `└ POST /signup 201`, or `└ GET
   /xrpc/com.atproto.sync.getRepo 404` for the second device refused. A turn
   skipped, or never ended, is wrong; `hands:` lines are what `hands.py` did.
-- A full run of Getting Started is 46 commands and 21 key concepts.
 
 ## Other ways to run
 
@@ -85,7 +90,7 @@ updates a guide after the lab changes).
 | --- | --- |
 | `./lab.sh test` | the whole guide, headless, as above |
 | `python tutorials/tools/page_check.py` | after a play, from the repository root: the conductor's page checked step by step in a headless Chrome |
-| `SPEED=1 ./lab.sh test` | the same at reading speed (4 is the default) |
+| `SPEED=1 ./lab.sh test` | the same at reading speed (4 is the default, 16 the fastest) |
 | `./lab.sh conductor` | the same guide on a page at <http://localhost:8080>, for a person |
 | `./lab.sh up` | the machines alone, for running the guide's commands by hand |
 | `./lab.sh clean` | remove everything |
@@ -94,7 +99,11 @@ updates a guide after the lab changes).
 
 | Guide | Runs headless | What it shows |
 | --- | --- | --- |
-| [GETTING_STARTED.md](GETTING_STARTED.md) | yes | sovereign peers, signed records, verified following, a private channel behind WireGuard |
+| [PEER.md](PEER.md) | yes | Getting Started, part 1: a sovereign peer, its identity, a signed record, and a reader on another machine that checks it |
+| [FOLLOWER.md](FOLLOWER.md) | yes | part 2: following a repo and verifying every commit, through a delete and a reboot, and what the wire shows of it |
+| [ROTATION.md](ROTATION.md) | yes | part 3: replacing a signing key with a rotation key kept off the machine as 24 words, and a follower checking the change |
+| [PRIVATE.md](PRIVATE.md) | yes | part 4: a private repo whose existence does not leak, and a tunnel that answers nobody |
+| [ADMISSION.md](ADMISSION.md) | yes | part 5: a capability record that opens a WireGuard tunnel for one peer, refuses another, and is revoked by deleting it |
 | [CONDUCTOR_AND_ORCHESTRA.md](CONDUCTOR_AND_ORCHESTRA.md) | yes | orchestrating work with signed records: a task in the asker's repo, its result in the worker's, sequence and fan-out, a worker that was offline catching up |
 | [HOOT.md](HOOT.md) | yes | tool calling as signed records, against MCP and A2A: one open request and sealed bids, an allowance the bank checks, each agent composing who reads which private repo, and a chain of custody checked step by step back to the start |
 | [GEESE.md](GEESE.md) | yes, with Chrome | authentication with no secret on the wire: a pen made in the browser that never leaves it, sign-up and log-in by signature, a second device let in and out by a record, and the incentives signed records let a builder compose |

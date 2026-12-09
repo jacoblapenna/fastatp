@@ -61,7 +61,7 @@ in your browser by a demo engine that is itself built on FastATP.
 ```bash
 git clone https://github.com/jacoblapenna/fastatp
 cd fastatp/tutorials/lab
-./lab.sh conductor GETTING_STARTED
+./lab.sh conductor
 ```
 
 [All the tutorials](tutorials.md), in order.

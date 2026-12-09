@@ -84,14 +84,14 @@ services:
     networks: {lan: {ipv4_address: 192.168.77.20, aliases: [geese.lan]}, stage: {aliases: [geese.stage]}}
     volumes: ["./state/geese.lan:/srv/geese.lan", "./state/backstage/geese.stage:/srv/backstage"]
 
-  # Part 4: the conductor. Backstage: not on the LAN; it cues the machines' players over `stage`.
+  # The conductor. Backstage: not on the LAN; it cues the machines' players over `stage`.
   conductor:
     build: {context: ../.., dockerfile: tutorials/lab/Dockerfile, target: conductor}
     image: fastatp-lab-conductor
     profiles: [conductor]
     hostname: conductor.stage
     init: true
-    environment: {SCORE: "${SCORE:-GETTING_STARTED}"}
+    environment: {SCORE: "${SCORE:-PEER}"}
     networks: {stage: {aliases: [conductor.stage]}}
     volumes: ["./state/backstage/conductor.stage:/srv/backstage"]
     ports: ["127.0.0.1:8080:80"]

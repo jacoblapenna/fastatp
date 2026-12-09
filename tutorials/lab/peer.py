@@ -22,6 +22,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+from words import to_words
 
 from fastatp import DIDServer, Identity, Repo
 from fastatp.authz import WgToolInterface, build_wireguard_service
@@ -65,15 +66,16 @@ async def boot() -> Starlette:
     # stay valid. The directory is the identity; back it up and you keep the DID.
     identity = await Identity.bootstrap(domain=domain, state_dir=Path(domain))
     if identity.rotation_private_key is not None:
-        # Only set on first boot. The rotation key (the "pen") is the one that can
-        # replace the signing key if it ever leaks. FastATP hands it over once,
-        # here, in memory, and neither logs it nor writes it to disk. Printing it
-        # is this lab's own choice, a stand-in for copying it to cold storage.
+        # Only set on first boot. The rotation key is the one that can replace
+        # the signing key if it ever leaks. FastATP hands it over once, here,
+        # in memory, and neither logs it nor writes it to disk. Printing it is
+        # this lab's own choice, a stand-in for copying it to cold storage. It
+        # is printed as 24 words, not as hex, because a person has to keep it.
         print(f"[{domain}] minted {identity.did}")
         print(
-            f"[{domain}] ROTATION PEN (printed by this lab, never by FastATP; cold storage for real):"
+            f"[{domain}] ROTATION KEY (printed by this lab, never by FastATP; cold storage for real):"
         )
-        print(f"[{domain}]   {private_key_bytes(identity.rotation_private_key).hex()}")
+        print(f"[{domain}]   {to_words(private_key_bytes(identity.rotation_private_key))}")
     else:
         print(f"[{domain}] reloaded {identity.did}")
 
@@ -90,7 +92,7 @@ async def boot() -> Starlette:
     # You do not need it for this guide; DIDServer serves it because it is standard.
     twin_slug = identity.chain.twin_did.rsplit(":", 1)[-1]
 
-    # --- a gated channel beside the public repo (part 3) ------------------------
+    # --- a gated channel beside the public repo (part 4) ------------------------
     # A second repo with its own key, and therefore its own DID. A did:key needs no
     # hostname: the DID *is* the public key, so there is nothing to resolve.
     # public=False puts it behind the doorman. On every read the doorman takes the
@@ -103,7 +105,7 @@ async def boot() -> Starlette:
     # written to disk, and Repo.create() with no storage keeps its blocks in
     # memory. So a reboot makes a brand-new channel with a new DID and no
     # records: every private note and every admission is gone, and readers must
-    # be admitted again. That is fine for a Part 3 demo. A real peer would save
+    # be admitted again. That is fine for this lab. A real peer would save
     # the key next to signing.key and give the repo a SqliteStorage, exactly as
     # the public repo already has.
     channel_key = generate_keypair("k256")
@@ -324,7 +326,7 @@ def close_tunnel(key: str) -> None:
 async def whoami(request: Request) -> JSONResponse:
     # A lab convenience, not an atproto route. The channel's DID is a did:key
     # made at boot, so nothing on disk or in any document names it; this is
-    # how Part 3 reads it, and how it reads this machine's tunnel address. Not
+    # how part 4 reads it, and how it reads this machine's tunnel address. Not
     # loopback-gated because nothing here is secret: the DID is in the
     # hostname, the address is derived from a published key, and knowing the
     # channel's DID gets a stranger nothing past the doorman.
