@@ -56,8 +56,10 @@ use fastatp_core::syntax;
 use fastatp_core::tid::{self, TidClock};
 use thiserror::Error;
 
-use fastatp_core::repo::ops_between;
+use fastatp_core::repo::{check_write_limits, ops_between};
 pub use fastatp_core::repo::{RepoOp, WriteAction, WriteOp};
+use fastatp_core::sync::check_blocks;
+pub use fastatp_core::sync::{LimitError, MAX_COMMIT_BLOCKS, MAX_COMMIT_OPS, MAX_RECORD_BLOCK};
 
 use crate::signer::Signer;
 use crate::storage::{BlobInfo, BlobStore, BlockStore, Head, Storage, StorageError};
@@ -121,6 +123,12 @@ pub enum RepoError {
     /// A record is not valid DAG-CBOR data.
     #[error("DAG-CBOR error: {0}")]
     DagCbor(#[from] DagCborError),
+    /// The writes would make a commit over one of the sync spec's limits
+    /// ([`MAX_COMMIT_OPS`], [`MAX_RECORD_BLOCK`], [`MAX_COMMIT_BLOCKS`]).
+    /// Nothing was committed. Send the writes as several commits; data
+    /// too large for a record belongs in a blob.
+    #[error("{0}")]
+    Limit(#[from] LimitError),
 }
 
 impl From<CoreRepoError> for RepoError {
@@ -133,6 +141,7 @@ impl From<CoreRepoError> for RepoError {
             CoreRepoError::Mst(e) => RepoError::Mst(e),
             CoreRepoError::Commit(e) => RepoError::Commit(e),
             CoreRepoError::DagCbor(e) => RepoError::DagCbor(e),
+            CoreRepoError::Limit(e) => RepoError::Limit(e),
             other => RepoError::Invalid(other.to_string()),
         }
     }
@@ -692,6 +701,14 @@ impl Repo {
     /// returns `None` (the repo already holds exactly this). A create whose
     /// path now holds different bytes fails as it always has. Contention
     /// beyond the retries surfaces as [`RepoError::HeadMoved`].
+    ///
+    /// One call is one commit, and a commit has limits (the sync spec's):
+    /// [`MAX_COMMIT_OPS`] paths, [`MAX_RECORD_BLOCK`] bytes a record, and
+    /// [`MAX_COMMIT_BLOCKS`] bytes for the blocks it announces. Writes over
+    /// one fail with [`RepoError::Limit`] and commit nothing. Nothing is
+    /// split for you, because a commit is all or nothing and two commits
+    /// are not: call again with fewer writes, and put data too large for a
+    /// record in a blob.
     pub async fn apply_writes(
         &mut self,
         writes: Vec<WriteOp>,
@@ -770,6 +787,7 @@ impl Repo {
     /// Validate against the accumulated batch state, not just the committed
     /// state: two creates for one path in a batch is a protocol error.
     fn check_writes(&self, writes: &[WriteOp]) -> Result<(), RepoError> {
+        check_write_limits(writes)?;
         let mut pending: HashSet<String> = self.entries.keys().cloned().collect();
         for write in writes {
             syntax::nsid(&write.collection)
@@ -856,6 +874,14 @@ impl Repo {
             if written.contains(cid) && announced.insert(cid) {
                 event_blocks.push((cid.clone(), data.clone()));
             }
+        }
+
+        // a commit too large to announce does not land
+        let size = car::encode_car(std::slice::from_ref(&commit_cid), &event_blocks).len();
+        if let Err(over) = check_blocks(size) {
+            staged_nodes.insert(commit_cid);
+            self.drop_staged(staged_nodes, &brought)?;
+            return Err(over.into());
         }
 
         // The event is assembled before the head moves: once it has, another

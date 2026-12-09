@@ -147,6 +147,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         sync::sync_verify_commit_inversion,
         module
     )?)?;
+    module.add_function(wrap_pyfunction!(sync::sync_check_ops, module)?)?;
+    module.add_function(wrap_pyfunction!(sync::sync_check_record, module)?)?;
+    module.add_function(wrap_pyfunction!(sync::sync_check_blocks, module)?)?;
     module.add_function(wrap_pyfunction!(sync::sync_open_commit, module)?)?;
     module.add_function(wrap_pyfunction!(sync::sync_open_sync, module)?)?;
     module.add_function(wrap_pyfunction!(sync::sync_open_checkpoint, module)?)?;

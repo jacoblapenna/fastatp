@@ -23,6 +23,7 @@ use crate::commit::{Commit, CommitError};
 use crate::crypto::{AnyPublicKey, Signer};
 use crate::dagcbor::{self, Value};
 use crate::mst::{self, BlockStore, MemoryBlockStore, MstError};
+use crate::sync::{self, LimitError};
 use crate::tid;
 
 #[derive(Debug, Error)]
@@ -44,6 +45,26 @@ pub enum RepoError {
     Commit(#[from] CommitError),
     #[error("DAG-CBOR error: {0}")]
     DagCbor(#[from] dagcbor::DagCborError),
+    /// The writes would make a commit over one of the sync spec's limits.
+    #[error("{0}")]
+    Limit(#[from] LimitError),
+}
+
+/// Refuse writes that cannot be one commit: more paths than a commit
+/// announces operations, or a record whose block is too large. Checked
+/// before anything is stored. What the commit's blocks come to is known
+/// only once its tree is built, and is checked then.
+pub fn check_write_limits(writes: &[WriteOp]) -> Result<(), RepoError> {
+    let mut paths = HashSet::new();
+    for write in writes {
+        let path = write.path();
+        if let (false, Some(record)) = (write.action == WriteAction::Delete, &write.record) {
+            sync::check_record(&path, dagcbor::encode(record)?.len())?;
+        }
+        paths.insert(path);
+    }
+    // one operation is announced for each path, however often it is written
+    Ok(sync::check_ops(paths.len())?)
 }
 
 /// Where a repo's `rev` TIDs come from. Injectable so the wasm peer can stamp
@@ -406,6 +427,7 @@ impl<S: Signer> Repo<S> {
                 "apply_writes requires at least one write".into(),
             ));
         }
+        check_write_limits(&writes)?;
         // validate against the ACCUMULATED batch state, not just the committed
         // state — two creates for one path in a batch is a protocol error
         let mut pending: HashSet<String> = self.entries.keys().cloned().collect();
@@ -482,11 +504,6 @@ impl<S: Signer> Repo<S> {
         self.store.put(commit_cid.clone(), commit_bytes.clone());
 
         let new_mst_nodes = mst::node_cids(self.store.as_ref(), &root)?;
-        self.entries = new_entries;
-        self.commit = commit.clone();
-        self.commit_cid = commit_cid.clone();
-        self.root = root;
-        self.mst_nodes = new_mst_nodes.clone();
 
         // event blocks: the commit, MST nodes new in this commit, new records
         let mut event_blocks = vec![(commit_cid.clone(), commit_bytes)];
@@ -498,6 +515,19 @@ impl<S: Signer> Repo<S> {
             event_blocks.push((cid.clone(), block));
         }
         event_blocks.extend(new_record_blocks);
+        // a commit too large to announce does not land: the head has not
+        // moved, so what was staged for it is unreachable and collected
+        let size = car::encode_car(std::slice::from_ref(&commit_cid), &event_blocks).len();
+        if let Err(over) = sync::check_blocks(size) {
+            self.collect_garbage();
+            return Err(over.into());
+        }
+
+        self.entries = new_entries;
+        self.commit = commit.clone();
+        self.commit_cid = commit_cid.clone();
+        self.root = root;
+        self.mst_nodes = new_mst_nodes;
 
         let event = CommitEvent {
             rev: commit.rev.clone(),

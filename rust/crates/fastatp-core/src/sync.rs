@@ -21,7 +21,7 @@
 //! ([`Commit::verify`]), then asks for the rest with the state it holds,
 //! and applies what comes back.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use thiserror::Error;
 
@@ -30,6 +30,73 @@ use crate::cid::Cid;
 use crate::commit::{Commit, CommitError};
 use crate::dagcbor::{self, DagCborError, Value};
 use crate::mst::{self, Change, MemoryBlockStore, MstError};
+
+// --- limits -------------------------------------------------------------------
+
+/// The most record operations one `#commit` announces.
+pub const MAX_COMMIT_OPS: usize = 200;
+/// The most bytes the `blocks` of one `#commit` hold, as the CAR they are
+/// sent as.
+pub const MAX_COMMIT_BLOCKS: usize = 2_000_000;
+/// The most bytes one record's block holds.
+pub const MAX_RECORD_BLOCK: usize = 1_000_000;
+
+/// A commit over one of the sync spec's limits. A repo refuses to make
+/// one, and a follower refuses to take one: what a peer may not send, a
+/// peer does not accept.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum LimitError {
+    /// More operations than [`MAX_COMMIT_OPS`].
+    #[error(
+        "a commit announces at most {MAX_COMMIT_OPS} record operations and this one has {0}: \
+         send the writes as several commits"
+    )]
+    Ops(usize),
+    /// A record block over [`MAX_RECORD_BLOCK`] bytes.
+    #[error(
+        "a record is at most {MAX_RECORD_BLOCK} bytes and the one at {at} is {size}: \
+         data this large belongs in a blob"
+    )]
+    Record {
+        /// The record's path.
+        at: String,
+        /// The size of its block.
+        size: usize,
+    },
+    /// Blocks over [`MAX_COMMIT_BLOCKS`] bytes.
+    #[error(
+        "the blocks of a commit are at most {MAX_COMMIT_BLOCKS} bytes and these are {0}: \
+         send the writes as several commits"
+    )]
+    Blocks(usize),
+}
+
+/// Refuse more operations than one commit announces.
+pub fn check_ops(count: usize) -> Result<(), LimitError> {
+    if count > MAX_COMMIT_OPS {
+        return Err(LimitError::Ops(count));
+    }
+    Ok(())
+}
+
+/// Refuse a record block, the one at the path `at`, that is too large.
+pub fn check_record(at: &str, size: usize) -> Result<(), LimitError> {
+    if size > MAX_RECORD_BLOCK {
+        return Err(LimitError::Record {
+            at: at.to_owned(),
+            size,
+        });
+    }
+    Ok(())
+}
+
+/// Refuse the blocks of a commit, `size` bytes as a CAR, that are too large.
+pub fn check_blocks(size: usize) -> Result<(), LimitError> {
+    if size > MAX_COMMIT_BLOCKS {
+        return Err(LimitError::Blocks(size));
+    }
+    Ok(())
+}
 
 // --- frames -------------------------------------------------------------------
 
@@ -306,6 +373,21 @@ pub enum SyncError {
     EmptyOpsRootChanged,
     #[error("operation inversion does not re-derive prevData")]
     InversionMismatch { inverted: Cid, event: Value },
+    /// The event is over one of the sync spec's limits.
+    #[error("{0}")]
+    Limit(#[from] LimitError),
+    /// The CAR's first root is not the commit the event names.
+    #[error("#commit blocks CAR is not rooted at the commit the event names")]
+    RootNotCommit,
+    /// Two ops name one path. A commit changes a path once.
+    #[error("two ops for one path: {0}")]
+    DuplicatePath(String),
+    /// A create that names a record it replaces: there is none.
+    #[error("create at {0} names a previous record")]
+    CreateWithPrev(String),
+    /// A delete that names a new record: it leaves none.
+    #[error("delete at {0} names a new record")]
+    DeleteWithCid(String),
 }
 
 /// A body opened far enough to name the commit it carries. The commit is
@@ -369,8 +451,16 @@ impl Event {
 
     /// Open a `#commit` body: its blocks, and the commit block it names.
     pub fn open_commit(body: &Value) -> Result<Event, SyncError> {
-        let (_roots, blocks) = open_car(field(body, "blocks", "#commit body")?)?;
+        let car = field(body, "blocks", "#commit body")?;
+        if let Value::Bytes(bytes) = car {
+            // before anything in it is read
+            check_blocks(bytes.len())?;
+        }
+        let (roots, blocks) = open_car(car)?;
         let commit_cid = field(body, "commit", "#commit body")?.as_link();
+        if commit_cid.is_some() && roots.first() != commit_cid {
+            return Err(SyncError::RootNotCommit);
+        }
         Event::open(Kind::Commit, blocks, commit_cid)
     }
 
@@ -520,6 +610,7 @@ impl Event {
 
         let mut entries = entries.clone();
         let mut applied = Applied::default();
+        let mut paths = HashSet::new();
         for op in ops(body)? {
             let path = field(op, "path", "commit op")?;
             let action = field(op, "action", "commit op")?;
@@ -527,15 +618,28 @@ impl Event {
                 return Err(SyncError::Malformed("commit op path is not a string"));
             };
             mst::validate_mst_key(path).map_err(SyncError::InvalidPath)?;
+            // a commit changes a path once: its ops are inverted against
+            // the tree, where a path holds one record
+            if !paths.insert(path) {
+                return Err(SyncError::DuplicatePath(path.to_owned()));
+            }
             let action = match action.as_str() {
                 Some("delete") => {
+                    if optional(op, "cid").is_some() {
+                        return Err(SyncError::DeleteWithCid(path.to_owned()));
+                    }
                     if entries.remove(path).is_none() {
                         return Err(SyncError::UnknownDelete(path.to_owned()));
                     }
                     applied.changes.push((path.to_owned(), None));
                     continue;
                 }
-                Some("create") => "create",
+                Some("create") => {
+                    if optional(op, "prev").is_some() {
+                        return Err(SyncError::CreateWithPrev(path.to_owned()));
+                    }
+                    "create"
+                }
                 Some("update") => "update",
                 _ => return Err(SyncError::UnknownAction(action.clone())),
             };
@@ -546,6 +650,7 @@ impl Event {
             else {
                 return Err(SyncError::RecordBlockMissing(named.clone()));
             };
+            check_record(path, block.len())?;
             let record = dagcbor::decode(block).map_err(|error| SyncError::BadRecord {
                 cid: cid.clone(),
                 error,
@@ -629,7 +734,10 @@ impl Event {
 fn ops(body: &Value) -> Result<&[Value], SyncError> {
     match body.get("ops") {
         None => Ok(&[]),
-        Some(Value::Array(ops)) => Ok(ops),
+        Some(Value::Array(ops)) => {
+            check_ops(ops.len())?;
+            Ok(ops)
+        }
         Some(_) => Err(SyncError::Malformed("ops is not a list")),
     }
 }

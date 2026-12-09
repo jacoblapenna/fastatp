@@ -58,10 +58,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Union
 
-from fastatp import dagcbor, datamodel
+from fastatp import _core, dagcbor, datamodel
 from fastatp.cid import CID
 from fastatp.crypto import AnyPrivateKey, AnyPublicKey, Signer, as_signer
 from fastatp.exceptions import (
+    CommitTooLarge,
     DataModelError,
     FastATPError,
     HeadMoved,
@@ -448,6 +449,13 @@ class Repo:
         ``None`` (the repo already holds exactly this). A ``create`` whose
         path now holds different bytes fails as it always has. Contention
         beyond the retries surfaces as :class:`HeadMoved`.
+
+        One call is one commit, and a commit has limits (the sync spec's):
+        200 paths, 1,000,000 bytes a record, and 2,000,000 bytes for the
+        blocks it announces. Writes over one raise :class:`CommitTooLarge`
+        and commit nothing. Nothing is split for you, because a commit is
+        all or nothing and two commits are not: call again with fewer
+        writes, and put data too large for a record in a blob.
         """
         if not writes:
             raise RepoError("apply_writes requires at least one write")
@@ -507,11 +515,15 @@ class Repo:
         # validate against the ACCUMULATED batch state, not just the committed
         # state — two creates for one path in a batch is a protocol error
         pending = set(self._entries)
+        # one operation is announced for each path, however often it is written
+        _core.sync_check_ops(len({write.path for write in writes}))
         for write in writes:
             validate_nsid(write.collection)
             validate_mst_key(write.path)
             if write.action in ("create", "update") and write.record is None:
                 raise RepoError(f"{write.action} requires a record")
+            if write.action in ("create", "update"):
+                _core.sync_check_record(write.path, len(_record_bytes(write.record)))  # type: ignore[arg-type]
             if write.action == "create":
                 if write.path in pending:
                     raise RepoError(f"record already exists at {write.path}")
@@ -601,6 +613,12 @@ class Repo:
                 raise RepoError(f"store lost freshly written MST block {cid}")
             event_blocks[cid] = block
         event_blocks.update(new_record_blocks)
+        try:
+            # a commit too large to announce does not land
+            _core.sync_check_blocks(len(encode_car([commit_cid], event_blocks)))
+        except CommitTooLarge:
+            self._drop_staged(staged_nodes | {commit_cid}, brought)
+            raise
 
         if not await self.head_store.swap(self.did, self._head, new_head):
             # another process extended this head first: take its head, then
