@@ -83,6 +83,53 @@ def test_datetime_year_zero_matches_ts_reference():
         validator("0000-01-01T00:00:00+01:00")  # normalizes to year -1
 
 
+# Language tags no interop vector covers, with the verdict of the reference's
+# strict parseLanguageString (reference/atproto/packages/syntax/src/language.ts).
+# Picked from shrike's reference-generated vectors (testdata/syntax/ts_vectors.json
+# in shrike, MIT OR Apache-2.0). The fuller set is in the core's
+# rust/crates/fastatp-core/tests/vectors_syntax.rs.
+LANGUAGE_PINS = [
+    # an extended-language subtag is three letters in either case
+    ("zs-IrU", True),
+    ("zh-GNK", True),
+    ("qm-eJS-jgu-MRw", True),
+    ("rb-ITS-340", True),
+    ("tby-DEf-JrBK", True),
+    # the language itself is two or three lower-case letters
+    ("vitest", False),
+    ("arevela", False),
+    ("mqgel-zaj", False),
+    ("mingo-i-mingo", False),
+    ("tsdp", False),
+    ("Zh-zJf", False),
+    # a fourth extended-language subtag
+    ("jgi-BsB-ufk-TTb-wNf", False),
+]
+
+
+@pytest.mark.parametrize(("value", "expect_ok"), LANGUAGE_PINS)
+def test_language_matches_ts_reference(value, expect_ok):
+    if expect_ok:
+        assert validate_language(value) == value
+    else:
+        with pytest.raises(ValueError):
+            validate_language(value)
+
+
+def test_datetime_offsets_match_ts_reference():
+    """Pin an edge no interop vector covers: offsets other than 07:00.
+
+    The TS reference takes any hour 00 to 23 and minute 00 to 59 either side
+    of UTC and refuses only "-00:00". A pattern that refuses "-10:00" passes
+    the interop files, which hold "-07:00" and "+07:00" alone.
+    """
+    for offset in ("-10:00", "-20:00", "+10:00", "-23:59", "+00:00"):
+        validate_datetime(f"1985-04-12T23:20:50.123{offset}")
+    for offset in ("-00:00", "-24:00", "-10:60"):
+        with pytest.raises(ValueError):
+            validate_datetime(f"1985-04-12T23:20:50.123{offset}")
+
+
 @pytest.mark.parametrize(("fmt", "stem", "expect_ok"), CASES)
 def test_syntax_vectors(interop_dir, fmt, stem, expect_ok):
     validator = VALIDATORS[fmt]

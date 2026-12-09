@@ -60,6 +60,18 @@ To upgrade safely within one minor line, pin with `~=`, for example
   with the palette's `Datetime` was not affected, and is the type to use
   where every digit must be kept: a `datetime` drops digits past the
   microsecond and cannot hold the year 0000, which is refused.
+- A language tag is read as the atproto reference reads it. Two kinds of
+  tag were judged differently. A tag whose extended-language subtag has an
+  upper-case letter, such as `zs-IrU`, was refused, and the reference
+  takes three letters in either case there, so a record another
+  implementation wrote and accepted could fail validation here. And a tag
+  whose language is five to eight lower-case letters, such as `vitest` or
+  `arevela`, was accepted, where the reference's strict reading takes two
+  or three lower-case letters and nothing longer. Both now get the
+  reference's answer, in the Python `Language` type and
+  `validate_language` and in the Rust core, and so in any record checked
+  against a lexicon with a `language` field. No interop vector covered
+  either kind; both are pinned now.
 
 ## [0.5.0] - 2026-12-09
 
