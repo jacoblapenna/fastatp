@@ -227,6 +227,47 @@ async def test_intra_batch_duplicate_paths_rejected(repo):
         )
 
 
+async def test_a_record_key_the_spec_forbids_is_not_written(repo):
+    """`.`, `..` and a key over 512 characters are not record keys
+    (repository spec, "Repository Paths")."""
+    rev = repo.rev
+    for rkey in (".", "..", "x" * 513):
+        with pytest.raises(ValueError, match="invalid MST key"):
+            await repo.put_record("com.example.telemetry.reading", rkey, _reading(1))
+        with pytest.raises(ValueError, match="invalid MST key"):
+            await repo.apply_writes(
+                [WriteOp("update", "com.example.telemetry.reading", rkey, _reading(1))]
+            )
+    assert repo.rev == rev and repo.record_count() == 0
+    await repo.put_record("com.example.telemetry.reading", "x" * 512, _reading(1))
+
+
+async def test_a_forbidden_record_key_a_repo_already_holds_is_read_and_can_be_deleted():
+    """A repo from before the rule, or from another writer, may hold `..`.
+    The reference implementation reads such a tree, so it loads here, and
+    its record can be removed though not written back."""
+    from fastatp.cid import CID
+    from fastatp.repo.mst import MST
+
+    key = crypto.generate_keypair("k256")
+    record = dagcbor.encode({"$type": "com.example.telemetry.reading", "seq": 1})
+    record_cid = CID.for_dag_cbor(record)
+    store = MemoryBlockStore()
+    root = MST(store).build({"com.example.telemetry.reading/..": record_cid})
+    commit = await Commit.create(DID, root, "3jzfcijpj2z2a", key)
+    blocks = {commit.cid(): commit.to_dag_cbor(), record_cid: record}
+    blocks.update({cid: store.get(cid) for cid in store.cids()})
+    old = await Repo.create(DID, key)
+    await old.import_car(encode_car([commit.cid()], blocks), verify_key=key.public_key())
+    assert old.get_record("com.example.telemetry.reading", "..")["seq"] == 1
+    with pytest.raises(ValueError, match="invalid MST key"):
+        await old.apply_writes(
+            [WriteOp("update", "com.example.telemetry.reading", "..", _reading(2))]
+        )
+    await old.delete_record("com.example.telemetry.reading", "..")
+    assert old.record_count() == 0
+
+
 def test_read_car_malformed_blocks_raise_repo_error(repo):
     """Hash-valid but CBOR-invalid commit/MST blocks stay inside RepoError."""
     from fastatp.cid import CID
