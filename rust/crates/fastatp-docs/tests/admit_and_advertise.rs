@@ -123,7 +123,7 @@ async fn the_sender_is_admitted_and_only_what_is_advertised_is_published(
     // post them to a bulletin board.
 
     // --- sovereign admission negotiation (edge business logic) ----------------
-    // A private worker, publicly discoverable, that decides its own admission policy.
+    // A tool sets its own admission policy: its front desk decides who reaches its private worker.
     // The front desk is a PUBLIC (ungated) peer; the worker firehose is admitted-only.
     let worker = worker_app.clone();
     frontdesk_app.on_record(move |ask: AdmissionRequest, ctx: Envelope| {
