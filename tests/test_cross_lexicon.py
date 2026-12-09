@@ -307,3 +307,54 @@ async def test_rust_reads_the_lexicons_a_python_peer_published(cross_bin, tmp_pa
     answers = _rust(cross_bin, "read", str(car), did, str(records))
     for (name, _, valid), answer in zip(RECORDS, answers, strict=True):
         assert answer == valid, name
+
+
+def test_a_union_member_off_the_wire_is_read_by_the_wire_rules():
+    """A union's member is read as the record around it is: in a class
+    written by hand and in a model a catalog builds from a document."""
+    from fastatp import lexicon
+    from fastatp.exceptions import LexiconValidationError
+
+    before = dict(lexicon._REGISTRY)
+    try:
+
+        class Cat(Lexicon):
+            nsid = "com.example.pets.cat"
+            lives: int
+            chip: CidLink | None = None
+
+        class Dog(Lexicon):
+            nsid = "com.example.pets.dog"
+            tricks: int
+
+        class Home(Lexicon):
+            nsid = "com.example.pets.home"
+            pet: Annotated[Cat, Field(description="a cat")] | Dog
+
+        cat = {"$type": Cat.nsid, "lives": 9}
+        for model in (Home, _from_documents(Home, Cat, Dog)):
+            read = model.from_json_dict
+            read({"pet": cat})
+            for name, slip in [
+                ("a string for an integer", {"lives": "9"}),
+                ("a null for an optional field", {"chip": None}),
+                ("a link written as a bare string", {"chip": CID}),
+            ]:
+                with pytest.raises(LexiconValidationError):
+                    read({"pet": {**cat, **slip}})
+                    pytest.fail(f"{model.__name__} took {name}")
+        # a member that does not say which it is: a hand-written class takes
+        # it when some member does, whole, and not when none does
+        Home.from_json_dict({"pet": {"lives": 9}})
+        with pytest.raises(LexiconValidationError, match="no member of the union"):
+            Home.from_json_dict({"pet": {"lives": 9, "chip": None}})
+    finally:
+        lexicon._REGISTRY.clear()
+        lexicon._REGISTRY.update(before)
+
+
+def _from_documents(main: type[Lexicon], *others: type[Lexicon]) -> Any:
+    catalog = LexiconCatalog()
+    for cls in (main, *others):
+        catalog.add(cls.to_lexicon_json())
+    return catalog.model_for(main.nsid)

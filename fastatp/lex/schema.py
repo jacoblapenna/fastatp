@@ -649,7 +649,7 @@ class LexiconCatalog:
             mapping[_canonical_ref(nsid, defname)] = self.model_for(ref, base_nsid)
         closed = bool(prop.closed)
 
-        def _validate(v: Any) -> Any:
+        def _validate(v: Any, info: Any) -> Any:
             if isinstance(v, BaseModel):
                 return v
             if not isinstance(v, dict):
@@ -660,14 +660,18 @@ class LexiconCatalog:
             canonical = found[:-5] if found.endswith("#main") else found
             model = mapping.get(canonical)
             if model is not None and isinstance(model, type) and issubclass(model, BaseModel):
-                return model.model_validate(v)
+                # read as the record around it is being read: a member off
+                # the wire is held to the wire's rules too
+                context = info.context
+                from_wire = bool((context or {}).get(lex_types.WIRE))
+                return model.model_validate(v, strict=from_wire or None, context=context)
             if closed:
                 raise ValueError(f"closed union does not accept $type {found!r}")
             return v
 
         from pydantic import PlainValidator
 
-        return Annotated[Any, PlainValidator(_validate)]
+        return Annotated[Any, PlainValidator(_validate)]  # with info: two arguments
 
 
 def from_lexicon_json(

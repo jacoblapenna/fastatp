@@ -155,24 +155,52 @@ def _refuse_nulls(model: type[BaseModel], data: Any, where: str) -> None:
 
 
 def _refuse_nulls_in(annotation: Any, value: Any, where: str) -> None:
-    while get_origin(annotation) is Annotated:
-        annotation = get_args(annotation)[0]
+    annotation = _bare(annotation)
     origin = get_origin(annotation)
     if origin in (Union, types.UnionType):
-        members = [a for a in get_args(annotation) if a is not type(None)]
+        members = [_bare(a) for a in get_args(annotation) if a is not type(None)]
         if len(members) == 1:
             _refuse_nulls_in(members[0], value, where)
         elif isinstance(value, dict):
-            # a union: the member the value names with $type, if it names one
-            for member in members:
-                if isinstance(member, type) and getattr(member, "nsid", None) == value.get("$type"):
-                    _refuse_nulls(member, value, where)
+            _refuse_nulls_in_a_union(members, value, where)
     elif origin is list and isinstance(value, list):
         (item,) = get_args(annotation) or (Any,)
         for n, each in enumerate(value):
             _refuse_nulls_in(item, each, f"{where}{n}.")
     elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
         _refuse_nulls(annotation, value, where)
+
+
+def _bare(annotation: Any) -> Any:
+    while get_origin(annotation) is Annotated:
+        annotation = get_args(annotation)[0]
+    return annotation
+
+
+def _refuse_nulls_in_a_union(members: list[Any], value: dict[str, Any], where: str) -> None:
+    models = [m for m in members if isinstance(m, type) and issubclass(m, BaseModel)]
+    if len(models) != len(members):
+        return  # not a union of objects: Pydantic's own checks are all there is
+    named = value.get("$type")
+    if isinstance(named, str):
+        named = named.removesuffix("#main")
+    for member in models:
+        if named is not None and getattr(member, "nsid", None) == named:
+            _refuse_nulls(member, value, where)  # the member the value says it is
+            return
+    # The value names no member here. It is good only if some member takes
+    # it whole, read as the wire is read, nulls included.
+    for member in models:
+        try:
+            _refuse_nulls(member, value, where)
+            member.model_validate(value, strict=True, context={WIRE: True})
+        except Exception:  # one member refusing is not the answer; all of them is
+            continue
+        return
+    raise LexiconValidationError(
+        f"{where.removesuffix('.')}: no member of the union takes this value "
+        "as its lexicon reads it"
+    )
 
 
 def _built_from_a_document(model: type[BaseModel]) -> bool:

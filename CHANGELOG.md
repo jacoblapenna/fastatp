@@ -64,7 +64,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   mode and took all of these, so a Python peer accepted records the
   document it exports says are invalid. Building a record in code is
   unchanged and still converts. Models `LexiconCatalog` builds from a
-  document already refused the first group.
+  document already refused the first group. One difference from the Rust
+  core is still open (ADR 0011): Python stops checking inside a
+  definition that refers to itself.
 
 ### Added
 
