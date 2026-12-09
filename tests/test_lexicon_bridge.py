@@ -382,5 +382,44 @@ def test_a_union_of_nested_models_is_named_by_the_definition():
     ):
         with pytest.raises(LexiconValidationError):
             Drawing.from_json_dict({"shape": shape})
+    # only a main definition has the long spelling
+    with pytest.raises(LexiconValidationError):
+        Drawing.from_json_dict({"shape": {"$type": f"{Drawing.nsid}#circle#main", "radius": 2}})
     # built in code, a member is the object itself and needs no name
     assert Drawing(shape=Circle(radius=2)).shape.radius == 2
+
+
+def test_parse_record_reads_the_long_spelling_of_a_type():
+    record = parse_record({"$type": f"{Inner.nsid}#main", "tag": "x"})
+    assert isinstance(record, Inner)
+
+
+def test_a_hand_written_union_takes_a_member_a_catalog_built():
+    """A model built from another document goes by that document's name,
+    not by one made up from the class around it."""
+    catalog = LexiconCatalog()
+    catalog.add(
+        {
+            "lexicon": 1,
+            "id": "com.example.test.shapes",
+            "defs": {
+                "oval": {
+                    "type": "object",
+                    "required": ["width"],
+                    "properties": {"width": {"type": "integer"}},
+                }
+            },
+        }
+    )
+    oval = catalog.model_for("com.example.test.shapes#oval")
+
+    class Sketch(Lexicon):
+        nsid = "com.example.test.sketch"
+        shape: oval | Inner  # type: ignore[valid-type]
+
+    read = Sketch.from_json_dict({"shape": {"$type": "com.example.test.shapes#oval", "width": 3}})
+    assert read.shape.width == 3
+    with pytest.raises(LexiconValidationError):
+        Sketch.from_json_dict({"shape": {"$type": "com.example.test.shapes#oval", "width": "3"}})
+    with pytest.raises(LexiconValidationError):
+        Sketch.from_json_dict({"shape": {"$type": "com.example.test.sketch#oval", "width": 3}})

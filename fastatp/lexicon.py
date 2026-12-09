@@ -208,7 +208,9 @@ def _check_a_union(members: list[Any], value: Any, where: str, root: str) -> Non
             f"{at}: a union's value names its $type, and this one has none"
         )
     for member in models:
-        if named.removesuffix("#main") != _type_name(member, root):
+        name = _type_name(member, root)
+        # only a main definition has the long spelling ``nsid#main``
+        if named != name and ("#" in name or named != f"{name}#main"):
             continue
         _refuse_nulls(member, value, where, root)
         try:
@@ -221,7 +223,11 @@ def _check_a_union(members: list[Any], value: Any, where: str, root: str) -> Non
 
 def _type_name(model: type[BaseModel], root: str) -> str:
     """The ``$type`` a union member goes by: a record's NSID, or for a
-    nested model the name the export gives its definition in ``root``."""
+    nested model the name the export gives its definition in ``root``. A
+    model a catalog built from a document already knows its own."""
+    ref = getattr(model, "__lexicon_ref__", "")
+    if ref:
+        return str(ref)
     nsid = getattr(model, "nsid", "")
     if nsid:
         return str(nsid)
@@ -240,7 +246,8 @@ def parse_record(data: dict[str, Any]) -> Lexicon:
     nsid = data.get("$type")
     if not isinstance(nsid, str):
         raise LexiconValidationError("record is missing its $type field")
-    cls = _REGISTRY.get(nsid)
+    # ``nsid#main`` is the long spelling of ``nsid``
+    cls = _REGISTRY.get(nsid.removesuffix("#main"))
     if cls is None:
         raise UnknownLexicon(f"no Lexicon registered for {nsid!r}")
     return cls.from_json_dict(data)
