@@ -289,7 +289,7 @@ def test_a_crafted_commit_map_is_a_repo_error(change, message):
     assert str(caught.value) == message
 
 
-@pytest.mark.parametrize("field", ["version", "did", "data", "rev", "sig"])
+@pytest.mark.parametrize("field", ["version", "did", "data", "rev", "sig", "prev"])
 def test_a_commit_missing_a_field_says_which(field):
     obj = _commit_map()
     del obj[field]
@@ -306,6 +306,28 @@ def test_a_missing_field_is_named_before_a_wrong_type():
     del obj["sig"]
     with pytest.raises(RepoError, match="commit is missing field 'sig'"):
         Commit.from_map(obj)
+
+
+def test_a_commit_is_read_as_exactly_what_was_signed():
+    """The signature is over every field but ``sig``, and the CID over every
+    field. A commit read without one of its fields, or with ``prev`` filled
+    in where there was none, would be checked against bytes its signer never
+    saw and named by a CID its block does not have."""
+    obj = _commit_map()
+    commit = Commit.from_map(obj)
+    assert commit.to_dag_cbor() == dagcbor.encode(obj)
+    assert commit.cid() == CID.for_dag_cbor(dagcbor.encode(obj))
+
+    with pytest.raises(RepoError) as caught:
+        Commit.from_dag_cbor(dagcbor.encode({**obj, "extra": 1}))
+    assert str(caught.value) == "commit has a field it does not define: 'extra'"
+    # a map is not a block: `from_map` takes the commit's own fields out of
+    # one that may carry others, as it always has
+    assert Commit.from_map({**obj, "extra": 1}) == commit
+    # a missing field is still named first
+    del obj["rev"]
+    with pytest.raises(RepoError, match="commit is missing field 'rev'"):
+        Commit.from_dag_cbor(dagcbor.encode({**obj, "extra": 1}))
 
 
 @pytest.mark.parametrize("obj", [None, [], "commit", 3])
