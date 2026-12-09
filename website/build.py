@@ -904,13 +904,14 @@ def llms_txt(pages: list[Page]) -> str:
     by_url = {p.url: p for p in pages}
     main = [by_url[url] for url in CORE if url in by_url and not url.startswith("/tutorials/")]
     tutorials = tutorials_in_order(pages)
-    resources = [p for p in pages if p.url.startswith(("/resources/", DOCS_URL))]
+    resources = [p for p in pages if p.url.startswith("/resources/")]
+    notes = [p for p in pages if p.url.startswith(DOCS_URL)]
     decisions = [p for p in pages if p.url.startswith("/decisions/")]
     reference = [p for p in pages if p.url.startswith("/api/")]
     essays = sorted(
         (p for p in pages if p.url.startswith("/essays/")), key=lambda p: p.url != "/essays/"
     )
-    listed = main + decisions + tutorials + reference + resources + essays
+    listed = main + decisions + tutorials + reference + notes + resources + essays
     rest = [p for p in pages if p not in listed]
     return "\n".join(
         [
@@ -950,6 +951,10 @@ def llms_txt(pages: list[Page]) -> str:
                 if rust_built()
                 else []
             ),
+            "",
+            "## Docs",
+            "",
+            *map(row, notes),
             "",
             "## Resources",
             "",
@@ -1092,7 +1097,11 @@ def build(
     write(out, search.url, layout(search))
     for p in pages:
         if p.src and p.src.startswith("docs/") and p.url.startswith(DOCS_URL):
-            moved(out, p.url.replace(DOCS_URL, "/resources/", 1), p.url)
+            old = p.url.replace(DOCS_URL, "/resources/", 1)
+            if any(q.url == old for q in pages):
+                # an explainer of the same name: its page must not be written over
+                raise BuildError(f"{p.src} and a resource both want {old}: rename one")
+            moved(out, old, p.url)
 
     brand = out / "brand"
     brand.mkdir(exist_ok=True)

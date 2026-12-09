@@ -191,7 +191,7 @@ def test_the_header_keeps_the_docs_under_one_tab(built: tuple[Path, list]) -> No
         name = site.slug(note.stem)
         assert f'href="/docs/{name}/"' in docs, note.name
         # a note is a doc, not a resource, and the address it had still answers
-        assert f"/{name}/" not in resources[resources.index("<article") :], note.name
+        assert f'href="/resources/{name}/"' not in resources, note.name
         old = (out / "resources" / name / "index.html").read_text()
         assert f'content="0; url=/docs/{name}/"' in old, note.name
         assert f"https://fastatp.com/docs/{name}.md" in (out / f"resources/{name}.md").read_text()
@@ -230,7 +230,7 @@ def test_a_model_is_told_what_to_read_first(built: tuple[Path, list]) -> None:
     assert site.NOT_FASTAPI in llms
     order = ["## Start here", "/status.md", "/readme.md", "## Tutorials", "/tutorials/agents.md"]
     order += [f"/tutorials/{site.slug(g.name)}.md" for g in site.guides() if g.name]
-    order += ["## API reference", "## Resources", "## Decision records"]
+    order += ["## API reference", "## Docs", "## Resources", "## Decision records"]
     places = [llms.index(mark) for mark in order]
     assert places == sorted(places), order
     full = (out / "llms-full.txt").read_text()

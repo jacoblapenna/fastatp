@@ -28,9 +28,11 @@ uv run python website/build.py --serve   # and serves it on :8000
   every doc, and the pages in `DOCS` open under it on hover or keyboard
   focus, in CSS alone. A new top-level doc needs its file in `FIXED`,
   which makes the page, and its entry in `DOCS`, not `NAV`, which lists
-  it. A new file in `docs/` is a page under `/docs/` and is listed with
-  no change here. The notes in `docs/` were under `/resources/` once, so
-  each old address is still written, saying where the page went.
+  it. A new file directly in `docs/` is a page under `/docs/` and is
+  listed with no change here (a record in `docs/decisions/` is a page
+  under `/decisions/`, as before). The notes in `docs/` were under
+  `/resources/` once, so each old address is still written, saying
+  where the page went.
 - The output also carries `sitemap.xml` (dated from git), `robots.txt`,
   `CNAME`, `.nojekyll` and a `404.html`, ready for GitHub Pages.
 - `tests/test_website.py` builds the site in the test suite, so a broken
