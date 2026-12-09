@@ -105,6 +105,32 @@ fn a_did_key_peer_needs_nothing_and_a_state_dir_makes_it_last() {
 }
 
 #[test]
+fn a_domain_that_makes_no_did_is_refused_before_anything_is_minted() {
+    run(async {
+        for malformed in ["not a domain", "alice.example/path", ""] {
+            let refused = Identity::builder()
+                .domain(malformed)
+                .ephemeral_ok(true)
+                .bootstrap()
+                .await;
+            let why = refused.err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(
+                why.contains("does not make a did:web"),
+                "{malformed:?}: {why}"
+            );
+        }
+        // a port is part of a did:web domain, percent-encoded
+        let ported = Identity::builder()
+            .domain("localhost%3A8080")
+            .ephemeral_ok(true)
+            .bootstrap()
+            .await
+            .unwrap();
+        assert!(ported.pretty_document().is_ok());
+    });
+}
+
+#[test]
 fn a_domain_requires_durable_state() {
     run(async {
         let refused = Identity::builder()

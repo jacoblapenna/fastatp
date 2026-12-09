@@ -127,3 +127,76 @@ async def test_a_python_grant_opens_a_rust_door_and_its_revocation_closes_it(
 
     await reconciler.revoke(bob)
     assert await door(overlay_address(WG_KEY)) == {"status": 404, "caller": None}
+
+
+async def test_the_same_delegation_chains_walk_the_same_in_both_languages(
+    cross_bin,  # noqa: F811
+    tmp_path,
+):
+    """Four repos with every kind of record a walk meets: a chain two links
+    deep, a record replaced by a newer one, an expired one, one written in
+    another repo's name, and a loop. Whatever pen is asked about, Rust and
+    Python find the same links or find none."""
+    from datetime import UTC, datetime, timedelta
+
+    from fastatp.authz import Delegation, walk_delegation_chain
+    from fastatp.tid import generate_tid
+
+    async def peer() -> tuple[str, Repo]:
+        key = crypto.generate_keypair("k256")
+        did = crypto.encode_did_key(key.public_key())
+        return did, await Repo.create(did, key)
+
+    async def delegate(repo: Repo, issuer: str, subject: str, **more) -> str:
+        rkey = generate_tid()
+        record = Delegation(issuer=issuer, subject=subject, **more)
+        await repo.put_record(Delegation.nsid, rkey, record)
+        return rkey
+
+    (root, root_repo), (one, one_repo), (two, two_repo), (aside, aside_repo) = [
+        await peer() for _ in range(4)
+    ]
+    lapsed, forged, stranger = _did_key(), _did_key(), _did_key()
+    past = (datetime.now(UTC) - timedelta(days=1)).isoformat().replace("+00:00", "Z")
+
+    await delegate(root_repo, root, one, note="replaced")
+    newest = await delegate(root_repo, root, one)
+    await delegate(root_repo, root, lapsed, expires_at=past)
+    by_way = await delegate(root_repo, root, aside)
+    deep = await delegate(one_repo, one, two)
+    await delegate(one_repo, root, forged)  # one's repo cannot speak for root
+    loop = await delegate(two_repo, two, root)  # a loop back to the top
+    await delegate(aside_repo, aside, one)  # a second way to a repo already read
+
+    repos = {root: root_repo, one: one_repo, two: two_repo, aside: aside_repo}
+    cars = {}
+    for did, repo in repos.items():
+        cars[did] = tmp_path / f"{len(cars)}.car"
+        cars[did].write_bytes(repo.export_car())
+
+    async def both(pen: str, start: str, readable: list[str]):
+        held = {did: repos[did] for did in readable}
+        python = await walk_delegation_chain(pen, start, held.get)
+        named = [f"{did}={cars[did]}" for did in readable]
+        rust = _rust(cross_bin, "walk", pen, start, *named)
+        if python is None:
+            assert rust is None
+            return None
+        links = [(link.issuer, link.rkey, link.delegation.subject) for link in python]
+        assert [(link["issuer"], link["rkey"], link["subject"]) for link in rust] == links
+        return links
+
+    everything = [root, one, two, aside]
+    assert await both(two, root, everything) == [(root, newest, one), (one, deep, two)]
+    assert await both(one, root, everything) == [(root, newest, one)]
+    assert await both(root, root, everything) == []
+    for nobody in (lapsed, forged, stranger):
+        assert await both(nobody, root, everything) is None
+    # a repo that cannot be read vouches for nobody below it
+    assert await both(two, root, [root, two, aside]) is None
+    assert await both(one, root, []) is None
+    # the walk from further down, and round the loop
+    assert await both(two, one, everything) == [(one, deep, two)]
+    # root's repo vouches for `one` first, which leads back where the walk
+    # has been, and then for `aside`
+    assert await both(aside, two, everything) == [(two, loop, root), (root, by_way, aside)]

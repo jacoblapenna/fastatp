@@ -33,10 +33,14 @@ use fastatp_core::tid::generate_tid;
 use fastatp_core::wireguard;
 use thiserror::Error;
 
+use crate::cid::Cid;
 use crate::dagcbor::Value;
+use crate::did::Service;
+use crate::mirror::RepoMirror;
 use crate::repo::{Repo, WriteOp};
 use crate::resolver::{ResolveError, Resolver};
 use crate::server::{now_iso, now_micros, PeerServerError, RepoHandle};
+use crate::BoxFuture;
 
 pub use crate::server::{ACTION_SUBSCRIBE, CAPABILITY_COLLECTION};
 pub use fastatp_core::wireguard::{WireGuardError, OVERLAY_PREFIX};
@@ -52,6 +56,8 @@ pub const ACTION_SEND: &str = "send";
 /// The type of the DID document service that carries a peer's WireGuard
 /// public key.
 pub const WIREGUARD_SERVICE_TYPE: &str = "WireGuardFirehose";
+/// The id of that service in the document.
+pub const WIREGUARD_SERVICE_ID: &str = "#wireguard";
 
 /// Why a grant, a revocation or the interface could not do what was asked.
 #[derive(Debug, Error)]
@@ -125,6 +131,25 @@ impl WireGuardPeer {
     /// The `wg://[host]?pubkey=..` URI that names this peer.
     pub fn uri(&self) -> Result<String, WireGuardError> {
         wireguard::build_uri(&self.public_key, self.endpoint.as_deref())
+    }
+
+    /// The peer with this key, reachable at `endpoint` (a host and port).
+    pub fn at(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = Some(endpoint.into());
+        self
+    }
+
+    /// The DID document service entry that publishes this peer: pass it to
+    /// [`DocumentBuilder::service`](crate::did::DocumentBuilder::service).
+    /// The key is the public one, and publishing it is the point. The
+    /// overlay address it derives is not in the entry, because anyone can
+    /// compute it.
+    pub fn service(&self) -> Result<Service, WireGuardError> {
+        Ok(Service::new(
+            WIREGUARD_SERVICE_ID,
+            WIREGUARD_SERVICE_TYPE,
+            self.uri()?,
+        ))
     }
 
     /// The peer a DID document names in its `WireGuardFirehose` service.
@@ -402,6 +427,50 @@ impl Delegation {
     }
 }
 
+/// A repo whose records can be read: a [`Repo`] held here, or a
+/// [`RepoMirror`] of somebody else's. Delegations are read the same way
+/// from either.
+pub(crate) trait Records {
+    /// The DID the repo belongs to.
+    fn repo_did(&self) -> &str;
+    /// The keys of a collection's records, with each record's CID.
+    fn record_keys(&self, collection: &str) -> Vec<(String, Cid)>;
+    /// The record at `collection/rkey`, or `None` when there is none or
+    /// it cannot be read.
+    fn record(&self, collection: &str, rkey: &str) -> Option<Value>;
+}
+
+impl Records for Repo {
+    fn repo_did(&self) -> &str {
+        self.did()
+    }
+
+    fn record_keys(&self, collection: &str) -> Vec<(String, Cid)> {
+        self.list_records(collection)
+    }
+
+    fn record(&self, collection: &str, rkey: &str) -> Option<Value> {
+        self.get_record(collection, rkey).ok()?
+    }
+}
+
+impl Records for RepoMirror {
+    fn repo_did(&self) -> &str {
+        self.did()
+    }
+
+    fn record_keys(&self, collection: &str) -> Vec<(String, Cid)> {
+        let prefix = format!("{collection}/");
+        let held = self.entries().iter();
+        held.filter_map(|(path, cid)| Some((path.strip_prefix(&prefix)?.to_owned(), cid.clone())))
+            .collect()
+    }
+
+    fn record(&self, collection: &str, rkey: &str) -> Option<Value> {
+        self.get_record(collection, rkey).ok()?
+    }
+}
+
 /// The delegation that speaks for each subject in `repo` at `now_micros`:
 /// `subject -> (rkey, delegation)`. An expired record is treated as
 /// absent, and of several for one subject the newest key wins. With
@@ -413,11 +482,25 @@ pub fn live_delegations(
     now_micros: i64,
     issuer: Option<&str>,
 ) -> BTreeMap<String, (String, Delegation)> {
+    live_delegations_in(repo, now_micros, issuer)
+        .into_iter()
+        .map(|(rkey, delegation)| (delegation.subject.clone(), (rkey, delegation)))
+        .collect()
+}
+
+/// The same, as `(rkey, delegation)` in the repo's own order: each subject
+/// where it first appears among the live records. A walk follows this
+/// order, so every implementation finds the same chain where two exist.
+pub(crate) fn live_delegations_in(
+    repo: &impl Records,
+    now_micros: i64,
+    issuer: Option<&str>,
+) -> Vec<(String, Delegation)> {
     let found: Vec<(String, Delegation)> = repo
-        .list_records(DELEGATION_COLLECTION)
+        .record_keys(DELEGATION_COLLECTION)
         .into_iter()
         .filter_map(|(rkey, _)| {
-            let value = repo.get_record(DELEGATION_COLLECTION, &rkey).ok()??;
+            let value = repo.record(DELEGATION_COLLECTION, &rkey)?;
             Some((rkey, Delegation::from_value(&value)?))
         })
         .collect();
@@ -432,8 +515,145 @@ pub fn live_delegations(
         .collect();
     authz::newest_live(&grants, now_micros, issuer)
         .into_iter()
-        .map(|at| (found[at].1.subject.clone(), found[at].clone()))
+        .map(|at| found[at].clone())
         .collect()
+}
+
+/// One link of a chain: `issuer` vouches, now, for the delegation's
+/// subject, with the record at `rkey` in its own repo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainLink {
+    /// Who vouches: the DID whose repo the record is in.
+    pub issuer: String,
+    /// The record's key in that repo.
+    pub rkey: String,
+    /// The record.
+    pub delegation: Delegation,
+}
+
+/// Where a walk reads a DID's delegations: the repos a host holds, or
+/// whatever repos a counterparty can really read.
+///
+/// `None` is "this repo cannot be read", and the walk does not ask why:
+/// offline, refused and no such repo all fail closed.
+pub trait DelegationSource: Send + Sync {
+    /// The delegations live at `now_micros` in the repo of `did`, as
+    /// `(rkey, delegation)`: what [`live_delegations`] gives with `did`
+    /// as the issuer, one for each subject, in the order the subjects
+    /// first appear in the repo. The walk follows that order.
+    fn delegations<'a>(
+        &'a self,
+        did: &'a str,
+        now_micros: i64,
+    ) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>>;
+}
+
+fn own_delegations<'a>(
+    repo: &'a impl Records,
+    did: &'a str,
+    now_micros: i64,
+) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>> {
+    let live = (repo.repo_did() == did).then(|| live_delegations_in(repo, now_micros, Some(did)));
+    Box::pin(std::future::ready(live))
+}
+
+/// A repo answers for its own DID and for no other.
+impl DelegationSource for Repo {
+    fn delegations<'a>(
+        &'a self,
+        did: &'a str,
+        now_micros: i64,
+    ) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>> {
+        own_delegations(self, did, now_micros)
+    }
+}
+
+/// A mirror answers for the DID it mirrors, with what it has verified.
+impl DelegationSource for RepoMirror {
+    fn delegations<'a>(
+        &'a self,
+        did: &'a str,
+        now_micros: i64,
+    ) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>> {
+        own_delegations(self, did, now_micros)
+    }
+}
+
+/// Several repos answer as one.
+impl<S: DelegationSource> DelegationSource for Vec<S> {
+    fn delegations<'a>(
+        &'a self,
+        did: &'a str,
+        now_micros: i64,
+    ) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>> {
+        self.as_slice().delegations(did, now_micros)
+    }
+}
+
+/// Several repos answer as one: the first that can be read for a DID.
+impl<S: DelegationSource> DelegationSource for [S] {
+    fn delegations<'a>(
+        &'a self,
+        did: &'a str,
+        now_micros: i64,
+    ) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>> {
+        Box::pin(async move {
+            for source in self {
+                if let Some(live) = source.delegations(did, now_micros).await {
+                    return Some(live);
+                }
+            }
+            None
+        })
+    }
+}
+
+/// The presence walk: is `pen` vouched for by `root` at `now_micros`?
+///
+/// The answer is the chain of links from `root` down to `pen`, empty when
+/// `pen` is `root` itself (presenting the root's own key is not a
+/// delegation question), or `None` when no live chain exists. `None` is
+/// the only way it fails: a missing record, an expired one, a repo that
+/// cannot be read and a refusal are not told apart.
+///
+/// It goes depth first, in each repo's own order, and reads no repo
+/// twice, so a cycle ends it and the number of delegators bounds it.
+pub async fn walk_delegation_chain(
+    pen: &str,
+    root: &str,
+    source: &(impl DelegationSource + ?Sized),
+    now_micros: i64,
+) -> Option<Vec<ChainLink>> {
+    // the core walks; this reads the repo it names, one at a time
+    let mut walk = authz::DelegationWalk::new(pen, root);
+    let mut read: BTreeMap<String, Vec<(String, Delegation)>> = BTreeMap::new();
+    loop {
+        match walk.step().clone() {
+            authz::Step::Wanted(issuer) => {
+                let live = source.delegations(&issuer, now_micros).await;
+                let supplied = live.as_ref().map(|live| {
+                    let held = live.iter();
+                    held.map(|(rkey, delegation)| (rkey.clone(), delegation.subject.clone()))
+                        .collect()
+                });
+                read.insert(issuer, live.unwrap_or_default());
+                walk.supply(supplied);
+            }
+            authz::Step::Vouched(chain) => {
+                let links = chain.into_iter().map(|link| {
+                    let held = read.get(&link.issuer)?.iter();
+                    let (_, delegation) = held.into_iter().find(|(rkey, _)| *rkey == link.rkey)?;
+                    Some(ChainLink {
+                        issuer: link.issuer,
+                        rkey: link.rkey,
+                        delegation: delegation.clone(),
+                    })
+                });
+                return links.collect();
+            }
+            authz::Step::Refused => return None,
+        }
+    }
 }
 
 /// A signed pointer to a WireGuard-reachable repo, tied to a context.

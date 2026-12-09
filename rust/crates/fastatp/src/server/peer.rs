@@ -7,7 +7,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fastatp_core::authz::{self, DelegationWalk, Grant, Step};
+use fastatp_core::authz::{self, Grant};
 use fastatp_core::challenge::Speaker;
 use fastatp_core::cid::Cid;
 use fastatp_core::crypto::decode_ecdsa_did_key;
@@ -783,38 +783,10 @@ impl PeerServer {
             Speaker::Pen => return Some(ResolvedCaller::signature(knock.pen)),
             Speaker::Issuer(issuer) => issuer,
         };
-        let mut walk = DelegationWalk::new(&knock.pen, &issuer);
-        loop {
-            match walk.step().clone() {
-                Step::Wanted(did) => {
-                    let live = self.hosted_delegations(&did).await;
-                    walk.supply(live);
-                }
-                // rooted in the issuer's own repo: that repo's word
-                Step::Vouched(_) => return Some(ResolvedCaller::by_repo(issuer.clone(), &issuer)),
-                Step::Refused => return None,
-            }
-        }
-    }
-
-    /// The live delegations in the repo of `did` hosted here, as the walk
-    /// takes them, or `None` when it is not hosted or has run out.
-    async fn hosted_delegations(&self, did: &str) -> Option<Vec<(String, String)>> {
-        let host = {
-            let hosts = self.inner.hosts.read();
-            let hosts = hosts.unwrap_or_else(|poisoned| poisoned.into_inner());
-            hosts.get(did).cloned()
-        }?;
-        if host.is_expired(SystemTime::now()) {
-            return None;
-        }
-        let repo = host.repo.read().await;
-        let live = crate::authz::live_delegations(&repo, now_micros(), Some(did));
-        Some(
-            live.into_values()
-                .map(|(rkey, delegation)| (rkey, delegation.subject))
-                .collect(),
-        )
+        // rooted in the issuer's own repo: that repo's word
+        crate::authz::walk_delegation_chain(&knock.pen, &issuer, self, now_micros())
+            .await
+            .map(|_| ResolvedCaller::by_repo(issuer.clone(), &issuer))
     }
 
     /// Who `request` comes from, going by the tunnel address it came
@@ -1220,6 +1192,33 @@ impl PeerServer {
                 Subscription::ended()
             }
         }
+    }
+}
+
+/// A server answers a walk from the repos it hosts: one it does not
+/// host, or one whose hosting has run out, vouches for nobody.
+impl crate::authz::DelegationSource for PeerServer {
+    fn delegations<'a>(
+        &'a self,
+        did: &'a str,
+        now_micros: i64,
+    ) -> BoxFuture<'a, Option<Vec<(String, crate::authz::Delegation)>>> {
+        Box::pin(async move {
+            let host = {
+                let hosts = self.inner.hosts.read();
+                let hosts = hosts.unwrap_or_else(|poisoned| poisoned.into_inner());
+                hosts.get(did).cloned()
+            }?;
+            if host.is_expired(SystemTime::now()) {
+                return None;
+            }
+            let repo = host.repo.read().await;
+            Some(crate::authz::live_delegations_in(
+                &*repo,
+                now_micros,
+                Some(did),
+            ))
+        })
     }
 }
 

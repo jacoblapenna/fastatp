@@ -62,13 +62,13 @@ Python to Rust.
 | `DIDDocument.service` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.to_json_dict` | `json::to_value` | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.verification_method` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `build_did_document` | not yet | Rust writes the documents of an `Identity` itself. A builder who serves a document of its own, as the first tutorial does to publish a WireGuard key, has to assemble the `Value` by hand. |
-| `build_did_document(fragment=)` | not yet | See `build_did_document`. |
-| `build_did_document(also_known_as=)` | not yet | See `build_did_document`. |
-| `build_did_document(rotation_keys=)` | not yet | See `build_did_document`. |
-| `build_did_document(next_rotation_key_hashes=)` | not yet | See `build_did_document`. |
-| `build_did_document(pds_endpoint=)` | not yet | See `build_did_document`. |
-| `build_did_document(extra_services=)` | not yet | See `build_did_document`. |
+| `build_did_document` | `did::DocumentBuilder` | `DocumentBuilder::new(did, &key)`, the options as methods, then `build()`. A `did:web` identity's `Identity::document_builder` starts one from its own DID, key and twin. |
+| `build_did_document(fragment=)` | `did::DocumentBuilder::fragment` |  |
+| `build_did_document(also_known_as=)` | `did::DocumentBuilder::also_known_as` |  |
+| `build_did_document(rotation_keys=)` | `did::DocumentBuilder::rotation_keys` |  |
+| `build_did_document(next_rotation_key_hashes=)` | `did::DocumentBuilder::next_rotation_key_hashes` |  |
+| `build_did_document(pds_endpoint=)` | `did::DocumentBuilder::pds_endpoint` |  |
+| `build_did_document(extra_services=)` | `did::DocumentBuilder::service` | One call for each entry. |
 | `Identity` | `identity::Identity` |  |
 | `Identity.adopt_web` | `identity::IdentityBuilder::adopt_web` |  |
 | `Identity.adopt_web(next_rotation_keys=)` | `identity::IdentityBuilder::next_rotation_keys` |  |
@@ -448,10 +448,10 @@ Python to Rust.
 | `authz.Capability.nsid` | `server::CAPABILITY_COLLECTION` | The collection is a constant in Rust; a record type has no class attribute. |
 | `authz.Capability.subject` | `authz::Capability::subject` |  |
 | `authz.Capability.wg_public_key` | `authz::Capability::wg_public_key` |  |
-| `authz.ChainLink` | not yet | See `walk_delegation_chain`. |
-| `authz.ChainLink.delegation` | not yet | See `walk_delegation_chain`. |
-| `authz.ChainLink.issuer` | not yet | See `walk_delegation_chain`. |
-| `authz.ChainLink.rkey` | not yet | See `walk_delegation_chain`. |
+| `authz.ChainLink` | `authz::ChainLink` |  |
+| `authz.ChainLink.delegation` | `authz::ChainLink::delegation` |  |
+| `authz.ChainLink.issuer` | `authz::ChainLink::issuer` |  |
+| `authz.ChainLink.rkey` | `authz::ChainLink::rkey` |  |
 | `authz.Delegation` | `authz::Delegation` |  |
 | `authz.Delegation.expires_at` | `authz::Delegation::expires_at` |  |
 | `authz.Delegation.is_expired` | `authz::Delegation::is_expired` |  |
@@ -476,7 +476,7 @@ Python to Rust.
 | `authz.ReconcileReport.failed` | `authz::ReconcileReport::failed` |  |
 | `authz.ReconcileReport.kept` | `authz::ReconcileReport::kept` |  |
 | `authz.ReconcileReport.removed` | `authz::ReconcileReport::removed` |  |
-| `authz.RepoSource` | none | A type for "a repo, or something that has one". Rust takes a `&Repo`. |
+| `authz.RepoSource` | `authz::DelegationSource` | Python takes a function from a DID to its repo. Rust takes a trait that answers with the repo's live delegations, so a source need not hold a whole repo. |
 | `authz.Revocation` | `authz::Revocation` |  |
 | `authz.Revocation.capability_cid` | `authz::Revocation::capability_cid` |  |
 | `authz.Revocation.capability_rkey` | `authz::Revocation::capability_rkey` |  |
@@ -516,8 +516,8 @@ Python to Rust.
 | `authz.WireGuardReconciler.revoke(reason=)` | `authz::Reconciler::revoke` | Always given in Rust. |
 | `authz.WireGuardReconciler.run` | `authz::Reconciler::reconcile` | A loop that calls `reconcile` is the application's, on its own runtime: the crate starts no task. |
 | `authz.WireGuardReconciler.run(interval=)` | none | See `run`. |
-| `authz.build_wireguard_service` | `authz::WireGuardPeer::uri` | Rust gives the `wg://` URI the service entry carries. The entry around it is a `Value` the builder writes: see `build_did_document`. |
-| `authz.build_wireguard_service(endpoint=)` | `authz::WireGuardPeer::endpoint` |  |
+| `authz.build_wireguard_service` | `authz::WireGuardPeer::service` |  |
+| `authz.build_wireguard_service(endpoint=)` | `authz::WireGuardPeer::at` |  |
 | `authz.check_overlay_support` | `authz::check_overlay_support` |  |
 | `authz.check_overlay_support(proc_root=)` | `authz::check_overlay_support` | Always given in Rust. |
 | `authz.live_capabilities` | `authz::live_capabilities` |  |
@@ -527,8 +527,8 @@ Python to Rust.
 | `authz.live_delegations(issuer=)` | `authz::live_delegations` |  |
 | `authz.overlay_address` | `authz::overlay_address` |  |
 | `authz.parse_wireguard_service` | `authz::WireGuardPeer::from_document` |  |
-| `authz.walk_delegation_chain` | not yet | Rust walks the chain inside `PeerServer::browser_caller` and does not offer the walk on its own, for a doorman that is not the browser gate's. |
-| `authz.walk_delegation_chain(now=)` | not yet | See `walk_delegation_chain`. |
+| `authz.walk_delegation_chain` | `authz::walk_delegation_chain` | The repos to read are an `authz::DelegationSource`: a `Repo`, a `RepoMirror`, several of either, a `PeerServer` for the repos it hosts, or a type of the builder's own. |
+| `authz.walk_delegation_chain(now=)` | `authz::walk_delegation_chain` | Rust always takes the time, in microseconds since the Unix epoch. |
 
 ## `fastatp.hooks`
 

@@ -69,7 +69,7 @@ use std::path::{Path, PathBuf};
 use fastatp_core::cid::Cid;
 use fastatp_core::continuity::{
     build_document, check_rotation_key_hash, doc_signing_multikey, rotation_key_hash, Chain,
-    ContinuityError,
+    ContinuityError, DocumentBuilder,
 };
 use fastatp_core::crypto::{
     decode_did_key, Algorithm, AnyPrivateKey, CryptoError, Curve, ROTATION_ALGORITHM,
@@ -858,13 +858,20 @@ impl Identity {
     /// pointing at the twin. Its key must match the chain head, which a
     /// resolver enforces.
     pub fn pretty_document(&self) -> Result<Value, IdentityError> {
+        Ok(self.document_builder()?.build()?)
+    }
+
+    /// The `did:web:<domain>` document, open for adding to: where the repo
+    /// is served, or a service entry such as the one a WireGuard key is
+    /// published in. Serve what it builds in place of
+    /// [`pretty_document`](Self::pretty_document), and build it again after
+    /// a rotation, because the signing key in it is the one held now.
+    pub fn document_builder(&self) -> Result<DocumentBuilder, IdentityError> {
         let (domain, chain) = self.web()?;
-        Ok(build_document(
-            &format!("did:web:{domain}"),
-            &self.signer.multikey(),
-            &[chain.twin_did()?],
-            &[],
-        ))
+        Ok(
+            DocumentBuilder::with_multikey(format!("did:web:{domain}"), self.signer.multikey())
+                .also_known_as([chain.twin_did()?]),
+        )
     }
 
     /// The twin's current document: the head of the continuity chain.

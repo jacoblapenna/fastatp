@@ -75,6 +75,7 @@ fn main() -> ExitCode {
         Some("lexicon") => lexicon::run(&args[1..]),
         Some("peer") => peer::run(&args[1..]),
         Some("serve-did") => net::serve_did(&args[1..]),
+        Some("document") => net::document(&args[1..]),
         Some("resolve") => net::resolve(&args[1..]),
         Some("serve-peer") => net::serve_peer(&args[1..]),
         Some("follow") => net::follow(&args[1..]),
@@ -83,7 +84,7 @@ fn main() -> ExitCode {
         _ => Err(
             "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
                   verify-resolved|verify-chain|any-did-key|sign-any|verify-any|authz|lexicon|peer|\
-                  serve-did|resolve|serve-peer|follow|app|channel> ..."
+                  serve-did|document|resolve|serve-peer|follow|app|channel> ..."
                 .into(),
         ),
     };

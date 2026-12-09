@@ -1,11 +1,19 @@
 //! A Rust peer on real sockets, on the `fastatp` crate alone: its DID
 //! server behind axum, and its resolvers over reqwest.
 //!
-//!   serve-did <state_dir> <domain> <port>
+//!   serve-did <state_dir> <domain> <port> [wg_public_key wg_endpoint]
 //!       Mint or load the did:web identity in `state_dir`, serve its
 //!       documents and chain on 127.0.0.1:<port> with the shelf intake on,
 //!       print one JSON line (`did`, `key`, `slug`) when listening, and
-//!       serve until killed.
+//!       serve until killed. With a WireGuard key, its document
+//!       publishes the key.
+//!   document
+//!       Build the DID document the JSON on stdin asks for (`did`, `key`
+//!       and any of `fragment`, `also_known_as`, `rotation_keys`,
+//!       `next_rotation_key_hashes`, `pds_endpoint`, `wireguard` as
+//!       `[key, endpoint|null]`, `services` as `[id, type, endpoint]`
+//!       triples) and print it as JSON. An option it does not know, or
+//!       one of the wrong shape, is refused.
 //!   resolve <did> [strict]
 //!       Resolve a did:key or did:web, its continuity twin checked; print
 //!       the document as JSON. Exit 1 with the refusal otherwise.
@@ -47,8 +55,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fastatp::app::{push_proof, Call, PeerApp};
-use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
+use fastatp::authz::WireGuardPeer;
+use fastatp::crypto::{decode_multikey, Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
+use fastatp::did::{DocumentBuilder, Service};
 use fastatp::identity::Identity;
 use fastatp::json;
 use fastatp::mirror::{MirrorError, RepoMirror};
@@ -63,6 +73,94 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 const NOTE: &str = "com.example.crossSyncNote";
 
+fn list_of_lists(services: Option<&serde_json::Value>) -> Result<Vec<Vec<String>>, String> {
+    let shape = "services must be a list of [id, type, endpoint]";
+    let Some(services) = services else {
+        return Ok(Vec::new());
+    };
+    let services = services.as_array().ok_or(shape)?;
+    let read = services.iter().map(|service| {
+        let parts = service.as_array()?.iter();
+        parts.map(|part| part.as_str().map(str::to_owned)).collect()
+    });
+    let read: Option<Vec<Vec<String>>> = read.collect();
+    read.ok_or(shape.into())
+}
+
+/// Build the document stdin asks for, on the `fastatp` crate alone.
+pub fn document(args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err("document (the options are JSON on stdin)".into());
+    }
+    let asked: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_reader(std::io::stdin()).map_err(|e| e.to_string())?;
+    const KNOWN: [&str; 9] = [
+        "did",
+        "key",
+        "fragment",
+        "also_known_as",
+        "rotation_keys",
+        "next_rotation_key_hashes",
+        "pds_endpoint",
+        "wireguard",
+        "services",
+    ];
+    if let Some(unknown) = asked.keys().find(|name| !KNOWN.contains(&name.as_str())) {
+        return Err(format!("{unknown} is not an option"));
+    }
+    // an option is absent, or it is of the shape asked for
+    let text = |name: &str| match asked.get(name) {
+        None => Ok(None),
+        Some(serde_json::Value::String(text)) => Ok(Some(text.as_str())),
+        Some(_) => Err(format!("{name} must be a string")),
+    };
+    let strings = |name: &str, items: &[serde_json::Value]| {
+        let texts = items.iter().map(|item| item.as_str().map(str::to_owned));
+        let texts: Option<Vec<String>> = texts.collect();
+        texts.ok_or(format!("{name} must be a list of strings"))
+    };
+    let list = |name: &str| match asked.get(name) {
+        None => Ok(Vec::new()),
+        Some(serde_json::Value::Array(items)) => strings(name, items),
+        Some(_) => Err(format!("{name} must be a list of strings")),
+    };
+    let key = decode_multikey(text("key")?.ok_or("key is required")?).map_err(|e| e.to_string())?;
+    let mut builder = DocumentBuilder::new(text("did")?.ok_or("did is required")?, &key)
+        .also_known_as(list("also_known_as")?)
+        .rotation_keys(list("rotation_keys")?)
+        .next_rotation_key_hashes(list("next_rotation_key_hashes")?);
+    if let Some(fragment) = text("fragment")? {
+        builder = builder.fragment(fragment);
+    }
+    if let Some(endpoint) = text("pds_endpoint")? {
+        builder = builder.pds_endpoint(endpoint);
+    }
+    if let Some(wireguard) = asked.get("wireguard") {
+        let shape = "wireguard must be [key, endpoint or null]";
+        let peer = match wireguard.as_array().map(Vec::as_slice) {
+            Some([serde_json::Value::String(key), endpoint]) => {
+                let peer = WireGuardPeer::new(key.as_str()).map_err(|e| e.to_string())?;
+                match endpoint {
+                    serde_json::Value::Null => peer,
+                    serde_json::Value::String(endpoint) => peer.at(endpoint.as_str()),
+                    _ => return Err(shape.into()),
+                }
+            }
+            _ => return Err(shape.into()),
+        };
+        builder = builder.service(peer.service().map_err(|e| e.to_string())?);
+    }
+    for service in list_of_lists(asked.get("services"))? {
+        let [id, kind, endpoint] = service.as_slice() else {
+            return Err("a service must be [id, type, endpoint]".into());
+        };
+        builder = builder.service(Service::new(id.as_str(), kind.as_str(), endpoint.as_str()));
+    }
+    let document = builder.build().map_err(|e| e.to_string())?;
+    println!("{}", json::from_value(&document));
+    Ok(())
+}
+
 pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -71,8 +169,12 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
 }
 
 pub fn serve_did(args: &[String]) -> Result<(), String> {
-    let [state, domain, port] = args else {
-        return Err("serve-did <state_dir> <domain> <port>".into());
+    let (state, domain, port, wireguard) = match args {
+        [state, domain, port] => (state, domain, port, None),
+        [state, domain, port, key, endpoint] => (state, domain, port, Some((key, endpoint))),
+        _ => {
+            return Err("serve-did <state_dir> <domain> <port> [wg_public_key wg_endpoint]".into())
+        }
     };
     let port: u16 = port.parse().map_err(|_| "port must be a number")?;
     runtime()?.block_on(async {
@@ -84,6 +186,18 @@ pub fn serve_did(args: &[String]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let documents = Arc::new(Documents::new());
         documents.publish(&identity).map_err(|e| e.to_string())?;
+        if let Some((key, endpoint)) = wireguard {
+            let peer = WireGuardPeer::new(key.as_str())
+                .map_err(|e| e.to_string())?
+                .at(endpoint.as_str());
+            let document = identity
+                .document_builder()
+                .map_err(|e| e.to_string())?
+                .service(peer.service().map_err(|e| e.to_string())?)
+                .build()
+                .map_err(|e| e.to_string())?;
+            documents.put_document("", document);
+        }
         let server = DidServer::new(domain.as_str(), documents.clone()).shelf(documents);
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
