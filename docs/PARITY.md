@@ -309,7 +309,6 @@ Python to Rust.
 | `RepoHandle.emit_identity` | `server::RepoHandle::emit_identity` |  |
 | `RepoHandle.emit_identity(handle=)` | `server::RepoHandle::emit_identity` | Always given in Rust. |
 | `RepoHandle.emit_sync` | `server::RepoHandle::emit_sync` |  |
-| `RepoHandle.expire` | `server::RepoHandle::unregister` | Python's second name for `unregister`; Rust has the one. |
 | `RepoHandle.expires_at` | `server::RepoHandle::expires_at` |  |
 | `RepoHandle.owner_pull` | `server::Hosting::owner_pull` | Chosen when the repo is registered; the Rust handle does not say it back. |
 | `RepoHandle.public` | `server::RepoHandle::public` |  |
@@ -404,7 +403,6 @@ Python to Rust.
 | `PrivateChannel.close` | `app::PrivateChannel::close` |  |
 | `PrivateChannel.did` | `app::PrivateChannel::did` |  |
 | `PrivateChannel.endpoint_host` | `app::PrivateChannel::attestation` | Read from the attestation the channel makes. |
-| `PrivateChannel.ephemeral_did` | `app::PrivateChannel::did` | Python's second name for `did`. |
 | `PrivateChannel.expires_at` | `app::PrivateChannel::expires_at` |  |
 | `PrivateChannel.handle` | `app::PrivateChannel::handle` |  |
 | `PrivateChannel.issuer_did` | `app::PrivateChannel::issuer_did` |  |
