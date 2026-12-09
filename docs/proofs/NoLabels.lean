@@ -79,6 +79,7 @@ theorem toggle_flips (k : ι) (s : ι → ZMod 2) :
 
 theorem bit_twice : ∀ x y : ZMod 2, x + y + y = x := by decide
 
+omit [Fintype ι] in
 /-- Flip it twice and nothing happened. -/
 theorem toggle_toggle (k : ι) (s : ι → ZMod 2) : toggle k (toggle k s) = s := by
   funext i
@@ -150,6 +151,7 @@ theorem coin_flip_until_you_know_them_all {k : ι}
   simp only [ne_eq] at even
   omega
 
+omit [Fintype ι] in
 /-- "Use a smarter model." Very well. Read every switch but `k` with any sensor,
 turn it into evidence of any kind, and hand that to any model anyone will ever
 train. It is still `Blind`, so the theorem above already has its number.
@@ -164,6 +166,7 @@ theorem a_smarter_model_is_still_blind {Evidence : Type*} (k : ι)
     simp [toggle, i.property]
   exact congrArg (fun v => model (sensor v)) same
 
+omit [DecidableEq ι] in
 /-- Then somebody in the basement shouts, "Mine's down!"
 
 If every switch posts its position, and what's posted reads back as what was
@@ -226,6 +229,7 @@ def power (Q : ι → ℝ) : ℝ := Q ⬝ᵥ liftOf r A Q
 /-- Each plan lifting through the other plan's drawdown. -/
 def cross (Q P : ι → ℝ) : ℝ := Q ⬝ᵥ (A *ᵥ P) + P ⬝ᵥ (A *ᵥ Q)
 
+omit [DecidableEq ι] in
 /-- The drawdowns add, and the bill multiplies. Run two pumping plans together
 and you pay for each alone, plus the crystal's cross term. -/
 theorem power_add (Q P : ι → ℝ) :
@@ -233,6 +237,7 @@ theorem power_add (Q P : ι → ℝ) :
   simp only [power, liftOf, cross, Matrix.mulVec_add, add_dotProduct, dotProduct_add]
   ring
 
+omit [DecidableEq ι] in
 theorem power_zero : power r A 0 = 0 := by simp [power]
 
 /-- Only well `i` running, at flow `q`. -/
@@ -252,9 +257,11 @@ A pump that's off interferes with nobody, and what you lose by not seeing a well
 is only the terms that well is in.
 -/
 
+omit [DecidableEq ι] in
 /-- If one side is off, there's no interference. You know that much for free. -/
 theorem off_settles_it (P : ι → ℝ) : cross A 0 P = 0 := by simp [cross]
 
+omit [DecidableEq ι] in
 /-- Kinder still: there are no three-well surprises. Know every pair and you
 know the field. The basement hides until the last switch. The aquifer only ever
 hides things two at a time. -/
@@ -285,7 +292,7 @@ theorem meters_add (f : ι → ℝ → ℝ) {i j : ι} (hij : i ≠ j) (q p : �
   by_cases hk : k = i
   · subst hk
     simp [justWell, hij]
-  · simp only [justWell, Pi.add_apply, Pi.zero_apply, if_neg hk, zero_add]
+  · simp only [justWell, Pi.add_apply, Pi.zero_apply, hk, ite_false, zero_add]
     ring
 
 /-- So it has to be wrong. Take any two wells. If the reports come within `ε` of
@@ -365,6 +372,7 @@ theorem the_others_did_it (Q : ι → ℝ) (i : ι) :
   simp only [Pi.sub_apply, liftOf, alone, Pi.add_apply, Matrix.mulVec, dotProduct]
   linarith
 
+omit [DecidableEq ι] in
 /-- The bill splits clean in two: what the wells would cost as strangers, plus
 what they cost as neighbors. -/
 theorem the_bill_splits (Q : ι → ℝ) :
@@ -387,10 +395,12 @@ everywhere else. That part it can't know alone. That part is the light.
 /-- What the next gallon costs at each well. -/
 def price (Q : ι → ℝ) : ι → ℝ := liftOf r A Q + Aᵀ *ᵥ Q
 
+omit [DecidableEq ι] in
 theorem swap (Q d : ι → ℝ) : d ⬝ᵥ (Aᵀ *ᵥ Q) = Q ⬝ᵥ (A *ᵥ d) := by
   rw [Matrix.mulVec_transpose, Matrix.dotProduct_mulVec]
   exact dotProduct_comm _ _
 
+omit [DecidableEq ι] in
 /-- Change the plan by `d`, and the bill changes by `d` at today's prices, plus
 the drawdown `d` makes for itself. Exactly, not approximately. -/
 theorem change_the_plan (Q d : ι → ℝ) :
@@ -399,6 +409,7 @@ theorem change_the_plan (Q d : ι → ℝ) :
   simp only [power, liftOf, price, Matrix.mulVec_add, add_dotProduct, dotProduct_add]
   linarith
 
+omit [DecidableEq ι] in
 /-- Shift flow from the expensive wells to the cheap ones by this rule, and the
 town gets precisely the water it got before. -/
 theorem same_water [Nonempty ι] (Q p : ι → ℝ) (step : ℝ) :
@@ -412,6 +423,7 @@ theorem same_water [Nonempty ι] (Q p : ι → ℝ) (step : ℝ) :
   rw [Finset.sum_sub_distrib, ← Finset.mul_sum, z]
   ring
 
+omit [DecidableEq ι] in
 /-- When do you stop? When the next gallon costs the same everywhere. From
 there, any other way to deliver the same water costs extra, and this is exactly
 how much: what your spread wastes is the drawdown of your distance from it. -/
@@ -425,6 +437,7 @@ theorem what_a_bad_spread_wastes (Q d : ι → ℝ) (c : ℝ)
   rw [change_the_plan, hz]
   ring
 
+omit [DecidableEq ι] in
 /-- And so nothing beats it. (`A` should not hand out free lunches: no plan that
 only moves water around may have negative drawdown. Pump limits are ignored; a
 well pinned at its limit needs its own rule.) -/
@@ -466,6 +479,7 @@ theorem downhill {g : ℝ → ℝ} (hg : Antitone g) (x y : ℝ) :
 
 variable {r A}
 
+omit [DecidableEq ι] in
 /-- **The field is always being pulled home.**
 
 An aquifer doesn't react to the flow this instant. It reacts to the flow it has
@@ -505,6 +519,7 @@ theorem pulled_home {f : ι → ℝ → ℝ} (curves : ∀ i, Antitone (f i))
     Finset.sum_nonpos (fun i _ => downhill (curves i) _ _)
   linarith
 
+omit [DecidableEq ι] in
 /-- There is only one home. However many wells, whatever their pumps, the field
 can't settle in two different places, as long as every pumping plan costs some
 drawdown (`A` is positive definite). -/
@@ -640,13 +655,12 @@ exactly the flow its own lift asks for. -/
 theorem row_settles : Settled rowRest rowA rowPump rowSettled := by
   intro i
   fin_cases i <;>
-    simp [rowSettled, rowPump, liftOf, rowRest, rowA, Matrix.mulVec, dotProduct,
-      Fin.sum_univ_three] <;> norm_num
+    simp [rowSettled, rowPump, liftOf, rowRest, rowA] <;> norm_num
 
 theorem row_has_no_free_lunch :
     ∀ d : Fin 3 → ℝ, ∑ i, d i = 0 → 0 ≤ d ⬝ᵥ (rowA *ᵥ d) := by
   intro d _
-  simp [rowA, dotProduct, Matrix.mulVec, Fin.sum_univ_three, Matrix.vecHead]
+  simp [rowA, dotProduct, Matrix.mulVec, Fin.sum_univ_three]
   nlinarith [sq_nonneg (d 0 + d 1), sq_nonneg (d 1 + d 2), sq_nonneg (d 0 + d 2),
     sq_nonneg (d 0), sq_nonneg (d 1), sq_nonneg (d 2)]
 
@@ -657,8 +671,7 @@ theorem row_best_is_best (Q' : Fin 3 → ℝ) (sameWater : ∑ i, Q' i = ∑ i, 
   apply same_price_is_best rowRest rowA rowBest Q' (11500/37) _ row_has_no_free_lunch sameWater
   intro i
   fin_cases i <;>
-    simp [price, rowBest, liftOf, rowRest, rowA, Matrix.mulVec, dotProduct,
-      Fin.sum_univ_three, Matrix.transpose_apply] <;> norm_num
+    simp [price, rowBest, liftOf, rowRest, rowA] <;> norm_num
 
 /-- **Home isn't cheap.** The settled field and the cheapest one deliver the
 same water, and the settled field costs 498 for every 494 the cheapest costs
@@ -673,7 +686,7 @@ theorem home_is_not_cheap :
       power rowRest rowA rowSettled = 498000000 / 1369 ∧
       power rowRest rowA rowBest = 494000000 / 1369 := by
   refine ⟨?_, ?_, ?_⟩ <;>
-    simp [rowBest, rowSettled, power, liftOf, rowRest, rowA, Matrix.mulVec, dotProduct,
+    simp [rowBest, rowSettled, power, liftOf, rowRest, rowA, dotProduct,
       Fin.sum_univ_three] <;> norm_num
 
 /-! ## Open questions

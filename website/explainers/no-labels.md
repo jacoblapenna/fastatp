@@ -388,7 +388,7 @@ cd nolabels
 lake env lean NoLabels.lean
 ```
 
-It prints some linter warnings about unused arguments and no errors, which
-means every proof was accepted. Names in Mathlib drift between
+It prints nothing, no error and no warning, which means every proof was
+accepted. Names in Mathlib drift between
 versions, so a newer one may need a proof repaired. Repair the proof, never
 the claim.
