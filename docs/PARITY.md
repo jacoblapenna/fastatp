@@ -22,8 +22,8 @@ waiting to happen. A row is one of four kinds:
   method in Rust, or a function where Python has a method.
 - **none**, with the reason: an idiom one language has and the other does
   not need.
-- **not yet**: Rust has no counterpart and should. These are the gaps
-  left; there should be none by the time Rust is the first front end.
+- **not yet**: Rust has no counterpart and should. No row says so as of
+  0.4.6; one that appears is a gap to close.
 - **Python changes in 0.5.0**, in the note: the two differ and Rust is
   the better of them, so Python moves in the next release that may break.
 
