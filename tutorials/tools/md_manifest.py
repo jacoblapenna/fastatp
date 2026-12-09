@@ -1,14 +1,15 @@
 """Turn a tutorial's markdown into the score the conductor plays.
 
-python md_manifest.py GETTING_STARTED.md > GETTING_STARTED.json
+python md_manifest.py PEER.md > PEER.json
 
 The markdown is the score. The conductor cues each step to the machine that
 plays it. Most steps come straight from what the guide already says: a ```bash
 block whose lines read `./lab.sh <machine> <command>` is that machine's line,
 every ``### `name.py` `` section (its first paragraph and its first ```python
 block) is a lab file the screen knows, shown beside the machine whose command
-runs it, open at the part the command reaches, and every image is a picture the
-screen can show,
+runs it, open at the part the command reaches (a section with no ```python
+block is a file an earlier guide quotes in full: its text is read from the
+lab), and every image is a picture the screen can show,
 a `> 🔑 **Key concept: ...**` blockquote (or `⚠️ **Important: ...**`, or
 `💡 **Did you know: ...**`) is a pause with a "Got it", and each
 paragraph of prose is a caption: one press of Next each, flushed before the
@@ -34,7 +35,13 @@ GitHub and fastatp.com do not render:
                                           tells them in, and the menu lists them
   <!-- @demo run bob: <command> -->       a line the prose describes but no block shows;
                                           directly before a bash block it replaces the block
+                                          (what the show runs where a person would type or
+                                          paste), and a listing under that block is held to
+                                          what this command prints
   <!-- @demo skip -->                     the next bash block is for a person, not the screen
+  <!-- @demo setup -->                    the next bash block puts the machines where an earlier
+                                          guide left them: the show runs its commands at once,
+                                          with no press of Next, and holds each to exit 0
   <!-- @demo save rkey <literal> [from N] -->
                                           the Nth command of the last block returned a uri;
                                           later commands get its rkey wherever <literal> appears
@@ -115,8 +122,9 @@ Standard library only, so it runs anywhere the guide does.
 import json
 import re
 import sys
+from pathlib import Path
 
-LAB = re.compile(r"^\./lab\.sh (\S+)(?: (.*))?$")
+LAB_LINE = re.compile(r"^\./lab\.sh (\S+)(?: (.*))?$")
 CAPTURE = re.compile(r"^(\w+)=\$\((.*)\)$")
 FILE_HEADING = re.compile(r"^### `([\w.]+)`")  # a section that shows one lab file
 IMAGE = re.compile(r"^!\[(.*?)\]\((\S+)\)$")  # a picture, on a line of its own
@@ -196,8 +204,19 @@ DEVICES = ("app", "phone")  # this browser, and the second device
 ACTIONS = {"click": 1, "tick": 1, "copy": 3, "reload": 0}  # what a `do` cue can do, and its words
 LONG_RUNNING = ("follow.py", "tail.py")  # these stay up until Ctrl-C, or until they give up
 
+# Where the lab's files are: beside the tools in the repository, and beside
+# this file in the conductor's image, which keeps them all in one folder.
+HERE = Path(__file__).resolve().parent
+LAB = HERE.parent / "lab" if (HERE.parent / "lab").is_dir() else HERE
 
-def parse(text: str) -> dict:
+
+def visible(step: dict) -> bool:
+    """Whether a step is one press of Next. A setup command is not: the show
+    runs it on the way to the first thing it shows."""
+    return step["kind"] in VISIBLE and not step.get("setup")
+
+
+def parse(text: str, lab: Path | None = None) -> dict:
     machines: list[str] = []
     peer = "peer.py"  # the program the machines run
     peers: dict[str, str] = {}  # a machine's own program, where the guide gives one
@@ -210,6 +229,7 @@ def parse(text: str) -> dict:
     recent_image: list | None = None  # [path, paragraphs since]: a picture a concept may inherit
     replace_next_bash = False  # run directives just stood in for the next block
     skip_next_bash = False
+    setup_cue: int | None = None  # its line: the next bash block is setup
     skip_next_para = False  # a terminal directive on its own line: the next paragraph is typing
     in_terminal = False  # inside a terminal span that started in an earlier paragraph
     last_block: list[dict] = []  # the run steps of the last bash block, for save
@@ -236,7 +256,7 @@ def parse(text: str) -> dict:
         capture = None
         if m := CAPTURE.match(line):
             capture, line = m.group(1), m.group(2)
-        m = LAB.match(line)
+        m = LAB_LINE.match(line)
         if m is None:
             return None  # cd lab, echo "$CH", ./lab.sh up: the person's own shell, not a machine's
         who, rest = m.group(1), m.group(2) or ""
@@ -323,12 +343,19 @@ def parse(text: str) -> dict:
                     "display": f"./lab.sh {who.strip()} {cmd.strip()}",
                     "bg": any(s in cmd for s in LONG_RUNNING),
                 }
-                if code := code_for(cmd):  # a script it runs opens beside the machine
+                if code_cue:  # a cue above it says where it reaches
+                    step["code"], code_cue = dict(code_cue), None
+                elif code := code_for(cmd):  # a script it runs opens beside the machine
                     step["code"] = code
+                if fails_cue:  # the cue above it says this one is meant to be refused
+                    step["fails"], fails_cue = True, None
                 emit(step)
+                last_block = [step]  # a listing under it is this command's output
                 replace_next_bash = True
             elif verb == "skip":
                 skip_next_bash = True
+            elif verb == "setup":
+                setup_cue = i
             elif verb == "terminal":
                 skip_next_para = True
             elif verb == "/terminal":
@@ -533,11 +560,21 @@ def parse(text: str) -> dict:
                 block = [
                     s for s in (command(c) for c in joined if c and not c.startswith("#")) if s
                 ]
+                if setup_cue is not None:
+                    if not block or any(s["kind"] != "run" or s["bg"] for s in block):
+                        raise SystemExit(
+                            f"line {setup_cue}: @demo setup needs a bash block of commands"
+                            " that end (no reboot, nothing left running)"
+                        )
+                    for s in block:
+                        s["setup"] = True
+                        s.pop("code", None)  # nothing is on show yet
+                    setup_cue = None
                 if block:
                     emit_say()
                     recent_image = None  # a command between them: not the concept's picture
                     for s in block:
-                        if code_cue and s["kind"] in ("run", "restart"):
+                        if code_cue and s["kind"] in ("run", "restart") and not s.get("setup"):
                             s["code"] = dict(code_cue)  # the cue above said where this reaches
                         emit(s)
                     last_block = [s for s in block if s["kind"] == "run"]
@@ -661,6 +698,16 @@ def parse(text: str) -> dict:
 
     if commit_cue:
         raise SystemExit(f"line {commit_cue[0]}: @demo commit needs a ```json record under it")
+    if setup_cue is not None:
+        raise SystemExit(f"line {setup_cue}: @demo setup needs a bash block under it")
+    for name, shown in files.items():
+        if shown["gloss"] and not shown["text"]:
+            # a file an earlier guide quotes in full: this one says what it is
+            # for and links there, and the screen still needs its text
+            source = (lab or LAB) / name
+            if not source.is_file():
+                raise SystemExit(f"### `{name}` quotes no code, and the lab has no {name}")
+            shown["text"] = source.read_text(encoding="utf-8").rstrip("\n")
     if app is not None and app["machine"] not in machines:
         raise SystemExit(
             f"line {app['line']}: @demo app is served by {app['machine']}, not in the cast"
@@ -722,8 +769,8 @@ def chapters(steps: list[dict]) -> list[dict]:
             "blurb": g[0].get("blurb", ""),
             "start": g[0]["id"],
             "concepts": [s["title"] for s in g if s["kind"] == "concept"],
-            "presses": sum(1 for s in g if s["kind"] in VISIBLE),
-            "commands": sum(1 for s in g if s["kind"] == "run"),
+            "presses": sum(1 for s in g if visible(s)),
+            "commands": sum(1 for s in g if s["kind"] == "run" and not s.get("setup")),
             "turns": sum(1 for s in g if s["kind"] == "you"),  # what the viewer does in the app
         }
         for g in ordered

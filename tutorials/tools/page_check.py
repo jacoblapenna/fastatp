@@ -123,7 +123,9 @@ async def check(page: Page, url: str) -> list[str]:
     step = await page.js(
         "Number((document.querySelector('.progress')?.title.match(/step (\\d+)/) || [])[1])"
     )
-    played = [s for s in score["steps"][: int(step or 0)] if s["kind"] in VISIBLE]
+    played = [
+        s for s in score["steps"][: int(step or 0)] if s["kind"] in VISIBLE and not s.get("setup")
+    ]
     if len(played) < 2:
         return [*found, "the show has not been played: play it first, then check the page"]
     await page.js("document.querySelector('.overlay .close').click()")

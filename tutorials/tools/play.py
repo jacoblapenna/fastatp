@@ -75,6 +75,8 @@ SHAPES = [
     ("a twin's name", r"(?<=:)[a-z2-7]{24,40}(?![a-z0-9.])", r"[a-z2-7]{24,40}"),
     ("a record key or a rev", r"(?<![a-z0-9])3[a-z2-7]{12}(?![a-z0-9])", r"3[a-z2-7]{12}"),
     ("a value cut short", r"[A-Za-z0-9+/]{4,}(?=\.\.\.)", r"[A-Za-z0-9+/=]+"),
+    # 24 words from the lab's list, as peer.py and rotate.py print a rotation key
+    ("a key in words", r"(?:[a-z]{3,8} ){23}[a-z]{3,8}", r"[a-z]{72,192}"),
 ]
 SPOT = re.compile("|".join(f"(?P<s{n}>{spot})" for n, (_, spot, _) in enumerate(SHAPES)))
 
