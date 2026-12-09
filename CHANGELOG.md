@@ -34,6 +34,19 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `did:key` identity has no document to add to). The same options
   give the same document in both languages, and a test holds a Python
   peer granting a Rust one by the document it serves.
+- `authz::walk_delegation_chain` (Rust) answers "is this pen vouched for
+  by that DID, right now" with the chain of delegation records that says
+  so, as Python's function of the same name does. It reads the repos an
+  `authz::DelegationSource` gives it: a `Repo`, a `RepoMirror`, several
+  of either, a `PeerServer` for the repos it hosts, or any type a
+  builder implements `DelegationSource` for. The browser gate walked the
+  chain already, and now does it with this; a builder's own
+  `CallerResolver` can call it to decide whom a pen speaks for. The
+  same repos give the same chain in both languages, held by a test.
+  Where two
+  chains reach a pen, Rust now takes the one vouched for first in the
+  repo, as Python does; it used to take the one whose DID sorted first.
+  Whether a pen is vouched for never depended on it.
 - `PeerServer::hosted` (Rust) gives the handle of a repo the server
   hosts, by DID, as Python's `hosted_repo` gives the repo.
   `authz::Delegation::is_expired` (Rust) says whether a delegation has
