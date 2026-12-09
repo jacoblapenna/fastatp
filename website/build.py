@@ -47,6 +47,8 @@ PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
 # found by globbing, so a new doc becomes a page without touching this.
 FIXED = {
     "README.md": "/readme/",
+    # the `fastatp` crate's own page on crates.io: the README for Rust
+    "rust/crates/fastatp/README.md": "/rust/",
     "PHILOSOPHY.md": "/philosophy/",
     "CHANGELOG.md": "/changelog/",
     "CONTRIBUTING.md": "/contributing/",
@@ -861,6 +863,10 @@ DESCRIPTIONS = {
         "What has been checked and by what, what has not been done, and the known limits: "
         "the page to read before deciding whether FastATP fits."
     ),
+    "/rust/": (
+        "The README of the `fastatp` crate: how to install the Rust front end, what "
+        "it offers, its features, and how it stands beside the Python package."
+    ),
     "/readme/": (
         "What FastATP does, how it compares with MCP and A2A and when they fit better, "
         "how to install it, and a five-minute example that signs a record and verifies it."
@@ -898,7 +904,7 @@ DESCRIPTIONS = {
 }
 
 # The pages a model should read first, and the ones llms-full.txt carries whole.
-CORE = ("/status/", "/readme/", "/philosophy/", "/tutorials/agents/", "/")
+CORE = ("/status/", "/readme/", "/rust/", "/philosophy/", "/tutorials/agents/", "/")
 NOT_FASTAPI = "The name is FastATP, for the AT Protocol (atproto). It is not FastAPI."
 
 
@@ -935,6 +941,10 @@ def llms_txt(pages: list[Page]) -> str:
             "",
             NOT_FASTAPI,
             "",
+            "It is one core, written in Rust, with two front ends that carry the same",
+            "version and put the same bytes on the wire: `pip install fastatp` for",
+            "Python and `cargo add fastatp` for Rust.",
+            "",
             "Each document on this site has a markdown copy: replace the trailing",
             "slash of its address with `.md` (the home page is `/index.md`). The",
             "search page and the 404 page have none.",
@@ -951,6 +961,11 @@ def llms_txt(pages: list[Page]) -> str:
             "",
             "## API reference",
             "",
+            *(
+                [f"- [The Rust reference]({SITE}{RUST_HOME}): the `fastatp` crate, from rustdoc."]
+                if rust_built()
+                else []
+            ),
             *map(row, reference),
             "",
             "## Handlers",
@@ -960,11 +975,6 @@ def llms_txt(pages: list[Page]) -> str:
             "`PeerServer` have the same ones.",
             "",
             *HANDLERS,
-            *(
-                [f"- [The Rust reference]({SITE}{RUST_HOME}): the `fastatp` crate, from rustdoc."]
-                if rust_built()
-                else []
-            ),
             "",
             "## Docs",
             "",
@@ -1061,6 +1071,7 @@ def build(
     landing = next(p for p in pages if p.url == "/")
     landing.title, landing.description = "FastATP", PROJECT["description"]
     next(p for p in pages if p.url == "/readme/").title = "README"
+    next(p for p in pages if p.url == "/rust/").title = "The Rust crate"
     for p in pages:
         p.description = p.description or DESCRIPTIONS.get(p.url, "")
     series = guides()
