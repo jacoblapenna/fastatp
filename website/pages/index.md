@@ -96,7 +96,8 @@ as software gets cheap. More on the beliefs above will follow.
 ## Resources
 
 [The resources](../resources/README.md): an interactive explainer of how a
-repo's tree keeps its records in order, and design notes on PeerApp (the
+repo's tree keeps its records in order. [The docs](../docs/README.md) hold
+the design notes on PeerApp (the
 framework you build tools, agents and workloads with), hosted peers that
 never hold your key, running the tests, and how FastATP differs from the
 `atproto` Python SDK and the Python WireGuard tools.

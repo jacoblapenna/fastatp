@@ -16,3 +16,17 @@
 .top nav a[aria-current] { text-decoration: underline; text-underline-offset: 5px; }
 
 .top a:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+
+/* Docs is a tab and a menu. The tab is a link to the page that lists every
+   doc, so a tap always gets there; under a pointer or a keyboard the pages
+   below it open as a list. No script: hover and focus open it. */
+.top .menu { position: relative; }
+.top .menu .under {
+  display: none; position: absolute; top: 100%; left: -14px; z-index: 20;
+  flex-direction: column; gap: 6px; min-width: 150px; padding: 10px 14px;
+  background: var(--color-surface); border: 1px solid var(--color-border);
+  border-radius: var(--radius-md); box-shadow: var(--shadow-strong);
+}
+/* the list starts where the tab ends, so the pointer never leaves both */
+.top .menu .under::before { content: ""; position: absolute; left: 0; right: 0; top: -8px; height: 8px; }
+.top .menu:hover .under, .top .menu:focus-within .under { display: flex; }
