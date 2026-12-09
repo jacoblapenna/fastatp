@@ -140,16 +140,36 @@ impl SyncEvent {
         entries_dict(py, self.event.load().map_err(Error::from)?)
     }
 
-    /// What a verified `#sync` means for a follower whose tree root is
-    /// `local_data`: `("confirmed", None)`, `("resync", None)`, or
-    /// `("loaded", entries)`.
-    #[pyo3(signature = (local_data))]
+    /// Refuse a state the follower is already at or past: `local_rev` and
+    /// `local_data` are the rev and tree root of the commit it holds
+    /// (None when it holds nothing yet).
+    #[pyo3(signature = (what, local_rev, local_data))]
+    fn advances(
+        &self,
+        what: &str,
+        local_rev: Option<&str>,
+        local_data: Option<&Bound<'_, PyCid>>,
+    ) -> PyResult<()> {
+        let what = match what {
+            "checkpoint" => "checkpoint",
+            "#sync" => "#sync",
+            _ => "#commit",
+        };
+        let local = one_commit(local_rev, local_data)?;
+        Ok(self.event.advances(what, local).map_err(Error::from)?)
+    }
+
+    /// What a verified `#sync` means for a follower whose last commit has
+    /// the rev `local_rev` and tree root `local_data`: `("confirmed",
+    /// None)`, `("resync", None)`, or `("loaded", entries)`.
+    #[pyo3(signature = (local_rev, local_data))]
     fn apply_sync<'py>(
         &self,
         py: Python<'py>,
+        local_rev: Option<&str>,
         local_data: Option<&Bound<'py, PyCid>>,
     ) -> PyResult<(&'static str, Option<Bound<'py, PyDict>>)> {
-        let local = local_data.map(|cid| &cid.get().inner);
+        let local = one_commit(local_rev, local_data)?;
         Ok(
             match self
                 .event
@@ -210,5 +230,21 @@ impl SyncEvent {
             ))?;
         }
         Ok((changes, records, blocks_dict(py, &applied.blocks)?))
+    }
+}
+
+/// The rev and tree root of the commit a follower holds, or None when it
+/// holds nothing. Half a state would skip the checks that need the other
+/// half.
+fn one_commit<'a>(
+    local_rev: Option<&'a str>,
+    local_data: Option<&'a Bound<'_, PyCid>>,
+) -> PyResult<Option<(&'a str, &'a Cid)>> {
+    match (local_rev, local_data) {
+        (Some(rev), Some(data)) => Ok(Some((rev, &data.get().inner))),
+        (None, None) => Ok(None),
+        _ => Err(PyValueError::new_err(
+            "local_rev and local_data are one commit: give both or neither",
+        )),
     }
 }

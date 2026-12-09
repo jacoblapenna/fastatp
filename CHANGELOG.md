@@ -15,6 +15,31 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Security
+
+- A follower no longer goes back to an older state of a repo it follows.
+  A signed commit stays validly signed for ever, so anyone who once saw an
+  old `#sync` event, or an old copy of the repo, could send it to a
+  follower again, and the follower (`RepoMirror`, and so `PeerApp`)
+  adopted it: the signature was checked and the rev was not. Records the
+  producer had since deleted came back, and a deleted record is how a
+  capability is revoked, so a revoked grant could be granted again to that
+  follower. A `#sync` or a checkpoint at a rev older than the commit held,
+  or at the same rev over another tree, is now refused and nothing
+  changes; so is one older than a state an earlier `#sync` named and the
+  follower has yet to fetch. A `#commit` at the rev held or before it is
+  refused as stale too, where it used to be taken for a gap and answered
+  by fetching the repo: a replay can no longer ask for a fetch. Python
+  raises the new `StaleEvent` for an event and `StaleCheckpoint` for a
+  checkpoint; Rust refuses with `SyncError::Stale`. To a refusal handler a
+  stale event is an ordinary bad event, dropped by default; a stale
+  checkpoint is a recovery that failed, as any checkpoint that does not
+  verify is. While a state a `#sync` named is still to be fetched, a
+  `#commit` from before it is stale as well. The very state a follower
+  holds, sent again as a `#sync` or a checkpoint, still changes none of
+  its records. A follower that means to go back
+  to an older state starts a new mirror.
+
 ### Fixed
 
 - A hand-written Python `Lexicon` class with a union of plain nested

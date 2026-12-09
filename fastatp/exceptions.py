@@ -101,9 +101,26 @@ class HeadMoved(RepoError):
 
 
 class StaleCheckpoint(RepoError):
-    """A checkpoint CAR whose head rev is not newer than the one the repo
-    already has: a replay, or an older copy. Refused before any state
-    changes (``Repo.import_car(..., newer_than=...)``)."""
+    """A checkpoint CAR older than the state already held: a replay, or an
+    older copy. Refused before any state changes.
+
+    ``Repo.import_car(..., newer_than=...)`` refuses any head rev that is
+    not strictly newer. A follower's ``RepoMirror.load_checkpoint`` refuses
+    an older rev, and the same rev over another tree; the very state it
+    holds, loaded again, is taken and changes nothing."""
+
+
+class StaleEvent(RepoError):
+    """A ``#sync`` or ``#commit`` from before the state a follower holds:
+    an old event sent again. Its signature is as good as the day it was
+    made, which is why the rev is checked: adopting it would bring back
+    records the producer has since deleted, and a deleted record is how a
+    capability is revoked. Nothing changes, and nothing is fetched.
+
+    A ``#commit`` is stale at the rev held or any before it. A ``#sync``
+    is stale at an older rev, or at the same rev over another tree; the
+    very state held, sent again, is taken. A ``#commit`` that is newer and
+    does not build on the commit held is a :class:`CommitGap`, not this."""
 
 
 class FirehoseErrorFrame(RepoError):
