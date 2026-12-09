@@ -107,7 +107,13 @@ Generic over the developer's own `Lexicon` subclasses. Handlers do not return
 HTTP; they write records into the app's repo (which broadcasts on the
 firehose).
 
+<!-- example: quote_app -->
 ```python
+from fastatp import Envelope, Lexicon, PeerApp
+from fastatp.lex.types import Tid
+from fastatp.tid import generate_tid
+
+
 # The developer defines their OWN records (their namespace, not ours):
 class QuoteRequest(Lexicon):
     nsid = "com.acme.fx.quoteRequest"
@@ -123,17 +129,65 @@ class Quote(Lexicon):
 
 
 # The framework we ship:
-app = PeerApp(peer, server, reconciler)  # one DID's peer + PeerServer + reconciler
+app = PeerApp(server, reconciler)  # one DID's PeerServer + reconciler
 
 
 @app.on(QuoteRequest)  # dispatch by $type — any Lexicon subclass
 async def price_it(req: QuoteRequest, ctx: Envelope) -> None:
     # ctx: issuer_did, record_cid, received_at — the record is already
-    # verified (commit signature, MST membership, rotation-key ban, authorize
-    # hook) and parsed. The handler just does work.
+    # verified (commit signature, MST membership, rotation-key ban)
+    # and parsed. The handler just does work.
     await app.emit(
         "com.acme.fx.quote", generate_tid(), Quote(context_id=req.context_id, price=quote(req))
     )
+```
+
+```rust
+use fastatp::app::{Envelope, PeerApp};
+use fastatp::lexicon::Lexicon;
+use fastatp::tid::generate_tid;
+
+// The developer defines their OWN records (their namespace, not ours):
+#[derive(Lexicon)]
+#[lexicon(nsid = "com.acme.fx.quoteRequest")]
+struct QuoteRequest {
+    #[lexicon(format = "tid")]
+    context_id: String,
+    pair: String,
+    notional: i64,
+}
+
+#[derive(Lexicon)]
+#[lexicon(nsid = "com.acme.fx.quote")]
+struct Quote {
+    #[lexicon(format = "tid")]
+    context_id: String,
+    price: String,
+}
+
+// The framework we ship: one DID's PeerServer, a resolver, and the
+// WireGuard interface the app's reconciler works
+let app = PeerApp::builder(server, resolver)
+    .wireguard(interface)
+    .build();
+
+let quotes = app.clone();
+// dispatch by $type: any struct with #[derive(Lexicon)]
+app.on_record(move |req: QuoteRequest, _ctx: Envelope| {
+    let quotes = quotes.clone();
+    async move {
+        // ctx: issuer_did, record_cid, received_at. The record is already
+        // verified (commit signature, MST membership, rotation-key ban)
+        // and read as a QuoteRequest. The handler just does work.
+        let answer = Quote {
+            context_id: req.context_id,
+            price: quote(&req.pair),
+        };
+        let rkey = generate_tid();
+        quotes.emit(Quote::NSID, &rkey, answer.to_value()?).await?;
+        Ok(())
+    }
+});
 ```
 
 Required surface — all generic, nothing domain-specific:
@@ -258,6 +312,7 @@ Ergonomic sugar over the primitives above. Each stays optional and must not
 smuggle in an application schema or a required third party. See `PHILOSOPHY.md`
 "How the market gets built" for the model these serve.
 
+<!-- example: admit_and_advertise -->
 ```python
 # --- admitting the sender: reply-path bootstrapping -----------------------
 @tool_app.on(InspectionRequest)
@@ -272,12 +327,17 @@ async def handle(req: InspectionRequest, ctx: Envelope) -> None:
     await tool_app.admit(ctx.issuer_did)
     ...
 
-# --- advertise + publish_schemas: opt-in public discovery -----------------
-@tool_app.on(InspectionRequest, advertise=True)    # this lexicon is public-facing
-async def handle_public(...): ...
 
-@tool_app.on(InternalReindex)                       # advertise defaults False -> NOT published
-async def handle_private(...): ...
+# --- advertise + publish_schemas: opt-in public discovery -----------------
+# (shown apart; in one app a second @on for a lexicon replaces the first,
+# so put advertise=True on the handler above)
+@tool_app.on(InspectionRequest, advertise=True)  # this lexicon is public-facing
+async def handle_public(req: InspectionRequest, ctx: Envelope) -> None: ...
+
+
+@tool_app.on(InternalReindex)  # advertise defaults False -> NOT published
+async def handle_private(req: InternalReindex, ctx: Envelope) -> None: ...
+
 
 published = await tool_app.publish_schemas()
 # Writes a com.atproto.lexicon.schema record, keyed by the lexicon's NSID,
@@ -286,17 +346,73 @@ published = await tool_app.publish_schemas()
 # so publication is per-lexicon opt-in, never "publish everything I handle".
 # Returns the schema docs so you can also post them to a bulletin board.
 
+
 # --- sovereign admission negotiation (edge business logic) ----------------
 # A private worker, publicly discoverable, that decides its own admission policy.
 # The front desk is a PUBLIC (ungated) peer; the worker firehose is admitted-only.
 @frontdesk_app.on(AdmissionRequest)
 async def consider(ask: AdmissionRequest, ctx: Envelope) -> None:
-    if my_policy_accepts(ask, ctx.issuer_did):      # proof-of-need, payment, OAuth,
-        await worker_app.admit(ctx.issuer_did)      # human approval — the tool's choice.
+    if my_policy_accepts(ask, ctx.issuer_did):  # proof-of-need, payment, OAuth,
+        await worker_app.admit(ctx.issuer_did)  # human approval — the tool's choice.
     # admit() adds the WireGuard peer; the requester can now reach the private
     # worker firehose. admit()/evict() wrap reconciler.grant/revoke. Whatever
     # policy runs here is this tool's edge business logic, never the substrate —
     # an OAuth check here gates nothing for any other peer (PHILOSOPHY.md).
+```
+
+```rust
+// --- admitting the sender: reply-path bootstrapping -----------------------
+let admits = tool_app.clone();
+tool_app.on_record(move |_req: InspectionRequest, ctx: Envelope| {
+    let admits = admits.clone();
+    async move {
+        // Admit the sender so it can subscribe to THIS peer's firehose and hear
+        // the reply. Without it a first-time sender isn't admitted to your
+        // firehose and your response broadcasts where they can't reach it.
+        // Admission is a sovereign act, so the handler says it: no flag does it
+        // unasked. It grants subscribe on your WHOLE firehose (the DID/repo is
+        // the boundary); for reply-only exposure, reply from a dedicated response
+        // DID/repo instead.
+        admits.admit(&ctx.issuer_did, Grant::default()).await?;
+        Ok(())
+    }
+});
+
+// --- advertise + publish_schemas: opt-in public discovery -----------------
+tool_app.advertise::<InspectionRequest>(); // this lexicon is public-facing
+
+// handled, and never advertised -> NOT published
+tool_app.on_record(|_req: InternalReindex, _ctx: Envelope| async { Ok(()) });
+
+let published = tool_app.publish_schemas().await?;
+// Writes a com.atproto.lexicon.schema record, keyed by the lexicon's NSID,
+// into this peer's repo for every advertised type — and ONLY those. A tool
+// routinely supports lexicons it does NOT want to advertise
+// (internal/admin/privileged), so publication is per-lexicon opt-in, never
+// "publish everything I handle". Returns the schema docs so you can also
+// post them to a bulletin board.
+
+// --- sovereign admission negotiation (edge business logic) ----------------
+// A private worker, publicly discoverable, that decides its own admission policy.
+// The front desk is a PUBLIC (ungated) peer; the worker firehose is admitted-only.
+let worker = worker_app.clone();
+frontdesk_app.on_record(move |ask: AdmissionRequest, ctx: Envelope| {
+    let worker = worker.clone();
+    async move {
+        // proof-of-need, payment, OAuth, human approval — the tool's choice.
+        if my_policy_accepts(&ask, &ctx.issuer_did) {
+            worker.admit(&ctx.issuer_did, Grant::default()).await?;
+        }
+        // admit() adds the WireGuard peer; the requester can now reach the private
+        // worker firehose. admit() and evict() sign and delete the capability
+        // through the app's reconciler: they need the app built with
+        // .wireguard(..), and refuse with AppError::NoWireGuard otherwise.
+        // Whatever policy runs here is this tool's edge business logic, never
+        // the substrate — an OAuth check here gates nothing for any other peer
+        // (PHILOSOPHY.md).
+        Ok(())
+    }
+});
 ```
 
 `advertise` is a decorator flag on `@app.on`; `publish_schemas`
@@ -362,6 +478,7 @@ Enablers to build underneath: multi-repo hosting and whole-repo TTL/expiry.
 **Status: shipping.** These mechanics are implemented. The developer surface is
 two calls — the developer never touches `did:key`, WireGuard, or attestations:
 
+<!-- example: private_reply -->
 ```python
 # Producer — one call spins the channel, admits the issuer by key, writes the
 # reply into it, and publishes the signed attestation. The channel is reached
@@ -369,13 +486,55 @@ two calls — the developer never touches `did:key`, WireGuard, or attestations:
 # an app built without one raises EnforcementError here:
 @app.on(InspectionRequest)
 async def handle(req, ctx):
-    await app.reply_private(ctx, InspectionResult(...), ttl=120)
+    result = InspectionResult(context_id=req.context_id, finding="within spec")
+    await app.reply_private(ctx, result, ttl=120)
 
 
 # Consumer — same call site as the public path:
 reply = await agent.call(
-    tool_did, request, reply_type=Result, private=True, self_attestation=my_coords
+    tool_did, request, reply_type=InspectionResult, private=True, self_attestation=my_coords
 )
+```
+
+```rust
+use std::time::Duration;
+
+use fastatp::app::{Call, Envelope, PrivateCall, Reply};
+
+// Producer — one call opens the channel, admits the issuer by key, writes the
+// reply into it, and publishes the signed attestation. The channel is reached
+// through the app's WireGuard interface, PeerApp::builder(..).wireguard(..);
+// an app built without one answers AppError::NoWireGuard here:
+let replies = app.clone();
+app.on_record(move |req: InspectionRequest, ctx: Envelope| {
+    let replies = replies.clone();
+    async move {
+        let result = InspectionResult {
+            context_id: req.context_id,
+            finding: "within spec".to_owned(),
+        };
+        let reply = Reply::new().ttl(Duration::from_secs(120));
+        replies
+            .reply_private(&ctx, result.to_value()?, reply)
+            .await?;
+        Ok(())
+    }
+});
+
+// Consumer — `call_private` where the public path has `call`. It is given
+// the peer's public firehose and the channel's, or their addresses with
+// `call_private_url`:
+let call = Call::reply(InspectionResult::NSID);
+let reply = agent
+    .call_private(
+        &tool_did,
+        request.to_value()?,
+        tool_firehose,
+        channel,
+        call,
+        PrivateCall::new(my_coords),
+    )
+    .await?;
 ```
 
 Seams underneath: `app.open_private_channel(issuer_did, ...)`, `app.attest(

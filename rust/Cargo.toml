@@ -4,6 +4,7 @@ members = [
     "crates/fastatp",
     "crates/fastatp-core",
     "crates/fastatp-cross",
+    "crates/fastatp-docs",
     "crates/fastatp-macros",
     "crates/fastatp-py",
     "crates/fastatp-wasm",
