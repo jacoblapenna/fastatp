@@ -15,15 +15,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-08
+
 ### Added
 
 - [`docs/PARITY.md`](docs/PARITY.md) maps every public Python name, each
   public member of a class and each option to the Rust name that does the
   same job, or says why there is none. A test fails when a Python name is
   missing from it or, where there is a Rust toolchain, a Rust name in it
-  does not exist in the crate. It
-  also marks what Rust does not have yet, and where Python will change in
-  0.5.0 because Rust is the better of the two.
+  does not exist in the crate. As of this release no row says Rust
+  lacks something Python has. The table also marks where Python will
+  change in 0.5.0 because Rust is the better of the two.
 - `did::DocumentBuilder` (Rust) builds a DID document as Python's
   `build_did_document` does: the DID, the key that signs for it, and the
   fragment, other names, rotation keys, repo endpoint and service entries
@@ -202,6 +204,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   moment was as long as the doorman took to name the caller, so a gated
   repo behind a slow resolver showed it most. A follower that has
   connected now hears the next commit.
+- A Python server's live tail starts where the subscriber joined. A
+  commit that landed while the handshake was being answered was in the
+  subscriber's queue and was then skipped as already sent. It is sent
+  now.
+- An identity is not minted for a domain that makes no `did:web` (Rust
+  and the browser peer). `Identity::builder().domain("not a domain")`
+  succeeded and failed later, when its document was built or served;
+  it is refused at once, as Python refused it already.
 - A private channel is reached through its host's WireGuard interface
   (ADR 0012). `PeerApp.open_private_channel` (Python, and so
   `reply_private`) made a new WireGuard key for every channel and put
@@ -1367,7 +1377,8 @@ First release.
 - A WebAssembly build of the wire-format core (Rust) ships pre-built inside
   the package. Installing never needs a Rust toolchain.
 
-[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.4.6...HEAD
+[0.4.6]: https://github.com/jacoblapenna/fastatp/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/jacoblapenna/fastatp/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/jacoblapenna/fastatp/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/jacoblapenna/fastatp/compare/v0.4.2...v0.4.3
