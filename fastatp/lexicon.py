@@ -67,7 +67,8 @@ class Lexicon(BaseModel):
     def _check_type_field(cls, data: Any) -> Any:
         if isinstance(data, dict) and "$type" in data:
             found = data["$type"]
-            if found != cls.nsid:
+            # ``nsid#main`` is the long spelling of ``nsid``
+            if found != cls.nsid and found != f"{cls.nsid}#main":
                 raise ValueError(f"$type mismatch: expected {cls.nsid!r}, got {found!r}")
             data = {k: v for k, v in data.items() if k != "$type"}
         return data
@@ -129,7 +130,7 @@ class Lexicon(BaseModel):
         return class_to_lexicon_json(cls)
 
 
-def _refuse_nulls(model: type[BaseModel], data: Any, where: str) -> None:
+def _refuse_nulls(model: type[BaseModel], data: Any, where: str, root: str = "") -> None:
     """Refuse an explicit null in a field ``model`` declares, at any depth.
 
     Pydantic takes ``null`` for a field typed ``X | None``. A class written
@@ -138,9 +139,14 @@ def _refuse_nulls(model: type[BaseModel], data: Any, where: str) -> None:
     document says by its own annotations which fields are nullable, and is
     left to them. A field typed ``Any`` is the lexicon's ``unknown``, where
     null is a value like any other, so nothing inside one is looked at.
+
+    The same walk holds a union to its ``$type`` (see
+    ``_check_a_union``). ``root`` is the NSID of the document the walk is
+    in, which a nested definition's ``$type`` is spelled against.
     """
     if not isinstance(data, dict) or _built_from_a_document(model):
         return
+    root = getattr(model, "nsid", "") or root
     for name, field in model.model_fields.items():
         key = field.alias if field.alias in data else name
         if key not in data:
@@ -151,24 +157,24 @@ def _refuse_nulls(model: type[BaseModel], data: Any, where: str) -> None:
                 f"{getattr(model, 'nsid', '') or model.__name__}: {where}{key} is null, and the "
                 "lexicon does not list it as nullable: leave the field out"
             )
-        _refuse_nulls_in(field.annotation, value, f"{where}{key}.")
+        _refuse_nulls_in(field.annotation, value, f"{where}{key}.", root)
 
 
-def _refuse_nulls_in(annotation: Any, value: Any, where: str) -> None:
+def _refuse_nulls_in(annotation: Any, value: Any, where: str, root: str) -> None:
     annotation = _bare(annotation)
     origin = get_origin(annotation)
     if origin in (Union, types.UnionType):
         members = [_bare(a) for a in get_args(annotation) if a is not type(None)]
         if len(members) == 1:
-            _refuse_nulls_in(members[0], value, where)
-        elif isinstance(value, dict):
-            _refuse_nulls_in_a_union(members, value, where)
+            _refuse_nulls_in(members[0], value, where, root)
+        else:
+            _check_a_union(members, value, where, root)
     elif origin is list and isinstance(value, list):
         (item,) = get_args(annotation) or (Any,)
         for n, each in enumerate(value):
-            _refuse_nulls_in(item, each, f"{where}{n}.")
+            _refuse_nulls_in(item, each, f"{where}{n}.", root)
     elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        _refuse_nulls(annotation, value, where)
+        _refuse_nulls(annotation, value, where, root)
 
 
 def _bare(annotation: Any) -> Any:
@@ -177,31 +183,55 @@ def _bare(annotation: Any) -> Any:
     return annotation
 
 
-def _refuse_nulls_in_a_union(members: list[Any], value: dict[str, Any], where: str) -> None:
+def _check_a_union(members: list[Any], value: Any, where: str, root: str) -> None:
+    """Hold a union's value to the lexicon's rule: an object that names its
+    ``$type``, read as the member it names and as no other.
+
+    Left to itself Pydantic tries each member in turn and keeps one that
+    fits, so a value with no ``$type`` passed if some member took its
+    fields, and a value that named one member and failed it could be read
+    as another. A class written by hand can hold only the members it lists,
+    so a ``$type`` that names none of them is refused: the document the
+    class exports says the union is closed.
+    """
     models = [m for m in members if isinstance(m, type) and issubclass(m, BaseModel)]
     if len(models) != len(members):
         return  # not a union of objects: Pydantic's own checks are all there is
+    at = where.removesuffix(".")
+    if isinstance(value, BaseModel):
+        return  # built in code and passed through, not read off the wire
+    if not isinstance(value, dict):
+        raise LexiconValidationError(f"{at}: a union's value is an object")
     named = value.get("$type")
-    if isinstance(named, str):
-        named = named.removesuffix("#main")
+    if not isinstance(named, str):
+        raise LexiconValidationError(
+            f"{at}: a union's value names its $type, and this one has none"
+        )
     for member in models:
-        if named is not None and getattr(member, "nsid", None) == named:
-            _refuse_nulls(member, value, where)  # the member the value says it is
-            return
-    # The value names no member here. It is good only if some member takes
-    # it whole, read as the wire is read, nulls included.
-    for member in models:
-        try:
-            _refuse_nulls(member, value, where)
-            member.model_validate(value, strict=True, context={WIRE: True})
-        except (ValidationError, LexiconValidationError):
-            # one member refusing is not the answer; all of them is
+        name = _type_name(member, root)
+        # only a main definition has the long spelling ``nsid#main``
+        if named != name and ("#" in name or named != f"{name}#main"):
             continue
+        _refuse_nulls(member, value, where, root)
+        try:
+            member.model_validate(value, strict=True, context={WIRE: True})
+        except ValidationError as e:
+            raise LexiconValidationError(f"{at}: not a valid {named}: {e}") from e
         return
-    raise LexiconValidationError(
-        f"{where.removesuffix('.')}: no member of the union takes this value "
-        "as its lexicon reads it"
-    )
+    raise LexiconValidationError(f"{at}: the union has no member named {named!r}")
+
+
+def _type_name(model: type[BaseModel], root: str) -> str:
+    """The ``$type`` a union member goes by: a record's NSID, or for a
+    nested model the name the export gives its definition in ``root``. A
+    model a catalog built from a document already knows its own."""
+    ref = getattr(model, "__lexicon_ref__", "")
+    if ref:
+        return str(ref)
+    nsid = getattr(model, "nsid", "")
+    if nsid:
+        return str(nsid)
+    return f"{root}#{model.__name__[:1].lower()}{model.__name__[1:]}"
 
 
 def _built_from_a_document(model: type[BaseModel]) -> bool:
@@ -216,7 +246,8 @@ def parse_record(data: dict[str, Any]) -> Lexicon:
     nsid = data.get("$type")
     if not isinstance(nsid, str):
         raise LexiconValidationError("record is missing its $type field")
-    cls = _REGISTRY.get(nsid)
+    # ``nsid#main`` is the long spelling of ``nsid``
+    cls = _REGISTRY.get(nsid.removesuffix("#main"))
     if cls is None:
         raise UnknownLexicon(f"no Lexicon registered for {nsid!r}")
     return cls.from_json_dict(data)

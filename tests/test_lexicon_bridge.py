@@ -192,6 +192,7 @@ def test_export_union_and_nested():
     assert props["child"] == {
         "type": "union",
         "refs": ["com.example.test.inner", "com.example.test.other"],
+        "closed": True,
     }
     assert props["part"] == {"type": "ref", "ref": "#nestedPart"}
     assert doc["defs"]["nestedPart"]["type"] == "object"
@@ -350,3 +351,75 @@ def test_a_field_the_language_does_not_name_is_passed_over():
     doc["defs"]["main"]["record"]["properties"]["name"]["maxLength"] = "300"
     with pytest.raises(ValidationError, match="maxLength"):
         LexiconDoc.model_validate(doc)
+
+
+def test_a_union_of_nested_models_is_named_by_the_definition():
+    """A nested model has no NSID of its own: in a union it goes by the
+    name the export gives its definition, and must say so off the wire."""
+
+    class Square(_BM):
+        side: int
+
+    class Circle(_BM):
+        radius: int
+
+    class Drawing(Lexicon):
+        nsid = "com.example.test.drawing"
+        shape: Square | Circle
+
+    doc = Drawing.to_lexicon_json()
+    assert doc["defs"]["main"]["record"]["properties"]["shape"] == {
+        "type": "union",
+        "refs": ["#square", "#circle"],
+        "closed": True,
+    }
+    read = Drawing.from_json_dict({"shape": {"$type": f"{Drawing.nsid}#circle", "radius": 2}})
+    assert isinstance(read.shape, Circle)
+    for shape in (
+        {"radius": 2},
+        {"$type": f"{Drawing.nsid}#triangle", "radius": 2},
+        {"$type": f"{Drawing.nsid}#square", "radius": 2},
+    ):
+        with pytest.raises(LexiconValidationError):
+            Drawing.from_json_dict({"shape": shape})
+    # only a main definition has the long spelling
+    with pytest.raises(LexiconValidationError):
+        Drawing.from_json_dict({"shape": {"$type": f"{Drawing.nsid}#circle#main", "radius": 2}})
+    # built in code, a member is the object itself and needs no name
+    assert Drawing(shape=Circle(radius=2)).shape.radius == 2
+
+
+def test_parse_record_reads_the_long_spelling_of_a_type():
+    record = parse_record({"$type": f"{Inner.nsid}#main", "tag": "x"})
+    assert isinstance(record, Inner)
+
+
+def test_a_hand_written_union_takes_a_member_a_catalog_built():
+    """A model built from another document goes by that document's name,
+    not by one made up from the class around it."""
+    catalog = LexiconCatalog()
+    catalog.add(
+        {
+            "lexicon": 1,
+            "id": "com.example.test.shapes",
+            "defs": {
+                "oval": {
+                    "type": "object",
+                    "required": ["width"],
+                    "properties": {"width": {"type": "integer"}},
+                }
+            },
+        }
+    )
+    oval = catalog.model_for("com.example.test.shapes#oval")
+
+    class Sketch(Lexicon):
+        nsid = "com.example.test.sketch"
+        shape: oval | Inner  # type: ignore[valid-type]
+
+    read = Sketch.from_json_dict({"shape": {"$type": "com.example.test.shapes#oval", "width": 3}})
+    assert read.shape.width == 3
+    with pytest.raises(LexiconValidationError):
+        Sketch.from_json_dict({"shape": {"$type": "com.example.test.shapes#oval", "width": "3"}})
+    with pytest.raises(LexiconValidationError):
+        Sketch.from_json_dict({"shape": {"$type": "com.example.test.sketch#oval", "width": 3}})

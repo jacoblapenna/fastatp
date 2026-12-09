@@ -100,6 +100,14 @@ Building a record in code is unchanged and still converts
 (`Reading(pressure_psi="14")`, a bare CID string for a link): what a
 program writes for itself is not the wire.
 
+A fourth, found in review of that change, was closed in 0.5.0 too, on the
+maintainer's decision of 2026-12-08: a union
+in a class written by hand took a value with no `$type` when some member
+fitted its fields. Off the wire it is now read as the lexicon says, by the
+`$type` it names and as no other member. A class can hold only the members
+it lists, so the document it exports marks the union `closed`, as the Rust
+derive does for a union with no variant for the unknown.
+
 One is still open, recorded and not accepted:
 
 - Python stops checking inside a definition that refers to itself; the
