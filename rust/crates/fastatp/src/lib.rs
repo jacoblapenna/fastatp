@@ -119,7 +119,10 @@ pub mod crypto {
 /// DID documents and the continuity chain that makes a `did:web`
 /// self-certifying.
 pub mod did {
-    pub use fastatp_core::continuity::{rotation_key_hash, Chain, ChainPage, ContinuityError};
+    pub use fastatp_core::continuity::{
+        rotation_key_hash, Chain, ChainPage, ContinuityError, DocumentBuilder, Service,
+        PDS_SERVICE_ID, PDS_SERVICE_TYPE,
+    };
 }
 
 /// A repo's signed commit.

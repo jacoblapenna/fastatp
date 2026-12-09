@@ -62,13 +62,13 @@ Python to Rust.
 | `DIDDocument.service` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.to_json_dict` | `json::to_value` | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.verification_method` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `build_did_document` | not yet | Rust writes the documents of an `Identity` itself. A builder who serves a document of its own, as the first tutorial does to publish a WireGuard key, has to assemble the `Value` by hand. |
-| `build_did_document(fragment=)` | not yet | See `build_did_document`. |
-| `build_did_document(also_known_as=)` | not yet | See `build_did_document`. |
-| `build_did_document(rotation_keys=)` | not yet | See `build_did_document`. |
-| `build_did_document(next_rotation_key_hashes=)` | not yet | See `build_did_document`. |
-| `build_did_document(pds_endpoint=)` | not yet | See `build_did_document`. |
-| `build_did_document(extra_services=)` | not yet | See `build_did_document`. |
+| `build_did_document` | `did::DocumentBuilder` | `DocumentBuilder::new(did, &key)`, the options as methods, then `build()`. A `did:web` identity's `Identity::document_builder` starts one from its own DID, key and twin. |
+| `build_did_document(fragment=)` | `did::DocumentBuilder::fragment` |  |
+| `build_did_document(also_known_as=)` | `did::DocumentBuilder::also_known_as` |  |
+| `build_did_document(rotation_keys=)` | `did::DocumentBuilder::rotation_keys` |  |
+| `build_did_document(next_rotation_key_hashes=)` | `did::DocumentBuilder::next_rotation_key_hashes` |  |
+| `build_did_document(pds_endpoint=)` | `did::DocumentBuilder::pds_endpoint` |  |
+| `build_did_document(extra_services=)` | `did::DocumentBuilder::service` | One call for each entry. |
 | `Identity` | `identity::Identity` |  |
 | `Identity.adopt_web` | `identity::IdentityBuilder::adopt_web` |  |
 | `Identity.adopt_web(next_rotation_keys=)` | `identity::IdentityBuilder::next_rotation_keys` |  |
@@ -516,8 +516,8 @@ Python to Rust.
 | `authz.WireGuardReconciler.revoke(reason=)` | `authz::Reconciler::revoke` | Always given in Rust. |
 | `authz.WireGuardReconciler.run` | `authz::Reconciler::reconcile` | A loop that calls `reconcile` is the application's, on its own runtime: the crate starts no task. |
 | `authz.WireGuardReconciler.run(interval=)` | none | See `run`. |
-| `authz.build_wireguard_service` | `authz::WireGuardPeer::uri` | Rust gives the `wg://` URI the service entry carries. The entry around it is a `Value` the builder writes: see `build_did_document`. |
-| `authz.build_wireguard_service(endpoint=)` | `authz::WireGuardPeer::endpoint` |  |
+| `authz.build_wireguard_service` | `authz::WireGuardPeer::service` |  |
+| `authz.build_wireguard_service(endpoint=)` | `authz::WireGuardPeer::at` |  |
 | `authz.check_overlay_support` | `authz::check_overlay_support` |  |
 | `authz.check_overlay_support(proc_root=)` | `authz::check_overlay_support` | Always given in Rust. |
 | `authz.live_capabilities` | `authz::live_capabilities` |  |

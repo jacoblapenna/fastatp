@@ -34,6 +34,7 @@ use fastatp_core::wireguard;
 use thiserror::Error;
 
 use crate::dagcbor::Value;
+use crate::did::Service;
 use crate::repo::{Repo, WriteOp};
 use crate::resolver::{ResolveError, Resolver};
 use crate::server::{now_iso, now_micros, PeerServerError, RepoHandle};
@@ -52,6 +53,8 @@ pub const ACTION_SEND: &str = "send";
 /// The type of the DID document service that carries a peer's WireGuard
 /// public key.
 pub const WIREGUARD_SERVICE_TYPE: &str = "WireGuardFirehose";
+/// The id of that service in the document.
+pub const WIREGUARD_SERVICE_ID: &str = "#wireguard";
 
 /// Why a grant, a revocation or the interface could not do what was asked.
 #[derive(Debug, Error)]
@@ -125,6 +128,25 @@ impl WireGuardPeer {
     /// The `wg://[host]?pubkey=..` URI that names this peer.
     pub fn uri(&self) -> Result<String, WireGuardError> {
         wireguard::build_uri(&self.public_key, self.endpoint.as_deref())
+    }
+
+    /// The peer with this key, reachable at `endpoint` (a host and port).
+    pub fn at(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = Some(endpoint.into());
+        self
+    }
+
+    /// The DID document service entry that publishes this peer: pass it to
+    /// [`DocumentBuilder::service`](crate::did::DocumentBuilder::service).
+    /// The key is the public one, and publishing it is the point. The
+    /// overlay address it derives is not in the entry, because anyone can
+    /// compute it.
+    pub fn service(&self) -> Result<Service, WireGuardError> {
+        Ok(Service::new(
+            WIREGUARD_SERVICE_ID,
+            WIREGUARD_SERVICE_TYPE,
+            self.uri()?,
+        ))
     }
 
     /// The peer a DID document names in its `WireGuardFirehose` service.
