@@ -259,7 +259,7 @@ So shift a little flow from the expensive wells to the cheap ones, keep the
 total fixed, and do it again:
 
 ```python
-price = lift + A.T @ Q              # what each well's next gallon costs
+price = lift + A.T @ Q  # what each well's next gallon costs
 Q -= step * (price - price.mean())  # same water, less power
 ```
 
