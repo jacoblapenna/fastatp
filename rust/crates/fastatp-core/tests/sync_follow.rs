@@ -397,8 +397,8 @@ fn a_sync_confirms_loads_or_asks_for_the_repo() {
         Synced::Loaded(event.load().unwrap())
     );
     for held in [
-        ("zzzzzzzzzzzzz", data),
-        ("zzzzzzzzzzzzz", &other),
+        ("jzzzzzzzzzzzz", data),
+        ("jzzzzzzzzzzzz", &other),
         (at, &other),
     ] {
         assert!(matches!(

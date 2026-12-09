@@ -259,13 +259,17 @@ class RepoMirror:
         :class:`RepoError` and changes nothing: the commit's signer vouched
         for those bytes, so fetching the repo would return them again.
 
-        A ``#sync`` at a rev this mirror is already at or past raises
-        :class:`StaleEvent` and changes nothing: an old one sent again is
-        still validly signed, and would bring back deleted records.
+        A ``#sync`` at an older rev than this mirror holds, or at the same
+        rev over another tree, raises :class:`StaleEvent` and changes
+        nothing: an old one sent again is still validly signed, and would
+        bring back deleted records. So does one older than a state an
+        earlier ``#sync`` named and this mirror has yet to fetch. The very
+        state held, sent again, is taken and changes nothing.
         """
         event = _core.sync_open_sync(body)
         commit = Commit.from_dag_cbor(event.commit_block)
         await self._verify_commit(commit)
+        event.advances("#sync", *self._floor())
         outcome, entries = event.apply_sync(
             self.commit.rev if self.commit else None,
             self.commit.data if self.commit else None,
@@ -287,21 +291,27 @@ class RepoMirror:
         self.commit = commit
         self.resync_target = None
 
+    def _floor(self) -> tuple[str | None, CID | None]:
+        """The rev and tree root nothing adopted may be older than: the
+        state a ``#sync`` named and this mirror has yet to fetch, or else
+        the one held. A state between the two is newer than what is held
+        and still an old one: adopting it would end the fetch short of
+        where the producer said it is."""
+        floor = self.resync_target or self.commit
+        return (floor.rev, floor.data) if floor else (None, None)
+
     async def load_checkpoint(self, car: bytes) -> None:
         """Adopt a full current-state CAR (a ``getRepo`` body) as local state.
 
-        A CAR at a rev older than the commit held, or at the same rev over
-        another tree, raises :class:`StaleCheckpoint` and changes nothing.
+        A CAR at a rev older than the commit held, or than the state a
+        ``#sync`` named for fetching, or at the same rev over another tree,
+        raises :class:`StaleCheckpoint` and changes nothing.
         To follow a producer from an older state, start a new mirror.
         """
         event = _core.sync_open_checkpoint(car)
         commit = Commit.from_dag_cbor(event.commit_block)
         await self._verify_commit(commit)
-        event.advances(
-            "checkpoint",
-            self.commit.rev if self.commit else None,
-            self.commit.data if self.commit else None,
-        )
+        event.advances("checkpoint", *self._floor())
         self.entries = event.load()
         self.store = _store_of(event)
         self.commit = commit

@@ -476,6 +476,18 @@ impl Event {
             return Err(SyncError::RevMismatch);
         }
         if let Some((local_rev, local_data)) = local {
+            // a commit at or before the one held is an old event sent
+            // again, and is refused as that before it is looked at as a
+            // gap: a gap is answered by fetching the repo, and a replay
+            // must not be able to ask for a fetch. The same rev is refused
+            // too: every commit takes a new one
+            if commit.rev.as_str() <= local_rev {
+                return Err(SyncError::Stale {
+                    what: "#commit",
+                    rev: commit.rev.clone(),
+                    local_rev: local_rev.to_owned(),
+                });
+            }
             let since = optional(body, "since");
             if since.and_then(Value::as_str) != Some(local_rev) {
                 return Err(SyncError::Gap {
@@ -488,16 +500,6 @@ impl Event {
                 return Err(SyncError::PrevDataMismatch {
                     event: prev_data.cloned(),
                     local: local_data.clone(),
-                });
-            }
-            // the event follows the commit held, so it must be after it.
-            // The same rev is refused too: a commit that changes the tree
-            // and one that changes nothing both take a new rev
-            if commit.rev.as_str() <= local_rev {
-                return Err(SyncError::Stale {
-                    what: "#commit",
-                    rev: commit.rev.clone(),
-                    local_rev: local_rev.to_owned(),
                 });
             }
         }

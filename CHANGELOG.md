@@ -26,12 +26,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
   capability is revoked, so a revoked grant could be granted again to that
   follower. A `#sync` or a checkpoint at a rev older than the commit held,
   or at the same rev over another tree, is now refused and nothing
-  changes; so is a `#commit` whose rev is not after the one held. Python
+  changes; so is one older than a state an earlier `#sync` named and the
+  follower has yet to fetch. A `#commit` at the rev held or before it is
+  refused as stale too, where it used to be taken for a gap and answered
+  by fetching the repo: a replay can no longer ask for a fetch. Python
   raises the new `StaleEvent` for an event and `StaleCheckpoint` for a
-  checkpoint; Rust refuses with `SyncError::Stale`. Both are an ordinary
-  bad event to a refusal handler, dropped by default. Sending the state a
-  follower already holds a second time still changes nothing. A follower
-  that means to go back to an older state starts a new mirror.
+  checkpoint; Rust refuses with `SyncError::Stale`. To a refusal handler a
+  stale event is an ordinary bad event, dropped by default; a stale
+  checkpoint is a recovery that failed, as any checkpoint that does not
+  verify is. The very state a follower holds, sent again as a `#sync` or
+  a checkpoint, still changes nothing. A follower that means to go back
+  to an older state starts a new mirror.
 
 ### Fixed
 
