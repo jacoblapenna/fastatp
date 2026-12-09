@@ -324,6 +324,12 @@ impl RepoMirror {
             .commit
             .as_ref()
             .map(|commit| (commit.rev.as_str(), &commit.data));
+        // while a state a #sync named is still to be fetched, a commit
+        // from before it is an old one too, though it builds on what is
+        // held: it could bring a record the named state no longer has
+        if let Some(target) = &self.resync_target {
+            event.advances("#commit", Some((target.rev.as_str(), &target.data)))?;
+        }
         let applied = event.apply_commit(body, &self.entries, local)?;
 
         // nothing changed until here: a refused commit leaves no trace
@@ -334,6 +340,11 @@ impl RepoMirror {
             };
         }
         self.blocks.extend(applied.blocks);
+        // a commit that reaches the state being fetched, or passes it,
+        // leaves nothing to fetch
+        if matches!(&self.resync_target, Some(target) if target.rev <= event.commit.rev) {
+            self.resync_target = None;
+        }
         self.commit = Some(event.commit);
         // keep the blocks of current records only, as the producer's own
         // store does
@@ -352,11 +363,18 @@ impl RepoMirror {
     /// adopted. Otherwise, as in the commit alone that the sync spec
     /// describes, [`resync_target`](Self::resync_target) is set and the
     /// records held stay as they are until the repo is fetched.
+    ///
+    /// A `#sync` at an older rev than the mirror holds, or at the same
+    /// rev over another tree, is refused ([`SyncError::Stale`]) and
+    /// nothing moves: an old one sent again is still validly signed, and
+    /// would bring back deleted records. So is one older than a state an
+    /// earlier `#sync` named and the mirror has yet to fetch. The very
+    /// state held, sent again, is taken and changes nothing.
     pub async fn apply_sync(&mut self, body: &Value) -> Result<(), MirrorError> {
         let event = Event::open_sync(body)?;
         self.verify(&event.commit).await?;
-        let held = self.commit.as_ref().map(|commit| &commit.data);
-        let outcome = event.apply_sync(body, held)?;
+        event.advances("#sync", self.floor())?;
+        let outcome = event.apply_sync(body, self.held())?;
         if let Some(seq) = body.get("seq").and_then(Value::as_integer) {
             self.seq = Some(seq);
         }
@@ -373,12 +391,42 @@ impl RepoMirror {
 
     /// Adopt the producer's whole repo, as a CAR (what its `getRepo`
     /// route answers with), in place of whatever is held.
+    ///
+    /// A CAR at a rev older than the commit held, or than the state a
+    /// `#sync` named for fetching, or at the same rev over another tree,
+    /// is refused ([`SyncError::Stale`]) and nothing moves. To follow a
+    /// producer from an older state, start a new mirror.
     pub async fn load_checkpoint(&mut self, car: &[u8]) -> Result<(), MirrorError> {
         let event = Event::open_checkpoint(car)?;
         self.verify(&event.commit).await?;
+        event.advances("checkpoint", self.floor())?;
         let entries = event.load().map_err(SyncError::from)?;
         self.adopt(event, entries);
         Ok(())
+    }
+
+    /// The rev and tree root of the commit held, when there is one.
+    fn held(&self) -> Option<(&str, &Cid)> {
+        let commit = self.commit.as_ref()?;
+        Some((commit.rev.as_str(), &commit.data))
+    }
+
+    /// The state nothing adopted may be older than: the one held, or the
+    /// one a `#sync` named and the mirror has yet to fetch, whichever is
+    /// later. A state between the two is newer than what is held and
+    /// still an old one: adopting it would end the fetch short of where
+    /// the producer said it is.
+    fn floor(&self) -> Option<(&str, &Cid)> {
+        let held = self.held();
+        let target = self
+            .resync_target
+            .as_ref()
+            .map(|target| (target.rev.as_str(), &target.data));
+        match (held, target) {
+            (Some(held), Some(target)) if target.0 > held.0 => Some(target),
+            (None, target) => target,
+            (held, _) => held,
+        }
     }
 
     fn adopt(&mut self, event: Event, entries: BTreeMap<String, Cid>) {

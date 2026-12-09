@@ -428,9 +428,17 @@ class SyncEvent:
         """The whole key to CID map under the commit, when the event carries
         the whole tree."""
 
-    def apply_sync(self, local_data: CID | None) -> tuple[str, dict[str, CID] | None]:
-        """What a verified ``#sync`` means for a follower whose tree root is
-        ``local_data``: ``("confirmed", None)``, ``("resync", None)`` or
+    def advances(self, what: str, local_rev: str | None, local_data: CID | None) -> None:
+        """Refuse a state the follower is already at or past: ``local_rev``
+        and ``local_data`` are the rev and tree root of the commit it holds
+        (None when it holds nothing yet)."""
+
+    def apply_sync(
+        self, local_rev: str | None, local_data: CID | None
+    ) -> tuple[str, dict[str, CID] | None]:
+        """What a verified ``#sync`` means for a follower whose last commit
+        has the rev ``local_rev`` and tree root ``local_data``:
+        ``("confirmed", None)``, ``("resync", None)`` or
         ``("loaded", entries)``."""
 
     def apply_commit(

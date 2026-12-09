@@ -276,6 +276,150 @@ fn a_sync_confirms_what_is_held_or_asks_for_the_repo() {
     });
 }
 
+/// A signed commit stays validly signed for ever, so an old `#sync`, an
+/// old copy of the repo and an old `#commit` can each be sent again by
+/// anyone who saw them. A deleted record is how a capability is revoked:
+/// a mirror that went back would grant it again.
+#[test]
+fn an_older_state_sent_again_is_refused_and_brings_nothing_back() {
+    run(async {
+        let (server, did) = served_key().await;
+        let primary = server.primary();
+        let mut feed = server.subscribe(&Request::get(FIREHOSE_PATH)).await;
+        let mut mirror = RepoMirror::new(&did, KeyResolver);
+        mirror
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+
+        // the grant is written, and everything about that moment is kept
+        primary
+            .put_record(NOTE, "grant", note("yes"))
+            .await
+            .unwrap();
+        let granting = feed.next().await.unwrap();
+        mirror.handle_frame(&granting).await.unwrap();
+        let old_repo = checkpoint(&server).await;
+        let old_rev = primary.repo().await.rev().to_owned();
+        primary.emit_sync().await.unwrap();
+        let old_sync = feed.next().await.unwrap();
+        mirror.handle_frame(&old_sync).await.unwrap();
+
+        // the grant is revoked, and the mirror hears of it
+        primary.delete_record(NOTE, "grant").await.unwrap();
+        let revoking = feed.next().await.unwrap();
+        mirror.handle_frame(&revoking).await.unwrap();
+        assert!(mirror.get_record(NOTE, "grant").unwrap().is_none());
+        assert_caught_up(&mirror, &server).await;
+        let (rev, seq) = (mirror.rev().map(str::to_owned), mirror.seq());
+
+        let stale = |refused: MirrorError, what: &str| {
+            assert_eq!(refused.refusal(), Refusal::BadEvent);
+            match refused {
+                MirrorError::Event(SyncError::Stale { what: named, .. }) => assert_eq!(named, what),
+                other => panic!("refused as {other}"),
+            }
+        };
+
+        // the old #sync, as it was sent: no state to fetch is named
+        stale(mirror.handle_frame(&old_sync).await.unwrap_err(), "#sync");
+        assert!(mirror.resync_target().is_none());
+        // a #sync carrying the whole old repo, which would be adopted
+        let whole = Value::map(vec![
+            ("blocks", Value::Bytes(old_repo.clone())),
+            ("rev", Value::from(old_rev.as_str())),
+        ]);
+        stale(mirror.apply_sync(&whole).await.unwrap_err(), "#sync");
+        // the old repo, as a fetch might be answered with it
+        stale(
+            mirror.load_checkpoint(&old_repo).await.unwrap_err(),
+            "checkpoint",
+        );
+        // the old commit: stale, and not a gap, which would be answered
+        // by fetching the repo
+        stale(mirror.handle_frame(&granting).await.unwrap_err(), "#commit");
+        // and the commit held itself, sent again
+        stale(mirror.handle_frame(&revoking).await.unwrap_err(), "#commit");
+
+        // nothing moved, and the grant did not come back
+        assert_eq!((mirror.rev().map(str::to_owned), mirror.seq()), (rev, seq));
+        assert!(mirror.get_record(NOTE, "grant").unwrap().is_none());
+        assert_caught_up(&mirror, &server).await;
+
+        // where the mirror already is, sent again, changes nothing
+        mirror
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+        primary.emit_sync().await.unwrap();
+        let current = feed.next().await.unwrap();
+        mirror.handle_frame(&current).await.unwrap();
+        mirror.handle_frame(&current).await.unwrap();
+        assert_caught_up(&mirror, &server).await;
+    });
+}
+
+/// A `#sync` names a state the mirror does not hold, and the mirror sets
+/// out to fetch it. A state between the one held and the one named is
+/// newer than what is held and still an old one.
+#[test]
+fn a_state_older_than_the_one_being_fetched_is_refused() {
+    run(async {
+        let (server, did) = served_key().await;
+        let primary = server.primary();
+        let mut mirror = RepoMirror::new(&did, KeyResolver);
+        mirror
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+
+        let mut feed = server.subscribe(&Request::get(FIREHOSE_PATH)).await;
+        primary.put_record(NOTE, "a", note("a")).await.unwrap();
+        let between_commit = feed.next().await.unwrap();
+        let between = checkpoint(&server).await;
+        let between_rev = primary.repo().await.rev().to_owned();
+        primary.put_record(NOTE, "b", note("b")).await.unwrap();
+        let _not_heard = feed.next().await.unwrap();
+        primary.emit_sync().await.unwrap();
+        let sync = feed.next().await.unwrap();
+        mirror.handle_frame(&sync).await.unwrap();
+        let target = mirror
+            .resync_target()
+            .expect("a state to fetch")
+            .rev
+            .clone();
+
+        let stale = |refused: MirrorError| {
+            assert!(matches!(
+                refused,
+                MirrorError::Event(SyncError::Stale { .. })
+            ))
+        };
+        stale(mirror.load_checkpoint(&between).await.unwrap_err());
+        let whole = Value::map(vec![
+            ("blocks", Value::Bytes(between)),
+            ("rev", Value::from(between_rev.as_str())),
+        ]);
+        stale(mirror.apply_sync(&whole).await.unwrap_err());
+        // the commit that led there builds on what is held, and is from
+        // before the state named all the same
+        stale(mirror.handle_frame(&between_commit).await.unwrap_err());
+        // still out to fetch the state named, and holding what it held
+        assert_eq!(mirror.resync_target().map(|c| c.rev.clone()), Some(target));
+        assert!(mirror.entries().is_empty());
+
+        // the same #sync again changes nothing, and the fetch closes it
+        mirror.handle_frame(&sync).await.unwrap();
+        assert!(mirror.resync_target().is_some());
+        mirror
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+        assert!(mirror.resync_target().is_none());
+        assert_caught_up(&mirror, &server).await;
+    });
+}
+
 #[test]
 fn a_commit_is_checked_against_the_document_resolved_now() {
     run(async {
