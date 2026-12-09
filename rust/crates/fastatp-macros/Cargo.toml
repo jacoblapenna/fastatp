@@ -1,6 +1,6 @@
 [package]
 name = "fastatp-macros"
-version = "0.5.0-dev.0"
+version = "0.5.0"
 description = "The derive macros of the fastatp crate: a struct that is a lexicon. Depend on fastatp, which re-exports them."
 documentation = "https://docs.rs/fastatp"
 readme = "README.md"
