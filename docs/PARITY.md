@@ -389,7 +389,7 @@ Python to Rust.
 | `PeerApp.reply_private(to=)` | `app::Reply::to` |  |
 | `PeerApp.reply_private(self_attestation_timeout=)` | `app::Reply::self_attestation_timeout` |  |
 | `PeerApp.unfollow` | `app::PeerApp::unfollow` |  |
-| `PeerApp.wg_public_key` | `authz::WireGuardInterface::public_key` | Every Rust interface says its own key, so the app is never told it. Python also takes it as `PeerApp(wg_public_key=)`, for an interface written before it could be asked. |
+| `PeerApp.wg_public_key` | `authz::WireGuardInterface::public_key` | The interface says its own key in both, so the app is never told it. |
 | `Envelope` | `app::Envelope` |  |
 | `Envelope.collection` | `app::Envelope::collection` |  |
 | `Envelope.context_id` | `app::Envelope::context_id` |  |
@@ -492,10 +492,12 @@ Python to Rust.
 | `authz.WgToolInterface.public_key` | `authz::WgTool::public_key` |  |
 | `authz.WgToolInterface.remove_peer` | `authz::WgTool::remove_peer` |  |
 | `authz.WgToolInterface.set_endpoint` | `authz::WgTool::set_endpoint` |  |
-| `authz.WireGuardInterface` | `authz::WireGuardInterface` | **Python changes in 0.5.0:** `public_key` and `set_endpoint` join the protocol, as the Rust trait has them. Until then an interface may lack them, and an app on one is told its key. |
+| `authz.WireGuardInterface` | `authz::WireGuardInterface` | A Python protocol is not checked when a program runs, so `PeerApp` checks the interface it is handed and raises `EnforcementError` naming what it lacks. |
 | `authz.WireGuardInterface.add_peer` | `authz::WireGuardInterface::add_peer` |  |
 | `authz.WireGuardInterface.peers` | `authz::WireGuardInterface::peers` |  |
+| `authz.WireGuardInterface.public_key` | `authz::WireGuardInterface::public_key` |  |
 | `authz.WireGuardInterface.remove_peer` | `authz::WireGuardInterface::remove_peer` |  |
+| `authz.WireGuardInterface.set_endpoint` | `authz::WireGuardInterface::set_endpoint` |  |
 | `authz.WireGuardPeerInfo` | `authz::WireGuardPeer` |  |
 | `authz.WireGuardPeerInfo.allowed_ips` | `authz::WireGuardPeer::allowed_ips` |  |
 | `authz.WireGuardPeerInfo.endpoint` | `authz::WireGuardPeer::endpoint` |  |
