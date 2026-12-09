@@ -293,11 +293,12 @@ class RepoMirror:
 
     def _floor(self) -> tuple[str | None, CID | None]:
         """The rev and tree root nothing adopted may be older than: the
-        state a ``#sync`` named and this mirror has yet to fetch, or else
-        the one held. A state between the two is newer than what is held
-        and still an old one: adopting it would end the fetch short of
-        where the producer said it is."""
-        floor = self.resync_target or self.commit
+        state held, or the one a ``#sync`` named and this mirror has yet to
+        fetch, whichever is later. A state between the two is newer than
+        what is held and still an old one: adopting it would end the fetch
+        short of where the producer said it is."""
+        held, target = self.commit, self.resync_target
+        floor = target if target and (held is None or target.rev > held.rev) else held
         return (floor.rev, floor.data) if floor else (None, None)
 
     async def load_checkpoint(self, car: bytes) -> None:
@@ -323,6 +324,11 @@ class RepoMirror:
         event = _core.sync_open_commit(body)
         commit = Commit.from_dag_cbor(event.commit_block)
         await self._verify_commit(commit)
+        # while a state a #sync named is still to be fetched, a commit from
+        # before it is an old one too, though it builds on what is held: it
+        # could bring a record the named state no longer has
+        if self.resync_target is not None:
+            event.advances("#commit", self.resync_target.rev, self.resync_target.data)
         # the core checks the event against what this mirror holds, by
         # induction (the announced ops rebuild the signed root) and by
         # inversion (the event's own blocks lead back to prevData), and
@@ -349,6 +355,10 @@ class RepoMirror:
             self.store.put(cid, block)
         self.entries = new_entries
         self.commit = commit
+        # a commit that reaches the state being fetched, or passes it,
+        # leaves nothing to fetch
+        if self.resync_target is not None and self.resync_target.rev <= commit.rev:
+            self.resync_target = None
         # prune superseded/deleted record blocks so the mirror's store
         # tracks current records, mirroring the producer's own GC. This
         # deliberately also drops checkpoint commit/MST blocks: the mirror's

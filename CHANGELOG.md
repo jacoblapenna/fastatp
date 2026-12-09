@@ -34,8 +34,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
   checkpoint; Rust refuses with `SyncError::Stale`. To a refusal handler a
   stale event is an ordinary bad event, dropped by default; a stale
   checkpoint is a recovery that failed, as any checkpoint that does not
-  verify is. The very state a follower holds, sent again as a `#sync` or
-  a checkpoint, still changes nothing. A follower that means to go back
+  verify is. While a state a `#sync` named is still to be fetched, a
+  `#commit` from before it is stale as well. The very state a follower
+  holds, sent again as a `#sync` or a checkpoint, still changes none of
+  its records. A follower that means to go back
   to an older state starts a new mirror.
 
 ### Fixed

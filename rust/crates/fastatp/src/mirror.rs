@@ -324,6 +324,12 @@ impl RepoMirror {
             .commit
             .as_ref()
             .map(|commit| (commit.rev.as_str(), &commit.data));
+        // while a state a #sync named is still to be fetched, a commit
+        // from before it is an old one too, though it builds on what is
+        // held: it could bring a record the named state no longer has
+        if let Some(target) = &self.resync_target {
+            event.advances("#commit", Some((target.rev.as_str(), &target.data)))?;
+        }
         let applied = event.apply_commit(body, &self.entries, local)?;
 
         // nothing changed until here: a refused commit leaves no trace
@@ -334,6 +340,11 @@ impl RepoMirror {
             };
         }
         self.blocks.extend(applied.blocks);
+        // a commit that reaches the state being fetched, or passes it,
+        // leaves nothing to fetch
+        if matches!(&self.resync_target, Some(target) if target.rev <= event.commit.rev) {
+            self.resync_target = None;
+        }
         self.commit = Some(event.commit);
         // keep the blocks of current records only, as the producer's own
         // store does
@@ -400,15 +411,21 @@ impl RepoMirror {
         Some((commit.rev.as_str(), &commit.data))
     }
 
-    /// The state nothing adopted may be older than: the one a `#sync`
-    /// named and the mirror has yet to fetch, or else the one held. A
-    /// state between the two is newer than what is held and still an old
-    /// one: adopting it would end the fetch short of where the producer
-    /// said it is.
+    /// The state nothing adopted may be older than: the one held, or the
+    /// one a `#sync` named and the mirror has yet to fetch, whichever is
+    /// later. A state between the two is newer than what is held and
+    /// still an old one: adopting it would end the fetch short of where
+    /// the producer said it is.
     fn floor(&self) -> Option<(&str, &Cid)> {
-        match &self.resync_target {
-            Some(target) => Some((target.rev.as_str(), &target.data)),
-            None => self.held(),
+        let held = self.held();
+        let target = self
+            .resync_target
+            .as_ref()
+            .map(|target| (target.rev.as_str(), &target.data));
+        match (held, target) {
+            (Some(held), Some(target)) if target.0 > held.0 => Some(target),
+            (None, target) => target,
+            (held, _) => held,
         }
     }
 

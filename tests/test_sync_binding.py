@@ -358,7 +358,9 @@ async def test_a_state_older_than_the_one_being_fetched_is_refused() -> None:
     is newer than what is held and still an old one."""
     server, mirror = await _followed()
     held = mirror.rev
-    await server.put_record(Note.nsid, "two", Note(text="two"))
+    led_there = await server.put_record(Note.nsid, "two", Note(text="two"))
+    assert led_there is not None
+    between_commit = commit_frame_body(DID, server.seq, led_there)
     between, between_rev = server.repo.export_car(), server.repo.rev
     await server.put_record(Note.nsid, "three", Note(text="three"))
     roots, blocks = decode_car(server.repo.export_car())
@@ -374,6 +376,10 @@ async def test_a_state_older_than_the_one_being_fetched_is_refused() -> None:
         await mirror.apply_sync(
             sync_frame_body(DID, server.seq + 2, between_rev, between, "2026-12-09T20:00:01Z")
         )
+    # the commit that led there builds on what is held, and is from before
+    # the state named all the same
+    with pytest.raises(StaleEvent, match=r"#commit at rev .* is not newer"):
+        await mirror.apply_commit(between_commit)
     # still out to fetch the state named, and holding what it held
     assert mirror.resync_target is not None and mirror.resync_target.rev == target
     assert mirror.rev == held

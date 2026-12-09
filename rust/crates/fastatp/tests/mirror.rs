@@ -373,11 +373,13 @@ fn a_state_older_than_the_one_being_fetched_is_refused() {
             .await
             .unwrap();
 
+        let mut feed = server.subscribe(&Request::get(FIREHOSE_PATH)).await;
         primary.put_record(NOTE, "a", note("a")).await.unwrap();
+        let between_commit = feed.next().await.unwrap();
         let between = checkpoint(&server).await;
         let between_rev = primary.repo().await.rev().to_owned();
         primary.put_record(NOTE, "b", note("b")).await.unwrap();
-        let mut feed = server.subscribe(&Request::get(FIREHOSE_PATH)).await;
+        let _not_heard = feed.next().await.unwrap();
         primary.emit_sync().await.unwrap();
         let sync = feed.next().await.unwrap();
         mirror.handle_frame(&sync).await.unwrap();
@@ -399,6 +401,9 @@ fn a_state_older_than_the_one_being_fetched_is_refused() {
             ("rev", Value::from(between_rev.as_str())),
         ]);
         stale(mirror.apply_sync(&whole).await.unwrap_err());
+        // the commit that led there builds on what is held, and is from
+        // before the state named all the same
+        stale(mirror.handle_frame(&between_commit).await.unwrap_err());
         // still out to fetch the state named, and holding what it held
         assert_eq!(mirror.resync_target().map(|c| c.rev.clone()), Some(target));
         assert!(mirror.entries().is_empty());
