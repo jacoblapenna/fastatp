@@ -51,14 +51,14 @@ Python to Rust.
 | `DIDDocument(nextRotationKeyHashes=)` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.also_known_as` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.context` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument.from_json_dict` | `json::from_value` | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument.from_json_dict` | `json::to_value` | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.get_verification_method` | `resolver::signing_key` | The key a document signs with; Rust has no lookup of a method by its id. |
 | `DIDDocument.get_verification_method(kid=)` | `resolver::signing_key` | See `get_verification_method`. |
 | `DIDDocument.id` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.next_rotation_key_hashes` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.rotation_keys` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.service` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument.to_json_dict` | `json::to_value` | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument.to_json_dict` | `json::from_value` | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `DIDDocument.verification_method` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
 | `build_did_document` | `did::DocumentBuilder` | `DocumentBuilder::new(did, &key)`, the options as methods, then `build()`. A `did:web` identity's `Identity::document_builder` starts one from its own DID, key and twin. |
 | `build_did_document(fragment=)` | `did::DocumentBuilder::fragment` |  |
@@ -248,12 +248,12 @@ Python to Rust.
 | --- | --- | --- |
 | `Lexicon` | `lexicon::Lexicon` | A trait, made for a struct by `#[derive(Lexicon)]`. |
 | `Lexicon.cid` | `cid::Cid::from_dag_cbor` | Of the encoded record: `dagcbor::encode(&record.to_value())`. |
-| `Lexicon.from_json_dict` | `lexicon::Lexicon::from_value`, `json::from_value` |  |
+| `Lexicon.from_json_dict` | `lexicon::Lexicon::from_value`, `json::to_value` | Both read a record as its lexicon does: no string for an integer, no null for a field that is not nullable. Building one in Python code still converts. |
 | `Lexicon.nsid` | `lexicon::Lexicon::NSID` |  |
 | `Lexicon.record_key` | `lexicon::Lexicon::lexicon_doc` | Written `#[lexicon(key = "...")]` on the struct, and read back in its document. |
 | `Lexicon.to_dag_cbor` | `lexicon::Lexicon::to_value`, `dagcbor::encode` |  |
-| `Lexicon.to_json` | `lexicon::Lexicon::to_value`, `json::to_value` |  |
-| `Lexicon.to_json_dict` | `lexicon::Lexicon::to_value`, `json::to_value` |  |
+| `Lexicon.to_json` | `lexicon::Lexicon::to_value`, `json::from_value` |  |
+| `Lexicon.to_json_dict` | `lexicon::Lexicon::to_value`, `json::from_value` |  |
 | `Lexicon.to_lexicon_json` | `lexicon::Lexicon::lexicon_json` |  |
 | `parse_record` | `lexicon::Lexicon::from_value`, `lexicon::Catalog::validate_record` | Rust keeps no global registry of record types: a record is read as the type the caller names, or checked against a catalog. |
 

@@ -53,6 +53,20 @@ To upgrade safely within one minor line, pin with `~=`, for example
   or the same argument to `Identity.create_server`. Public repos are
   unaffected. Rust already worked this way
   (`PeerServerBuilder::tunnel_callers`).
+- A Python `Lexicon` class reads a record off the wire as its lexicon
+  does. `from_json_dict` and `parse_record`, and so everything a peer
+  verifies or is handed, now refuse what the atproto reference validator
+  and the Rust core refuse: a string or a boolean where an integer goes
+  (`"14"`, `true`), an integer where a boolean goes, a `cid-link` written
+  as a bare string, and an explicit `null` for a field the lexicon does
+  not list as nullable, which a field typed `X | None` is not (leave the
+  field out). Until now a class written by hand read in Pydantic's lax
+  mode and took all of these, so a Python peer accepted records the
+  document it exports says are invalid. Building a record in code is
+  unchanged and still converts. Models `LexiconCatalog` builds from a
+  document already refused the first group. One difference from the Rust
+  core is still open (ADR 0011): Python stops checking inside a
+  definition that refers to itself.
 
 ### Added
 
