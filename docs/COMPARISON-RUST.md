@@ -59,12 +59,13 @@ and checks everything it reads, in Rust or in Python on the same core.
 
 ## Where FastATP differs
 
-**No login.** Every toolkit above authenticates a user to a host: an app
-password and session tokens, or OAuth with DPoP, and service-auth tokens
-between services. FastATP has no sessions and issues no tokens. A peer is
+**No login.** Every client and server toolkit above authenticates a user
+to a host with an app password and session tokens, or with OAuth and
+DPoP, and one service to another with a service-auth token. (repo-stream
+reads files and authenticates no one.) FastATP has no sessions and issues no tokens. A peer is
 its key; what it may read is decided by a capability record in the
-granter's repo, and deleting that record revokes it. Nothing in the audit
-uses a record's presence as the authorization itself.
+granter's repo: the record being there is the authorization, and deleting
+it is the revocation. No other project the audit read works that way.
 
 **No application schemas.** atrium, jacquard, rsky, proto-blue, shrike and
 neco-atproto ship or generate `app.bsky` types. FastATP ships the Lexicon
@@ -92,7 +93,7 @@ in its 0.7 line; toolkits pinned to 0.6 are more forgiving on read.
 atproto-crates and shrike are strict in their own codecs. shrike is the
 nearest to FastATP at this layer.
 
-**Signing keys.** All of them sign with secp256k1 and P-256. jacquard and
+**Signing keys.** Those that sign use secp256k1 and P-256. jacquard and
 atproto-crates add Ed25519. FastATP adds a post-quantum option (ML-DSA-87)
 and signing by a hardware device that never gives up its key.
 
