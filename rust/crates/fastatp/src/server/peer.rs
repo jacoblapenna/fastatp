@@ -1,7 +1,7 @@
 //! The peer server: hosts repos, and serves them over the
 //! `com.atproto.sync` routes and a firehose.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
@@ -1202,7 +1202,7 @@ impl crate::authz::DelegationSource for PeerServer {
         &'a self,
         did: &'a str,
         now_micros: i64,
-    ) -> BoxFuture<'a, Option<BTreeMap<String, (String, crate::authz::Delegation)>>> {
+    ) -> BoxFuture<'a, Option<Vec<(String, crate::authz::Delegation)>>> {
         Box::pin(async move {
             let host = {
                 let hosts = self.inner.hosts.read();
@@ -1213,7 +1213,11 @@ impl crate::authz::DelegationSource for PeerServer {
                 return None;
             }
             let repo = host.repo.read().await;
-            Some(crate::authz::live_delegations(&repo, now_micros, Some(did)))
+            Some(crate::authz::live_delegations_in(
+                &*repo,
+                now_micros,
+                Some(did),
+            ))
         })
     }
 }

@@ -41,7 +41,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
   of either, a `PeerServer` for the repos it hosts, or a type of the
   builder's own. The browser gate walked the chain already, and now does
   it with this; a doorman of the builder's own can too. The same repos
-  give the same chain in both languages, held by a test.
+  give the same chain in both languages, held by a test. Where two
+  chains reach a pen, Rust now takes the one vouched for first in the
+  repo, as Python does; it used to take the one whose DID sorted first.
+  Whether a pen is vouched for never depended on it.
 - `PeerServer::hosted` (Rust) gives the handle of a repo the server
   hosts, by DID, as Python's `hosted_repo` gives the repo.
   `authz::Delegation::is_expired` (Rust) says whether a delegation has

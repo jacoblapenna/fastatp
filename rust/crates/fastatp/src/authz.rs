@@ -430,7 +430,7 @@ impl Delegation {
 /// A repo whose records can be read: a [`Repo`] held here, or a
 /// [`RepoMirror`] of somebody else's. Delegations are read the same way
 /// from either.
-trait Records {
+pub(crate) trait Records {
     /// The DID the repo belongs to.
     fn repo_did(&self) -> &str;
     /// The keys of a collection's records, with each record's CID.
@@ -483,13 +483,19 @@ pub fn live_delegations(
     issuer: Option<&str>,
 ) -> BTreeMap<String, (String, Delegation)> {
     live_delegations_in(repo, now_micros, issuer)
+        .into_iter()
+        .map(|(rkey, delegation)| (delegation.subject.clone(), (rkey, delegation)))
+        .collect()
 }
 
-fn live_delegations_in(
+/// The same, as `(rkey, delegation)` in the repo's own order: each subject
+/// where it first appears among the live records. A walk follows this
+/// order, so every implementation finds the same chain where two exist.
+pub(crate) fn live_delegations_in(
     repo: &impl Records,
     now_micros: i64,
     issuer: Option<&str>,
-) -> BTreeMap<String, (String, Delegation)> {
+) -> Vec<(String, Delegation)> {
     let found: Vec<(String, Delegation)> = repo
         .record_keys(DELEGATION_COLLECTION)
         .into_iter()
@@ -509,7 +515,7 @@ fn live_delegations_in(
         .collect();
     authz::newest_live(&grants, now_micros, issuer)
         .into_iter()
-        .map(|at| (found[at].1.subject.clone(), found[at].clone()))
+        .map(|at| found[at].clone())
         .collect()
 }
 
@@ -532,19 +538,21 @@ pub struct ChainLink {
 /// offline, refused and no such repo all fail closed.
 pub trait DelegationSource: Send + Sync {
     /// The delegations live at `now_micros` in the repo of `did`, as
-    /// [`live_delegations`] gives them with `did` as the issuer.
+    /// `(rkey, delegation)`: what [`live_delegations`] gives with `did`
+    /// as the issuer, one for each subject, in the order the subjects
+    /// first appear in the repo. The walk follows that order.
     fn delegations<'a>(
         &'a self,
         did: &'a str,
         now_micros: i64,
-    ) -> BoxFuture<'a, Option<BTreeMap<String, (String, Delegation)>>>;
+    ) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>>;
 }
 
 fn own_delegations<'a>(
     repo: &'a impl Records,
     did: &'a str,
     now_micros: i64,
-) -> BoxFuture<'a, Option<BTreeMap<String, (String, Delegation)>>> {
+) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>> {
     let live = (repo.repo_did() == did).then(|| live_delegations_in(repo, now_micros, Some(did)));
     Box::pin(std::future::ready(live))
 }
@@ -555,7 +563,7 @@ impl DelegationSource for Repo {
         &'a self,
         did: &'a str,
         now_micros: i64,
-    ) -> BoxFuture<'a, Option<BTreeMap<String, (String, Delegation)>>> {
+    ) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>> {
         own_delegations(self, did, now_micros)
     }
 }
@@ -566,7 +574,7 @@ impl DelegationSource for RepoMirror {
         &'a self,
         did: &'a str,
         now_micros: i64,
-    ) -> BoxFuture<'a, Option<BTreeMap<String, (String, Delegation)>>> {
+    ) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>> {
         own_delegations(self, did, now_micros)
     }
 }
@@ -577,7 +585,7 @@ impl<S: DelegationSource> DelegationSource for Vec<S> {
         &'a self,
         did: &'a str,
         now_micros: i64,
-    ) -> BoxFuture<'a, Option<BTreeMap<String, (String, Delegation)>>> {
+    ) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>> {
         self.as_slice().delegations(did, now_micros)
     }
 }
@@ -588,7 +596,7 @@ impl<S: DelegationSource> DelegationSource for [S] {
         &'a self,
         did: &'a str,
         now_micros: i64,
-    ) -> BoxFuture<'a, Option<BTreeMap<String, (String, Delegation)>>> {
+    ) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>> {
         Box::pin(async move {
             for source in self {
                 if let Some(live) = source.delegations(did, now_micros).await {
@@ -618,14 +626,14 @@ pub async fn walk_delegation_chain(
 ) -> Option<Vec<ChainLink>> {
     // the core walks; this reads the repo it names, one at a time
     let mut walk = authz::DelegationWalk::new(pen, root);
-    let mut read: BTreeMap<String, BTreeMap<String, (String, Delegation)>> = BTreeMap::new();
+    let mut read: BTreeMap<String, Vec<(String, Delegation)>> = BTreeMap::new();
     loop {
         match walk.step().clone() {
             authz::Step::Wanted(issuer) => {
                 let live = source.delegations(&issuer, now_micros).await;
                 let supplied = live.as_ref().map(|live| {
                     let held = live.iter();
-                    held.map(|(subject, (rkey, _))| (rkey.clone(), subject.clone()))
+                    held.map(|(rkey, delegation)| (rkey.clone(), delegation.subject.clone()))
                         .collect()
                 });
                 read.insert(issuer, live.unwrap_or_default());
@@ -633,7 +641,8 @@ pub async fn walk_delegation_chain(
             }
             authz::Step::Vouched(chain) => {
                 let links = chain.into_iter().map(|link| {
-                    let (_, delegation) = read.get(&link.issuer)?.get(&link.subject)?;
+                    let held = read.get(&link.issuer)?.iter();
+                    let (_, delegation) = held.into_iter().find(|(rkey, _)| *rkey == link.rkey)?;
                     Some(ChainLink {
                         issuer: link.issuer,
                         rkey: link.rkey,

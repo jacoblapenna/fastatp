@@ -867,3 +867,25 @@ fn a_walk_reads_a_server_s_hosted_repos_and_a_mirror_of_one() {
         assert_eq!(mirrored.unwrap()[0].rkey, rkey);
     });
 }
+
+#[test]
+fn where_two_chains_reach_a_pen_the_walk_takes_the_one_vouched_for_first() {
+    run(async {
+        // the repo's order, not the order the DIDs sort in: every
+        // implementation of the walk finds the same chain
+        let mut root = repo().await;
+        let root_did = root.did().to_owned();
+        let pen = did_key();
+        let mut ways = vec![repo().await, repo().await];
+        ways.sort_by(|a, b| b.did().cmp(a.did()));
+        let later_sorting = ways[0].did().to_owned();
+        for way in &mut ways {
+            let did = way.did().to_owned();
+            vouch(&mut root, &did, None).await;
+            vouch(way, &pen, None).await;
+        }
+        ways.push(root);
+        let chain = walk_delegation_chain(&pen, &root_did, &ways, NOW).await;
+        assert_eq!(chain.unwrap()[1].issuer, later_sorting);
+    });
+}
