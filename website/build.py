@@ -358,10 +358,12 @@ def twin_text(page: Page, pages: dict[str, str], out: Path) -> str:
 
 # An example in both languages: a Python block with a Rust block right under
 # it (scripts/docs_examples.py holds the pair to files that run in CI).
+# The renderer escapes a block's code, so there is no `<` inside one:
+# `[^<]*` ends at the block's own close, and a Python block with no Rust
+# block under it cannot reach on to a pair further down the page.
 PAIR = re.compile(
-    r'<pre><code class="language-python">(?P<python>.*?)</code></pre>\n'
-    r'<pre><code class="language-rust">(?P<rust>.*?)</code></pre>\n',
-    re.S,
+    r'<pre><code class="language-python">(?P<python>[^<]*)</code></pre>\n'
+    r'<pre><code class="language-rust">(?P<rust>[^<]*)</code></pre>\n'
 )
 
 

@@ -53,7 +53,7 @@ def pages() -> list[Path]:
 def region(path: Path, comment: str) -> str:
     """The lines of ``path`` a page shows, without the indent they share."""
     begin, end = f"{comment} docs: begin", f"{comment} docs: end"
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     marks = [n for n, line in enumerate(lines) if line.strip() in (begin, end)]
     if len(marks) != 2 or lines[marks[0]].strip() != begin or lines[marks[1]].strip() != end:
         raise SystemExit(f"{path.relative_to(ROOT)}: wants one `{begin}` and then one `{end}`")
@@ -103,19 +103,23 @@ def unpaired(text: str) -> int:
 
 
 def names() -> set[str]:
-    return {found["name"] for page in pages() for found in PAIR.finditer(page.read_text())}
+    return {
+        found["name"]
+        for page in pages()
+        for found in PAIR.finditer(page.read_text(encoding="utf-8"))
+    }
 
 
 def main(argv: list[str]) -> int:
     write = "--write" in argv
     drifted = []
     for page in pages():
-        text = page.read_text()
+        text = page.read_text(encoding="utf-8")
         new = synced(text)
         if new != text:
             drifted.append(page.relative_to(ROOT))
             if write:
-                page.write_text(new)
+                page.write_text(new, encoding="utf-8")
     if drifted and not write:
         for page in drifted:
             print(f"{page}: an example differs from the file it quotes")

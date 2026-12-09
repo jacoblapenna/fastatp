@@ -39,7 +39,13 @@ class AdmissionRequest(Lexicon):
 
 
 def my_policy_accepts(ask: AdmissionRequest, issuer_did: str) -> bool:
-    """The worker's own admission policy."""
+    """The tool's policy for who reaches its worker; the front desk runs it.
+
+    A stand-in for the builder's real policy, and not one to copy: it
+    decides on ``purpose``, which the requester writes and can simply
+    assert. A real policy rests on something the requester cannot say for
+    itself: a capability record, a payment, a person's approval.
+    """
     return ask.purpose == "inspection"
 
 
@@ -51,6 +57,9 @@ async def serving(server: PeerServer):
     uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error"))
     task = asyncio.create_task(uv.serve(sockets=[sock]))
     while not uv.started:
+        if task.done():
+            task.result()  # the server failed to start: raise why, at once
+            raise RuntimeError("the server stopped before it started")
         await asyncio.sleep(0.01)
     try:
         yield f"ws://127.0.0.1:{sock.getsockname()[1]}{FIREHOSE_PATH}"
@@ -107,6 +116,8 @@ async def main() -> None:
         ...
 
     # --- advertise + publish_schemas: opt-in public discovery -----------------
+    # (shown apart; in one app a second @on for a lexicon replaces the first,
+    # so put advertise=True on the handler above)
     @tool_app.on(InspectionRequest, advertise=True)  # this lexicon is public-facing
     async def handle_public(req: InspectionRequest, ctx: Envelope) -> None: ...
 
@@ -145,6 +156,15 @@ async def main() -> None:
     # advertised), so a request that really arrives reaches it
     tool_app.on(InspectionRequest, advertise=True)(handle)
 
+    # the front desk's handler as the page has it, and a note of each ask it
+    # has finished with, so a refusal can be looked at before the next ask
+    considered: list[str] = []
+
+    @frontdesk_app.on(AdmissionRequest)
+    async def consider_and_note(ask: AdmissionRequest, ctx: Envelope) -> None:
+        await consider(ask, ctx)
+        considered.append(ask.context_id)
+
     # a requester whose document names its WireGuard key: what admit() reads
     _private, requester_key = generate_wireguard_keypair()
     requester = PeerApp(await a_server("requester", requester_key), resolver=resolver)
@@ -159,10 +179,15 @@ async def main() -> None:
             await until(lambda: requester_key in tool_interface.peers(), "the tool's admission")
             assert requester.did in live_capabilities(tool_app.server.repo)
 
-            # the front desk turns away an ask its policy refuses, and admits
-            # one it accepts to the worker: a peer other than itself
+            # the front desk turns away an ask its policy refuses: once it has
+            # finished with it, the worker has admitted nobody
             idle = AdmissionRequest(context_id="ask-1", purpose="curiosity")
             await requester.emit(AdmissionRequest.nsid, "ask-1", idle)
+            await until(lambda: "ask-1" in considered, "the front desk's refusal")
+            assert not worker_interface.peers()
+            assert not live_capabilities(worker_app.server.repo)
+
+            # and it admits one it accepts to the worker: a peer other than itself
             good = AdmissionRequest(context_id="ask-2", purpose="inspection")
             await requester.emit(AdmissionRequest.nsid, "ask-2", good)
             await until(lambda: requester_key in worker_interface.peers(), "the worker's admission")

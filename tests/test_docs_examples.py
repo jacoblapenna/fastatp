@@ -102,3 +102,27 @@ def test_the_site_shows_a_pair_as_two_tabs():
     assert '<pre class="rust"><code class="language-rust">fn main() {}' in html
     # a block with no partner is left as it was
     assert html.endswith('<pre><code class="language-python">alone\n</code></pre>\n')
+
+
+def test_a_block_with_no_partner_does_not_reach_a_pair_further_down():
+    from markdown_it import MarkdownIt
+
+    from tests.test_website import BUILD, _site
+
+    if not BUILD.is_file():
+        pytest.skip("needs website/")
+    module = _site()
+    # rendered as the site renders a page, so the code is escaped as it is there
+    body = MarkdownIt("commonmark").render(
+        "```python\nalone = 1 < 2\n```\n\n"
+        "between\n\n"
+        "```python\nprint(1)\n```\n\n"
+        "```rust\nlet bytes: Vec<u8> = Vec::new();\n```\n"
+    )
+    html = module.language_tabs(body, "/readme/")
+    # the block on its own is left as it was, and outside the tabs
+    alone = '<pre><code class="language-python">alone = 1 &lt; 2\n</code></pre>\n'
+    assert html.startswith(alone + "<p>between</p>\n" + '<div class="langs-pair">')
+    assert html.count('class="langs-pair"') == 1
+    assert '<pre class="python"><code class="language-python">print(1)\n</code></pre>' in html
+    assert "let bytes: Vec&lt;u8&gt; = Vec::new();" in html

@@ -329,6 +329,8 @@ async def handle(req: InspectionRequest, ctx: Envelope) -> None:
 
 
 # --- advertise + publish_schemas: opt-in public discovery -----------------
+# (shown apart; in one app a second @on for a lexicon replaces the first,
+# so put advertise=True on the handler above)
 @tool_app.on(InspectionRequest, advertise=True)  # this lexicon is public-facing
 async def handle_public(req: InspectionRequest, ctx: Envelope) -> None: ...
 
@@ -403,9 +405,11 @@ frontdesk_app.on_record(move |ask: AdmissionRequest, ctx: Envelope| {
         }
         // admit() adds the WireGuard peer; the requester can now reach the private
         // worker firehose. admit() and evict() sign and delete the capability
-        // through the app's reconciler. Whatever policy runs here is this tool's
-        // edge business logic, never the substrate — an OAuth check here gates
-        // nothing for any other peer (PHILOSOPHY.md).
+        // through the app's reconciler: they need the app built with
+        // .wireguard(..), and refuse with AppError::NoWireGuard otherwise.
+        // Whatever policy runs here is this tool's edge business logic, never
+        // the substrate — an OAuth check here gates nothing for any other peer
+        // (PHILOSOPHY.md).
         Ok(())
     }
 });

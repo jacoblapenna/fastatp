@@ -4,7 +4,7 @@ mod common;
 
 use common::Documents;
 use fastatp::dagcbor::Value;
-use fastatp::proof::{self, Expect};
+use fastatp::proof::{self, Expect, VerifyError};
 
 // docs: begin
 use fastatp::app::PeerApp;
@@ -66,7 +66,12 @@ async fn the_peer_signs_with_ml_dsa_and_only_a_peer_that_accepts_it_reads(
     let expect = Expect::any().signer(alice.did()).accepting(&accepting);
     proof::verify(&proof, &documents, expect).await?;
     let expect = Expect::any().signer(alice.did());
-    assert!(proof::verify(&proof, &documents, expect).await.is_err());
+    let refused = proof::verify(&proof, &documents, expect).await;
+    assert!(matches!(
+        refused,
+        Err(VerifyError::AlgorithmNotAccepted { algorithm, .. })
+            if algorithm == POST_QUANTUM_SIGNING_ALGORITHM
+    ));
 
     app.close().await;
     Ok(())

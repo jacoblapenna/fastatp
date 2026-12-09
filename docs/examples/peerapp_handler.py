@@ -37,6 +37,9 @@ async def serving(server: PeerServer):
     uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error"))
     task = asyncio.create_task(uv.serve(sockets=[sock]))
     while not uv.started:
+        if task.done():
+            task.result()  # the server failed to start: raise why, at once
+            raise RuntimeError("the server stopped before it started")
         await asyncio.sleep(0.01)
     try:
         yield f"ws://127.0.0.1:{sock.getsockname()[1]}{FIREHOSE_PATH}"

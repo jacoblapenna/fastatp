@@ -85,7 +85,9 @@ An example in `README.md` or `docs/*.md` is shown in both languages, the
 Python block and then the Rust one, under a comment that names it:
 `<!-- example: sign_and_verify -->`. Neither block is written in the page.
 The Python block is the lines between `# docs: begin` and `# docs: end` in
-`docs/examples/NAME.py`, and the Rust block is the lines between
+`docs/examples/NAME.py`, dedented and laid out as `ruff format` lays them
+out at the top of a file (so one blank line between definitions inside a
+function is two on the page), and the Rust block is the lines between
 `// docs: begin` and `// docs: end` in
 `rust/crates/fastatp-docs/tests/NAME.rs`. Both files run in CI (`pytest`
 and `cargo test`), so what a page shows is code that ran. The site shows
@@ -93,7 +95,7 @@ the pair as two tabs; GitHub, PyPI and crates.io show one block under the
 other.
 
 To change an example, change its file and run
-`python scripts/docs_examples.py --write`. To add one, add both files and
+`uv run python scripts/docs_examples.py --write`. To add one, add both files and
 the comment with an empty `python` and `rust` block under it, then run the
 same. `tests/test_docs_examples.py` fails when a page has drifted from its
 files, when a Python or Rust block stands outside a named pair, or when an

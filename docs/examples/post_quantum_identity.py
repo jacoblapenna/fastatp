@@ -4,15 +4,16 @@
 # The page shows a whole script: it imports after this file's setup, and it
 # makes a server it does nothing more with.
 
-import os
+import contextlib
 import tempfile
 
 from fastatp import Lexicon, Peer, exceptions
 
 # the page keeps its identity in "state": make that a directory that goes
-# away with this run
-scratch = tempfile.TemporaryDirectory()
-os.chdir(scratch.name)
+# away with this run, and put the working directory back when it does (the
+# page's script is top-level code, so the two are left by hand at the end)
+leaving = contextlib.ExitStack()
+leaving.enter_context(contextlib.chdir(leaving.enter_context(tempfile.TemporaryDirectory())))
 
 # docs: begin
 import asyncio
@@ -70,5 +71,7 @@ async def check() -> None:
         raise AssertionError("a default peer read a post-quantum repo")
 
 
-asyncio.run(check())
-scratch.cleanup()
+try:
+    asyncio.run(check())
+finally:
+    leaving.close()

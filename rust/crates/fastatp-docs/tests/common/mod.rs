@@ -113,6 +113,14 @@ impl FrameSource for Local {
         Box::pin(async move {
             let request = self.request(GET_REPO_PATH).with_query("did", did);
             let answer = self.server.handle(request).await;
+            // as `WebSocketSource` does: a refusal is no checkpoint, and its
+            // body is never handed on as a repo
+            if answer.status != 200 {
+                return Err(SourceError::Checkpoint {
+                    url: GET_REPO_PATH.to_owned(),
+                    reason: format!("status {}", answer.status),
+                });
+            }
             let seq = answer.header(SEQ_HEADER).and_then(|seq| seq.parse().ok());
             let mut fetched = Checkpoint::new(answer.body);
             if let Some(seq) = seq {

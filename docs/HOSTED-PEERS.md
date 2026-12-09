@@ -585,7 +585,8 @@ impl HeadStore for PostgresHeadStore {
         new: &'a Head,
     ) -> BoxFuture<'a, Result<bool, StorageError>> {
         Box::pin(async move {
-            let (cid, seq) = (new.cid.to_bytes(), new.seq as i64);
+            let cid = new.cid.to_bytes();
+            let seq = i64::try_from(new.seq).map_err(StorageError::new)?;
             let changed = match expected {
                 // a genesis: only if nothing is there yet
                 None => {
@@ -597,7 +598,8 @@ impl HeadStore for PostgresHeadStore {
                 Some(expected) => {
                     let sql = "UPDATE repo_heads SET cid = $2, seq = $3 \
                                WHERE did = $1 AND cid = $4 AND seq = $5";
-                    let (was, at) = (expected.cid.to_bytes(), expected.seq as i64);
+                    let was = expected.cid.to_bytes();
+                    let at = i64::try_from(expected.seq).map_err(StorageError::new)?;
                     self.pool.execute(sql, &[&did, &cid, &seq, &was, &at]).await
                 }
             };

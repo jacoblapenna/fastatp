@@ -5,7 +5,7 @@
 # one indent deeper here.
 
 import asyncio
-import os
+import contextlib
 import re
 import sqlite3
 import tempfile
@@ -212,6 +212,6 @@ async def main() -> None:
     assert again.repo.get_record(Note.nsid, "first")["text"] == "hello"
 
 
-with tempfile.TemporaryDirectory() as scratch:
-    os.chdir(scratch)  # the page keeps its identity in "state"
+# the page keeps its identity in "state"
+with tempfile.TemporaryDirectory() as scratch, contextlib.chdir(scratch):
     asyncio.run(main())

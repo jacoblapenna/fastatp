@@ -42,7 +42,12 @@ struct AdmissionRequest {
     purpose: String,
 }
 
-/// The worker's own admission policy.
+/// The tool's policy for who reaches its worker; the front desk runs it.
+///
+/// A stand-in for the builder's real policy, and not one to copy: it
+/// decides on `purpose`, which the requester writes and can simply assert.
+/// A real policy rests on something the requester cannot say for itself: a
+/// capability record, a payment, a person's approval.
 fn my_policy_accepts(ask: &AdmissionRequest, _issuer_did: &str) -> bool {
     ask.purpose == "inspection"
 }
@@ -130,9 +135,11 @@ async fn the_sender_is_admitted_and_only_what_is_advertised_is_published(
             }
             // admit() adds the WireGuard peer; the requester can now reach the private
             // worker firehose. admit() and evict() sign and delete the capability
-            // through the app's reconciler. Whatever policy runs here is this tool's
-            // edge business logic, never the substrate — an OAuth check here gates
-            // nothing for any other peer (PHILOSOPHY.md).
+            // through the app's reconciler: they need the app built with
+            // .wireguard(..), and refuse with AppError::NoWireGuard otherwise.
+            // Whatever policy runs here is this tool's edge business logic, never
+            // the substrate — an OAuth check here gates nothing for any other peer
+            // (PHILOSOPHY.md).
             Ok(())
         }
     });

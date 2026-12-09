@@ -42,6 +42,9 @@ async def serving(server: PeerServer):
     uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error"))
     task = asyncio.create_task(uv.serve(sockets=[sock]))
     while not uv.started:
+        if task.done():
+            task.result()  # the server failed to start: raise why, at once
+            raise RuntimeError("the server stopped before it started")
         await asyncio.sleep(0.01)
     try:
         yield f"ws://127.0.0.1:{sock.getsockname()[1]}"
@@ -76,7 +79,12 @@ def tunnel(to_overlay: str, listener: str, from_overlay: str):
 
 
 async def main(running: contextlib.AsyncExitStack) -> None:
-    # the service: its doorman names a caller by the tunnel address it comes from
+    # the service: its doorman names a caller by the tunnel address it comes from.
+    # NEVER COPY THIS source_address: it is this run's stand-in for the tunnel
+    # (see ``tunnel`` above), and it believes a ``from`` the caller wrote into
+    # the query, which proves nothing. A real doorman reads the source address
+    # of the connection itself, which the tunnel vouches for: WireGuard only
+    # delivers a packet from an address to the peer whose key holds it.
     doorman = TunnelIdentityResolver(source_address=lambda conn: conn.query_params.get("from"))
     tool_interface = MemoryWireGuardInterface()
     app = PeerApp(await a_server(identity_resolver=doorman), wg_interface=tool_interface)
