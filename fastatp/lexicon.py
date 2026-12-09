@@ -11,7 +11,7 @@ import json
 import types
 from typing import Annotated, Any, ClassVar, TypeVar, Union, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, model_serializer, model_validator
 
 from fastatp.exceptions import LexiconValidationError, UnknownLexicon
 from fastatp.lex.types import WIRE, validate_nsid
@@ -194,7 +194,8 @@ def _refuse_nulls_in_a_union(members: list[Any], value: dict[str, Any], where: s
         try:
             _refuse_nulls(member, value, where)
             member.model_validate(value, strict=True, context={WIRE: True})
-        except Exception:  # one member refusing is not the answer; all of them is
+        except (ValidationError, LexiconValidationError):
+            # one member refusing is not the answer; all of them is
             continue
         return
     raise LexiconValidationError(
