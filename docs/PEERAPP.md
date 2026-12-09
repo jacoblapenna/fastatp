@@ -259,16 +259,17 @@ smuggle in an application schema or a required third party. See `PHILOSOPHY.md`
 "How the market gets built" for the model these serve.
 
 ```python
-# --- admit_issuer: reply-path bootstrapping -------------------------------
-@tool_app.on(InspectionRequest, admit_issuer=True)
+# --- admitting the sender: reply-path bootstrapping -----------------------
+@tool_app.on(InspectionRequest)
 async def handle(req: InspectionRequest, ctx: Envelope) -> None:
-    # admit_issuer=True auto-calls admit(ctx.issuer_did) when this handler runs,
-    # so the sender can subscribe to THIS peer's firehose and hear the reply.
-    # Without it a first-time sender isn't admitted to your firehose and your
-    # response broadcasts where they can't reach it. Defaults False — admission
-    # is a sovereign act, so opting in is explicit. It grants subscribe on your
-    # WHOLE firehose (the DID/repo is the boundary); for reply-only exposure,
-    # reply from a dedicated response DID/repo instead.
+    # Admit the sender so it can subscribe to THIS peer's firehose and hear
+    # the reply. Without it a first-time sender isn't admitted to your
+    # firehose and your response broadcasts where they can't reach it.
+    # Admission is a sovereign act, so the handler says it: no flag does it
+    # unasked. It grants subscribe on your WHOLE firehose (the DID/repo is
+    # the boundary); for reply-only exposure, reply from a dedicated response
+    # DID/repo instead.
+    await tool_app.admit(ctx.issuer_did)
     ...
 
 # --- advertise + publish_schemas: opt-in public discovery -----------------
@@ -298,7 +299,7 @@ async def consider(ask: AdmissionRequest, ctx: Envelope) -> None:
     # an OAuth check here gates nothing for any other peer (PHILOSOPHY.md).
 ```
 
-`admit_issuer` and `advertise` are decorator flags on `@app.on`; `publish_schemas`
+`advertise` is a decorator flag on `@app.on`; `publish_schemas`
 is an app method built on the shipped `Lexicon.to_lexicon_json()`. The bulletin
 board is **example/user code, not library code** — a peer whose one handler
 accepts signed listing records and re-hosts them (a pure relay; the listing's own
@@ -329,8 +330,8 @@ conveniences):
 3. The handler spins up an **ephemeral channel** — a fresh `did:key` + repo +
    hosted firehose, behind the WireGuard interface the service already has
    (ADR 0012) — and **admits the issuer to that channel**
-   (`channel.admit(ctx.issuer_did)` on the NEW channel — distinct from the
-   `admit_issuer=True` flag, which admits to the *current* app). It does the work
+   (`channel.admit(ctx.issuer_did)` on the NEW channel — distinct from
+   `app.admit`, which admits to the *current* app). It does the work
    and posts the response there.
 4. The service posts a **chain-of-custody attestation** to its PUBLIC repo,
    **signed by its stable main DID**, carrying: the request's `context_id`, the

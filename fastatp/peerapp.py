@@ -168,7 +168,6 @@ class PrivateChannel:
 class _Registration:
     handler: Handler
     ordered: bool
-    admit_issuer: bool
     advertise: bool
     lexicon_cls: type[Lexicon]
 
@@ -465,7 +464,6 @@ class PeerApp:
         lexicon_cls: type[Lexicon],
         *,
         ordered: bool = False,
-        admit_issuer: bool = False,
         advertise: bool = False,
     ) -> Callable[[Handler], Handler]:
         """Register ``handler`` for records of ``lexicon_cls`` (keyed on its
@@ -478,7 +476,6 @@ class PeerApp:
             self._registrations[nsid] = _Registration(
                 handler=handler,
                 ordered=ordered,
-                admit_issuer=admit_issuer,
                 advertise=advertise,
                 lexicon_cls=lexicon_cls,
             )
@@ -1564,9 +1561,6 @@ class PeerApp:
 
         if reg is None:
             return  # unknown $type for this app: ignored (waiter/cache may still have fired)
-        if reg.admit_issuer and self.reconciler is not None:
-            with contextlib.suppress(Exception):
-                await self.admit(env.issuer_did)
         try:
             await reg.handler(env.record, env)
         except Exception:
