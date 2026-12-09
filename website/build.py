@@ -56,11 +56,13 @@ FIXED = {
 
 # The header's tabs. Everything a reader looks something up in is under
 # Docs: the tab goes to a page that lists it all, and opens as a menu of
-# the pages below where a pointer or a keyboard can open one.
+# the pages below where a pointer or a keyboard can open one. Resources is
+# the explainers: one topic each, with something to press.
 DOCS_URL = "/docs/"
 NAV = (
     ("Tutorials", "/tutorials/"),
     ("Docs", DOCS_URL),
+    ("Resources", "/resources/"),
     ("Essays", "/essays/"),
     ("Search", "/search/"),
 )
@@ -69,7 +71,6 @@ DOCS = (
     ("Philosophy", "/philosophy/"),
     ("API", "/api/"),
     ("Decisions", "/decisions/"),
-    ("Resources", "/resources/"),
     ("Changelog", "/changelog/"),
 )
 # Pages the docs page lists and the menu does not: looked for by few, and
@@ -136,7 +137,7 @@ def source_pages() -> dict[str, str]:
     """Repo path -> site URL for every markdown file that is a page."""
     found = {path: url for path, url in FIXED.items() if (ROOT / path).exists()}
     for p in sorted((ROOT / "docs").glob("*.md")):
-        found[f"docs/{p.name}"] = f"/resources/{slug(p.stem)}/"
+        found[f"docs/{p.name}"] = f"{DOCS_URL}{slug(p.stem)}/"
     for p in sorted((ROOT / "docs/decisions").glob("*.md")):
         name = "" if p.stem == "README" else f"{slug(p.stem)}/"
         found[f"docs/decisions/{p.name}"] = f"/decisions/{name}"
@@ -392,6 +393,7 @@ def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
 # The resources' front page has no file: it lists docs/, so a note added
 # there is on the site with no site change. Pages link to it by this path.
 RESOURCES = "website/resources/README.md"
+DOCS_PAGE = "website/docs/README.md"  # the same, for the page the Docs tab goes to
 
 
 # An explainer's live parts are Svelte, built by npm (website/explainers) into
@@ -453,23 +455,19 @@ def live_parts(out: Path, pages: list[Page], required: bool) -> list[str]:
 
 def resources_index(pages: list[Page]) -> Page:
     resources = [p for p in pages if p.url.startswith("/resources/")]
-    live = [p for p in resources if p.live]
-    notes = [p for p in resources if not p.live]
     lines = ["# Resources", ""]
-    lines += ["Background on FastATP and atproto: how it is designed, and how it"]
-    lines += ["compares with the tools nearest to it.", ""]
-    if live:
-        lines += ["## Explainers", "", "One idea each, with something to press.", ""]
-        lines += [f"- [{p.title}]({p.url}): {p.description}" for p in live]
-        lines += ["", "## Design notes", ""]
-    lines += [f"- [{p.title}]({p.url}): {p.description}" for p in notes]
+    lines += ["Technical deep dives into FastATP and atproto: one topic each, with"]
+    lines += ["something to press. The design notes and the reference are under"]
+    lines += [f"[Docs]({DOCS_URL}).", ""]
+    lines += ["## Explainers", ""]
+    lines += [f"- [{p.title}]({p.url}): {p.description}" for p in resources]
     text = "\n".join(lines) + "\n"
     body = MarkdownIt("commonmark").render(text)
     twin = re.sub(r"\]\((/[^)]*?)/\)", lambda m: f"]({SITE}{twin_url(m[1] + '/')})", text)
     return Page(
         "/resources/",
         "Resources",
-        "Design notes on FastATP and atproto, and comparisons with nearby tools.",
+        "Interactive explainers of how FastATP and atproto work, one topic each.",
         text,
         twin=twin,
         body=body,
@@ -488,12 +486,10 @@ def docs_index(pages: list[Page]) -> Page:
     lines = ["# Docs", ""]
     lines += ["Everything there is to look something up in. The", "[tutorials](/tutorials/)"]
     lines += ["are where to start; these are what to come back to.", ""]
-    for name, url in DOCS:
-        if url in by_url and url != "/resources/":
-            lines += [f"- [{name}]({url}): {by_url[url].description}"]
-    notes = [p for p in pages if p.url.startswith("/resources/")]
+    lines += [f"- [{name}]({url}): {by_url[url].description}" for name, url in DOCS]
+    notes = [p for p in pages if p.url.startswith(DOCS_URL)]
     if notes:
-        lines += ["", "## Resources", ""] + [row(p) for p in notes]
+        lines += ["", "## Design notes", ""] + [row(p) for p in notes]
     more = [by_url[url] for url in DOCS_MORE if url in by_url]
     if more:
         lines += ["", "## For contributors", ""] + [row(p) for p in more]
@@ -726,7 +722,8 @@ def header(url: str) -> str:
     def tab(name: str, to: str, current: bool) -> str:
         return f'<a href="{to}"{" aria-current=page" if current else ""}>{name}</a>'
 
-    in_docs = url.startswith(DOCS_URL) or any(url.startswith(to) for _, to in DOCS)
+    under = [to for _, to in DOCS] + list(DOCS_MORE)
+    in_docs = url.startswith(DOCS_URL) or any(url.startswith(to) for to in under)
     menu = "".join(tab(name, to, url.startswith(to)) for name, to in DOCS)
     nav = ""
     for name, to in NAV:
@@ -907,7 +904,7 @@ def llms_txt(pages: list[Page]) -> str:
     by_url = {p.url: p for p in pages}
     main = [by_url[url] for url in CORE if url in by_url and not url.startswith("/tutorials/")]
     tutorials = tutorials_in_order(pages)
-    resources = [p for p in pages if p.url.startswith("/resources/")]
+    resources = [p for p in pages if p.url.startswith(("/resources/", DOCS_URL))]
     decisions = [p for p in pages if p.url.startswith("/decisions/")]
     reference = [p for p in pages if p.url.startswith("/api/")]
     essays = sorted(
@@ -994,6 +991,23 @@ def write(out: Path, url_path: str, text: str) -> None:
     dest.write_text(text)
 
 
+def moved(out: Path, old: str, new: str) -> None:
+    """A page and its markdown copy at an address a page used to have, each
+    saying only where it went: a link someone kept still answers. The notes
+    in docs/ were under /resources/ before the header had a Docs tab."""
+    write(
+        out,
+        old,
+        "<!doctype html>\n"
+        f'<html lang="en"><head><meta charset="utf-8"><title>Moved</title>\n'
+        f'<link rel="canonical" href="{SITE}{new}">\n'
+        f'<meta http-equiv="refresh" content="0; url={new}">\n'
+        '<meta name="robots" content="noindex"></head>\n'
+        f'<body><p>This page is now at <a href="{new}">{SITE}{new}</a>.</p></body></html>\n',
+    )
+    write(out, twin_url(old), f"This page is now at {SITE}{twin_url(new)}\n")
+
+
 def search_index(out: Path) -> None:
     """Pagefind reads the built pages and writes the search files beside them."""
     done = subprocess.run(
@@ -1039,6 +1053,7 @@ def build(
     next(p for p in pages if p.url == "/decisions/").markdown += decision_list()
     pages += api_pages(where)
     where[RESOURCES] = "/resources/"
+    where[DOCS_PAGE] = DOCS_URL
 
     errors: list[str] = []
     anchors: list[tuple[str, str]] = []
@@ -1075,6 +1090,9 @@ def build(
     (out / "404.html").write_text(layout(not_found))
     search = Page("/search/", "Search", "Search every page of fastatp.com.", "", body=SEARCH)
     write(out, search.url, layout(search))
+    for p in pages:
+        if p.src and p.src.startswith("docs/") and p.url.startswith(DOCS_URL):
+            moved(out, p.url.replace(DOCS_URL, "/resources/", 1), p.url)
 
     brand = out / "brand"
     brand.mkdir(exist_ok=True)

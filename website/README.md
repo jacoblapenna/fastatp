@@ -9,7 +9,7 @@ uv run python website/build.py --serve   # and serves it on :8000
 ```
 
 - `build.py` finds the pages (`FIXED`, plus every `docs/*.md` under
-  `/resources/`, every explainer in `explainers/*.md` beside them, every
+  `/docs/`, every explainer in `explainers/*.md` under `/resources/`, every
   ADR, every guide and every essay in `essays/` under `/essays/`),
   renders them with markdown-it-py, and rewrites links: to another page,
   to that page; to code, to GitHub; a picture, copied beside the page at
@@ -23,11 +23,14 @@ uv run python website/build.py --serve   # and serves it on :8000
   `header.css` is the header every page has, and `site.css` is the
   reading column. The light theme follows the reader's
   system, with no JavaScript.
-- The header has four tabs (`NAV` in `build.py`). Docs is a tab and a
+- The header has five tabs (`NAV` in `build.py`). Docs is a tab and a
   menu: the tab goes to `/docs/`, a page the build writes that lists
   every doc, and the pages in `DOCS` open under it on hover or keyboard
-  focus, in CSS alone. A new top-level doc goes in `DOCS`, not `NAV`; a
-  new file in `docs/` is listed with no change here.
+  focus, in CSS alone. A new top-level doc needs its file in `FIXED`,
+  which makes the page, and its entry in `DOCS`, not `NAV`, which lists
+  it. A new file in `docs/` is a page under `/docs/` and is listed with
+  no change here. The notes in `docs/` were under `/resources/` once, so
+  each old address is still written, saying where the page went.
 - The output also carries `sitemap.xml` (dated from git), `robots.txt`,
   `CNAME`, `.nojekyll` and a `404.html`, ready for GitHub Pages.
 - `tests/test_website.py` builds the site in the test suite, so a broken
@@ -46,7 +49,7 @@ uv run python website/build.py --serve   # and serves it on :8000
   `/live/` and links them only from pages with a marker. Without that build
   the pages are made with the spots alone; `--require-explainers`, which
   the deploy passes, fails the build instead, as does a marker that names
-  no part. The Resources page lists explainers apart from the notes.
+  no part. The Resources page lists the explainers.
 - The Decisions page lists every record in `docs/decisions/` under the
   README's own words.
 - `site_api.py` writes the API reference: griffe reads each name in
