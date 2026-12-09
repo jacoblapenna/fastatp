@@ -110,4 +110,4 @@ as software gets cheap.
 - [The docs](../docs/README.md): the design notes on PeerApp (the framework
   you build tools, agents and workloads with), hosted peers that never hold
   your key, running the tests, and how FastATP differs from the `atproto`
-  Python SDK and the Python WireGuard tools.
+  Python SDK, the Rust atproto toolkits and the Python WireGuard tools.
