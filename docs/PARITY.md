@@ -139,6 +139,7 @@ Python to Rust.
 | `ContinuityResolver(strict=)` | `resolver::ContinuityResolver::strict` |  |
 | `ContinuityResolver(chain_fetch=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
 | `ContinuityResolver(timeout=)` | `resolver::HttpFetch::with_timeout` |  |
+| `ContinuityResolver(public_addresses_only=)` | `resolver::HttpFetch::public_addresses_only` | Set on the client the resolver fetches with. |
 | `PLCResolver` | `resolver::PlcResolver` |  |
 | `PLCResolver(directory=)` | `resolver::PlcResolver::new` | Always given in Rust: the crate names no directory. |
 | `PLCResolver(verify=)` | `resolver::PlcResolver::verify` |  |
@@ -154,6 +155,7 @@ Python to Rust.
 | `WebResolver(client=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
 | `WebResolver(host_policy=)` | `resolver::WebResolver::host_policy` |  |
 | `WebResolver(max_cache_age=)` | `resolver::WebResolver::max_cache_age` |  |
+| `WebResolver(public_addresses_only=)` | `resolver::HttpFetch::public_addresses_only` | Set on the client the resolver fetches with. |
 | `WebResolver.aclose` | none | Nothing to close: it is released when dropped. |
 | `WebResolver.invalidate` | `resolver::WebResolver::invalidate` |  |
 | `web_resolver` | `resolver::ContinuityResolver::new`, `resolver::WebResolver::new` | The two it puts together. |

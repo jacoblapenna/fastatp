@@ -82,6 +82,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(resolve::resolve_document_status, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_chain_status, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_cache_seconds, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        resolve::resolve_is_public_address,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_did_key_document, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_twin_to_check, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_check_twin, module)?)?;

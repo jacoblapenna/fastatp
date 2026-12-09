@@ -8,6 +8,7 @@ lookup, an HTTPS fetch, or a chain of both — FastATP never manages storage.
 from __future__ import annotations
 
 import asyncio
+import socket
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -23,6 +24,64 @@ from fastatp.exceptions import (
 )
 
 DIDResolver = Callable[[str], Awaitable[DIDDocument | None]]
+
+
+class _NotPublic(Exception):
+    """A host is, or its name points at, an address that is not public."""
+
+
+async def _lookup(host: str, port: int) -> list[str]:
+    """The addresses ``host`` resolves to (itself, when it is one)."""
+    found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return [str(sockaddr[0]) for *_, sockaddr in found]
+
+
+async def _public_get(client: httpx.AsyncClient, url: str, timeout: float) -> httpx.Response:
+    """GET ``url`` only if every address its host resolves to is public.
+
+    The request is then sent to the address that was checked, not to the
+    name, so a name cannot pass the check and be dialled somewhere else.
+    The name still goes in the ``Host`` header and, over TLS, is the name
+    the certificate is checked against.
+    """
+    parsed = httpx.URL(url)
+    host = parsed.host
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        addresses = await _lookup(host, port)
+    except OSError as e:
+        raise httpx.ConnectError(f"{host}: {e}") from None
+    if not addresses:
+        raise httpx.ConnectError(f"{host}: no address")
+    for address in addresses:
+        # a scoped link-local address ("fe80::1%eth0") is judged without its scope
+        if not _core.resolve_is_public_address(address.partition("%")[0]):
+            raise _NotPublic(f"host {host!r} is at {address}, which is not a public address")
+    return await _pinned_get(client, parsed, addresses[0], timeout)
+
+
+async def _pinned_get(
+    client: httpx.AsyncClient, url: httpx.URL, address: str, timeout: float
+) -> httpx.Response:
+    """GET ``url`` from ``address``, as the host the URL names."""
+    name = url.raw_host.decode("ascii")
+    tls = url.scheme == "https"
+    response = await client.get(
+        url.copy_with(host=address),
+        # a connection is opened for one name and not kept: the client pools
+        # by address, and two names can share one
+        headers={"Host": url.netloc.decode("ascii"), "Connection": "close"},
+        extensions={"sni_hostname": name} if tls else {},
+        timeout=timeout,
+    )
+    stream = response.extensions.get("network_stream")
+    if tls and stream is not None:
+        # the certificate was checked against the name the connection was
+        # opened for; an HTTP/2 client can hand back one opened for another
+        session = stream.get_extra_info("ssl_object")
+        if session is None or session.server_hostname != name:
+            raise httpx.ConnectError(f"{name}: the connection was not verified as this host")
+    return response
 
 
 def did_web_url(did: str) -> str:
@@ -53,7 +112,12 @@ class WebResolver:
     *author* chose. On a private network that is the product working as
     designed; a verifier reachable from untrusted peers should pass
     ``host_policy`` (host -> bool) to restrict which hosts it will fetch
-    from (e.g. deny RFC-1918/link-local ranges, or allowlist a domain).
+    from (e.g. allowlist a domain). A host policy sees the name, not where
+    the name points: ``public_addresses_only=True`` refuses a host that
+    is, or whose name resolves to, a loopback, private or link-local
+    address, and connects to the address it checked. It is off by default
+    because peers on one private network resolve each other at private
+    addresses; turn it on where strangers choose the DIDs.
     """
 
     def __init__(
@@ -64,10 +128,12 @@ class WebResolver:
         client: httpx.AsyncClient | None = None,
         host_policy: Callable[[str], bool] | None = None,
         max_cache_age: float = 3600.0,
+        public_addresses_only: bool = False,
     ) -> None:
         self._timeout = timeout
         self._cache_size = cache_size
         self._host_policy = host_policy
+        self._public_addresses_only = public_addresses_only
         self._max_cache_age = max_cache_age
         self._cache: OrderedDict[str, tuple[float, DIDDocument]] = OrderedDict()
         self._inflight: dict[str, asyncio.Task[DIDDocument]] = {}
@@ -113,7 +179,12 @@ class WebResolver:
             if not self._host_policy(host):
                 raise DIDNotFound(f"{did}: host {host!r} refused by resolver host_policy")
         try:
-            response = await self._get_client().get(url, timeout=self._timeout)
+            if self._public_addresses_only:
+                response = await _public_get(self._get_client(), url, self._timeout)
+            else:
+                response = await self._get_client().get(url, timeout=self._timeout)
+        except _NotPublic as e:
+            raise DIDNotFound(f"{did}: {e}") from None
         except httpx.TimeoutException as e:
             raise DIDResolutionTimeout(f"{did}: {e}") from None
         except httpx.HTTPError as e:
@@ -201,11 +272,13 @@ class ContinuityResolver:
         strict: bool = False,
         chain_fetch: ChainFetch | None = None,
         timeout: float = 10.0,
+        public_addresses_only: bool = False,
     ) -> None:
         self._base = base or web_resolver
         self.strict = strict
         self._chain_fetch = chain_fetch
         self._timeout = timeout
+        self._public_addresses_only = public_addresses_only
 
     async def __call__(self, did: str) -> DIDDocument | None:
         doc = await self._base(did)
@@ -234,7 +307,12 @@ class ContinuityResolver:
         url = _core.resolve_chain_url(twin)
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             try:
-                response = await client.get(url)
+                if self._public_addresses_only:
+                    response = await _public_get(client, url, self._timeout)
+                else:
+                    response = await client.get(url)
+            except _NotPublic as e:
+                raise DIDNotFound(f"fetching chain {url}: {e}") from None
             except httpx.HTTPError as e:
                 raise DIDResolutionTimeout(f"fetching chain {url}: {e}") from None
         if not _core.resolve_chain_status(url, response.status_code):

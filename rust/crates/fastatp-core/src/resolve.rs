@@ -8,6 +8,8 @@
 //! continuity twin is backed by that twin's chain. A Python resolver and a
 //! Rust one therefore refuse the same documents for the same reasons.
 
+use std::net::{IpAddr, Ipv4Addr};
+
 use thiserror::Error;
 
 use crate::continuity::{
@@ -247,6 +249,78 @@ pub fn did_web_host(did: &str) -> Result<String, ResolveError> {
         .and_then(|inner| inner.strip_suffix(']'))
         .unwrap_or(host);
     Ok(host.to_lowercase())
+}
+
+/// Whether `address` is one on the public internet: not loopback, not a
+/// private or link-local range, not a range set aside for documentation,
+/// carrier NAT, multicast or the protocols themselves. An IPv6 address
+/// that carries an IPv4 one (mapped, NAT64, 6to4) is judged by the address
+/// it carries.
+///
+/// It is what a resolver asks about the address a `did:web`'s host
+/// resolved to, when its operator wants no fetch to land inside their own
+/// network: the host is the DID author's choice, and so is where its name
+/// points.
+pub fn is_public_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => {
+            let bytes = v6.octets();
+            let carried = |at: usize| {
+                is_public_v4(Ipv4Addr::new(
+                    bytes[at],
+                    bytes[at + 1],
+                    bytes[at + 2],
+                    bytes[at + 3],
+                ))
+            };
+            let segments = v6.segments();
+            match segments {
+                // IPv4-compatible (which holds :: and ::1) and IPv4-mapped
+                [0, 0, 0, 0, 0, 0 | 0xffff, _, _] => carried(12),
+                // NAT64, and its local-use range
+                [0x64, 0xff9b, 0, 0, 0, 0, _, _] => carried(12),
+                [0x64, 0xff9b, 1, ..] => false,
+                // 6to4
+                [0x2002, ..] => carried(2),
+                // discard-only
+                [0x100, 0, 0, 0, ..] => false,
+                // protocol assignments (Teredo among them), documentation
+                [0x2001, second, ..] if second < 0x200 || second == 0xdb8 => false,
+                [first, ..] if first & 0xfff0 == 0x3ff0 => false,
+                // unique local, link-local and the old site-local, multicast
+                [first, ..] if first & 0xfe00 == 0xfc00 => false,
+                [first, ..] if first & 0xff80 == 0xfe80 => false,
+                [first, ..] if first & 0xff00 == 0xff00 => false,
+                _ => true,
+            }
+        }
+    }
+}
+
+fn is_public_v4(address: Ipv4Addr) -> bool {
+    let [a, b, c, _] = address.octets();
+    !matches!(
+        (a, b, c),
+        // "this network", private, loopback
+        (0 | 10 | 127, _, _)
+            // carrier NAT
+            | (100, 64..=127, _)
+            // link-local
+            | (169, 254, _)
+            // private
+            | (172, 16..=31, _)
+            | (192, 168, _)
+            // protocol assignments, documentation, the old 6to4 relay
+            | (192, 0, 0 | 2)
+            | (192, 88, 99)
+            | (198, 51, 100)
+            | (203, 0, 113)
+            // benchmarking
+            | (198, 18 | 19, _)
+            // multicast, reserved and broadcast
+            | (224..=255, _, _)
+    )
 }
 
 /// Where a continuity twin's chain log is served: beside its document.
@@ -627,6 +701,65 @@ mod tests {
             "a.example"
         );
         assert_eq!(did_web_host("did:web:[%3A%3A1]%3A8080").unwrap(), "::1");
+    }
+
+    #[test]
+    fn an_address_inside_a_network_is_not_public() {
+        for inside in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "192.0.2.1",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "64:ff9b::a00:1",
+            "64:ff9b:1::1",
+            "2002:7f00:1::1",
+            "2001:db8::1",
+            "2001::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "100::1",
+            "3fff::1",
+        ] {
+            assert!(!is_public_address(inside.parse().unwrap()), "{inside}");
+        }
+    }
+
+    #[test]
+    fn an_address_on_the_internet_is_public() {
+        for outside in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "172.15.0.1",
+            "172.32.0.1",
+            "100.63.255.255",
+            "100.128.0.1",
+            "192.0.1.1",
+            "198.17.0.1",
+            "223.255.255.255",
+            "::ffff:8.8.8.8",
+            "64:ff9b::808:808",
+            "2002:808:808::1",
+            "2001:4860:4860::8888",
+            "2606:4700:4700::1111",
+            "2a00:1450::1",
+        ] {
+            assert!(is_public_address(outside.parse().unwrap()), "{outside}");
+        }
     }
 
     #[test]
