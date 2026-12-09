@@ -77,6 +77,8 @@ class Lexicon(BaseModel):
     @model_serializer(mode="wrap")
     def _serialize_with_type(self, handler: Any) -> dict[str, Any]:
         data = handler(self)
+        if isinstance(data, dict) and not _built_from_a_document(type(self)):
+            data = _name_union_members(self, data, type(self).nsid)
         return {"$type": type(self).nsid, **data}
 
     # --- wire helpers ---------------------------------------------------
@@ -132,6 +134,53 @@ class Lexicon(BaseModel):
         from fastatp.lex.schema import class_to_lexicon_json
 
         return class_to_lexicon_json(cls)
+
+
+def _name_union_members(held: BaseModel, data: dict[str, Any], root: str) -> dict[str, Any]:
+    """``data``, the record ``held`` was written as, with every nested
+    model that sits in a union given the ``$type`` a union's value needs.
+
+    A ``Lexicon`` class writes its own ``$type``. A plain nested model has
+    none to write: it is a definition inside the record's document, named
+    only there. Held in a union it must still say which member it is, or
+    the record is one no reader takes, this class included. It goes by the
+    name the export gives its definition in ``root``, the record's NSID.
+    """
+    named = dict(data)
+    for name, field in type(held).model_fields.items():
+        key = field.alias if field.alias in data else name
+        if key in data:
+            named[key] = _name_in(field.annotation, getattr(held, name, None), data[key], root)
+    return named
+
+
+def _name_in(annotation: Any, held: Any, data: Any, root: str) -> Any:
+    annotation = _bare(annotation)
+    origin = get_origin(annotation)
+    if origin in (Union, types.UnionType):
+        members = [_bare(a) for a in get_args(annotation) if a is not type(None)]
+        if len(members) == 1:
+            return _name_in(members[0], held, data, root)
+        data = _name_in(type(held), held, data, root)
+        if _plain_model(held) and isinstance(data, dict) and "$type" not in data:
+            return {"$type": _type_name(type(held), root), **data}
+        return data
+    if origin is list and isinstance(held, list) and isinstance(data, list):
+        (item,) = get_args(annotation) or (Any,)
+        return [_name_in(item, h, d, root) for h, d in zip(held, data, strict=False)]
+    if _plain_model(held) and isinstance(data, dict):
+        return _name_union_members(held, data, root)
+    return data
+
+
+def _plain_model(held: Any) -> bool:
+    """A nested model written by hand: not a record, which names itself and
+    sees to its own fields, and not one a catalog built, which does too."""
+    return (
+        isinstance(held, BaseModel)
+        and not isinstance(held, Lexicon)
+        and not _built_from_a_document(type(held))
+    )
 
 
 def _wire_datetimes(model: type[BaseModel], data: Any, root: str) -> Any:

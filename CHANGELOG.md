@@ -17,6 +17,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A hand-written Python `Lexicon` class with a union of plain nested
+  models (`first: Leaf | Crate`, where neither is a `Lexicon` subclass)
+  reads its own records again. Such a member was written with no `$type`,
+  and since 0.5.0 a union's value must name one, so the class refused
+  what it wrote, and what it wrote was not a valid atproto union. A nested
+  model held in a union is now written with the name of its definition
+  (`com.example.shelf#crate`), the name it is read by. A union of
+  `Lexicon` subclasses always wrote its `$type` and is unchanged.
 - A hand-written Python `Lexicon` class with a field typed `datetime`
   reads its own records again. 0.5.0 made reading off the wire strict, and
   strictly a string is not a `datetime`, so `from_json_dict`,
