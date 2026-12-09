@@ -629,6 +629,37 @@ def test_a_nested_model_in_a_union_writes_the_type_its_reader_needs():
     assert Shelf.from_json_dict(datamodel.to_json(dagcbor.decode(shelf.to_dag_cbor()))) == read
 
 
+def test_naming_a_union_member_keeps_to_what_the_class_declares():
+    """The name written is the declared member's, whatever stood in for it;
+    it replaces any ``$type`` the model carried; and unknown data is not
+    looked into."""
+
+    class BigCrate(Crate):
+        pass
+
+    class Loose(_BM):
+        model_config = {"extra": "allow"}
+        y: str
+
+    class Rack(Lexicon):
+        nsid = "com.example.test.rack"
+        slot: Leaf | Crate
+        loose: Loose | Crate | None = None
+        anything: Any = None
+
+    rack = Rack(
+        slot=BigCrate(x=1),
+        loose=Loose(y="q", **{"$type": "com.example.wrong"}),
+        anything={"held": Crate(x=2, inside=Leaf(y="z"))},
+    )
+    wrote = rack.to_json_dict()
+    assert wrote["slot"]["$type"] == f"{Rack.nsid}#crate"  # not #bigCrate
+    assert wrote["loose"]["$type"] == f"{Rack.nsid}#loose"
+    assert wrote["anything"] == {"held": {"x": 2, "inside": {"y": "z"}}}  # untouched
+    read = Rack.from_json_dict(wrote)
+    assert isinstance(read.slot, Crate) and read.to_json_dict() == wrote
+
+
 def test_every_kind_of_field_reads_what_it_wrote():
     """One field of each kind a class written by hand can export. Whatever
     it writes, it reads, and writes the same again: the check that would

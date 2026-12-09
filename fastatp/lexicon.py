@@ -161,16 +161,28 @@ def _name_in(annotation: Any, held: Any, data: Any, root: str) -> Any:
         members = [_bare(a) for a in get_args(annotation) if a is not type(None)]
         if len(members) == 1:
             return _name_in(members[0], held, data, root)
-        data = _name_in(type(held), held, data, root)
-        if _plain_model(held) and isinstance(data, dict) and "$type" not in data:
-            return {"$type": _type_name(type(held), root), **data}
-        return data
+        # the member the union declares, which a subclass of it stands in
+        # for: the name written is the one the reader looks for
+        member = next(
+            (m for m in members if isinstance(m, type) and isinstance(held, m)),
+            None,
+        )
+        if member is None or not _plain_model(held) or not isinstance(data, dict):
+            return data  # a record names itself; anything else is not ours to name
+        fields = _name_union_members(held, data, root)
+        fields.pop("$type", None)  # whatever it held, the definition's name is the one
+        return {"$type": _type_name(member, root), **fields}
     if origin is list and isinstance(held, list) and isinstance(data, list):
         (item,) = get_args(annotation) or (Any,)
         return [_name_in(item, h, d, root) for h, d in zip(held, data, strict=False)]
-    if _plain_model(held) and isinstance(data, dict):
+    if (
+        isinstance(annotation, type)
+        and issubclass(annotation, BaseModel)
+        and _plain_model(held)
+        and isinstance(data, dict)
+    ):
         return _name_union_members(held, data, root)
-    return data
+    return data  # unknown data, a model in it included, is written as it is
 
 
 def _plain_model(held: Any) -> bool:
