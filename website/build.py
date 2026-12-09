@@ -694,7 +694,7 @@ def cards(out: Path, pages: list[Page], required: bool) -> None:
         p.card = p.card or SITE_CARD
 
 
-TAGLINE = "Signed AT Protocol (atproto) records for Python peers"
+TAGLINE = "Signed AT Protocol (atproto) records for Rust and Python peers"
 
 
 def page_title(page: Page) -> str:
@@ -714,7 +714,7 @@ def json_ld() -> str:
         "disambiguatingDescription": NOT_FASTAPI,
         "url": SITE,
         "codeRepository": GITHUB,
-        "programmingLanguage": "Python",
+        "programmingLanguage": ["Rust", "Python"],
         "license": "https://spdx.org/licenses/MIT.html",
         "version": PROJECT["version"],
     }

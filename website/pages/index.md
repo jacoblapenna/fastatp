@@ -5,8 +5,8 @@
   </picture>
 </h1>
 
-FastATP is a composable atproto personal data server, run as a Python
-library, that owns its private key and never shares it.
+FastATP is a composable atproto personal data server, run as a Rust or
+Python library, that owns its private key and never shares it.
 
 The future I want looks less like browsing and more like asynchronous,
 distributed workloads; cryptographically provable chains of custody; and
@@ -80,11 +80,22 @@ built for one. Give yours either of these:
 
 ## Dive in
 
+FastATP is one core, written in Rust, with a Rust crate and a Python
+package in front of it. The two carry the same version and put the same
+bytes on the wire.
+
+```bash
+cargo add fastatp      # Rust
+pip install fastatp    # Python
+```
+
 - [Where it stands](status.md): what has been checked and by what, what
   has not, and the known limits.
 - [The README](../../README.md): what FastATP does, and how to install it.
 - [The philosophy](../../PHILOSOPHY.md): the seven tenets, and what they
   forbid.
+- The API reference, [for Python](../api/README.md) and [for
+  Rust](https://fastatp.com/api/rust/fastatp/).
 - [The GitHub repo](https://github.com/jacoblapenna/fastatp): the code,
   the issues, and the changelog.
 

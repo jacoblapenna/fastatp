@@ -1,6 +1,6 @@
 # Where FastATP stands
 
-FastATP is a Python library for the AT Protocol (atproto). The name is
+FastATP is a Rust and Python library for the AT Protocol (atproto). The name is
 FastATP, not FastAPI: the two are unrelated. It is young. The first commit
 is from October 2026, it is in 0.x versions, and it has one maintainer.
 This page says what has been checked, what has not, and where its limits
