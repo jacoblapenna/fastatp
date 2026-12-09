@@ -685,6 +685,24 @@ software key. No sqlite is created there.
   secrecy requires an app-level ratchet (per-message records carrying ratchet
   ciphertext) — the substrate permits it and deliberately does not ship it.
 
+### A record you were shown stays provable
+
+Both tiers control who can read a repo. Neither makes what was read
+deniable. A record read from a gated repo is still a signed record: the
+reader can keep it with its proof, and show it to anyone, who can check
+that the repo's key signed for it without ever being admitted to the repo.
+Gating decides who gets the record from you; it does not bind what they
+do with it afterwards.
+
+That is a choice, and atproto's own proposal for non-public data makes the
+other one. There a commit in a permissioned space is deliberately left
+unsigned and each request is authenticated on its own, so a member who
+leaks a record cannot prove where it came from. FastATP keeps the
+signature, because a record that proves who wrote it is the point of the
+library: a work order, a reading, a grant are worth more when they can be
+shown. An app whose users need to deny what they wrote should not put it
+in a signed record, gated or not, and should say which it is doing.
+
 ## Privacy of the identity graph
 
 - Public DID doc: head keys only. Device pens: gated attestations, selective
