@@ -411,7 +411,7 @@ impl<S: Signer> Repo<S> {
         let mut pending: HashSet<String> = self.entries.keys().cloned().collect();
         for write in &writes {
             validate_nsid_shape(&write.collection)?;
-            mst::validate_mst_key(&write.path())?;
+            check_write_path(write)?;
             let path = write.path();
             match write.action {
                 WriteAction::Create => {
@@ -614,6 +614,20 @@ fn validate_nsid_shape(nsid: &str) -> Result<(), RepoError> {
     Ok(())
 }
 
+/// Hold the path of a write to the rule for what it does.
+///
+/// A record is written only at a path the spec allows
+/// ([`mst::validate_record_path`]). A delete is held to the looser rule a
+/// tree is read by: a repo may hold a path from before the strict rule, or
+/// one another implementation wrote, and it must be possible to remove it.
+pub fn check_write_path(write: &WriteOp) -> Result<(), MstError> {
+    let path = write.path();
+    match write.action {
+        WriteAction::Delete => mst::validate_mst_key(&path),
+        _ => mst::validate_record_path(&path),
+    }
+}
+
 /// Parse a repo CAR into (commit, key→record-CID map, blocks).
 ///
 /// Integrity comes from content addressing: every CAR block is checked
@@ -723,10 +737,15 @@ impl Proof {
         let blocks = self.store.blocks();
         let (resolved_path, record_cid) = match path {
             Some(wanted) => {
-                let found = mst::get(&self.store, &commit.data, wanted)
-                    .ok()
-                    .flatten()
-                    .ok_or_else(|| ProofError::NotWitnessed(wanted.to_owned()))?;
+                // a path that runs into a block the proof did not bring is
+                // not witnessed; a tree that is not one is refused as that
+                let found = match mst::get(&self.store, &commit.data, wanted) {
+                    Ok(Some(found)) => found,
+                    Ok(None) | Err(MstError::MissingBlock(_)) => {
+                        return Err(ProofError::NotWitnessed(wanted.to_owned()))
+                    }
+                    Err(malformed) => return Err(ProofError::MalformedTree(malformed)),
+                };
                 (wanted.to_owned(), found)
             }
             None => {

@@ -310,8 +310,13 @@ fn crafted_entry_without_its_subtree_field_is_rejected() {
     ));
 }
 
+/// A root with no keys over a subtree is not a tree, so the chain is refused
+/// at its first node, however long it is. (It used to be read down to a
+/// depth limit. Each step down is now one layer less and nothing sits under
+/// layer 0, which bounds every read; `tests/mst_structure.rs` has the chain
+/// under a root that does hold a key.)
 #[test]
-fn crafted_chain_of_empty_nodes_is_too_deep_not_a_stack_overflow() {
+fn crafted_chain_of_empty_nodes_is_refused_not_a_stack_overflow() {
     let mut store = MemoryBlockStore::new();
     let mut below: Option<Cid> = None;
     for _ in 0..100_000 {
@@ -323,46 +328,51 @@ fn crafted_chain_of_empty_nodes_is_too_deep_not_a_stack_overflow() {
     let root = below.unwrap();
     assert!(matches!(
         mst::load(&store, &root),
-        Err(mst::MstError::TooDeep)
+        Err(mst::MstError::RootWithoutKeys(_))
     ));
     assert!(matches!(
         mst::load_partial(&store, &root),
-        Err(mst::MstError::TooDeep)
+        Err(mst::MstError::RootWithoutKeys(_))
     ));
     assert!(matches!(
         mst::get(&store, &root, "a/b"),
-        Err(mst::MstError::TooDeep)
+        Err(mst::MstError::RootWithoutKeys(_))
     ));
     assert!(matches!(
         mst::prove_path(&store, &root, "a/b"),
-        Err(mst::MstError::TooDeep)
+        Err(mst::MstError::RootWithoutKeys(_))
     ));
     assert!(matches!(
         mst::covering_proof(&store, &root, "a/b"),
-        Err(mst::MstError::TooDeep)
+        Err(mst::MstError::RootWithoutKeys(_))
     ));
     assert!(matches!(
         mst::flatten_frontier(&store, &root),
-        Err(mst::MstError::TooDeep)
+        Err(mst::MstError::RootWithoutKeys(_))
     ));
 }
 
 /// Each node links the one below it twice, so reading every path would take
-/// 2^100 steps. The keys come round out of order on the second visit, and
-/// the walk ends there.
+/// 2^depth steps. The keys come round out of order on the second visit, and
+/// the walk ends there. Every key is at its layer and every node one layer
+/// under its parent, so order is the only rule this tree breaks.
 #[test]
 fn crafted_tree_that_links_each_node_twice_is_rejected_quickly() {
     let mut store = MemoryBlockStore::new();
     let mut below: Option<Cid> = None;
-    for layer in 0..100 {
+    let mut last = String::new();
+    for layer in 0..6 {
+        // a key at this layer that sorts after every key below it
+        let key = (0..)
+            .map(|n| format!("a/{n:07}"))
+            .find(|key| *key > last && mst::key_height(key) == layer)
+            .unwrap();
         let node = Value::map(vec![
-            (
-                "e",
-                Value::Array(vec![entry(&format!("a/{layer:03}"), &below)]),
-            ),
+            ("e", Value::Array(vec![entry(&key, &below)])),
             ("l", link(&below)),
         ]);
         below = Some(put_value(&mut store, node));
+        last = key;
     }
     let root = below.unwrap();
     assert!(matches!(
@@ -377,7 +387,7 @@ fn crafted_tree_that_links_each_node_twice_is_rejected_quickly() {
         mst::flatten_frontier(&store, &root),
         Err(mst::MstError::KeysOutOfOrder(_))
     ));
-    assert_eq!(mst::node_cids(&store, &root).unwrap().len(), 100);
+    assert_eq!(mst::node_cids(&store, &root).unwrap().len(), 6);
 }
 
 #[test]
