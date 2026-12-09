@@ -15,6 +15,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Fixed
+
+- A hand-written Python `Lexicon` class with a field typed `datetime`
+  reads its own records again. 0.5.0 made reading off the wire strict, and
+  strictly a string is not a `datetime`, so `from_json_dict`,
+  `parse_record` and `Peer.verify` refused the datetime string such a
+  field writes and its lexicon asks for. The README's first example failed
+  this way. The string is now read by the lexicon's own rule for a
+  datetime, at any depth, and anything looser is refused. A field typed
+  with the palette's `Datetime` was not affected.
+
 ## [0.5.0] - 2026-12-09
 
 ### Breaking
