@@ -81,7 +81,11 @@ class Commit:
 
     @classmethod
     def from_map(cls, obj: Any) -> Commit:
-        # crafted commit blocks fail here, as RepoError, not later
+        """A commit from its fields in a map. The map may hold other keys,
+        and may leave ``prev`` out, which reads as ``None``: a map is not
+        a block. :meth:`from_dag_cbor` reads a block, and refuses one that
+        lacks ``prev`` or holds a field a commit does not define."""
+        # crafted commit maps fail here, as RepoError, not later
         did, data, rev, sig, prev = _core.commit_from_map(obj)
         return cls(did=did, data=data, rev=rev, sig=sig, prev=prev)
 
