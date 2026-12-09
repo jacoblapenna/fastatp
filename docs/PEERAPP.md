@@ -363,7 +363,9 @@ two calls — the developer never touches `did:key`, WireGuard, or attestations:
 
 ```python
 # Producer — one call spins the channel, admits the issuer by key, writes the
-# reply into it, and publishes the signed attestation:
+# reply into it, and publishes the signed attestation. The channel is reached
+# through the app's WireGuard interface, PeerApp(server, wg_interface=...);
+# an app built without one raises EnforcementError here:
 @app.on(InspectionRequest)
 async def handle(req, ctx):
     await app.reply_private(ctx, InspectionResult(...), ttl=120)

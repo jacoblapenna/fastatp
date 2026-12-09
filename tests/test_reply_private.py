@@ -6,6 +6,7 @@ self-attestation coordinates, spin a channel admitting only that issuer, write
 the reply into it, and publish a signed engagement attestation."""
 
 from fastatp import Peer, PeerServer, build_did_document, crypto
+from fastatp.authz import MemoryWireGuardInterface
 from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.authz.capability import ACTION_SUBSCRIBE, live_capabilities
 from fastatp.authz.wireguard import generate_wireguard_keypair
@@ -31,7 +32,7 @@ class Result(Lexicon):
 async def _tool_app():
     key = crypto.generate_keypair("k256")
     server = await PeerServer.create(Peer(did=TOOL_DID, signing_key=key))
-    return PeerApp(server), server, key
+    return PeerApp(server, wg_interface=MemoryWireGuardInterface()), server, key
 
 
 def _requester():

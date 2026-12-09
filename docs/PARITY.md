@@ -338,7 +338,7 @@ Python to Rust.
 | `PeerApp(queue_size=)` | `app::PeerAppBuilder::queue_size` |  |
 | `PeerApp(dedupe=)` | `app::PeerAppBuilder::dedupe` |  |
 | `PeerApp(dedupe_limit=)` | `app::PeerAppBuilder::dedupe_limit` |  |
-| `PeerApp(wg_interface=)` | `app::PeerAppBuilder::wireguard` | **Python changes in 0.5.0:** with no interface given, Python opens private channels on an in-memory one whose key nothing holds. Rust refuses (`AppError::NoWireGuard`), and is right. |
+| `PeerApp(wg_interface=)` | `app::PeerAppBuilder::wireguard` | With no interface given, every private-channel call is refused before anything is made (opening one, replying on one, following one, a private call, asking for the interface's key): Python raises `EnforcementError`, Rust returns `AppError::NoWireGuard`. A reconciler's interface counts as given. |
 | `PeerApp(channel_endpoint=)` | `app::PeerAppBuilder::channel_endpoint` |  |
 | `PeerApp(accept_algorithms=)` | `app::PeerAppBuilder::accepting` |  |
 | `PeerApp.aclose` | `app::PeerApp::close` |  |

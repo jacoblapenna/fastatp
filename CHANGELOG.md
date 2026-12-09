@@ -15,6 +15,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Breaking
+
+- A Python `PeerApp` given no WireGuard interface opens and follows no
+  private channel. `open_private_channel`, `reply_private`,
+  `follow_attested`, `call(private=True)` and `wg_public_key` raise
+  `EnforcementError` before anything is made. Until now such an app made
+  up an in-memory interface and attested to its key, which nobody could
+  reach. Pass `wg_interface=` (or a reconciler, whose interface is used).
+  A test or a single-process example passes `MemoryWireGuardInterface()`
+  itself. Rust already refused (`AppError::NoWireGuard`).
+
 ### Added
 
 - A new part of the first tutorial, `tutorials/ROTATION.md`: alice replaces

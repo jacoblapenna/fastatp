@@ -17,6 +17,7 @@ import pytest
 import websockets
 
 from fastatp import Peer, PeerServer, build_did_document, crypto
+from fastatp.authz import MemoryWireGuardInterface
 from fastatp.authz.attestation import build_attestation
 from fastatp.authz.wireguard import generate_wireguard_keypair
 from fastatp.exceptions import RepoError
@@ -50,7 +51,7 @@ async def test_call_private_round_trip(serve_app):
     tool_key = crypto.generate_keypair("k256")
     tool_peer = Peer(did=TOOL_DID, signing_key=tool_key)
     tool_server = await PeerServer.create(tool_peer, identity_resolver=_as_resolver)
-    tool = PeerApp(tool_server)
+    tool = PeerApp(tool_server, wg_interface=MemoryWireGuardInterface())
     tool.enable_push_intake()
 
     @tool.on(WantAd)
@@ -68,13 +69,15 @@ async def test_call_private_round_trip(serve_app):
         return tool_doc if did == TOOL_DID else None
 
     requester = PeerApp(
-        await PeerServer.create(Peer(did=req_did, signing_key=req_key)), resolver=resolver
+        await PeerServer.create(Peer(did=req_did, signing_key=req_key)),
+        resolver=resolver,
+        wg_interface=MemoryWireGuardInterface(),
     )
     self_att = build_attestation(
         context_id=CTX,
         ephemeral_did=req_did,
         wg_public_key=req_wg,
-        expires_at="2027-01-01T00:00:00Z",
+        expires_at="2999-01-01T00:00:00Z",
         host=None,
     )
 
@@ -112,9 +115,26 @@ async def test_call_private_round_trip(serve_app):
             await tool.aclose()
 
 
+async def test_a_private_call_with_no_interface_is_refused_before_it_is_sent():
+    """The reply would come on a channel reached through a WireGuard
+    interface. An app with none says so at the call, with nothing emitted."""
+    from fastatp.exceptions import EnforcementError
+
+    peer = Peer(did="did:web:r.example", signing_key=crypto.generate_keypair("k256"))
+    server = await PeerServer.create(peer)
+    requester = PeerApp(server)
+    rev = server.repo.rev
+    with pytest.raises(EnforcementError, match="pass wg_interface to PeerApp"):
+        await requester.call(
+            TOOL_DID, WantAd(context_id=CTX, need="inspect"), reply_type=Result, private=True
+        )
+    assert server.repo.rev == rev  # no request was written
+    await requester.aclose()
+
+
 async def test_follow_attested_refuses_expired():
     peer = Peer(did="did:web:r.example", signing_key=crypto.generate_keypair("k256"))
-    requester = PeerApp(await PeerServer.create(peer))
+    requester = PeerApp(await PeerServer.create(peer), wg_interface=MemoryWireGuardInterface())
     _priv, wg = generate_wireguard_keypair()
     expired = build_attestation(
         context_id="ctx-x",

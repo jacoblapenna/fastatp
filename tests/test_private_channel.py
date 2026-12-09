@@ -18,6 +18,7 @@ import pytest
 import websockets
 
 from fastatp import Peer, PeerServer, crypto
+from fastatp.authz import MemoryWireGuardInterface
 from fastatp.authz.attestation import Attestation
 from fastatp.authz.capability import ACTION_SUBSCRIBE, live_capabilities
 from fastatp.authz.wireguard import generate_wireguard_keypair, overlay_address
@@ -40,7 +41,7 @@ async def _tool_app():
     server = await PeerServer.create(
         Peer(did=TOOL_DID, signing_key=key), identity_resolver=_as_resolver
     )
-    return PeerApp(server), server, key
+    return PeerApp(server, wg_interface=MemoryWireGuardInterface()), server, key
 
 
 def _issuer():
@@ -104,7 +105,7 @@ async def test_a_subscriber_that_has_connected_hears_the_next_commit(serve_app):
 
     key = crypto.generate_keypair("k256")
     server = await PeerServer.create(Peer(did=TOOL_DID, signing_key=key), identity_resolver=slow)
-    app = PeerApp(server)
+    app = PeerApp(server, wg_interface=MemoryWireGuardInterface())
     issuer_did, issuer_wg = _issuer()
     channel = await _open(app, issuer_did, issuer_wg)
 
@@ -125,10 +126,55 @@ async def test_a_subscriber_that_has_connected_hears_the_next_commit(serve_app):
     await app.aclose()
 
 
+async def test_an_app_with_no_interface_opens_and_follows_no_private_channel():
+    """A private channel is reached through a WireGuard interface. An app
+    given none refuses, before anything is made: it does not make an
+    interface up and attest to a key nobody can reach. An in-process setup
+    passes MemoryWireGuardInterface() itself, as every other test here does."""
+    from fastatp.authz.attestation import build_attestation
+    from fastatp.exceptions import EnforcementError
+    from fastatp.peerapp import Envelope
+
+    key = crypto.generate_keypair("k256")
+    server = await PeerServer.create(Peer(did=TOOL_DID, signing_key=key))
+    app = PeerApp(server)
+    issuer_did, issuer_wg = _issuer()
+    hosted = set(server.hosts())
+
+    with pytest.raises(EnforcementError, match="pass wg_interface to PeerApp"):
+        app.wg_public_key()
+    with pytest.raises(EnforcementError, match="pass wg_interface to PeerApp"):
+        await _open(app, issuer_did, issuer_wg)
+    # told a key and given no interface: still nothing to reach it through
+    _priv, told = generate_wireguard_keypair()
+    with pytest.raises(EnforcementError, match="pass wg_interface to PeerApp"):
+        await _open(PeerApp(server, wg_public_key=told), issuer_did, issuer_wg)
+    with pytest.raises(EnforcementError, match="pass wg_interface to PeerApp"):
+        await app.reply_private(cast("Envelope", None), {"$type": "com.example.reply"})
+    attestation = build_attestation(
+        context_id="ctx",
+        ephemeral_did=issuer_did,
+        wg_public_key=issuer_wg,
+        expires_at="2999-01-01T00:00:00Z",
+        host="x:1",
+    )
+    with pytest.raises(EnforcementError, match="pass wg_interface to PeerApp"):
+        await app.follow_attested(attestation)
+    assert set(server.hosts()) == hosted  # no channel repo was made on the way
+    await app.aclose()
+
+    # a reconciler's interface is the app's, as before
+    from fastatp.authz import WireGuardReconciler
+
+    interface = MemoryWireGuardInterface()
+    with_reconciler = PeerApp(server, WireGuardReconciler(server, interface, None))
+    assert with_reconciler.wg_public_key() == interface.public_key()
+    await with_reconciler.aclose()
+
+
 async def test_a_channel_is_reached_through_its_hosts_interface_key():
     """ADR 0012: a channel has a signing key and no WireGuard key. What its
     attestation points at is the key the host's interface really holds."""
-    from fastatp.authz import MemoryWireGuardInterface
     from fastatp.exceptions import EnforcementError
 
     key = crypto.generate_keypair("k256")
@@ -184,7 +230,7 @@ async def test_an_open_channels_counterpart_stays_through_a_reconcile():
     """The capability that explains a channel counterpart's key is in the
     channel's repo, not the app's own, so the app's reconciler would take
     the key off on its next pass. It is kept while a channel needs it."""
-    from fastatp.authz import MemoryWireGuardInterface, WireGuardReconciler
+    from fastatp.authz import WireGuardReconciler
 
     key = crypto.generate_keypair("k256")
     server = await PeerServer.create(Peer(did=TOOL_DID, signing_key=key))
