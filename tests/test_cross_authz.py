@@ -162,10 +162,10 @@ async def test_the_same_delegation_chains_walk_the_same_in_both_languages(
     await delegate(root_repo, root, one, note="replaced")
     newest = await delegate(root_repo, root, one)
     await delegate(root_repo, root, lapsed, expires_at=past)
-    await delegate(root_repo, root, aside)
+    by_way = await delegate(root_repo, root, aside)
     deep = await delegate(one_repo, one, two)
     await delegate(one_repo, root, forged)  # one's repo cannot speak for root
-    await delegate(two_repo, two, root)  # a loop back to the top
+    loop = await delegate(two_repo, two, root)  # a loop back to the top
     await delegate(aside_repo, aside, one)  # a second way to a repo already read
 
     repos = {root: root_repo, one: one_repo, two: two_repo, aside: aside_repo}
@@ -197,4 +197,6 @@ async def test_the_same_delegation_chains_walk_the_same_in_both_languages(
     assert await both(one, root, []) is None
     # the walk from further down, and round the loop
     assert await both(two, one, everything) == [(one, deep, two)]
-    assert len(await both(aside, two, everything) or []) == 2
+    # root's repo vouches for `one` first, which leads back where the walk
+    # has been, and then for `aside`
+    assert await both(aside, two, everything) == [(two, loop, root), (root, by_way, aside)]

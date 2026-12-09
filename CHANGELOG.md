@@ -38,10 +38,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
   by that DID, right now" with the chain of delegation records that says
   so, as Python's function of the same name does. It reads the repos an
   `authz::DelegationSource` gives it: a `Repo`, a `RepoMirror`, several
-  of either, a `PeerServer` for the repos it hosts, or a type of the
-  builder's own. The browser gate walked the chain already, and now does
-  it with this; a doorman of the builder's own can too. The same repos
-  give the same chain in both languages, held by a test. Where two
+  of either, a `PeerServer` for the repos it hosts, or any type a
+  builder implements `DelegationSource` for. The browser gate walked the
+  chain already, and now does it with this; a builder's own
+  `CallerResolver` can call it to decide whom a pen speaks for. The
+  same repos give the same chain in both languages, held by a test.
+  Where two
   chains reach a pen, Rust now takes the one vouched for first in the
   repo, as Python does; it used to take the one whose DID sorted first.
   Whether a pen is vouched for never depended on it.
