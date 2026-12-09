@@ -15,6 +15,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-09
+
 ### Breaking
 
 - `PeerApp.on(admit_issuer=)` is removed from Python. The flag admitted
@@ -93,9 +95,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
   mode and took all of these, so a Python peer accepted records the
   document it exports says are invalid. Building a record in code is
   unchanged and still converts. Models `LexiconCatalog` builds from a
-  document already refused the first group. One difference from the Rust
-  core is still open (ADR 0011): Python stops checking inside a
-  definition that refers to itself.
+  document already refused the first group.
 
 ### Added
 
@@ -1484,7 +1484,8 @@ First release.
 - A WebAssembly build of the wire-format core (Rust) ships pre-built inside
   the package. Installing never needs a Rust toolchain.
 
-[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.4.6...HEAD
+[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/jacoblapenna/fastatp/compare/v0.4.6...v0.5.0
 [0.4.6]: https://github.com/jacoblapenna/fastatp/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/jacoblapenna/fastatp/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/jacoblapenna/fastatp/compare/v0.4.3...v0.4.4
