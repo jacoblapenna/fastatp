@@ -873,6 +873,14 @@ DESCRIPTIONS = {
         "How an atproto repo's Merkle search tree keeps records in order while its shape "
         "changes with their keys, with a live tree to re-roll and walk."
     ),
+    "/resources/no-labels/": (
+        "How to read a Lean theorem, and what the proofs behind The switch with no labels "
+        "say about any number of switches and any number of wells."
+    ),
+    "/essays/the-switch-with-no-labels/": (
+        "A light on two switches, a crystal and a well field: why some answers live only "
+        "where sources meet, and what it takes to get them into one place, signed."
+    ),
     "/essays/the-key-nobody-has-seen/": (
         "Why FastATP 0.4.0 gives did:web rotation, hides each rotation key behind a hash "
         "until it signs once, and keeps every algorithm swappable in one place."

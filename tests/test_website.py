@@ -310,6 +310,18 @@ def test_an_explainer_is_a_page_with_live_parts(built: tuple[Path, list]) -> Non
     assert resources.index("Explainers") < resources.index('href="/resources/merkle-trees/"')
 
 
+def test_a_quoted_theorem_is_the_proof_files_own_text() -> None:
+    """The proof page shows each claim as the Lean file states it, never a retyped copy."""
+    root = BUILD.parent.parent
+    page = (root / "website/explainers/no-labels.md").read_text()
+    proof = (root / "docs/proofs/NoLabels.lean").read_text()
+    quoted = re.findall(r"^```lean\n(.*?)^```$", page, re.S | re.M)
+    assert len(quoted) > 10
+    for block in quoted:
+        for claim in block.strip().split("\n\n"):
+            assert claim in proof, claim
+
+
 def test_a_marker_naming_no_live_part_stops_the_build(tmp_path: Path) -> None:
     site = _site()
     page = site.Page("/x/", "", "", "<!-- @live no-such-part -->\n", src="website/explainers/x.md")
