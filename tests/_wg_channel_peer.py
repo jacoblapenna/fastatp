@@ -26,7 +26,7 @@ import sys
 
 import uvicorn
 
-from fastatp import Peer, PeerApp, PeerServer
+from fastatp import Peer, PeerApp, PeerServer, TunnelIdentityResolver
 from fastatp.authz import WgToolInterface
 from fastatp.authz.attestation import build_attestation
 from fastatp.crypto import encode_did_key, generate_keypair
@@ -50,7 +50,10 @@ def say(**what: object) -> None:
 async def main(interface: str, port: int, endpoint: str) -> int:
     key = generate_keypair("k256")
     did = encode_did_key(key.public_key())
-    server = await PeerServer.create(Peer(did=did, signing_key=key))
+    # callers are named by the tunnel address they come from: asked for, never assumed
+    server = await PeerServer.create(
+        Peer(did=did, signing_key=key), identity_resolver=TunnelIdentityResolver()
+    )
     tunnel = WgToolInterface(interface)
 
     # a did:key resolves from its own name: nothing is asked of this

@@ -16,7 +16,7 @@ is a `Lexicon`, and `to_json` is a row under `Lexicon`. Rust paths are written f
 `fastatp::app::PeerApp`.
 
 Names follow each language's conventions, so a row is not a rename
-waiting to happen. A row is one of four kinds:
+waiting to happen. A row is one of three kinds:
 
 - **The Rust name.** Often a keyword argument in Python is a builder
   method in Rust, or a function where Python has a method.
@@ -24,8 +24,6 @@ waiting to happen. A row is one of four kinds:
   not need.
 - **not yet**: Rust has no counterpart and should. No row says so as of
   0.4.6; one that appears is a gap to close.
-- **Python changes in 0.5.0**, in the note: the two differ and Rust is
-  the better of them, so Python moves in the next release that may break.
 
 Rust has names Python does not (`on_record`, `Hosting`, the `policy`
 enums, the browser gate). They are not rows here: the table reads from
@@ -265,7 +263,6 @@ Python to Rust.
 | --- | --- | --- |
 | `PeerServer` | `server::PeerServer` |  |
 | `PeerServer(backfill_window=)` | `server::PeerServerBuilder::backfill_window` |  |
-| `PeerServer(identity_resolver=)` | `server::PeerServerBuilder::caller_resolver`, `server::PeerServerBuilder::tunnel_callers` | Each language's own name for the same thing: the object is a `CallerResolver` in both. **Python changes in 0.5.0:** left unset, Python names callers by tunnel address. Rust refuses every gated read until the builder chooses a doorman (`tunnel_callers`), and is right: a server behind a proxy must not believe a source address by default. |
 | `PeerServer(warn_on_proxy=)` | `server::PeerServer::on_refused_read` | Rust hands every refused read to the builder and logs no warning of its own. |
 | `PeerServer(proxy_warn_threshold=)` | `server::PeerServer::on_refused_read` | See `warn_on_proxy=`. |
 | `PeerServer.apply_writes` | `server::RepoHandle::apply_writes` | On the handle of the server's own repo, `PeerServer::primary()`. |
@@ -282,6 +279,7 @@ Python to Rust.
 | `PeerServer.emit_identity(handle=)` | `server::RepoHandle::emit_identity` | Always given in Rust. |
 | `PeerServer.hosted_repo` | `server::PeerServer::hosted` | Rust gives the repo's handle; `RepoHandle::repo` reads it. |
 | `PeerServer.hosts` | `server::PeerServer::hosts` |  |
+| `PeerServer.identity_resolver` | `server::PeerServerBuilder::caller_resolver`, `server::PeerServerBuilder::tunnel_callers` | Each language's own name for the same thing: the object is a `CallerResolver` in both. Left unset, both name nobody and refuse every gated read; the tunnel doorman is asked for by name, `TunnelIdentityResolver()` in Python. Python takes it when the server is made and can change it on one that is running; Rust chooses it when the server is built. |
 | `PeerServer.on_refused_read` | `server::PeerServer::on_refused_read` |  |
 | `PeerServer.put_record` | `server::RepoHandle::put_record` | On the handle of the server's own repo, `PeerServer::primary()`. |
 | `PeerServer.reap_expired` | `server::PeerServer::reap_expired` |  |
@@ -319,6 +317,10 @@ Python to Rust.
 | `RepoHandle.repo` | `server::RepoHandle::repo`, `server::RepoHandle::repo_mut` |  |
 | `RepoHandle.seq` | `server::RepoHandle::seq` |  |
 | `RepoHandle.unregister` | `server::RepoHandle::unregister` |  |
+| `TunnelIdentityResolver` | `server::PeerServerBuilder::tunnel_callers`, `server::PeerServer::tunnel_caller` | Python hands the object to the server; Rust asks the builder for it. |
+| `TunnelIdentityResolver(server=)` | none | Rust's is chosen on the server's own builder, so it is never told which server. Python's is told by the server it is handed to; naming it here is for a resolver set on a server later. |
+| `TunnelIdentityResolver(source_address=)` | `server::PeerServer::tunnel_caller` | Rust reads the address from the request it is given, so a resolver of the builder's own hands it a request with the address it means. |
+| `TunnelIdentityResolver(lookup=)` | `server::PeerServerBuilder::tunnel_callers_with` |  |
 | `DIDServer` | `server::DidServer` |  |
 | `DIDServer(chain_resolver=)` | `server::DidSource::chain` | The source the server is built on answers for documents and chains both. |
 | `DIDServer(shelf_store=)` | `server::DidServer::shelf` |  |

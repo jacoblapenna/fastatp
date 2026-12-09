@@ -41,9 +41,25 @@ To upgrade safely within one minor line, pin with `~=`, for example
   what is missing, when the app is built.
 - `PeerApp(wg_public_key=)` is removed. The interface always says its own
   key, so an app is never told one that the interface might not hold.
+- A Python `PeerServer` names no callers until the builder chooses a
+  doorman. Until now, with `identity_resolver` unset, it named a caller by
+  the source address of the connection (`TunnelIdentityResolver`). That is
+  right for a server reached only through its WireGuard interface and
+  wrong for one behind a proxy, which must not believe a source address
+  unasked. Now a server given no `identity_resolver` refuses every read of
+  a gated repo, and logs why once. A peer that admits over WireGuard asks
+  for the tunnel doorman by name:
+  `PeerServer.create(peer, identity_resolver=TunnelIdentityResolver())`,
+  or the same argument to `Identity.create_server`. Public repos are
+  unaffected. Rust already worked this way
+  (`PeerServerBuilder::tunnel_callers`).
 
 ### Added
 
+- `TunnelIdentityResolver` is exported from `fastatp`, now that a builder
+  names it. Its `server` argument is optional: handed to a server as
+  `identity_resolver=`, it is told which server it reads, and one resolver
+  serves one server.
 - A new part of the first tutorial, `tutorials/ROTATION.md`: alice replaces
   a signing key that may have been copied, using the rotation key a person
   kept off the machine, and stays the same identity. The lab now prints

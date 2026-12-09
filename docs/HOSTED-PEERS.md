@@ -532,7 +532,7 @@ by polling the head; the package does not do it.
 The doorman's cache is the last table. A host serving many repos keeps
 "this overlay address is this DID, granted in this repo" current as owners
 write and delete capabilities, and hands a lookup to
-`TunnelIdentityResolver(server, lookup=...)`. A hit is confirmed against the
+`identity_resolver=TunnelIdentityResolver(lookup=...)`. A hit is confirmed against the
 capability currently in the named repo before it names anyone, and a miss
 falls back to the walk over every hosted repo, so the cache is for speed and
 never for authority. Without one, the walk is the behaviour.

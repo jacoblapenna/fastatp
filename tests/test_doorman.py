@@ -131,6 +131,53 @@ async def test_send_only_capability_does_not_confer_read(serve_app):
         assert (await _get(port, a.did)).status_code == 404
 
 
+async def test_a_server_with_no_doorman_refuses_every_gated_read(serve_app, caplog):
+    """A server names no callers until the builder says how. Left unset, a
+    gated repo refuses everyone, a caller with a live capability included,
+    and the log says why, once. A public repo needs no caller and is read."""
+    srv = await PeerServer.create(_peer())  # no identity_resolver
+    a = await srv.register(await _channel_repo())
+    await _admit(a, ALICE, wg_key=WG_KEY)
+
+    async with serve_app(srv.app) as port:
+        with caplog.at_level(logging.WARNING, logger="fastatp.peerserver"):
+            assert (await _get(port, a.did)).status_code == 404
+            assert (await _get(port, a.did)).status_code == 404
+        assert (await _get(port)).status_code == 200  # the server's own repo is public
+
+    said = [r.getMessage() for r in caplog.records if "names no callers" in r.getMessage()]
+    assert len(said) == 1
+    assert "identity_resolver=TunnelIdentityResolver()" in said[0]
+    assert not [r for r in caplog.records if "behind a proxy" in r.getMessage()]
+
+
+async def test_the_tunnel_doorman_is_handed_over_without_its_server(serve_app):
+    """`identity_resolver=TunnelIdentityResolver()` is how a peer that admits
+    over WireGuard asks for it: the server it is handed to is the one whose
+    repos it reads. One resolver serves one server."""
+    doorman = TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
+    srv = await PeerServer.create(_peer(), identity_resolver=doorman)
+    assert srv.identity_resolver is doorman
+    a = await srv.register(await _channel_repo())
+    await _admit(a, ALICE, wg_key=WG_KEY)
+
+    async with serve_app(srv.app) as port:
+        assert (await _get(port, a.did)).status_code == 200
+
+    # a second server would be naming callers from the first one's grants
+    with pytest.raises(ValueError, match="already serves another PeerServer"):
+        await PeerServer.create(_peer(), identity_resolver=doorman)
+    other = await PeerServer.create(_peer())
+    with pytest.raises(ValueError, match="already serves another PeerServer"):
+        other.identity_resolver = doorman
+    # set on a server later, it is told the same way
+    other.identity_resolver = TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
+    b = await other.register(await _channel_repo())
+    await _admit(b, ALICE, wg_key=WG_KEY)
+    async with serve_app(other.app) as port:
+        assert (await _get(port, b.did)).status_code == 200
+
+
 async def test_tunnel_identity_resolver_maps_source_address(serve_app):
     """The tunnel resolver ties the source overlay address to Alice via A's
     signed capability: the address is derived from the granted key, never
@@ -179,7 +226,8 @@ async def test_a_did_web_grantee_admitted_through_the_reconciler_is_named_at_the
 async def test_proxy_warning_on_unidentifiable_loopback_read(serve_app, caplog):
     """A gated read that can't be tied to a tunnel identity, from loopback, logs
     a loud proxy-misconfiguration diagnosis (once)."""
-    srv = await PeerServer.create(_peer())  # default resolver: the real client address, loopback
+    # the tunnel doorman, reading the real client address: loopback
+    srv = await PeerServer.create(_peer(), identity_resolver=TunnelIdentityResolver())
     a = await srv.register(await _channel_repo())
     await _admit(a, ALICE, wg_key=WG_KEY)  # Alice's derived address is on the overlay, not loopback
 

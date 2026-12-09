@@ -326,7 +326,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from words import to_words
 
-from fastatp import DIDServer, Identity, Repo
+from fastatp import DIDServer, Identity, Repo, TunnelIdentityResolver
 from fastatp.authz import WgToolInterface, build_wireguard_service
 from fastatp.authz.capability import Capability, live_capabilities
 from fastatp.authz.wireguard import overlay_address, parse_wireguard_service
@@ -385,7 +385,11 @@ async def boot() -> Starlette:
     # (getRepo, getRecord, subscribeRepos). Everything it serves was signed with
     # signing.key, so readers verify it themselves and never have to trust the server.
     # It gets a resolver because the doorman and the verifier inside it look up DIDs.
-    server = identity.create_server(resolver=resolve)
+    # The doorman decides who may read a private repo, and it has to be told how
+    # to know who is asking: a server told nothing names nobody and refuses every
+    # private read. TunnelIdentityResolver knows a caller by the address inside
+    # the WireGuard tunnel that the request came from.
+    server = identity.create_server(resolver=resolve, identity_resolver=TunnelIdentityResolver())
 
     # --- the DID document: public signing key, PDS endpoint, tunnel identity ----
     # The "twin" is a second did:web under this domain, named by a hash, that
