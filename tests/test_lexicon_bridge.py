@@ -511,3 +511,69 @@ def test_a_definition_that_refers_to_itself_is_checked_all_the_way_down():
         deep = {"n": 0, "kids": [deep]}
     with pytest.raises(LexiconValidationError):
         model.from_json_dict({"root": deep})
+
+
+def test_a_datetime_field_reads_the_string_it_wrote():
+    """A field typed ``datetime`` exports as a datetime string and writes
+    one, so it reads one too: at the top, optional, in a list, in a nested
+    model and in a union member. The string is held to the lexicon's
+    format, which is narrower than Pydantic's."""
+
+    class Stamp(_BM):
+        at: datetime
+
+    class Logged(Lexicon):
+        nsid = "com.example.test.logged"
+        at: datetime
+        seen: datetime | None = None
+        each: list[datetime] = []  # noqa: RUF012 - a pydantic field default
+        stamp: Stamp | None = None
+        either: Inner | Other | None = None
+
+    class Dated(Lexicon):
+        nsid = "com.example.test.dated"
+        on: datetime
+
+    class Holder(Lexicon):
+        nsid = "com.example.test.holder"
+        what: Dated | Inner
+
+    now = datetime.now(UTC)
+    wrote = Logged(at=now, seen=now, each=[now, now], stamp=Stamp(at=now)).to_json_dict()
+    assert wrote["at"] == wrote["stamp"]["at"] == wrote["each"][1]  # strings on the wire
+    read = Logged.from_json_dict(wrote)
+    assert read.at == read.seen == read.each[1] == now
+    assert read.stamp is not None and read.stamp.at == now
+    assert parse_record(wrote).at == now  # type: ignore[attr-defined]
+
+    held = Holder(what=Dated(on=now)).to_json_dict()
+    assert Holder.from_json_dict(held).what.on == now  # type: ignore[union-attr]
+
+    assert Logged.to_lexicon_json()["defs"]["main"]["record"]["properties"]["at"] == {
+        "type": "string",
+        "format": "datetime",
+    }
+    for name, at in [
+        ("no timezone", "2026-12-09T20:00:00"),
+        ("a date alone", "2026-12-09"),
+        ("a space for the T", "2026-12-09 20:00:00Z"),
+        ("a number", 1765310400),
+        ("not a date at all", "soon"),
+    ]:
+        with pytest.raises(LexiconValidationError):
+            Logged.from_json_dict({**wrote, "at": at})
+            pytest.fail(f"took {name}")
+    with pytest.raises(LexiconValidationError):
+        Logged.from_json_dict({**wrote, "each": [wrote["at"], "soon"]})
+    with pytest.raises(LexiconValidationError):
+        Logged.from_json_dict({**wrote, "stamp": {"at": "soon"}})
+    with pytest.raises(LexiconValidationError):
+        Holder.from_json_dict({"what": {"$type": Dated.nsid, "on": "soon"}})
+    # a datetime holds microseconds and years from 1: finer digits are
+    # dropped, and what Python cannot hold is refused, never guessed at
+    fine = Logged.from_json_dict({**wrote, "at": "2026-12-09T20:00:00.123456789Z"})
+    assert fine.at.microsecond == 123456
+    with pytest.raises(LexiconValidationError):
+        Logged.from_json_dict({**wrote, "at": "0000-01-01T00:00:00Z"})
+    # building one in code is unchanged: a datetime, or what Pydantic reads as one
+    assert Logged(at="2026-12-09T20:00:00Z").at.year == 2026  # type: ignore[arg-type]

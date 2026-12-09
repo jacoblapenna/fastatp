@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import json
 import types
+from datetime import datetime
 from typing import Annotated, Any, ClassVar, TypeVar, Union, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_serializer, model_validator
 
 from fastatp.exceptions import LexiconValidationError, UnknownLexicon
-from fastatp.lex.types import WIRE, validate_nsid
+from fastatp.lex.types import WIRE, validate_datetime, validate_nsid
 
 _REGISTRY: dict[str, type[Lexicon]] = {}
 
@@ -96,11 +97,14 @@ class Lexicon(BaseModel):
         boolean, a boolean is a boolean, a link is ``{"$link": ...}`` and
         not a bare string, and an explicit ``null`` is refused for a field
         the lexicon does not list as nullable, which a field typed
-        ``X | None`` is not. That is what the atproto reference
+        ``X | None`` is not. A field typed ``datetime`` is the one place
+        a string is what the lexicon wants: it takes an atproto datetime
+        string and nothing looser. That is what the atproto reference
         validator and the Rust core do, so a Python peer takes no record the
         document it exports refuses.
         """
         try:
+            data = _wire_datetimes(cls, data, "")
             _refuse_nulls(cls, data, "")
             return cls.model_validate(data, strict=True, context={WIRE: True})
         except LexiconValidationError:
@@ -128,6 +132,68 @@ class Lexicon(BaseModel):
         from fastatp.lex.schema import class_to_lexicon_json
 
         return class_to_lexicon_json(cls)
+
+
+def _wire_datetimes(model: type[BaseModel], data: Any, root: str) -> Any:
+    """``data`` with the string in every field ``model`` types ``datetime``
+    read as the datetime it spells, at any depth.
+
+    A field typed ``datetime`` exports as a string with the format
+    ``datetime``, and is written as one. Reading is strict, and strictly a
+    string is not a ``datetime``, so the wire's own spelling would be
+    refused. It is read here by the lexicon's rule for that format, which
+    is narrower than Pydantic's. Nothing else is touched, and what is not a
+    valid datetime string is refused. A model built from a lexicon document
+    holds its datetimes as checked strings and is left alone.
+
+    A ``datetime`` holds less than the format allows, which is the cost of
+    choosing the type: digits past the microsecond are dropped, and a year
+    0000 datetime, which Python cannot hold, is refused. A class that must
+    keep every digit types the field ``Datetime``, the checked string.
+    """
+    if not isinstance(data, dict) or _built_from_a_document(model):
+        return data
+    root = getattr(model, "nsid", "") or root
+    read = dict(data)
+    for name, field in model.model_fields.items():
+        key = field.alias if field.alias in data else name
+        if key in data:
+            read[key] = _wire_datetimes_in(field.annotation, data[key], root, str(key))
+    return read
+
+
+def _wire_datetimes_in(annotation: Any, value: Any, root: str, where: str) -> Any:
+    annotation = _bare(annotation)
+    origin = get_origin(annotation)
+    if annotation is datetime:
+        if not isinstance(value, str):
+            return value  # the strict read says what is wrong with it
+        try:
+            return datetime.fromisoformat(validate_datetime(value))
+        except ValueError as e:
+            raise LexiconValidationError(f"{where}: not an atproto datetime: {e}") from None
+    if origin in (Union, types.UnionType):
+        members = [_bare(a) for a in get_args(annotation) if a is not type(None)]
+        if len(members) == 1:
+            return _wire_datetimes_in(members[0], value, root, where)
+        named = value.get("$type") if isinstance(value, dict) else None
+        for member in members:
+            if (
+                isinstance(named, str)
+                and isinstance(member, type)
+                and issubclass(member, BaseModel)
+                and named.removesuffix("#main") == _type_name(member, root)
+            ):
+                return _wire_datetimes(member, value, root)
+        return value  # names no member: the union's own check refuses it
+    if origin is list and isinstance(value, list):
+        (item,) = get_args(annotation) or (Any,)
+        return [
+            _wire_datetimes_in(item, each, root, f"{where}.{n}") for n, each in enumerate(value)
+        ]
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return _wire_datetimes(annotation, value, root)
+    return value
 
 
 def _refuse_nulls(model: type[BaseModel], data: Any, where: str, root: str = "") -> None:

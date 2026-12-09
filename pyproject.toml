@@ -7,7 +7,7 @@ build-backend = "maturin"
 
 [project]
 name = "fastatp"
-version = "0.5.0"
+version = "0.5.1.dev0"
 description = "Composable atproto (AT Protocol) signed records, authentication and authorization without OAuth or tokens, for agents, workloads, IoT, and people. Public or private via WireGuard-gated peers. An alternative to MCP and A2A."
 readme = "README.md"
 license = { text = "MIT" }
