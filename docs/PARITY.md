@@ -248,7 +248,7 @@ Python to Rust.
 | --- | --- | --- |
 | `Lexicon` | `lexicon::Lexicon` | A trait, made for a struct by `#[derive(Lexicon)]`. |
 | `Lexicon.cid` | `cid::Cid::from_dag_cbor` | Of the encoded record: `dagcbor::encode(&record.to_value())`. |
-| `Lexicon.from_json_dict` | `lexicon::Lexicon::from_value`, `json::from_value` |  |
+| `Lexicon.from_json_dict` | `lexicon::Lexicon::from_value`, `json::from_value` | Both read a record as its lexicon does: no string for an integer, no null for a field that is not nullable. Building one in Python code still converts. |
 | `Lexicon.nsid` | `lexicon::Lexicon::NSID` |  |
 | `Lexicon.record_key` | `lexicon::Lexicon::lexicon_doc` | Written `#[lexicon(key = "...")]` on the struct, and read back in its document. |
 | `Lexicon.to_dag_cbor` | `lexicon::Lexicon::to_value`, `dagcbor::encode` |  |
