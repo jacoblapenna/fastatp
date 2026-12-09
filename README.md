@@ -287,6 +287,7 @@ from fastatp import PeerApp
 
 app = PeerApp(server)  # a PeerServer for this peer's DID
 # for the private lines at the end, give it this peer's WireGuard interface too:
+#     from fastatp.authz import WgToolInterface
 #     app = PeerApp(server, wg_interface=WgToolInterface("wg0"))
 
 
