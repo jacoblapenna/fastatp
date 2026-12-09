@@ -38,10 +38,7 @@ from fastatp import hooks
 from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.authz.capability import ACTION_SUBSCRIBE
 from fastatp.authz.reconciler import WireGuardReconciler
-from fastatp.authz.wireguard import (
-    overlay_address,
-    validate_wireguard_key,
-)
+from fastatp.authz.wireguard import _check_interface, overlay_address
 from fastatp.cid import CID
 from fastatp.crypto import accepted_algorithms, encode_did_key, generate_keypair
 from fastatp.exceptions import EnforcementError, FastATPError, RepoError
@@ -407,7 +404,6 @@ class PeerApp:
         dedupe_limit: int = 100_000,
         wg_interface: Any = None,
         channel_endpoint: str | None = None,
-        wg_public_key: str | None = None,
         accept_algorithms: Iterable[str] | None = None,
     ) -> None:
         self.server = server
@@ -429,11 +425,10 @@ class PeerApp:
             if wg_interface is not None
             else (reconciler.interface if reconciler else None)
         )
+        if self._wg_interface is not None:
+            # refused here, not when the first channel is opened
+            _check_interface(self._wg_interface)
         self._channel_endpoint = channel_endpoint
-        # refused here, not when the first channel is opened
-        self._wg_public_key = (
-            validate_wireguard_key(wg_public_key) if wg_public_key is not None else None
-        )
         # the channels this app has open, by DID: the key the counterpart was
         # let in by, and the timer that ends the hold when the channel does
         self._channels: dict[str, tuple[str, asyncio.TimerHandle]] = {}
@@ -769,21 +764,10 @@ class PeerApp:
         """The public key of this app's WireGuard interface: the one key
         every private channel it opens is reached through (ADR 0012).
 
-        It is what the app was given as ``wg_public_key``, or else what its
-        interface says. Raises :class:`EnforcementError` when neither is so,
-        or when the app has no interface at all.
+        It is what the interface says. Raises :class:`EnforcementError`
+        when the app has no interface.
         """
-        interface = self._interface()
-        if self._wg_public_key is not None:
-            return self._wg_public_key
-        says = getattr(interface, "public_key", None)
-        if says is None:
-            raise EnforcementError(
-                "a private channel is reached through this peer's WireGuard interface, "
-                f"and {type(interface).__name__} cannot say its public key: "
-                "pass wg_public_key to PeerApp"
-            )
-        key: str = says()
+        key: str = self._interface().public_key()
         return key
 
     async def open_private_channel(
@@ -807,9 +791,8 @@ class PeerApp:
         (omit the key).
 
         Raises :class:`EnforcementError`, before anything is made, when the
-        app was given no WireGuard interface (pass ``wg_interface`` to
-        :class:`PeerApp`), or does not know its interface's public key: pass
-        ``wg_public_key``, or use an interface that can say it.
+        app was given no WireGuard interface: pass ``wg_interface`` to
+        :class:`PeerApp`.
         """
         wg_public = self.wg_public_key()
         signing_key = generate_keypair()
@@ -1025,10 +1008,9 @@ class PeerApp:
         # this side sends the first packet, so it needs somewhere to send it.
         # Only for a peer this call added: one that was here keeps the
         # address it had, whatever a record says about its key
-        set_endpoint = getattr(interface, "set_endpoint", None)
-        if before is None and info.endpoint and set_endpoint is not None:
+        if before is None and info.endpoint:
             try:
-                set_endpoint(info.public_key, info.endpoint)
+                interface.set_endpoint(info.public_key, info.endpoint)
             except BaseException:
                 interface.remove_peer(info.public_key)
                 raise
