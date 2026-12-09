@@ -17,6 +17,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Breaking
 
+- Python's second names for one thing are removed, so each has the one
+  name Rust has. `PrivateChannel.ephemeral_did` is gone: read
+  `PrivateChannel.did`. `RepoHandle.expire()` is gone: call
+  `RepoHandle.unregister()`, which it always delegated to.
+  `Attestation.ephemeral_did`, a field of the signed record, is unchanged.
 - A Python `PeerApp` given no WireGuard interface opens and follows no
   private channel. `open_private_channel`, `reply_private`,
   `follow_attested`, `call(private=True)` and `wg_public_key` raise

@@ -498,13 +498,6 @@ class RepoHandle:
         ``repo.import_car`` (which emits nothing by itself)."""
         await self._host.emit_sync()
 
-    async def expire(self) -> None:
-        """Retire this repo now — the channel-owner's "TTL reached / done with
-        it" intent. A semantic alias that **delegates** to :meth:`unregister`
-        so the two can never drift; kept as the name a channel reads
-        naturally."""
-        await self.unregister()
-
     async def unregister(self) -> None:
         """Stop hosting this repo and cut its live subscribers."""
         await self._server.unregister(self.did)

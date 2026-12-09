@@ -69,7 +69,7 @@ async def main(interface: str, port: int, endpoint: str) -> int:
         channel = await app.reply_private(
             envelope, Answer(context_id=record.context_id), self_attestation_timeout=20.0
         )
-        say(replied=record.context_id, channel=channel.ephemeral_did)
+        say(replied=record.context_id, channel=channel.did)
 
     @app.on(Answer)
     async def on_answer(record, envelope):

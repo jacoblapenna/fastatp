@@ -134,7 +134,7 @@ class PrivateChannel:
     """
 
     handle: RepoHandle
-    ephemeral_did: str
+    did: str
     # the key of the interface the channel is reached through: its host's
     wg_public_key: str
     endpoint_host: str | None
@@ -142,10 +142,6 @@ class PrivateChannel:
     issuer_did: str
     # what the app that opened the channel does when it closes
     _release: Callable[[], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
-
-    @property
-    def did(self) -> str:
-        return self.ephemeral_did
 
     @property
     def tunnel_ip(self) -> str:
@@ -816,7 +812,7 @@ class PeerApp:
         expires_at = _iso(datetime.now(UTC) + timedelta(seconds=ttl))
         channel = PrivateChannel(
             handle=handle,
-            ephemeral_did=ephemeral_did,
+            did=ephemeral_did,
             wg_public_key=wg_public,
             endpoint_host=endpoint_host,
             expires_at=expires_at,
@@ -884,7 +880,7 @@ class PeerApp:
 
         attestation = build_attestation(
             context_id=context_id,
-            ephemeral_did=channel.ephemeral_did,
+            ephemeral_did=channel.did,
             wg_public_key=channel.wg_public_key,
             expires_at=channel.expires_at,
             host=channel.endpoint_host,
