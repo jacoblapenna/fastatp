@@ -17,6 +17,18 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Breaking
 
+- A union in a hand-written Python `Lexicon` class is read off the wire
+  (`from_json_dict`, `parse_record`) by its `$type`. A value with no
+  `$type` is refused, where it was taken if some member fitted its
+  fields; so is a `$type` the union does not list, and a value that names
+  one member is never read as another. A nested model in a union goes by
+  the name of its definition (`com.example.drawing#circle`). A
+  catalog-built model and the Rust core already read unions this way.
+  Building a record in code from member objects is unchanged.
+- The document a hand-written class exports marks its unions
+  `"closed": true`. A field typed `A | B` could never hold anything else,
+  so the document now says what the class does, as the Rust derive's does.
+  Republish schemas you have advertised.
 - Python's second names for one thing are removed, so each has the one
   name Rust has. `PrivateChannel.ephemeral_did` is gone: read
   `PrivateChannel.did`. `RepoHandle.expire()` is gone: call
@@ -75,6 +87,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A hand-written Python `Lexicon` class reads the long spelling of its own
+  `$type`, `nsid#main`, as `nsid`.
 - `TunnelIdentityResolver` is exported from `fastatp`, now that a builder
   names it. Its `server` argument is optional: handed to a server as
   `identity_resolver=`, it is told which server it reads, and one resolver

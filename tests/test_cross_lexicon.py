@@ -343,11 +343,20 @@ def test_a_union_member_off_the_wire_is_read_by_the_wire_rules():
                 with pytest.raises(LexiconValidationError):
                     read({"pet": {**cat, **slip}})
                     pytest.fail(f"{model.__name__} took {name}")
-        # a member that does not say which it is: a hand-written class takes
-        # it when some member does, whole, and not when none does
-        Home.from_json_dict({"pet": {"lives": 9}})
-        with pytest.raises(LexiconValidationError, match="no member of the union"):
-            Home.from_json_dict({"pet": {"lives": 9, "chip": None}})
+            # the long spelling of the member's name is the same member
+            read({"pet": {**cat, "$type": f"{Cat.nsid}#main"}})
+            # a union's value says which member it is, and names one the
+            # union has: the document a class exports says it is closed
+            for name, pet in [
+                ("a member with no $type", {"lives": 9}),
+                ("a $type the union does not list", {"$type": "com.example.pets.fish", "lives": 9}),
+                ("a value that is no object", "cat"),
+                # named a cat, shaped like a dog: never read as the dog
+                ("one member's name on another's fields", {"$type": Cat.nsid, "tricks": 3}),
+            ]:
+                with pytest.raises(LexiconValidationError):
+                    read({"pet": pet})
+                    pytest.fail(f"{model.__name__} took {name}")
     finally:
         lexicon._REGISTRY.clear()
         lexicon._REGISTRY.update(before)

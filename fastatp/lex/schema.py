@@ -793,7 +793,9 @@ def _export_field(
                     f"{where}: union variants must be Lexicon or nested models, got {arg!r}"
                 )
             refs.append(sub["ref"])
-        return {"type": "union", "refs": refs}
+        # a class can hold only the members it lists, so its union is
+        # closed, and the document says so
+        return {"type": "union", "refs": refs, "closed": True}
     if origin is dict or annotation is dict:
         args = get_args(annotation)
         if not args or args[1] is Any:
