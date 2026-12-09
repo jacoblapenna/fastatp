@@ -17,9 +17,10 @@ import uvicorn
 from fastatp import _core, build_did_document, crypto
 from fastatp.did import resolver as resolver_module
 from fastatp.did.resolver import ContinuityResolver, WebResolver
-from fastatp.exceptions import DIDNotFound
+from fastatp.exceptions import DIDDocumentInvalid, DIDNotFound, DIDResolutionTimeout
 from fastatp.identity import Identity
 from fastatp.server.did_server import DIDServer
+from tests._ports import held, held_port
 
 KEY = crypto.generate_keypair("k256")
 
@@ -100,7 +101,7 @@ async def test_a_port_in_the_did_stays_in_the_host_header(monkeypatch):
     _points_at(monkeypatch, "2606:4700:4700::1111")
     seen: list[httpx.Request] = []
     r = _resolver(seen, public_addresses_only=True)
-    with pytest.raises(Exception, match="mismatch"):
+    with pytest.raises(DIDDocumentInvalid, match="mismatch"):
         await r("did:web:bob.example%3A8443")
     (request,) = seen
     assert request.url.host == "2606:4700:4700::1111"
@@ -130,6 +131,76 @@ async def test_a_name_that_does_not_resolve_is_not_found(monkeypatch):
     await r.aclose()
 
 
+async def test_a_redirect_is_not_followed_whatever_the_client_would_do(monkeypatch):
+    """Where a redirect leads was never checked."""
+    _points_at(monkeypatch, "93.184.216.34")
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(302, headers={"location": "http://127.0.0.1:8000/did.json"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
+    r = WebResolver(client=client, public_addresses_only=True)
+    with pytest.raises(DIDNotFound):
+        await r("did:web:alice.example")
+    assert [request.url.host for request in seen] == ["93.184.216.34"]
+    await r.aclose()
+
+
+async def test_a_checked_address_that_cannot_be_reached_is_passed_over(monkeypatch):
+    _points_at(monkeypatch, "93.184.216.34", "93.184.216.35", "93.184.216.36")
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if request.url.host != "93.184.216.36":
+            raise httpx.ConnectError("no route", request=request)
+        return httpx.Response(200, json=_doc_for("did:web:alice.example"))
+
+    r = WebResolver(
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        public_addresses_only=True,
+    )
+    doc = await r("did:web:alice.example")
+    assert doc.id == "did:web:alice.example"
+    assert seen == ["93.184.216.34", "93.184.216.35", "93.184.216.36"]
+    await r.aclose()
+
+    # when none answers, the DID does not resolve
+    seen.clear()
+    _points_at(monkeypatch, "93.184.216.34", "93.184.216.35")
+    r = WebResolver(
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        public_addresses_only=True,
+    )
+    with pytest.raises(DIDNotFound, match="no route"):
+        await r("did:web:alice.example")
+    assert seen == ["93.184.216.34", "93.184.216.35"]
+    await r.aclose()
+
+
+async def test_a_lookup_that_does_not_answer_in_time_is_a_timeout(monkeypatch):
+    async def lookup(host: str, port: int) -> list[str]:
+        await asyncio.sleep(30)
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(resolver_module, "_lookup", lookup)
+    r = _resolver([], public_addresses_only=True, timeout=0.05)
+    with pytest.raises(DIDResolutionTimeout, match="name lookup timed out"):
+        await r("did:web:alice.example")
+    await r.aclose()
+
+
+async def test_a_continuity_resolver_asked_for_public_only_fetches_the_document_so_too():
+    """With no base given, the default one must not be the shared resolver
+    that fetches from anywhere."""
+    checked = ContinuityResolver(public_addresses_only=True)
+    with pytest.raises(DIDNotFound, match="not a public address"):
+        await checked("did:web:127.0.0.1%3A8000")
+    assert ContinuityResolver()._base is resolver_module.web_resolver
+
+
 async def test_by_default_the_address_is_not_looked_at(monkeypatch):
     """Peers on one private network resolve each other at private addresses."""
 
@@ -155,19 +226,13 @@ def test_which_addresses_are_public():
 
 
 async def test_a_did_web_on_loopback_resolves_unless_told_public_only():
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
+    port = held_port()
     domain = f"localhost%3A{port}"
     ident = await Identity.bootstrap(domain=domain, ephemeral_ok=True)
     did = f"did:web:{domain}"
 
     @contextlib.asynccontextmanager
     async def served():
-        listener = socket.socket()
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", port))
         assert ident.chain is not None
         slug, chain_json = ident.chain.slug, ident.chain.to_json()
 
@@ -179,7 +244,7 @@ async def test_a_did_web_on_loopback_resolves_unless_told_public_only():
 
         server = DIDServer("public.test", slug_resolver, chain_resolver=chain_resolver)
         uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error"))
-        task = asyncio.create_task(uv.serve(sockets=[listener]))
+        task = asyncio.create_task(uv.serve(sockets=held(port)))
         while not uv.started:
             await asyncio.sleep(0.01)
         try:

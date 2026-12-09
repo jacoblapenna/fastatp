@@ -278,21 +278,20 @@ pub fn is_public_address(address: IpAddr) -> bool {
             match segments {
                 // IPv4-compatible (which holds :: and ::1) and IPv4-mapped
                 [0, 0, 0, 0, 0, 0 | 0xffff, _, _] => carried(12),
-                // NAT64, and its local-use range
+                // NAT64
                 [0x64, 0xff9b, 0, 0, 0, 0, _, _] => carried(12),
-                [0x64, 0xff9b, 1, ..] => false,
                 // 6to4
                 [0x2002, ..] => carried(2),
-                // discard-only
-                [0x100, 0, 0, 0, ..] => false,
-                // protocol assignments (Teredo among them), documentation
-                [0x2001, second, ..] if second < 0x200 || second == 0xdb8 => false,
-                [first, ..] if first & 0xfff0 == 0x3ff0 => false,
-                // unique local, link-local and the old site-local, multicast
-                [first, ..] if first & 0xfe00 == 0xfc00 => false,
-                [first, ..] if first & 0xff80 == 0xfe80 => false,
-                [first, ..] if first & 0xff00 == 0xff00 => false,
-                _ => true,
+                // protocol assignments (Teredo among them)
+                [0x2001, second, ..] if second < 0x200 => false,
+                // documentation
+                [0x2001, 0xdb8, ..] => false,
+                [0x3fff, second, ..] if second & 0xf000 == 0 => false,
+                // Only 2000::/3 is handed out for the internet. Everything
+                // else is local (unique local, link-local, multicast), set
+                // aside for one protocol, or reserved, and none of it is a
+                // place to fetch a document from.
+                [first, ..] => first & 0xe000 == 0x2000,
             }
         }
     }
@@ -733,7 +732,13 @@ mod tests {
             "fec0::1",
             "ff02::1",
             "100::1",
+            "100:0:0:1::1",
             "3fff::1",
+            "3fff:fff:ffff::1",
+            "fe00::1",
+            "5f00::1",
+            "4000::1",
+            "1::1",
         ] {
             assert!(!is_public_address(inside.parse().unwrap()), "{inside}");
         }
@@ -757,6 +762,9 @@ mod tests {
             "2001:4860:4860::8888",
             "2606:4700:4700::1111",
             "2a00:1450::1",
+            // beside the documentation range, not in it
+            "3fff:1000::1",
+            "3ff0::1",
         ] {
             assert!(is_public_address(outside.parse().unwrap()), "{outside}");
         }

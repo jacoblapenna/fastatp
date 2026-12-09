@@ -24,7 +24,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   address beside it, or to a cloud metadata address. `host_policy` could
   not stop that: it sees the name, and a public name can point anywhere.
   Python: `WebResolver(public_addresses_only=True)`, and the same argument
-  on `ContinuityResolver` for the chain it fetches. Rust:
+  on `ContinuityResolver` for the chain it fetches and for its default
+  base (a base you pass is configured by itself). Rust:
   `HttpFetch::public_addresses_only()`, which fails a fetch with
   `FetchError::NotPublic`, and `resolver::is_public_address` for a `Fetch`
   of your own. A host that is, or whose name resolves to, a loopback,
@@ -33,6 +34,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
   that one; a name with any such address is refused whole. The request
   then goes to the address that was checked, with the certificate still
   checked against the name, so a second lookup cannot answer differently.
+  Only addresses handed out for the internet count as public, so the
+  reserved and single-protocol IPv6 ranges are refused too. No redirect is
+  followed with it on. A refused host does not resolve, which a chain of
+  resolvers reads as a miss, as it does a host `host_policy` refuses: every
+  resolver in a chain that fetches needs the setting.
   It is off unless asked for: peers on one private network resolve each
   other at private addresses, and that keeps working unchanged. Turn it on
   where strangers choose the DIDs. In Rust, proxies from the environment

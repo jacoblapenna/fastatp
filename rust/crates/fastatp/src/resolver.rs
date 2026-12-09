@@ -763,6 +763,13 @@ mod http {
         /// to, so a name cannot pass it and be dialled somewhere else. A
         /// name with any address that is not public is refused whole.
         ///
+        /// A refused host does not resolve, which a [`chain`] reads as a
+        /// miss, as it does a host a `host_policy` refuses: it moves on
+        /// to its next resolver. So give every resolver that fetches a
+        /// client built this way (one `HttpFetch` can be cloned into
+        /// each); a resolver left with a plain client still fetches from
+        /// anywhere.
+        ///
         /// It is off unless asked for: peers on one private network
         /// resolve each other at private addresses, and that is the
         /// product working as designed. Turn it on where strangers choose

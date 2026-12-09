@@ -39,16 +39,20 @@ async def _lookup(host: str, port: int) -> list[str]:
 async def _public_get(client: httpx.AsyncClient, url: str, timeout: float) -> httpx.Response:
     """GET ``url`` only if every address its host resolves to is public.
 
-    The request is then sent to the address that was checked, not to the
+    The request is then sent to an address that was checked, not to the
     name, so a name cannot pass the check and be dialled somewhere else.
     The name still goes in the ``Host`` header and, over TLS, is the name
-    the certificate is checked against.
+    the certificate is checked against. A redirect is not followed,
+    whatever the client would do: where it leads was never checked.
     """
     parsed = httpx.URL(url)
     host = parsed.host
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
-        addresses = await _lookup(host, port)
+        # the lookup is part of the request, and has the same time to answer
+        addresses = await asyncio.wait_for(_lookup(host, port), timeout)
+    except TimeoutError:
+        raise httpx.ConnectTimeout(f"{host}: the name lookup timed out") from None
     except OSError as e:
         raise httpx.ConnectError(f"{host}: {e}") from None
     if not addresses:
@@ -57,7 +61,14 @@ async def _public_get(client: httpx.AsyncClient, url: str, timeout: float) -> ht
         # a scoped link-local address ("fe80::1%eth0") is judged without its scope
         if not _core.resolve_is_public_address(address.partition("%")[0]):
             raise _NotPublic(f"host {host!r} is at {address}, which is not a public address")
-    return await _pinned_get(client, parsed, addresses[0], timeout)
+    # every address was checked, so any of them may answer: one that cannot
+    # be connected to is passed over, as a client that dials by name does
+    for address in dict.fromkeys(addresses[:-1]):
+        try:
+            return await _pinned_get(client, parsed, address, timeout)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            continue
+    return await _pinned_get(client, parsed, addresses[-1], timeout)
 
 
 async def _pinned_get(
@@ -73,11 +84,13 @@ async def _pinned_get(
         headers={"Host": url.netloc.decode("ascii"), "Connection": "close"},
         extensions={"sni_hostname": name} if tls else {},
         timeout=timeout,
+        follow_redirects=False,
     )
     stream = response.extensions.get("network_stream")
     if tls and stream is not None:
         # the certificate was checked against the name the connection was
-        # opened for; an HTTP/2 client can hand back one opened for another
+        # opened for; a client that shares connections can hand back one
+        # opened for another name
         session = stream.get_extra_info("ssl_object")
         if session is None or session.server_hostname != name:
             raise httpx.ConnectError(f"{name}: the connection was not verified as this host")
@@ -117,7 +130,15 @@ class WebResolver:
     is, or whose name resolves to, a loopback, private or link-local
     address, and connects to the address it checked. It is off by default
     because peers on one private network resolve each other at private
-    addresses; turn it on where strangers choose the DIDs.
+    addresses; turn it on where strangers choose the DIDs. A redirect is
+    never followed with it on. A proxy from the environment is still used,
+    and is asked for the address that was checked, not for the name. With
+    a ``client`` of your own, leave HTTP/2 off: each of these requests asks
+    for its connection to be closed, which HTTP/2 has no way to say.
+
+    A refused host raises ``DIDNotFound``, which ``chain`` reads as a miss,
+    as it does a host ``host_policy`` refuses. So every resolver in a chain
+    that fetches needs the argument; one without it fetches from anywhere.
     """
 
     def __init__(
@@ -263,6 +284,13 @@ class ContinuityResolver:
     if present** and, if the alias is **absent**, returns the plain document
     (adoption is opt-in); ``strict=True`` **requires** a continuity twin for
     every resolved DID (refuse strangers without one).
+
+    ``public_addresses_only=True`` fetches the chain only from a public
+    address (see :class:`WebResolver`), and makes the default base a
+    ``WebResolver`` that does the same. A ``base`` you pass is yours to
+    configure: pass one built with ``public_addresses_only=True`` too, or
+    the document itself is still fetched from wherever its host points. It
+    does not apply to a ``chain_fetch`` of your own.
     """
 
     def __init__(
@@ -274,7 +302,13 @@ class ContinuityResolver:
         timeout: float = 10.0,
         public_addresses_only: bool = False,
     ) -> None:
-        self._base = base or web_resolver
+        if base is None:
+            # the shared default fetches from anywhere, so a resolver asked
+            # for public addresses only gets one of its own that does not
+            base = (
+                WebResolver(public_addresses_only=True) if public_addresses_only else web_resolver
+            )
+        self._base = base
         self.strict = strict
         self._chain_fetch = chain_fetch
         self._timeout = timeout
