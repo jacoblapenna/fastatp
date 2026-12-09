@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
     decode_dss_signature,
     encode_dss_signature,
 )
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from fastatp import crypto
 from fastatp.exceptions import CryptoError
@@ -214,3 +215,28 @@ async def test_the_software_signer_goes_through_the_checked_seam():
 
     with pytest.raises(CryptoError, match=r"does not\s+verify"):
         await crypto.sign_with(LyingDevice(), MESSAGE)
+
+
+@pytest.mark.parametrize(("curve", "prefix"), [("k256", b"\xe7\x01"), ("p256", b"\x80\x24")])
+def test_a_multikey_is_the_compressed_point_and_nothing_else(curve, prefix):
+    """The uncompressed point names the same key, so reading it would give
+    one key two ``did:key`` spellings. atproto's cryptography spec, and the
+    reference, take the compressed point only."""
+    public = crypto.generate_keypair(curve).public_key()
+    compressed = public.public_bytes(Encoding.X962, PublicFormat.CompressedPoint)
+    uncompressed = public.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    assert "z" + base58btc_encode(prefix + compressed) == crypto.encode_multikey(public)
+
+    def refused(payload: bytes) -> None:
+        multikey = "z" + base58btc_encode(prefix + payload)
+        for decode in (crypto.decode_ecdsa_multikey, crypto.decode_multikey):
+            with pytest.raises(CryptoError, match="compressed point of 33 bytes"):
+                decode(multikey)
+        with pytest.raises(CryptoError, match="compressed point of 33 bytes"):
+            crypto.decode_ecdsa_did_key("did:key:" + multikey)
+
+    refused(uncompressed)
+    # every other length too: a point cut short, and one with a byte after it
+    for length in range(len(compressed)):
+        refused(compressed[:length])
+    refused(compressed + b"\x00")
