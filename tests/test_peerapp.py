@@ -240,7 +240,7 @@ async def test_dispatch_by_type_and_unknown_ignored(two_apps):
 async def test_call_correlates_reply(two_apps):
     agent, tool = two_apps
 
-    @tool.app.on(QuoteRequest, admit_issuer=True)
+    @tool.app.on(QuoteRequest)
     async def price(req: QuoteRequest, ctx: Envelope) -> None:
         await tool.app.emit(
             Quote.nsid, generate_tid(), Quote(context_id=req.context_id, price="1.09")

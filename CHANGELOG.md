@@ -17,6 +17,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Breaking
 
+- `PeerApp.on(admit_issuer=)` is removed from Python. The flag admitted
+  whoever sent a request before the handler ran, and swallowed any error
+  doing it. A handler that wants the sender admitted says so:
+  `await app.admit(ctx.issuer_did)`. Rust never had the flag.
 - A Python model built from a lexicon document (`LexiconCatalog`,
   `from_lexicon_json`) checks a definition that refers to itself all the
   way down. Where a node holds nodes, directly, in an array, through a

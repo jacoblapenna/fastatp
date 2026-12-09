@@ -374,7 +374,6 @@ Python to Rust.
 | `PeerApp.follow_attested(start_cursor=)` | `source::WebSocketSource::start_cursor` | On a source of the builder's, given to `follow_attested`; `follow_attested_url` starts from the first event held. |
 | `PeerApp.on` | `app::PeerApp::on`, `app::PeerApp::on_record` |  |
 | `PeerApp.on(ordered=)` | `app::PeerApp::on_ordered`, `app::PeerApp::on_record_ordered` |  |
-| `PeerApp.on(admit_issuer=)` | `app::PeerApp::admit` | The handler calls `admit` for the issuer it was handed; Rust has no flag that does it unasked. |
 | `PeerApp.on(advertise=)` | `app::PeerApp::advertise` |  |
 | `PeerApp.on_deprecated_key` | `app::PeerApp::on_deprecated_key` |  |
 | `PeerApp.on_dropped` | `app::PeerApp::on_dropped` |  |
