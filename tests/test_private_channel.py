@@ -213,6 +213,9 @@ async def test_a_channel_is_reached_through_its_hosts_interface_key():
 
     with pytest.raises(EnforcementError, match="Silent is not a WireGuardInterface"):
         PeerApp(server, WireGuardReconciler(server, Silent(), None))
+    # even beside a good one of the app's own: admit and evict go through it
+    with pytest.raises(EnforcementError, match="Silent is not a WireGuardInterface"):
+        PeerApp(server, WireGuardReconciler(server, Silent(), None), wg_interface=interface)
     # the app is never told its key: the interface says
     with pytest.raises(TypeError, match="wg_public_key"):
         PeerApp(server, wg_interface=interface, wg_public_key=host_wg)  # type: ignore[call-arg]

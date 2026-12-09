@@ -422,9 +422,11 @@ class PeerApp:
             if wg_interface is not None
             else (reconciler.interface if reconciler else None)
         )
-        if self._wg_interface is not None:
-            # refused here, not when the first channel is opened
-            _check_interface(self._wg_interface)
+        # refused here, not when the first channel is opened: the interface
+        # the app was given, and its reconciler's, which admit and evict use
+        for given in (wg_interface, reconciler.interface if reconciler else None):
+            if given is not None:
+                _check_interface(given)
         self._channel_endpoint = channel_endpoint
         # the channels this app has open, by DID: the key the counterpart was
         # let in by, and the timer that ends the hold when the channel does
