@@ -441,7 +441,7 @@ jobs:
     # score to tutorials/lab/Dockerfile, and its name to GUIDES in
     # tests/test_tutorials.py), in the pull request that adds it. Getting
     # Started is five entries, one per part: each part's score first puts
-    # the machines where the part before left them, so the five play side by
+    # the machines in the state it starts from, so the five play side by
     # side and none waits for another.
     name: tutorial ${{ matrix.guide }}
     runs-on: ubuntu-24.04

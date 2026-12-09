@@ -18,13 +18,7 @@ from pathlib import Path
 from words import from_words, to_words
 
 from fastatp import Identity
-from fastatp.crypto import (
-    ROTATION_ALGORITHM,
-    generate_key,
-    generate_keypair,
-    load_key,
-    private_key_bytes,
-)
+from fastatp.crypto import ROTATION_ALGORITHM, generate_key, load_key, private_key_bytes
 from fastatp.did.continuity import rotation_key_hash
 
 domain = sys.argv[1]
@@ -36,6 +30,8 @@ async def main() -> None:
         # one that exists, so stop here instead of making a new one by mistake.
         sys.exit(f"there is no identity in ./{domain}/ to rotate")
     identity = await Identity.bootstrap(state_dir=Path(domain))
+    if identity.chain is None:
+        sys.exit(f"{identity.did} is a did:key: its name is its key, so nothing rotates")
 
     # Never on the command line: that is kept in the shell's history and shown
     # to every process on the machine. At a terminal the words are typed with
@@ -62,19 +58,19 @@ async def main() -> None:
     print("THE NEXT ROTATION KEY, shown once:")
     print(f"  {to_words(private_key_bytes(next_key))}")
     print("Keep these 24 words in a password manager, away from this app and off this machine.")
-    print("The words you just gave are spent. Delete them.")
 
     # One call: a new page naming the new pen and the hash of the next
     # rotation key, signed by the rotation key; signing.key replaced; and the
     # repo's newest commit signed again with the new pen. No record changes.
     await identity.rotate(
-        generate_keypair(identity.curve),
+        generate_key(identity.curve),
         rotation_key,
         next_rotation_keys=[rotation_key_hash(next_key.public_key())],
     )
     print(
         f"rotated: {identity.did} has a new pen, and its chain has {len(identity.chain.pages)} pages"
     )
+    print("The words you gave are spent. Delete them.")
     print("reboot the peer, so it signs and serves with the new pen")
 
 

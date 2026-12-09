@@ -348,6 +348,11 @@ def parse(text: str, lab: Path | None = None) -> dict:
                 elif code := code_for(cmd):  # a script it runs opens beside the machine
                     step["code"] = code
                 if fails_cue:  # the cue above it says this one is meant to be refused
+                    if fails_cue[1] not in ([], [1]):
+                        raise SystemExit(
+                            f"line {fails_cue[0]}: @demo fails {' '.join(map(str, fails_cue[1]))},"
+                            " but a @demo run is one command"
+                        )
                     step["fails"], fails_cue = True, None
                 emit(step)
                 last_block = [step]  # a listing under it is this command's output
@@ -565,6 +570,11 @@ def parse(text: str, lab: Path | None = None) -> dict:
                         raise SystemExit(
                             f"line {setup_cue}: @demo setup needs a bash block of commands"
                             " that end (no reboot, nothing left running)"
+                        )
+                    if fails_cue:
+                        raise SystemExit(
+                            f"line {fails_cue[0]}: @demo fails above a setup block:"
+                            " a setup command has to work"
                         )
                     for s in block:
                         s["setup"] = True

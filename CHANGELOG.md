@@ -30,7 +30,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `PEER.md`, `FOLLOWER.md`, `ROTATION.md`, `PRIVATE.md` and `ADMISSION.md`,
   each played by its own name (`./lab.sh conductor FOLLOWER`).
   `tutorials/GETTING_STARTED.md` is now their front page. A later part
-  first puts the machines where the part before it left them, so any part
+  first puts the machines in the state it starts from, so any part
   can be played on its own, and CI plays the five side by side.
   `./lab.sh conductor` and `./lab.sh test` with no guide named play part 1.
 

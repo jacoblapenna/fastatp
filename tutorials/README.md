@@ -58,8 +58,8 @@ cd tutorials/lab             # from the repository root
 ```
 
 That plays part 1 of Getting Started, and `./lab.sh conductor FOLLOWER`
-plays part 2: a later part first puts the machines where the part before
-it left them, in a few seconds, so any part can be the one you start
+plays part 2: a later part first puts the machines in the state it
+starts from, in a few seconds, so any part can be the one you start
 with. `./lab.sh conductor CONDUCTOR_AND_ORCHESTRA` plays guide two, whose machines run its own program (the guide names it,
 `<!-- @demo peer orchestra.py -->`, and `lab.sh` reads it), and
 `./lab.sh conductor HOOT` plays guide three, on a cast of six machines of
@@ -172,7 +172,8 @@ python tutorials/tools/md_embed.py --write tutorials/PEER.md
   same way, with the one line and no code block, and the screen shows the
   file from the lab. A part that starts where another ended opens with a
   `<!-- @demo setup -->` above one command block: the show runs those
-  commands first, without showing them, and they must all end.
+  commands first, with no press of Next and no caption (a machine's
+  terminal still shows what ran on it), and each must end and exit 0.
   `tools/md_manifest.py` lists every directive.
 - Scripts a later guide adds go under `lab/<guide>/`; the files guide
   1 reads stay where they are.

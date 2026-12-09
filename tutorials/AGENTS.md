@@ -20,8 +20,9 @@ ask you about any step, and you can run it again or by hand to answer
 
 Getting Started is five parts, each played by its own name and none
 needing another played first: a later part begins by putting the machines
-where the part before it left them, which the output lists as its first
-commands. To see all of Getting Started, run the five.
+in the state it starts from, which the output lists as its first commands
+(parts 2, 3 and 4 start where part 1 ended, and part 5 where part 4
+ended). To see all of Getting Started, run the five.
 
 `./lab.sh test` deletes the lab's state (`lab/state/`, throwaway keys and
 repos), boots the guide's machines and the demo engine in Docker, and plays the

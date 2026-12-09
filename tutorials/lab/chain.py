@@ -15,6 +15,7 @@ from dids import resolver
 from fastatp import ContinuityResolver
 from fastatp.crypto import decode_did_key
 from fastatp.did.continuity import ContinuityChain, rotation_key_hash
+from fastatp.did.resolver import did_web_url
 from fastatp.exceptions import DIDError
 
 did = sys.argv[1]
@@ -25,11 +26,16 @@ async def fetch_chain(twin: str) -> dict | None:
     # did:web:alice.lan:<slug> is the document at alice.lan/<slug>/did.json,
     # and the chain sits beside it. Plain http, like dids.py and for the same
     # reason: this LAN has no certificate authority.
-    _, _, host, slug = twin.split(":")
-    async with httpx.AsyncClient(timeout=5) as http:
-        response = await http.get(f"http://{host}/{slug}/chain.json")
+    beside = did_web_url(twin).replace("https://", "http://").removesuffix("did.json")
+    try:
+        async with httpx.AsyncClient(timeout=5) as http:
+            response = await http.get(beside + "chain.json")
+    except httpx.HTTPError as down:
+        raise DIDError(f"no answer from {beside}chain.json: {down}") from None
+    if response.status_code == 404:
+        return None  # no chain there: strict=True, below, refuses a DID without one
     if response.status_code != 200:
-        return None
+        raise DIDError(f"{beside}chain.json answered {response.status_code}")
     fetched.update(response.json())
     return fetched
 

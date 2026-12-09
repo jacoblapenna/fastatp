@@ -73,8 +73,8 @@ plugin, nothing else.
 
 **Asking a coding agent about FastATP?** Point it at
 [`tutorials/AGENTS.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/AGENTS.md).
-It can run the first guide itself with `cd tutorials/lab && ./lab.sh test`,
-a minute or two on fresh machines, and answer you from what the machines
+It can run the first part of the first guide itself with
+`cd tutorials/lab && ./lab.sh test`, a minute or two on fresh machines, and answer you from what the machines
 did.
 
 | # | Guide | What it shows | Status |

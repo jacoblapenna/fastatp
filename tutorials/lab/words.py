@@ -5,8 +5,9 @@ prints the words of a key it just made up, which nobody's chain names: part 3
 uses that to play someone guessing. Hex is how a
 program likes a key. A person copying 64 hex characters by hand gets one
 wrong and never knows. Words are easier to read, to say and to check, and
-the last word carries a checksum, so a slip is caught before anything is
-signed.
+the last word carries a checksum, so a slip is nearly always caught before
+anything is signed (the check is one byte, so one random slip in 256 gets
+past it, and is then refused for not being the key the chain names).
 
 The list in words.txt is the BIP39 English list, the same 2048 words a
 hardware wallet prints on its card. 2048 is 2 to the 11th, so each word

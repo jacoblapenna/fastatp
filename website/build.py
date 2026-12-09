@@ -194,7 +194,7 @@ def guides() -> list[Guide]:
 def guide_list(series: list[Guide]) -> str:
     rows = []
     for g in series:
-        if "." in g.number:  # a part of the guide above it: a bullet under that guide
+        if g.name and "." in g.number:  # a part of the guide above it: a bullet under that guide
             rows.append(
                 f"   - [{g.title}](../../tutorials/{g.name}.md): {g.shows}.\n"
                 f"     Watch it with `./lab.sh conductor {g.name}`."

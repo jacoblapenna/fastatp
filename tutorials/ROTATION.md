@@ -3,7 +3,7 @@
 This is part 3 of [Getting Started](GETTING_STARTED.md). Every commit
 alice makes is signed with one key, the pen, and that key sits on alice's
 disk. Here alice replaces it. What allows the change is a second key that
-was never on the machine, kept by a person as 24 words. Afterwards alice
+is not kept on the machine: a person keeps it, as 24 words. Afterwards alice
 is still alice: the same DID, the same records, and bob can check the
 change without being told about it.
 
@@ -131,13 +131,7 @@ from pathlib import Path
 from words import from_words, to_words
 
 from fastatp import Identity
-from fastatp.crypto import (
-    ROTATION_ALGORITHM,
-    generate_key,
-    generate_keypair,
-    load_key,
-    private_key_bytes,
-)
+from fastatp.crypto import ROTATION_ALGORITHM, generate_key, load_key, private_key_bytes
 from fastatp.did.continuity import rotation_key_hash
 
 domain = sys.argv[1]
@@ -149,6 +143,8 @@ async def main() -> None:
         # one that exists, so stop here instead of making a new one by mistake.
         sys.exit(f"there is no identity in ./{domain}/ to rotate")
     identity = await Identity.bootstrap(state_dir=Path(domain))
+    if identity.chain is None:
+        sys.exit(f"{identity.did} is a did:key: its name is its key, so nothing rotates")
 
     # Never on the command line: that is kept in the shell's history and shown
     # to every process on the machine. At a terminal the words are typed with
@@ -175,19 +171,19 @@ async def main() -> None:
     print("THE NEXT ROTATION KEY, shown once:")
     print(f"  {to_words(private_key_bytes(next_key))}")
     print("Keep these 24 words in a password manager, away from this app and off this machine.")
-    print("The words you just gave are spent. Delete them.")
 
     # One call: a new page naming the new pen and the hash of the next
     # rotation key, signed by the rotation key; signing.key replaced; and the
     # repo's newest commit signed again with the new pen. No record changes.
     await identity.rotate(
-        generate_keypair(identity.curve),
+        generate_key(identity.curve),
         rotation_key,
         next_rotation_keys=[rotation_key_hash(next_key.public_key())],
     )
     print(
         f"rotated: {identity.did} has a new pen, and its chain has {len(identity.chain.pages)} pages"
     )
+    print("The words you gave are spent. Delete them.")
     print("reboot the peer, so it signs and serves with the new pen")
 
 
@@ -222,6 +218,7 @@ from dids import resolver
 from fastatp import ContinuityResolver
 from fastatp.crypto import decode_did_key
 from fastatp.did.continuity import ContinuityChain, rotation_key_hash
+from fastatp.did.resolver import did_web_url
 from fastatp.exceptions import DIDError
 
 did = sys.argv[1]
@@ -232,11 +229,16 @@ async def fetch_chain(twin: str) -> dict | None:
     # did:web:alice.lan:<slug> is the document at alice.lan/<slug>/did.json,
     # and the chain sits beside it. Plain http, like dids.py and for the same
     # reason: this LAN has no certificate authority.
-    _, _, host, slug = twin.split(":")
-    async with httpx.AsyncClient(timeout=5) as http:
-        response = await http.get(f"http://{host}/{slug}/chain.json")
+    beside = did_web_url(twin).replace("https://", "http://").removesuffix("did.json")
+    try:
+        async with httpx.AsyncClient(timeout=5) as http:
+            response = await http.get(beside + "chain.json")
+    except httpx.HTTPError as down:
+        raise DIDError(f"no answer from {beside}chain.json: {down}") from None
+    if response.status_code == 404:
+        return None  # no chain there: strict=True, below, refuses a DID without one
     if response.status_code != 200:
-        return None
+        raise DIDError(f"{beside}chain.json answered {response.status_code}")
     fetched.update(response.json())
     return fetched
 
@@ -356,8 +358,8 @@ leaves how a person keeps it to whoever builds the app.
 > 🔑 **Key concept: a key a person keeps is words, kept outside the app.**
 > Copy 64 hex characters by hand and one will be wrong, and nothing says
 > so until the day the key is needed. 24 words can be read out and checked,
-> and the last one is a checksum, so a slip is caught when the words are
-> typed and not after. Where they go is the user's choice, and a good app
+> and the last one is a checksum, so a slip is nearly always caught when
+> the words are typed and not after. Where they go is the user's choice, and a good app
 > says it plainly: a password manager, or paper in a safe. Not a file
 > beside the app, not a screenshot, not an email to yourself. The app shows
 > the words once and keeps no copy.
@@ -470,8 +472,8 @@ log, where this lab printed them, and pipes them in.
 THE NEXT ROTATION KEY, shown once:
   tone expose laugh walnut print local hat vivid tunnel veteran blur must report live sadness base filter path chief craft aerobic poet shuffle parent
 Keep these 24 words in a password manager, away from this app and off this machine.
-The words you just gave are spent. Delete them.
 rotated: did:web:alice.lan has a new pen, and its chain has 2 pages
+The words you gave are spent. Delete them.
 reboot the peer, so it signs and serves with the new pen
 ```
 

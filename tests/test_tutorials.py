@@ -264,6 +264,8 @@ AT=$(./lab.sh alice true)
             "cd lab",
         ),
         "<!-- @demo machines alice -->\n<!-- @demo start -->\n<!-- @demo setup -->\n",
+        # a setup command has to work: it cannot be one the guide means to fail
+        page.replace("<!-- @demo setup -->", "<!-- @demo fails -->\n<!-- @demo setup -->"),
     ):
         with pytest.raises(SystemExit, match="setup"):
             md_manifest.parse(bad)
@@ -334,6 +336,9 @@ refused
     assert first["code"] == {"file": "rotate.py", "focus": "refused"}
     assert first["listings"] == [{"text": "refused", "from": [first["id"]]}]
     assert "fails" not in second and second["cmd"] == "true"  # the cues were used up
+    # it is one command, so a cue cannot name a second
+    with pytest.raises(SystemExit, match="one command"):
+        md_manifest.parse(page.replace("<!-- @demo fails -->", "<!-- @demo fails 2 -->"))
 
 
 def test_a_key_is_twenty_four_words(monkeypatch):

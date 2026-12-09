@@ -27,8 +27,8 @@ In five parts:
    can read and verify them.
 2. **bob** follows alice, verifying every commit, and answers from their own
    repo. Alice reboots and loses nothing.
-3. **alice** replaces the key that signs, with a second key that was never
-   on the machine, and is still alice to everyone who checks.
+3. **alice** replaces the key that signs, with a second key that is not
+   kept on the machine, and is still alice to everyone who checks.
 4. **eve** reads alice's public repo like anyone else. Alice opens a
    private channel, and eve cannot even see that the channel exists.
 5. Alice admits bob, which opens a WireGuard tunnel to bob. Alice evicts
@@ -236,8 +236,9 @@ prints the words of a key it just made up, which nobody's chain names: part 3
 uses that to play someone guessing. Hex is how a
 program likes a key. A person copying 64 hex characters by hand gets one
 wrong and never knows. Words are easier to read, to say and to check, and
-the last word carries a checksum, so a slip is caught before anything is
-signed.
+the last word carries a checksum, so a slip is nearly always caught before
+anything is signed (the check is one byte, so one random slip in 256 gets
+past it, and is then refused for not being the key the chain names).
 
 The list in words.txt is the BIP39 English list, the same 2048 words a
 hardware wallet prints on its card. 2048 is 2 to the 11th, so each word

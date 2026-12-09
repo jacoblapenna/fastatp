@@ -182,8 +182,8 @@ says in words ("Ctrl-C it", "give it five seconds"). The commands
 themselves come from the code blocks, unchanged: `./lab.sh bob ...` is bob's
 line. The first cue, `<!-- @demo machines alice bob eve -->` under "What you
 are building", names the cast. A later part opens with a few commands
-under a `<!-- @demo setup -->` cue: they put fresh machines where the
-part before left them, and the conductor runs them without stopping.
+under a `<!-- @demo setup -->` cue: they put fresh machines in the state
+that part starts from, and the conductor runs them without stopping.
 
 ### The raw tap, if you want it
 
