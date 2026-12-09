@@ -89,6 +89,8 @@ pip install fastatp    # Python
 - [Where it stands](status.md): what has been checked and by what, what
   has not, and the known limits.
 - [The README](../../README.md): what FastATP does, in full.
+- [The Rust crate](../../rust/crates/fastatp/README.md): the same, for a
+  peer written in Rust.
 - [The philosophy](../../PHILOSOPHY.md): the seven tenets, and what they
   forbid.
 - The API reference, [for Python](../api/README.md) and [for
