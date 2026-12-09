@@ -125,6 +125,10 @@ GOOD = {
     "ok": True,
 }
 
+# In a change below, None leaves a field out of the record. NULL puts a JSON
+# null there.
+NULL: Any = object()
+
 # name, what to change in GOOD, whether the record is valid
 RECORDS: list[tuple[str, dict[str, Any], bool]] = [
     ("the least a reading needs", {}, True),
@@ -161,6 +165,7 @@ RECORDS: list[tuple[str, dict[str, Any], bool]] = [
     ("a place that is not an object", {"place": "well 4"}, False),
     ("bytes that are a string", {"raw": "aGVsbG8"}, False),
     ("a link that is not a CID", {"previous": {"$link": "green"}}, False),
+    ("a link written as a bare string", {"previous": CID}, False),
     (
         "a blob with no size",
         {"photo": {"$type": "blob", "ref": {"$link": CID}, "mimeType": "image/png"}},
@@ -174,25 +179,26 @@ RECORDS: list[tuple[str, dict[str, Any], bool]] = [
     ),
     ("a source whose owner is not a did", {"source": {"owner": "nobody"}}, False),
     ("a field the lexicon does not name", {"colour": "blue"}, True),
+    # optional is not nullable: the field may be left out, and may not be null
+    ("a null for an optional field", {"note": NULL}, False),
+    ("a null inside an object", {"place": {"name": "well 4", "tags": NULL}}, False),
+    ("a null in a field of any type", {"extra": {"anything": NULL}}, True),
 ]
-
-
-# Records the lexicon refuses and a hand-written Pydantic class takes: Pydantic
-# reads a field in its lax mode, where "14" is an integer and 1 is a boolean.
-# Models built from a lexicon document (LexiconCatalog) are strict and refuse
-# them, as Rust does. Recorded in ADR 0011; this set shrinks to nothing when
-# the hand-written classes are made strict.
-LAX_IN_A_HAND_WRITTEN_CLASS = {
-    "a boolean where an integer goes",
-    "a string where an integer goes",
-    "an integer where a boolean goes",
-    "samples holding a string",
-}
 
 
 def _record(change: dict[str, Any]) -> dict[str, Any]:
     record = {**GOOD, **change}
-    return {k: v for k, v in record.items() if v is not None}
+    return _with_nulls({k: v for k, v in record.items() if v is not None})
+
+
+def _with_nulls(value: Any) -> Any:
+    if value is NULL:
+        return None
+    if isinstance(value, dict):
+        return {k: _with_nulls(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_with_nulls(v) for v in value]
+    return value
 
 
 def test_python_and_rust_give_the_same_answer_on_every_record(cross_bin, tmp_path):
@@ -207,7 +213,7 @@ def test_python_and_rust_give_the_same_answer_on_every_record(cross_bin, tmp_pat
         except Exception:
             python = False
         assert (answer is not None) == valid, f"Rust on {name!r}"
-        assert python == (valid or name in LAX_IN_A_HAND_WRITTEN_CLASS), f"Python on {name!r}"
+        assert python == valid, f"Python on {name!r}"
 
 
 def test_a_rust_record_reads_back_the_same_in_python(cross_bin, tmp_path):

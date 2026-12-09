@@ -70,8 +70,7 @@ ways:
 - both pass the same interop vectors, valid and invalid;
 - the string formats and grapheme count under both are the core's;
 - a test defines one lexicon in Pydantic and in Rust and requires the
-  same exported document, and the same answer on the same records,
-  apart from the differences listed below, which it names one by one.
+  same exported document, and the same answer on the same records.
 
 Where the two are found to differ on an edge no vector covers, the
 atproto reference implementation's behaviour decides (AGENTS.md), and
@@ -79,22 +78,30 @@ the edge gets a test.
 
 ## Known differences
 
-These were found by the test above. They are recorded, not accepted:
-each is a place where Python is looser than the reference, and whether
-Python tightens is a decision still to be made, on its own, since it
-changes what a released Python class accepts. Until then the test pins
-each so that none grows unseen.
+These were found by the test above. Each was a place where Python was
+looser than the reference.
 
-- A Pydantic class written by hand reads a field in Pydantic's lax
-  mode: `"14"` is taken for an integer, `true` for the integer 1, and 1
-  for a boolean. The core refuses all three, and so do the Pydantic
-  models `LexiconCatalog` builds from a document, which are strict. The
-  cross-language test names these records.
-- A Python field typed `X | None` takes an explicit `null`; the document
-  it exports does not list the field as nullable, and the core refuses a
-  null there.
-- A `cid-link` field in Python also takes a bare CID string; the core
-  takes a link only, as the data model has it.
+Three were closed in 0.5.0, on the maintainer's decision of 2026-12-08
+("we meet atproto"): the reference validator takes only a real integer
+for an integer and a real boolean for a boolean, a null only for a field
+listed as nullable, and a link only as `{"$link": ...}`. A Python
+`Lexicon` class now reads a record off the wire (`from_json_dict`,
+`parse_record`) the same way, and the cross-language test holds all
+three with no exceptions:
+
+- A Pydantic class written by hand read a field in Pydantic's lax mode:
+  `"14"` was taken for an integer, `true` for the integer 1, and 1 for a
+  boolean.
+- A Python field typed `X | None` took an explicit `null`, though the
+  document it exports does not list the field as nullable.
+- A `cid-link` field also took a bare CID string.
+
+Building a record in code is unchanged and still converts
+(`Reading(pressure_psi="14")`, a bare CID string for a link): what a
+program writes for itself is not the wire.
+
+One is still open, recorded and not accepted:
+
 - Python stops checking inside a definition that refers to itself; the
   core checks to the depth of the value.
 

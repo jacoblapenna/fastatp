@@ -342,6 +342,10 @@ class KnownValues:
 
 # --- compound data-model types --------------------------------------------------
 
+#: The key, in a Pydantic validation context, that says the value being read
+#: came off the wire (``Lexicon.from_json_dict``) and was not built in code.
+WIRE = "fastatp.wire"
+
 
 class CidLink:
     """A link to content-addressed data: ``{"$link": "<cid>"}`` in JSON."""
@@ -361,18 +365,23 @@ class CidLink:
         return f"CidLink({self.ref!r})"
 
     @classmethod
-    def _validate(cls, v: Any) -> CidLink:
+    def _validate(cls, v: Any, info: Any = None) -> CidLink:
         if isinstance(v, CidLink):
             return v
-        if isinstance(v, str):
+        # a bare CID string is a convenience for code that builds a record.
+        # On the wire a link is {"$link": ...} and nothing else (data model)
+        from_wire = bool(info is not None and (info.context or {}).get(WIRE))
+        if isinstance(v, str) and not from_wire:
             return cls(v)
         if isinstance(v, dict) and set(v.keys()) == {"$link"} and isinstance(v["$link"], str):
             return cls(v["$link"])
+        if from_wire:
+            raise ValueError("cid-link must be {'$link': <cid>}")
         raise ValueError("cid-link must be a CID string or {'$link': <cid>}")
 
     @classmethod
     def __get_pydantic_core_schema__(cls, source_type: Any, handler: Any) -> core_schema.CoreSchema:
-        return core_schema.no_info_plain_validator_function(
+        return core_schema.with_info_plain_validator_function(
             cls._validate,
             serialization=core_schema.plain_serializer_function_ser_schema(
                 lambda v: {"$link": v.ref}

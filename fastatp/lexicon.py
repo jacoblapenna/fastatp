@@ -8,12 +8,13 @@ dispatches on ``$type`` back to the right class.
 from __future__ import annotations
 
 import json
-from typing import Any, ClassVar, TypeVar
+import types
+from typing import Annotated, Any, ClassVar, TypeVar, Union, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, model_serializer, model_validator
 
 from fastatp.exceptions import LexiconValidationError, UnknownLexicon
-from fastatp.lex.types import validate_nsid
+from fastatp.lex.types import WIRE, validate_nsid
 
 _REGISTRY: dict[str, type[Lexicon]] = {}
 
@@ -87,8 +88,20 @@ class Lexicon(BaseModel):
 
     @classmethod
     def from_json_dict(cls: type[L], data: dict[str, Any]) -> L:
+        """Read a record as it came off the wire, as the lexicon reads it.
+
+        Stricter than building one in code (``Reading(pressure_psi="14")``
+        still converts): an integer is an integer and not a string or a
+        boolean, a boolean is a boolean, a link is ``{"$link": ...}`` and
+        not a bare string, and an explicit ``null`` is refused for a field
+        the lexicon does not list as nullable, which a field typed
+        ``X | None`` is not. That is what the atproto reference
+        validator and the Rust core do, so a Python peer takes no record the
+        document it exports refuses.
+        """
         try:
-            return cls.model_validate(data)
+            _refuse_nulls(cls, data, "")
+            return cls.model_validate(data, strict=True, context={WIRE: True})
         except LexiconValidationError:
             raise
         except Exception as e:
@@ -114,6 +127,57 @@ class Lexicon(BaseModel):
         from fastatp.lex.schema import class_to_lexicon_json
 
         return class_to_lexicon_json(cls)
+
+
+def _refuse_nulls(model: type[BaseModel], data: Any, where: str) -> None:
+    """Refuse an explicit null in a field ``model`` declares, at any depth.
+
+    Pydantic takes ``null`` for a field typed ``X | None``. A class written
+    by hand exports such a field as optional and never as nullable, so on the
+    wire it may be left out and may not be null. A model built from a lexicon
+    document says by its own annotations which fields are nullable, and is
+    left to them. A field typed ``Any`` is the lexicon's ``unknown``, where
+    null is a value like any other, so nothing inside one is looked at.
+    """
+    if not isinstance(data, dict) or _built_from_a_document(model):
+        return
+    for name, field in model.model_fields.items():
+        key = field.alias if field.alias in data else name
+        if key not in data:
+            continue
+        value = data[key]
+        if value is None:
+            raise LexiconValidationError(
+                f"{getattr(model, 'nsid', '') or model.__name__}: {where}{key} is null, and the "
+                "lexicon does not list it as nullable: leave the field out"
+            )
+        _refuse_nulls_in(field.annotation, value, f"{where}{key}.")
+
+
+def _refuse_nulls_in(annotation: Any, value: Any, where: str) -> None:
+    while get_origin(annotation) is Annotated:
+        annotation = get_args(annotation)[0]
+    origin = get_origin(annotation)
+    if origin in (Union, types.UnionType):
+        members = [a for a in get_args(annotation) if a is not type(None)]
+        if len(members) == 1:
+            _refuse_nulls_in(members[0], value, where)
+        elif isinstance(value, dict):
+            # a union: the member the value names with $type, if it names one
+            for member in members:
+                if isinstance(member, type) and getattr(member, "nsid", None) == value.get("$type"):
+                    _refuse_nulls(member, value, where)
+    elif origin is list and isinstance(value, list):
+        (item,) = get_args(annotation) or (Any,)
+        for n, each in enumerate(value):
+            _refuse_nulls_in(item, each, f"{where}{n}.")
+    elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        _refuse_nulls(annotation, value, where)
+
+
+def _built_from_a_document(model: type[BaseModel]) -> bool:
+    """Whether a ``LexiconCatalog`` made this model from a lexicon document."""
+    return hasattr(model, "__lexicon_catalog__") or hasattr(model, "__lexicon_ref__")
 
 
 def parse_record(data: dict[str, Any]) -> Lexicon:
