@@ -35,6 +35,7 @@ import uvicorn
 import websockets
 
 from fastatp import Peer, PeerServer, build_did_document, crypto
+from fastatp.authz import MemoryWireGuardInterface
 from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.authz.wireguard import generate_wireguard_keypair
 from fastatp.lexicon import Lexicon
@@ -131,7 +132,15 @@ async def run_board_rendezvous() -> dict:
         Peer(did=SERVICE_DID, signing_key=service_key, resolver=resolver),
         identity_resolver=_as_resolver,
     )
-    service = PeerApp(service_server, resolver=resolver, channel_endpoint=host_port)
+    # One process, so the WireGuard interface is the in-memory one: it keeps
+    # the peers it is told and moves no packets. A deployed peer passes
+    # LinuxWireGuardInterface here; an app given none opens no private channel.
+    service = PeerApp(
+        service_server,
+        resolver=resolver,
+        channel_endpoint=host_port,
+        wg_interface=MemoryWireGuardInterface(),
+    )
     uv = uvicorn.Server(uvicorn.Config(service_server.app, log_level="error"))
     serve_task = asyncio.create_task(uv.serve(sockets=[sock]))
     while not uv.started:
@@ -204,7 +213,9 @@ async def run_board_rendezvous() -> dict:
     # --- the requester follows the channel and reads the private reply ------
     got_reply: asyncio.Future = asyncio.get_running_loop().create_future()
     requester = PeerApp(
-        await PeerServer.create(Peer(did=req_did, signing_key=req_key)), resolver=resolver
+        await PeerServer.create(Peer(did=req_did, signing_key=req_key)),
+        resolver=resolver,
+        wg_interface=MemoryWireGuardInterface(),
     )
 
     @requester.on(Inspection)

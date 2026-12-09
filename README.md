@@ -295,7 +295,9 @@ async def handle(req, ctx):
     await app.emit(InspectionResult.nsid, generate_tid(), result)  # a durable signed reply
 
 
-# a private, one-shot reply on an ephemeral channel only the requester can read:
+# a private, one-shot reply on an ephemeral channel only the requester can read
+# (the app is built with the WireGuard interface the channel is reached through,
+# PeerApp(server, wg_interface=...), and refuses without one):
 #     await app.reply_private(ctx, result, ttl=120)
 # consumer side, same call site as the public path:
 #     reply = await agent.call(tool_did, req, reply_type=InspectionResult, private=True)

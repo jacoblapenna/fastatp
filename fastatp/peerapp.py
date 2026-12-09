@@ -39,7 +39,6 @@ from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.authz.capability import ACTION_SUBSCRIBE
 from fastatp.authz.reconciler import WireGuardReconciler
 from fastatp.authz.wireguard import (
-    MemoryWireGuardInterface,
     overlay_address,
     validate_wireguard_key,
 )
@@ -422,9 +421,13 @@ class PeerApp:
         self.reconciler = reconciler
         self.resolver = resolver or (reconciler.resolver if reconciler else None)
         # shared WireGuard enforcement interface for private channels:
-        # one interface, per-peer allowed-ips — never an interface per channel
-        self._wg_interface = wg_interface or (
-            reconciler.interface if reconciler else MemoryWireGuardInterface()
+        # one interface, per-peer allowed-ips — never an interface per channel.
+        # None when the app was given neither an interface nor a reconciler:
+        # such an app opens and follows no private channel (_interface)
+        self._wg_interface = (
+            wg_interface
+            if wg_interface is not None
+            else (reconciler.interface if reconciler else None)
         )
         self._channel_endpoint = channel_endpoint
         # refused here, not when the first channel is opened
@@ -752,20 +755,32 @@ class PeerApp:
 
     # --- private-response channels -----------------------------------------------
 
+    def _interface(self) -> Any:
+        """This app's WireGuard interface. Raises :class:`EnforcementError`
+        when it was given none: a private channel is reached through a real
+        interface, and a made-up one would attest to a key nobody can reach."""
+        if self._wg_interface is None:
+            raise EnforcementError(
+                "this app has no WireGuard interface: pass wg_interface to PeerApp"
+            )
+        return self._wg_interface
+
     def wg_public_key(self) -> str:
         """The public key of this app's WireGuard interface: the one key
         every private channel it opens is reached through (ADR 0012).
 
         It is what the app was given as ``wg_public_key``, or else what its
-        interface says. Raises :class:`EnforcementError` when neither is so.
+        interface says. Raises :class:`EnforcementError` when neither is so,
+        or when the app has no interface at all.
         """
+        interface = self._interface()
         if self._wg_public_key is not None:
             return self._wg_public_key
-        says = getattr(self._wg_interface, "public_key", None)
+        says = getattr(interface, "public_key", None)
         if says is None:
             raise EnforcementError(
                 "a private channel is reached through this peer's WireGuard interface, "
-                f"and {type(self._wg_interface).__name__} cannot say its public key: "
+                f"and {type(interface).__name__} cannot say its public key: "
                 "pass wg_public_key to PeerApp"
             )
         key: str = says()
@@ -792,8 +807,9 @@ class PeerApp:
         (omit the key).
 
         Raises :class:`EnforcementError`, before anything is made, when the
-        app does not know its interface's public key: pass ``wg_public_key``
-        to :class:`PeerApp`, or use an interface that can say it.
+        app was given no WireGuard interface (pass ``wg_interface`` to
+        :class:`PeerApp`), or does not know its interface's public key: pass
+        ``wg_public_key``, or use an interface that can say it.
         """
         wg_public = self.wg_public_key()
         signing_key = generate_keypair()
@@ -801,7 +817,7 @@ class PeerApp:
         repo = await Repo.create(ephemeral_did, signing_key)
         handle = await self.server.register(repo, public=False, ttl=ttl)
 
-        recon = WireGuardReconciler(handle, self._wg_interface, self._channel_resolver())
+        recon = WireGuardReconciler(handle, self._interface(), self._channel_resolver())
         if issuer_did.startswith("did:key:"):
             if issuer_wg_public_key is None:
                 raise ValueError(
@@ -918,9 +934,13 @@ class PeerApp:
         ``to`` is an optional board push-intake URL: a fully private service
         (no reachable public firehose) pushes its engagement attestation to the
         board the requester is watching. Returns the live channel.
+
+        Raises :class:`EnforcementError`, before anything else, when the app
+        was given no WireGuard interface.
         """
         from fastatp.tid import generate_tid
 
+        self._interface()
         if ctx.context_id is None:
             raise ValueError("reply_private needs a request carrying a context_id to correlate on")
         self_att = self._find_attestation(ctx.context_id, issuer_did=ctx.issuer_did)
@@ -974,9 +994,13 @@ class PeerApp:
         comes off again, unless a live capability in this app's repo names
         it or it was pinned already. The expiry is asked once, here: a
         follow that is open when it passes stays open.
+
+        Raises :class:`EnforcementError`, before anything else, when the app
+        was given no WireGuard interface.
         """
         from fastatp.server.peer_server import FIREHOSE_PATH
 
+        interface = self._interface()
         if attestation.is_expired():
             raise ValueError(f"attestation for {attestation.context_id!r} has expired")
         info = attestation.peer_info()
@@ -996,17 +1020,17 @@ class PeerApp:
             return attestation.ephemeral_did
 
         # what the interface held for this key before, if anything
-        before = self._wg_interface.peers().get(info.public_key)
-        self._wg_interface.add_peer(info.public_key, info.allowed_ips)  # reachability
+        before = interface.peers().get(info.public_key)
+        interface.add_peer(info.public_key, info.allowed_ips)  # reachability
         # this side sends the first packet, so it needs somewhere to send it.
         # Only for a peer this call added: one that was here keeps the
         # address it had, whatever a record says about its key
-        set_endpoint = getattr(self._wg_interface, "set_endpoint", None)
+        set_endpoint = getattr(interface, "set_endpoint", None)
         if before is None and info.endpoint and set_endpoint is not None:
             try:
                 set_endpoint(info.public_key, info.endpoint)
             except BaseException:
-                self._wg_interface.remove_peer(info.public_key)
+                interface.remove_peer(info.public_key)
                 raise
         # no capability in this app's repo explains the channel's peer, so a
         # reconcile would take it off again: it is kept while the follow lasts
@@ -1035,9 +1059,9 @@ class PeerApp:
                 self.reconciler.pinned_pubkeys.discard(info.public_key)
                 self._attested_pins.discard(info.public_key)
             if before is None:
-                self._wg_interface.remove_peer(info.public_key)
+                interface.remove_peer(info.public_key)
             else:
-                self._wg_interface.add_peer(info.public_key, before)
+                interface.add_peer(info.public_key, before)
             raise
         return attestation.ephemeral_did
 
@@ -1235,7 +1259,7 @@ class PeerApp:
             return
         if self.reconciler is None:
             if added:
-                self._wg_interface.remove_peer(key)
+                self._interface().remove_peer(key)
             return
         if key in self._attested_pins:
             self._attested_pins.discard(key)
@@ -1622,6 +1646,7 @@ class PeerApp:
         corr = str(corr_value)
 
         if private:
+            self._interface()  # refused before the request is sent, not when the reply comes
             return await self._call_private(
                 peer_did,
                 request,
