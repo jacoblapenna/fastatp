@@ -199,7 +199,12 @@ def _checked_endpoint(endpoint: str) -> str:
 
 
 class WireGuardInterface(Protocol):
-    """The enforcement backend: a live WireGuard peer list."""
+    """The enforcement backend: a live WireGuard peer list, and the one
+    key of its own that the interface is reached by (ADR 0012)."""
+
+    def public_key(self) -> str:
+        """This interface's own public key."""
+        ...
 
     def peers(self) -> dict[str, str]:
         """Current peers: ``{public_key: allowed_ips}``."""
@@ -207,14 +212,31 @@ class WireGuardInterface(Protocol):
 
     def add_peer(self, public_key: str, allowed_ips: str) -> None: ...
 
+    def set_endpoint(self, public_key: str, endpoint: str) -> None:
+        """Say where a peer already on the interface is sent to
+        (``host:port``). Raises :class:`EnforcementError` for a key that is
+        not a peer: an endpoint never admits."""
+        ...
+
     def remove_peer(self, public_key: str) -> None: ...
 
-    # Two more that an interface may have, and the shipped ones do (ADR
-    # 0012). They are not part of this protocol so that an interface written
-    # before them still is one:
-    #
-    #   def public_key(self) -> str          this interface's own key
-    #   def set_endpoint(self, public_key: str, endpoint: str) -> None
+
+# what the protocol above asks of an interface, by name
+_INTERFACE_METHODS = ("public_key", "peers", "add_peer", "set_endpoint", "remove_peer")
+
+
+def _check_interface(interface: object) -> None:
+    """Raise :class:`EnforcementError` naming what ``interface`` lacks to be
+    a :class:`WireGuardInterface`. A protocol is not checked when a program
+    runs, so an interface written before ``public_key`` and ``set_endpoint``
+    joined it is told here, when it is handed over, and not at the first
+    private channel."""
+    lacks = [name for name in _INTERFACE_METHODS if not callable(getattr(interface, name, None))]
+    if lacks:
+        raise EnforcementError(
+            f"{type(interface).__name__} is not a WireGuardInterface: it has no "
+            + " and no ".join(lacks)
+        )
 
 
 class MemoryWireGuardInterface:
