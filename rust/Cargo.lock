@@ -538,6 +538,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastatp-docs"
+version = "0.5.1-dev.0"
+dependencies = [
+ "fastatp",
+ "rusqlite",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "fastatp-macros"
 version = "0.5.1-dev.0"
 dependencies = [
