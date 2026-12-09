@@ -1,7 +1,7 @@
 """Codegen (lexicon JSON -> Pydantic) and export (Pydantic -> lexicon JSON)."""
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 import pytest
 from pydantic import BaseModel as _BM
@@ -577,3 +577,123 @@ def test_a_datetime_field_reads_the_string_it_wrote():
         Logged.from_json_dict({**wrote, "at": "0000-01-01T00:00:00Z"})
     # building one in code is unchanged: a datetime, or what Pydantic reads as one
     assert Logged(at="2026-12-09T20:00:00Z").at.year == 2026  # type: ignore[arg-type]
+
+
+class Leaf(_BM):
+    y: str
+
+
+class Crate(_BM):
+    x: int
+    inside: "Leaf | Crate | None" = None
+
+
+Crate.model_rebuild()
+
+
+def test_a_nested_model_in_a_union_writes_the_type_its_reader_needs():
+    """A plain nested model has no NSID to write. Held in a union it goes
+    by the name of its definition, on writing as on reading, so the class
+    reads what it wrote: at the top, in a list, inside another nested
+    model, and beside a record that names itself."""
+
+    class Shelf(Lexicon):
+        nsid = "com.example.test.shelf"
+        first: Leaf | Crate
+        rest: list[Leaf | Crate] = []  # noqa: RUF012 - a pydantic field default
+        mixed: Inner | Leaf | None = None
+        alone: Crate | None = None
+
+    shelf = Shelf(
+        first=Crate(x=1, inside=Leaf(y="deep")),
+        rest=[Leaf(y="a"), Crate(x=2)],
+        mixed=Inner(tag="t"),
+        alone=Crate(x=3, inside=Crate(x=4)),
+    )
+    wrote = shelf.to_json_dict()
+    crate, leaf = f"{Shelf.nsid}#crate", f"{Shelf.nsid}#leaf"
+    assert wrote["first"]["$type"] == crate
+    assert wrote["first"]["inside"]["$type"] == leaf
+    assert [each["$type"] for each in wrote["rest"]] == [leaf, crate]
+    assert wrote["mixed"]["$type"] == Inner.nsid  # a record's own name, untouched
+    # not in a union, so not named: a ref says which definition it is
+    assert "$type" not in wrote["alone"]
+    assert wrote["alone"]["inside"]["$type"] == crate
+
+    read = Shelf.from_json_dict(wrote)
+    assert read.to_json_dict() == wrote
+    assert isinstance(read.first, Crate) and isinstance(read.first.inside, Leaf)
+    # and through the bytes a commit holds
+    from fastatp import dagcbor, datamodel
+
+    assert Shelf.from_json_dict(datamodel.to_json(dagcbor.decode(shelf.to_dag_cbor()))) == read
+
+
+def test_naming_a_union_member_keeps_to_what_the_class_declares():
+    """The name written is the declared member's, whatever stood in for it;
+    it replaces any ``$type`` the model carried; and unknown data is not
+    looked into."""
+
+    class BigCrate(Crate):
+        pass
+
+    class Loose(_BM):
+        model_config = {"extra": "allow"}
+        y: str
+
+    class Rack(Lexicon):
+        nsid = "com.example.test.rack"
+        slot: Leaf | Crate
+        loose: Loose | Crate | None = None
+        anything: Any = None
+
+    rack = Rack(
+        slot=BigCrate(x=1),
+        loose=Loose(y="q", **{"$type": "com.example.wrong"}),
+        anything={"held": Crate(x=2, inside=Leaf(y="z"))},
+    )
+    wrote = rack.to_json_dict()
+    assert wrote["slot"]["$type"] == f"{Rack.nsid}#crate"  # not #bigCrate
+    assert wrote["loose"]["$type"] == f"{Rack.nsid}#loose"
+    assert wrote["anything"] == {"held": {"x": 2, "inside": {"y": "z"}}}  # untouched
+    read = Rack.from_json_dict(wrote)
+    assert isinstance(read.slot, Crate) and read.to_json_dict() == wrote
+
+
+def test_every_kind_of_field_reads_what_it_wrote():
+    """One field of each kind a class written by hand can export. Whatever
+    it writes, it reads, and writes the same again: the check that would
+    have caught a strict reader refusing its own writer."""
+    link = "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"
+    now = datetime.now(UTC)
+    kinds: dict[str, tuple[object, object]] = {
+        "an integer": (int, 3),
+        "a boolean": (bool, True),
+        "a string": (str, "x"),
+        "a native datetime": (datetime, now),
+        "a datetime string": (Datetime, "2026-12-09T20:00:00Z"),
+        "a did": (Did, "did:web:alice.example"),
+        "a cid-link": (CidLink, link),
+        "an optional left out": (int | None, None),
+        "a list": (list[int], [1, 2]),
+        "a list of datetimes": (list[datetime], [now]),
+        "a nested model": (Leaf, Leaf(y="q")),
+        "a list of nested models": (list[Leaf], [Leaf(y="q")]),
+        "a union of records": (Inner | Other, Other(tag="t")),
+        "a list of a union of records": (list[Inner | Other], [Inner(tag="a"), Other(tag="b")]),
+        "a union of nested models": (Leaf | Crate, Crate(x=1, inside=Leaf(y="q"))),
+        "a record": (Inner, Inner(tag="t")),
+        "unknown data": (dict[str, Any], {"k": None, "n": [1, None]}),
+    }
+    for kind, (annotation, value) in kinds.items():
+        fields: dict[str, object] = {"__annotations__": {"v": annotation}}
+        if value is None:
+            fields["v"] = None
+        model = type("Kind", (Lexicon,), {**fields, "nsid": "com.example.test.kind"})
+        model.to_lexicon_json()  # it is a conforming lexicon
+        wrote = (model() if value is None else model(v=value)).to_json_dict()
+        try:
+            read = model.from_json_dict(wrote)
+        except LexiconValidationError as e:
+            pytest.fail(f"{kind}: wrote {wrote} and refused to read it: {e}")
+        assert read.to_json_dict() == wrote, kind
