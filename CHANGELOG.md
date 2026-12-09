@@ -42,6 +42,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A Multikey, and so a `did:key`, is read only when it holds the
+  compressed point (33 bytes), as atproto's cryptography spec and its
+  reference implementation require. One holding the uncompressed point
+  was read as the same key, which gave one key two `did:key` spellings: a
+  peer comparing the strings would take them for two keys. FastATP never
+  wrote that form. The 2019 key types, which do carry uncompressed
+  points, are read as before.
 - A hand-written Python `Lexicon` class with a union of plain nested
   models (`first: Leaf | Crate`, where neither is a `Lexicon` subclass)
   reads its own records again. Such a member was written with no `$type`,
