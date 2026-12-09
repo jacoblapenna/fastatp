@@ -374,6 +374,9 @@ impl PrivateKey {
 
 // --- Multikey / did:key -------------------------------------------------------
 
+/// The length of a SEC1 compressed point on either of atproto's curves.
+const COMPRESSED_POINT_LEN: usize = 33;
+
 /// Decode a Multikey that must be an ECDSA key: what a place that stays on
 /// atproto's two curves reads its keys with, so a key of another algorithm
 /// never passes for one there (ADR 0009, decision 5). [`decode_multikey`]
@@ -393,6 +396,17 @@ pub fn decode_ecdsa_multikey(multikey: &str) -> Result<PublicKey, CryptoError> {
     for curve in [Curve::K256, Curve::P256] {
         let prefix = curve.multicodec_prefix();
         if let Some(point) = data.strip_prefix(prefix.as_slice()) {
+            // a Multikey holds the compressed point and nothing else. The
+            // uncompressed form names the same key, so reading it would
+            // give one key two did:key spellings, and a peer that compares
+            // the strings would take them for two keys. The 2019 key types
+            // are the place an uncompressed point is read
+            if point.len() != COMPRESSED_POINT_LEN {
+                return Err(CryptoError::BadMultikey(format!(
+                    "a Multikey holds a compressed point of {COMPRESSED_POINT_LEN} bytes, not {}",
+                    point.len()
+                )));
+            }
             return PublicKey::from_sec1(curve, point);
         }
     }
@@ -1157,6 +1171,48 @@ mod tests {
                 encode_multikey(&decode_ecdsa_did_key(&did).unwrap()),
                 multikey
             );
+        }
+    }
+
+    #[test]
+    fn a_multikey_is_the_compressed_point_and_nothing_else() {
+        for key in keys() {
+            let public = key.public_key();
+            let curve = match &public {
+                PublicKey::K256(_) => Curve::K256,
+                PublicKey::P256(_) => Curve::P256,
+            };
+            let tagged = |point: &[u8]| {
+                let mut data = curve.multicodec_prefix().to_vec();
+                data.extend_from_slice(point);
+                format!("z{}", bs58::encode(data).into_string())
+            };
+            let compressed = public.compressed_point();
+            assert_eq!(tagged(&compressed), encode_multikey(&public));
+            // the same key, spelled with the uncompressed point: read as
+            // a point, refused as a Multikey
+            let uncompressed = match &public {
+                PublicKey::K256(key) => key.to_sec1_point(false).as_bytes().to_vec(),
+                PublicKey::P256(key) => key.to_sec1_point(false).as_bytes().to_vec(),
+            };
+            assert_eq!(uncompressed.len(), 65);
+            assert!(PublicKey::from_sec1(curve, &uncompressed).is_ok());
+            let mut wrong = vec![uncompressed, [compressed.clone(), vec![0]].concat()];
+            wrong.extend((0..compressed.len()).map(|length| compressed[..length].to_vec()));
+            for point in wrong {
+                let multikey = tagged(&point);
+                for refused in [
+                    decode_ecdsa_multikey(&multikey).map(drop),
+                    decode_multikey(&multikey).map(drop),
+                    decode_did_key(&format!("did:key:{multikey}")).map(drop),
+                ] {
+                    assert!(
+                        matches!(refused, Err(CryptoError::BadMultikey(_))),
+                        "{} bytes",
+                        point.len()
+                    );
+                }
+            }
         }
     }
 
