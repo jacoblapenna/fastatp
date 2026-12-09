@@ -137,9 +137,6 @@ class PrivateChannel:
     ephemeral_did: str
     # the key of the interface the channel is reached through: its host's
     wg_public_key: str
-    # Always empty, and removed in 0.5.0. A channel used to be given a
-    # WireGuard key of its own that no interface held (ADR 0012).
-    wg_private_key: str = field(repr=False)
     endpoint_host: str | None
     expires_at: str
     issuer_did: str
@@ -819,7 +816,6 @@ class PeerApp:
             handle=handle,
             ephemeral_did=ephemeral_did,
             wg_public_key=wg_public,
-            wg_private_key="",
             endpoint_host=endpoint_host,
             expires_at=expires_at,
             issuer_did=issuer_did,
