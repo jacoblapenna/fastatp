@@ -108,10 +108,11 @@ fitted its fields. Off the wire it is now read as the lexicon says, by the
 it lists, so the document it exports marks the union `closed`, as the Rust
 derive does for a union with no variant for the unknown.
 
-One is still open, recorded and not accepted:
-
-- Python stops checking inside a definition that refers to itself; the
-  core checks to the depth of the value.
+The last was closed in 0.5.0 as well, on the maintainer's decision of
+2026-12-08: a model a catalog built for a definition that refers to
+itself, directly or through other definitions, took the inner value
+unchecked. It is now checked to the depth of the value, as the core checks
+it. None is open.
 
 ## Consequences
 
