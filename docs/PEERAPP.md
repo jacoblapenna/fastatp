@@ -292,7 +292,7 @@ published = await tool_app.publish_schemas()
 @frontdesk_app.on(AdmissionRequest)
 async def consider(ask: AdmissionRequest, ctx: Envelope) -> None:
     if my_policy_accepts(ask, ctx.issuer_did):      # proof-of-need, payment, OAuth,
-        worker_app.admit(ctx.issuer_did)            # human approval — the tool's choice.
+        await worker_app.admit(ctx.issuer_did)      # human approval — the tool's choice.
     # admit() adds the WireGuard peer; the requester can now reach the private
     # worker firehose. admit()/evict() wrap reconciler.grant/revoke. Whatever
     # policy runs here is this tool's edge business logic, never the substrate —
