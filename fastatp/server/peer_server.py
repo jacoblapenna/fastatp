@@ -109,10 +109,11 @@ CallerResolver = Callable[
 doorman's identity seam. Maps an inbound firehose/getRepo connection to the
 admitted caller's DID, or ``None`` if it cannot be tied to one. A bare DID is
 an unscoped identity: good for the capability rule, never for owner pull.
-Default: ``TunnelIdentityResolver`` (WireGuard cryptokey routing — source
-tunnel IP -> DID, scoped to the repo whose capability bound it). Injectable so
-tests supply a fake and other enforcement planes (e.g. a tailnet) supply
-their own."""
+A server given none names nobody, and its gated repos refuse everyone.
+``TunnelIdentityResolver`` is the one for a peer that admits over WireGuard
+(cryptokey routing — source tunnel IP -> DID, scoped to the repo whose
+capability bound it); tests supply a fake and other enforcement planes (e.g.
+a tailnet) supply their own."""
 
 OwnerRule = Callable[[Repo], "str | None"]
 """``rule(repo) -> did:key | None``: a builder's answer to "which pen writes
@@ -348,8 +349,23 @@ repo before it names anyone, so a wrong or stale entry costs a lookup and can
 never admit."""
 
 
+def _no_callers(conn: HTTPConnection) -> None:
+    """The doorman a server has until the builder chooses one: it names
+    nobody, so a gated repo refuses everyone (fail closed)."""
+    return None
+
+
 class TunnelIdentityResolver:
-    """Default doorman identity: source tunnel IP -> DID via signed capabilities.
+    """The doorman for a peer that admits over WireGuard: source tunnel IP
+    -> DID via signed capabilities. A server uses it when the builder asks
+    for it: ``PeerServer.create(peer, identity_resolver=TunnelIdentityResolver())``.
+
+    Choosing it is saying that an overlay address can only reach this server
+    through its WireGuard interface, where the kernel has already checked
+    the key. That holds when the interface owns the overlay prefix, as a
+    configured one does. Do not choose it for a server whose carrier would
+    hand over a source address somebody else could have written, such as a
+    proxy in front of it.
 
     WireGuard binds each admitted peer's static public key to one overlay
     address (derived from the key: ``overlay_address``), so a connection's
@@ -373,16 +389,31 @@ class TunnelIdentityResolver:
 
     def __init__(
         self,
-        server: PeerServer,
+        server: PeerServer | None = None,
         *,
         source_address: Callable[[HTTPConnection], str | None] | None = None,
         lookup: AddressLookup | None = None,
     ) -> None:
+        """``server`` is the one whose repos name the callers. Leave it out
+        when handing the resolver to that server (``identity_resolver=``):
+        the server says it is the one."""
         self._server = server
         self._source = source_address or _source_ip
         self._lookup = lookup
 
+    def _bind(self, server: PeerServer) -> None:
+        """Serve ``server``. One resolver reads one server's repos: a second
+        server is refused, so no server names callers from another's grants."""
+        if self._server is None:
+            self._server = server
+        elif self._server is not server:
+            raise ValueError(
+                "this TunnelIdentityResolver already serves another PeerServer: make one each"
+            )
+
     async def __call__(self, conn: HTTPConnection) -> ResolvedCaller | None:
+        if self._server is None:
+            return None  # handed to no server: it has no repos to name anyone from
         ip = self._source(conn)
         if ip is None:
             return None
@@ -511,8 +542,12 @@ class PeerServer:
         self._refused_read_handler: hooks.RefusedReadHandler | None = None
         self._telling: set[asyncio.Task[None]] = set()
         self._telling_full = False
-        # the doorman: gated repos consult identity_resolver on read
-        self.identity_resolver: CallerResolver = identity_resolver or TunnelIdentityResolver(self)
+        # the doorman: gated repos consult identity_resolver on read. With
+        # none chosen, nobody is named and every gated read is refused
+        self._identity_resolver: CallerResolver = _no_callers
+        self._no_doorman_warned = False
+        if identity_resolver is not None:
+            self.identity_resolver = identity_resolver
         self._warn_on_proxy = warn_on_proxy
         self._proxy_warn_threshold = proxy_warn_threshold
         # diagnostic-only, LRU-bounded so an exposed listener can't grow them
@@ -532,6 +567,20 @@ class PeerServer:
         )
 
     # --- multi-repo registry ---------------------------------------------------
+
+    @property
+    def identity_resolver(self) -> CallerResolver:
+        """The doorman's identity seam: who a connection is from. Unset, it
+        names nobody, so gated repos refuse everyone; public repos need no
+        caller and are unaffected. :class:`TunnelIdentityResolver` is the
+        one for a peer that admits over WireGuard."""
+        return self._identity_resolver
+
+    @identity_resolver.setter
+    def identity_resolver(self, resolver: CallerResolver) -> None:
+        if isinstance(resolver, TunnelIdentityResolver):
+            resolver._bind(self)
+        self._identity_resolver = resolver
 
     @classmethod
     async def create(
@@ -861,7 +910,10 @@ class PeerServer:
             ACTION_SUBSCRIBE,
         )
         if verdict == "no-identity":
-            self._warn_if_proxy(conn, host)
+            if self._identity_resolver is _no_callers:
+                self._warn_no_doorman(host)
+            else:
+                self._warn_if_proxy(conn, host)
             return False, verdict
         if verdict == "not-admitted":
             return False, verdict
@@ -988,6 +1040,20 @@ class PeerServer:
             except (CryptoError, ValueError):  # not a key at all: not an owner, not an error
                 return False
         return claim == "identity"
+
+    def _warn_no_doorman(self, host: _HostedRepo) -> None:
+        """Say, once, why nobody can read a gated repo here: no doorman was
+        chosen. In the log only; the caller is told what any stranger is."""
+        if self._no_doorman_warned:
+            return
+        self._no_doorman_warned = True
+        log.warning(
+            "peerserver: a read of the gated repo %s was refused because this server "
+            "names no callers: it was given no identity_resolver. Gated repos will "
+            "refuse everyone. For a peer that admits over WireGuard, pass "
+            "identity_resolver=TunnelIdentityResolver().",
+            host.did,
+        )
 
     def _warn_if_proxy(self, conn: HTTPConnection, host: _HostedRepo) -> None:
         """Loudly diagnose the likely cause of an unidentifiable gated read.

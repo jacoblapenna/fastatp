@@ -39,7 +39,7 @@ from fastatp.repo.repo import Repo, WriteOp
 from fastatp.repo.storage import MemoryStorage, SqliteStorage, Storage
 from fastatp.repo.sync import RepoMirror
 from fastatp.server.did_server import DIDServer
-from fastatp.server.peer_server import PeerServer, RepoHandle
+from fastatp.server.peer_server import PeerServer, RepoHandle, TunnelIdentityResolver
 
 try:
     __version__ = _metadata.version("fastatp")  # pyproject.toml is the single source
@@ -81,6 +81,7 @@ __all__ = [
     "SoftwareSigner",
     "SqliteStorage",
     "Storage",
+    "TunnelIdentityResolver",
     "UnknownLexicon",
     "VerificationError",
     "WebResolver",
