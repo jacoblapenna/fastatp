@@ -236,11 +236,12 @@ over a firehose, HTTP, MQTT, or a serial line.
 A device signs a telemetry record; anyone verifies it later with only a DID
 resolver: no live connection to the device, no shared secret.
 
+<!-- example: sign_and_verify -->
 ```python
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from fastatp import Peer, Lexicon, build_did_document
+from fastatp import Lexicon, Peer, build_did_document
 from fastatp.crypto import generate_keypair
 
 
@@ -260,7 +261,7 @@ async def main() -> None:
     await repo.put_record(
         PressureReading.nsid,
         "boot",
-        PressureReading(pressure_psi=1450, timestamp=datetime.now(timezone.utc)),
+        PressureReading(pressure_psi=1450, timestamp=datetime.now(UTC)),
     )
     proof = repo.prove(PressureReading.nsid, "boot")  # bytes; ride any transport
 
@@ -275,6 +276,60 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+```rust
+use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
+use fastatp::did::DocumentBuilder;
+use fastatp::lexicon::Lexicon;
+use fastatp::proof::{self, Expect};
+use fastatp::repo::Repo;
+use fastatp::resolver::{ResolveError, Resolver};
+use fastatp::storage::Storage;
+use fastatp::{dagcbor::Value, BoxFuture};
+
+#[derive(Lexicon)]
+#[lexicon(nsid = "com.example.telemetry.pressureReading")]
+struct PressureReading {
+    pressure_psi: i64,
+    #[lexicon(format = "datetime")]
+    timestamp: String,
+}
+
+/// In production the verifier resolves DIDs over HTTPS (`WebResolver`).
+struct OneDocument(String, Value);
+
+impl Resolver for OneDocument {
+    fn resolve<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<Value, ResolveError>> {
+        Box::pin(async move {
+            if did == self.0 {
+                Ok(self.1.clone())
+            } else {
+                Err(ResolveError::NoResolver(did.to_owned()))
+            }
+        })
+    }
+}
+
+async fn run() -> Result<i64, Box<dyn std::error::Error>> {
+    let key = Signer::generate(SIGNING_ALGORITHM); // or a HardwareSigner: a TPM, an HSM
+    let did = "did:web:example.com:device-1";
+    let doc = DocumentBuilder::new(did, &key.public_key()).build()?;
+
+    let mut repo = Repo::create(did, key, Storage::memory()).await?;
+    let reading = PressureReading {
+        pressure_psi: 1450,
+        timestamp: "2026-12-09T12:00:00.000Z".to_owned(),
+    };
+    repo.put_record(PressureReading::NSID, "boot", reading.to_value()?)
+        .await?;
+    let proof = repo.prove(PressureReading::NSID, "boot")?; // bytes; ride any transport
+
+    let resolver = OneDocument(did.to_owned(), doc);
+    let verified = proof::verify(&proof, &resolver, Expect::any().signer(did)).await?;
+    let record = PressureReading::from_value(&verified.record)?;
+    Ok(record.pressure_psi) // 1450, proven to come from device-1's key
+}
+```
+
 ## Dispatch, reply, admit: the `PeerApp` framework
 
 `PeerApp` is a FastAPI-shaped layer over the primitives: route any lexicon to a
@@ -282,8 +337,10 @@ handler, reply with signed records, and admit or evict peers, where either side
 can cut the other off. It ships mechanism, never application schemas: you
 define your own request/reply lexicons.
 
+<!-- example: peerapp_handler -->
 ```python
 from fastatp import PeerApp
+from fastatp.tid import generate_tid
 
 app = PeerApp(server)  # a PeerServer for this peer's DID
 # for the private lines at the end, give it this peer's WireGuard interface too:
@@ -302,8 +359,51 @@ async def handle(req, ctx):
 # The channel is reached through the app's WireGuard interface, and an app
 # built without one refuses:
 #     await app.reply_private(ctx, result, ttl=120)
-# consumer side, same call site as the public path:
-#     reply = await agent.call(tool_did, req, reply_type=InspectionResult, private=True)
+# consumer side, same call site as the public path, with the requester's own
+# WireGuard coordinates so the tool can admit it:
+#     reply = await agent.call(tool_did, req, reply_type=InspectionResult,
+#                              private=True, self_attestation=my_coords)
+```
+
+```rust
+use fastatp::app::{Envelope, PeerApp};
+use fastatp::tid::generate_tid;
+
+// a PeerServer for this peer's DID, and a resolver for the DIDs it follows
+let app = PeerApp::new(server, resolver);
+
+// for the private lines at the end, give it this peer's WireGuard interface too:
+//     use fastatp::authz::WgTool;
+//     let app = PeerApp::builder(server, resolver).wireguard(WgTool::new("wg0")?).build();
+
+let replies = app.clone();
+// your lexicon, in your namespace: a struct with #[derive(Lexicon)]
+app.on_record(move |req: InspectionRequest, _ctx: Envelope| {
+    let replies = replies.clone();
+    async move {
+        // work happens on your clock: there is no call waiting on the other side
+        let result = InspectionResult {
+            context_id: req.context_id,
+            finding: "within spec".to_owned(),
+        };
+        // a durable signed reply
+        let rkey = generate_tid();
+        replies
+            .emit(InspectionResult::NSID, &rkey, result.to_value()?)
+            .await?;
+        Ok(())
+    }
+});
+
+// a private, one-shot reply on an ephemeral channel only the requester can read.
+// The channel is reached through the app's WireGuard interface, and an app
+// built without one refuses:
+//     replies.reply_private(&ctx, result.to_value()?, Reply::new()).await?;
+// consumer side, `call_private` where the public path has `call`, with the
+// requester's own WireGuard coordinates so the tool can admit it:
+//     let reply = agent
+//         .call_private(&tool_did, req, firehose, channel, call, PrivateCall::new(my_coords))
+//         .await?;
 ```
 
 The requester is a sensor, a service, or an agent, the same peer either way.
@@ -320,6 +420,7 @@ the library refuses, none of your code is above it to catch an exception.
 A handler is a function you register and the library calls at that
 moment. It acts on your answer.
 
+<!-- example: refusal_handlers -->
 ```python
 strikes: dict[str, int] = {}
 
@@ -333,6 +434,33 @@ async def react(refusal):
 @app.on_deprecated_key("commit")  # a key type the library has deprecated
 async def decide(seen):
     return seen.did in STILL_MIGRATING  # True admits, False refuses
+```
+
+```rust
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use fastatp::policy::{DeprecatedKey, Next, Refusal, Refused, Seen};
+
+let strikes: Arc<Mutex<HashMap<String, u32>>> = Arc::default();
+
+let counted = strikes.clone();
+// one handler, one kind of refusal
+app.on_refusal(Refusal::BadSignature, move |refusal: &Refused<'_>| {
+    let mut strikes = counted.lock().unwrap();
+    let count = strikes.entry(refusal.did.to_owned()).or_insert(0);
+    *count += 1;
+    if *count >= 3 {
+        Next::Unfollow
+    } else {
+        Next::Ignore
+    }
+});
+
+// a key type the library has deprecated
+app.on_deprecated_key(Seen::Commit, |seen: &DeprecatedKey| {
+    STILL_MIGRATING.contains(&seen.did.as_str()) // true admits, false refuses
+})?;
 ```
 
 A handler decides what happens next, never what counts as valid: no
@@ -362,6 +490,7 @@ because it is what lets any atproto reader check a FastATP record.
 If your peers only talk to each other, you can sign everything with
 ML-DSA-87, a post-quantum algorithm, today:
 
+<!-- example: post_quantum_identity -->
 ```python
 import asyncio
 
@@ -382,6 +511,33 @@ async def main() -> None:
 
 
 asyncio.run(main())
+```
+
+```rust
+use fastatp::app::PeerApp;
+use fastatp::crypto::{AcceptedAlgorithms, POST_QUANTUM_SIGNING_ALGORITHM};
+use fastatp::identity::Identity;
+use fastatp::repo::Repo;
+use fastatp::resolver::Resolver;
+use fastatp::server::PeerServer;
+
+async fn run(resolver: impl Resolver + 'static) -> Result<PeerApp, Box<dyn std::error::Error>> {
+    let alice = Identity::builder()
+        .domain("alice.example")
+        .state_dir("state")
+        .algorithm(POST_QUANTUM_SIGNING_ALGORITHM) // the pen
+        .bootstrap()
+        .await?;
+
+    // a server is built from the identity's repo
+    let pen = alice.signer().clone();
+    let repo = Repo::open(alice.did(), Some(pen), alice.storage().clone()).await?;
+    let app = PeerApp::builder(PeerServer::new(repo), resolver)
+        // what this peer reads: atproto's curves, and post-quantum peers too
+        .accepting(AcceptedAlgorithms::atproto().and(POST_QUANTUM_SIGNING_ALGORITHM))
+        .build();
+    Ok(app)
+}
 ```
 
 Two things follow, and both are deliberate. A repo signed this way is not

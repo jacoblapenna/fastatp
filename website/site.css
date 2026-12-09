@@ -34,6 +34,26 @@ body { font-size: 17px; line-height: 1.65; }
 }
 .page pre code { border: 0; padding: 0; background: none; font-size: inherit; }
 
+/* An example in two languages: a radio button per language, and the block
+   of the one that is checked. */
+.page .langs-pair { margin: 0 0 16px; }
+.page .langs-pair > input {
+  position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none;
+}
+.page .langs-pair > label {
+  display: inline-block; padding: 4px 12px; margin: 0 4px 0 0; cursor: pointer;
+  font-size: 14px; color: var(--color-text-soft);
+  border: 1px solid var(--color-code-border); border-bottom: 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+.page .langs-pair > input:checked + label {
+  color: var(--color-text); background: var(--color-code-bg); font-weight: 600;
+}
+.page .langs-pair > input:focus-visible + label { outline: 2px solid var(--color-primary); }
+.page .langs-pair > pre { display: none; margin: 0; border-top-left-radius: 0; }
+.page .langs-pair > input[id$="-python"]:checked ~ pre.python,
+.page .langs-pair > input[id$="-rust"]:checked ~ pre.rust { display: block; }
+
 .page table {
   display: block; overflow-x: auto; border-collapse: collapse;
   margin: 0 0 16px; font-size: 15px;
