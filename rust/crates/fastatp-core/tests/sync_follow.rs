@@ -382,10 +382,39 @@ fn a_sync_confirms_loads_or_asks_for_the_repo() {
         event.apply_sync(&whole, None).unwrap(),
         Synced::Loaded(entries)
     );
+    let (at, data) = (event.commit.rev.as_str(), &event.commit.data);
     assert_eq!(
-        event.apply_sync(&whole, Some(&event.commit.data)).unwrap(),
+        event.apply_sync(&whole, Some((at, data))).unwrap(),
         Synced::Confirmed
     );
+    // a follower behind it takes it; one past it, or at the same rev over
+    // another tree, refuses it
+    let other = event.commit.cid();
+    assert_eq!(
+        event
+            .apply_sync(&whole, Some(("2222222222222", &other)))
+            .unwrap(),
+        Synced::Loaded(event.load().unwrap())
+    );
+    for held in [
+        ("zzzzzzzzzzzzz", data),
+        ("zzzzzzzzzzzzz", &other),
+        (at, &other),
+    ] {
+        assert!(matches!(
+            event.apply_sync(&whole, Some(held)),
+            Err(SyncError::Stale { what: "#sync", .. })
+        ));
+        assert!(matches!(
+            event.advances("checkpoint", Some(held)),
+            Err(SyncError::Stale {
+                what: "checkpoint",
+                ..
+            })
+        ));
+    }
+    assert!(event.advances("checkpoint", Some((at, data))).is_ok());
+    assert!(event.advances("checkpoint", None).is_ok());
     assert!(matches!(
         event.apply_sync(&with(&whole, "rev", Value::Null), None),
         Err(SyncError::SyncRevMismatch)

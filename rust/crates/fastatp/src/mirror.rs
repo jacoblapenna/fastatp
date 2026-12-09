@@ -352,11 +352,14 @@ impl RepoMirror {
     /// adopted. Otherwise, as in the commit alone that the sync spec
     /// describes, [`resync_target`](Self::resync_target) is set and the
     /// records held stay as they are until the repo is fetched.
+    ///
+    /// A `#sync` at a rev the mirror is already at or past is refused
+    /// ([`SyncError::Stale`]) and nothing moves: an old one sent again is
+    /// still validly signed, and would bring back deleted records.
     pub async fn apply_sync(&mut self, body: &Value) -> Result<(), MirrorError> {
         let event = Event::open_sync(body)?;
         self.verify(&event.commit).await?;
-        let held = self.commit.as_ref().map(|commit| &commit.data);
-        let outcome = event.apply_sync(body, held)?;
+        let outcome = event.apply_sync(body, self.held())?;
         if let Some(seq) = body.get("seq").and_then(Value::as_integer) {
             self.seq = Some(seq);
         }
@@ -373,12 +376,23 @@ impl RepoMirror {
 
     /// Adopt the producer's whole repo, as a CAR (what its `getRepo`
     /// route answers with), in place of whatever is held.
+    ///
+    /// A CAR at a rev older than the commit held, or at the same rev over
+    /// another tree, is refused ([`SyncError::Stale`]) and nothing moves.
+    /// To follow a producer from an older state, start a new mirror.
     pub async fn load_checkpoint(&mut self, car: &[u8]) -> Result<(), MirrorError> {
         let event = Event::open_checkpoint(car)?;
         self.verify(&event.commit).await?;
+        event.advances("checkpoint", self.held())?;
         let entries = event.load().map_err(SyncError::from)?;
         self.adopt(event, entries);
         Ok(())
+    }
+
+    /// The rev and tree root of the commit held, when there is one.
+    fn held(&self) -> Option<(&str, &Cid)> {
+        let commit = self.commit.as_ref()?;
+        Some((commit.rev.as_str(), &commit.data))
     }
 
     fn adopt(&mut self, event: Event, entries: BTreeMap<String, Cid>) {

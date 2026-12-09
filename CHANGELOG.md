@@ -15,6 +15,24 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Security
+
+- A follower no longer goes back to an older state of a repo it follows.
+  A signed commit stays validly signed for ever, so anyone who once saw an
+  old `#sync` event, or an old copy of the repo, could send it to a
+  follower again, and the follower (`RepoMirror`, and so `PeerApp`)
+  adopted it: the signature was checked and the rev was not. Records the
+  producer had since deleted came back, and a deleted record is how a
+  capability is revoked, so a revoked grant could be granted again to that
+  follower. A `#sync` or a checkpoint at a rev older than the commit held,
+  or at the same rev over another tree, is now refused and nothing
+  changes; so is a `#commit` whose rev is not after the one held. Python
+  raises the new `StaleEvent` for an event and `StaleCheckpoint` for a
+  checkpoint; Rust refuses with `SyncError::Stale`. Both are an ordinary
+  bad event to a refusal handler, dropped by default. Sending the state a
+  follower already holds a second time still changes nothing. A follower
+  that means to go back to an older state starts a new mirror.
+
 ### Fixed
 
 - A hand-written Python `Lexicon` class with a union of plain nested

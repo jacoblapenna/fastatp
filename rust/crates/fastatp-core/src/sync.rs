@@ -257,6 +257,18 @@ pub enum SyncError {
     #[error("#sync rev does not match the signed commit")]
     SyncRevMismatch,
     /// The event does not follow the commit held: `since` is not its rev.
+    /// The event or checkpoint is at a rev the follower is already at or
+    /// past: a replay, or an older copy. Adopting it would bring back
+    /// records the producer has since deleted.
+    #[error("{what} at rev {rev} is not newer than the rev held, {local_rev}")]
+    Stale {
+        /// What was refused: `"#sync"`, `"#commit"` or `"checkpoint"`.
+        what: &'static str,
+        /// The rev of the commit refused.
+        rev: String,
+        /// The rev of the commit the follower holds.
+        local_rev: String,
+    },
     #[error("commit gap")]
     Gap {
         since: Option<Value>,
@@ -389,13 +401,49 @@ impl Event {
         mst::load(&self.store, &self.commit.data)
     }
 
-    /// What a verified `#sync` means for a follower whose tree root is
-    /// `local_data` (None when it holds nothing yet).
-    pub fn apply_sync(&self, body: &Value, local_data: Option<&Cid>) -> Result<Synced, SyncError> {
+    /// Refuse a state the follower is already at or past. `local` is the
+    /// rev and tree root of the commit it holds (None when it holds
+    /// nothing yet), and `what` names the thing checked in the error.
+    ///
+    /// A signed commit stays validly signed for ever, so anyone who once
+    /// saw an old `#sync` or an old copy of the repo can send it again.
+    /// The signature says who wrote the state, never that it is the
+    /// latest: the rev says that. A deleted record is how a capability is
+    /// revoked, so a follower that went back would grant it again.
+    ///
+    /// The same rev over the same tree is let through: a stream that
+    /// reconnects may send an event twice, and that changes nothing.
+    pub fn advances(
+        &self,
+        what: &'static str,
+        local: Option<(&str, &Cid)>,
+    ) -> Result<(), SyncError> {
+        let Some((local_rev, local_data)) = local else {
+            return Ok(());
+        };
+        let rev = self.commit.rev.as_str();
+        if rev > local_rev || (rev == local_rev && &self.commit.data == local_data) {
+            return Ok(());
+        }
+        Err(SyncError::Stale {
+            what,
+            rev: rev.to_owned(),
+            local_rev: local_rev.to_owned(),
+        })
+    }
+
+    /// What a verified `#sync` means for a follower whose last commit has
+    /// the rev and tree root `local` (None when it holds nothing yet).
+    pub fn apply_sync(
+        &self,
+        body: &Value,
+        local: Option<(&str, &Cid)>,
+    ) -> Result<Synced, SyncError> {
         if body.get("rev").and_then(Value::as_str) != Some(self.commit.rev.as_str()) {
             return Err(SyncError::SyncRevMismatch);
         }
-        if local_data == Some(&self.commit.data) {
+        self.advances("#sync", local)?;
+        if local.map(|(_, data)| data) == Some(&self.commit.data) {
             return Ok(Synced::Confirmed);
         }
         match self.load() {
@@ -440,6 +488,16 @@ impl Event {
                 return Err(SyncError::PrevDataMismatch {
                     event: prev_data.cloned(),
                     local: local_data.clone(),
+                });
+            }
+            // the event follows the commit held, so it must be after it.
+            // The same rev is refused too: a commit that changes the tree
+            // and one that changes nothing both take a new rev
+            if commit.rev.as_str() <= local_rev {
+                return Err(SyncError::Stale {
+                    what: "#commit",
+                    rev: commit.rev.clone(),
+                    local_rev: local_rev.to_owned(),
                 });
             }
         }

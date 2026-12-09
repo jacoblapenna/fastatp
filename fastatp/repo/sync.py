@@ -258,11 +258,18 @@ class RepoMirror:
         A CAR whose tree has a block that is there and malformed raises
         :class:`RepoError` and changes nothing: the commit's signer vouched
         for those bytes, so fetching the repo would return them again.
+
+        A ``#sync`` at a rev this mirror is already at or past raises
+        :class:`StaleEvent` and changes nothing: an old one sent again is
+        still validly signed, and would bring back deleted records.
         """
         event = _core.sync_open_sync(body)
         commit = Commit.from_dag_cbor(event.commit_block)
         await self._verify_commit(commit)
-        outcome, entries = event.apply_sync(self.commit.data if self.commit else None)
+        outcome, entries = event.apply_sync(
+            self.commit.rev if self.commit else None,
+            self.commit.data if self.commit else None,
+        )
         if isinstance(body.get("seq"), int):
             self.seq = body["seq"]
         if outcome == "confirmed":
@@ -281,10 +288,20 @@ class RepoMirror:
         self.resync_target = None
 
     async def load_checkpoint(self, car: bytes) -> None:
-        """Adopt a full current-state CAR (a ``getRepo`` body) as local state."""
+        """Adopt a full current-state CAR (a ``getRepo`` body) as local state.
+
+        A CAR at a rev older than the commit held, or at the same rev over
+        another tree, raises :class:`StaleCheckpoint` and changes nothing.
+        To follow a producer from an older state, start a new mirror.
+        """
         event = _core.sync_open_checkpoint(car)
         commit = Commit.from_dag_cbor(event.commit_block)
         await self._verify_commit(commit)
+        event.advances(
+            "checkpoint",
+            self.commit.rev if self.commit else None,
+            self.commit.data if self.commit else None,
+        )
         self.entries = event.load()
         self.store = _store_of(event)
         self.commit = commit

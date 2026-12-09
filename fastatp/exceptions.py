@@ -101,9 +101,18 @@ class HeadMoved(RepoError):
 
 
 class StaleCheckpoint(RepoError):
-    """A checkpoint CAR whose head rev is not newer than the one the repo
-    already has: a replay, or an older copy. Refused before any state
-    changes (``Repo.import_car(..., newer_than=...)``)."""
+    """A checkpoint CAR whose head rev is not newer than the one already
+    held: a replay, or an older copy. Refused before any state changes, by
+    ``Repo.import_car(..., newer_than=...)`` and by a follower's
+    ``RepoMirror.load_checkpoint``."""
+
+
+class StaleEvent(RepoError):
+    """A ``#sync`` or ``#commit`` whose rev is not newer than the commit a
+    follower already holds: a replay of an old event. Its signature is as
+    good as the day it was made, which is why the rev is checked: adopting
+    it would bring back records the producer has since deleted, and a
+    deleted record is how a capability is revoked. Nothing changes."""
 
 
 class FirehoseErrorFrame(RepoError):

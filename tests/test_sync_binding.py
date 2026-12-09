@@ -13,7 +13,13 @@ import pytest
 
 from fastatp import Peer, PeerServer, RepoMirror, _core, build_did_document, crypto, dagcbor
 from fastatp.cid import CID
-from fastatp.exceptions import CommitGap, FirehoseErrorFrame, RepoError
+from fastatp.exceptions import (
+    CommitGap,
+    FirehoseErrorFrame,
+    RepoError,
+    StaleCheckpoint,
+    StaleEvent,
+)
 from fastatp.lexicon import Lexicon
 from fastatp.repo.car import decode_car, encode_car
 from fastatp.repo.commit import Commit
@@ -240,9 +246,10 @@ async def test_a_sync_confirms_loads_or_asks_for_the_repo() -> None:
     full = server.repo.export_car()
     rev = server.repo.rev
     body = sync_frame_body(DID, 7, rev, full, "2026-12-05T20:00:00Z")
-    assert _core.sync_open_sync(body).apply_sync(None)[0] == "loaded"
+    assert _core.sync_open_sync(body).apply_sync(None, None)[0] == "loaded"
     assert mirror.commit is not None
-    assert _core.sync_open_sync(body).apply_sync(mirror.commit.data) == ("confirmed", None)
+    held = (mirror.commit.rev, mirror.commit.data)
+    assert _core.sync_open_sync(body).apply_sync(*held) == ("confirmed", None)
     await mirror.apply_sync(body)
     assert mirror.seq == 7
     assert mirror.resync_target is None
@@ -259,3 +266,79 @@ async def test_a_sync_confirms_loads_or_asks_for_the_repo() -> None:
         await mirror.apply_sync({**body, "rev": rev})
     with pytest.raises(RepoError, match="missing required field 'blocks'"):
         await mirror.apply_sync({"rev": rev})
+
+
+async def test_an_older_state_sent_again_is_refused_and_brings_nothing_back() -> None:
+    """A signed commit stays validly signed for ever, so an old ``#sync``,
+    an old copy of the repo and an old ``#commit`` can each be sent again
+    by anyone who saw them. A deleted record is how a capability is
+    revoked: a mirror that went back would grant it again."""
+    server = await PeerServer.create(Peer(did=DID, signing_key=KEY))
+    mirror = RepoMirror(DID, resolver=_resolver)
+    await mirror.load_checkpoint(server.repo.export_car())
+
+    # the grant is written, and everything about that moment is kept
+    granted = await server.put_record(Note.nsid, "grant", Note(text="yes"))
+    assert granted is not None
+    granting = commit_frame_body(DID, 1, granted)
+    await mirror.apply_commit(granting)
+    old_repo, old_rev = server.repo.export_car(), server.repo.rev
+    roots, blocks = decode_car(old_repo)
+    commit_only = encode_car(roots, {roots[0]: blocks[roots[0]]})
+
+    # the grant is revoked, and the mirror hears of it
+    revoked = await server.delete_record(Note.nsid, "grant")
+    assert revoked is not None
+    await mirror.apply_commit(commit_frame_body(DID, 2, revoked))
+    assert mirror.get_record(Note.nsid, "grant") is None
+
+    def state() -> tuple[object, ...]:
+        return mirror.rev, mirror.seq, dict(mirror.entries), mirror.commit, mirror.resync_target
+
+    before = state()
+    # the old #sync as the spec sends it, and one carrying the whole old repo
+    for car in (commit_only, old_repo):
+        with pytest.raises(StaleEvent, match=r"#sync at rev .* is not newer"):
+            await mirror.apply_sync(sync_frame_body(DID, 9, old_rev, car, "2026-12-09T20:00:02Z"))
+    # the old repo, as a fetch might be answered with it
+    with pytest.raises(StaleCheckpoint, match=r"checkpoint at rev .* is not newer"):
+        await mirror.load_checkpoint(old_repo)
+    # the old commit: it does not follow what is held, as before
+    with pytest.raises(CommitGap):
+        await mirror.apply_commit(granting)
+    # nothing moved, the cursor included, and the grant did not come back
+    assert state() == before
+    assert mirror.get_record(Note.nsid, "grant") is None
+
+    # where the mirror already is, sent again, changes nothing
+    now = server.repo.export_car()
+    await mirror.load_checkpoint(now)
+    await mirror.apply_sync(sync_frame_body(DID, 9, server.repo.rev, now, "2026-12-09T20:00:03Z"))
+    assert mirror.rev == server.repo.rev
+    assert mirror.get_record(Note.nsid, "grant") is None
+
+
+async def test_a_commit_that_does_not_move_the_rev_forward_is_refused() -> None:
+    """Only the key holder can make one, and it is still not followed: a
+    commit that builds on the one held is after it."""
+    server, mirror = await _followed()
+    event = await server.put_record(Note.nsid, "two", Note(text="two"))
+    assert event is not None
+    body = commit_frame_body(DID, 2, event)
+    # the same change, signed again at the rev the mirror already holds
+    held = mirror.rev
+    assert held is not None
+    _, blocks = decode_car(body["blocks"])
+    resigned = await Commit.create(DID, server.repo.commit.data, held, KEY)
+    cid = resigned.cid()
+    blocks = {
+        **{k: v for k, v in blocks.items() if k != body["commit"]},
+        cid: resigned.to_dag_cbor(),
+    }
+    again = {**body, "commit": cid, "rev": held, "blocks": encode_car([cid], blocks)}
+    with pytest.raises(StaleEvent, match=r"#commit at rev .* is not newer"):
+        await mirror.apply_commit(again)
+    assert mirror.rev == held
+    assert mirror.get_record(Note.nsid, "two") is None
+    await mirror.apply_commit(body)
+    assert mirror.get_record(Note.nsid, "two") is not None

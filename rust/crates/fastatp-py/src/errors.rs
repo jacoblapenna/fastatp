@@ -35,6 +35,8 @@ import_exception!(fastatp.exceptions, DIDDocumentInvalid);
 import_exception!(fastatp.exceptions, DIDNotFound);
 import_exception!(fastatp.exceptions, AlgorithmNotAccepted);
 import_exception!(fastatp.exceptions, CommitGap);
+import_exception!(fastatp.exceptions, StaleCheckpoint);
+import_exception!(fastatp.exceptions, StaleEvent);
 import_exception!(fastatp.exceptions, MalformedTree);
 import_exception!(fastatp.exceptions, SignatureInvalid);
 import_exception!(fastatp.exceptions, FirehoseErrorFrame);
@@ -395,6 +397,13 @@ fn sync_error(error: SyncError) -> PyErr {
         SyncError::Mst(inner) => return mst_error(inner),
         SyncError::MalformedTree(inner) => {
             return MalformedTree::new_err(format!("#sync tree is malformed: {inner}"))
+        }
+        SyncError::Stale { what, .. } => {
+            return if what == "checkpoint" {
+                StaleCheckpoint::new_err(error.to_string())
+            } else {
+                StaleEvent::new_err(error.to_string())
+            }
         }
         SyncError::Gap { since, local_rev } => {
             return CommitGap::new_err(format!(
