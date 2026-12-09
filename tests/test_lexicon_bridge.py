@@ -567,5 +567,13 @@ def test_a_datetime_field_reads_the_string_it_wrote():
         Logged.from_json_dict({**wrote, "each": [wrote["at"], "soon"]})
     with pytest.raises(LexiconValidationError):
         Logged.from_json_dict({**wrote, "stamp": {"at": "soon"}})
+    with pytest.raises(LexiconValidationError):
+        Holder.from_json_dict({"what": {"$type": Dated.nsid, "on": "soon"}})
+    # a datetime holds microseconds and years from 1: finer digits are
+    # dropped, and what Python cannot hold is refused, never guessed at
+    fine = Logged.from_json_dict({**wrote, "at": "2026-12-09T20:00:00.123456789Z"})
+    assert fine.at.microsecond == 123456
+    with pytest.raises(LexiconValidationError):
+        Logged.from_json_dict({**wrote, "at": "0000-01-01T00:00:00Z"})
     # building one in code is unchanged: a datetime, or what Pydantic reads as one
     assert Logged(at="2026-12-09T20:00:00Z").at.year == 2026  # type: ignore[arg-type]

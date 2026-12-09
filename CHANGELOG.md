@@ -24,7 +24,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   field writes and its lexicon asks for. The README's first example failed
   this way. The string is now read by the lexicon's own rule for a
   datetime, at any depth, and anything looser is refused. A field typed
-  with the palette's `Datetime` was not affected.
+  with the palette's `Datetime` was not affected, and is the type to use
+  where every digit must be kept: a `datetime` drops digits past the
+  microsecond and cannot hold the year 0000, which is refused.
 
 ## [0.5.0] - 2026-12-09
 

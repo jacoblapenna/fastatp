@@ -145,6 +145,11 @@ def _wire_datetimes(model: type[BaseModel], data: Any, root: str) -> Any:
     is narrower than Pydantic's. Nothing else is touched, and what is not a
     valid datetime string is refused. A model built from a lexicon document
     holds its datetimes as checked strings and is left alone.
+
+    A ``datetime`` holds less than the format allows, which is the cost of
+    choosing the type: digits past the microsecond are dropped, and a year
+    0000 datetime, which Python cannot hold, is refused. A class that must
+    keep every digit types the field ``Datetime``, the checked string.
     """
     if not isinstance(data, dict) or _built_from_a_document(model):
         return data
