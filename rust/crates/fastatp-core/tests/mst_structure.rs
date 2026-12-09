@@ -347,8 +347,13 @@ fn a_prefix_longer_than_the_key_before_it_is_refused() {
         |error| matches!(error, MstError::PrefixTooLong(cid) if *cid == root),
     );
 
-    // one byte fewer is the whole key before it and is a prefix like any other
-    let longer = format!("{first}x");
+    // one byte fewer is the whole key before it and is a prefix like any
+    // other. The longer key must sit on the same layer, so the first
+    // suffix that puts it there is used
+    let (suffix, longer) = (b'a'..=b'z')
+        .map(|letter| (letter, format!("{first}{}", letter as char)))
+        .find(|(_, key)| mst::key_height(key) == 0)
+        .expect("one of 26 keys is on layer 0");
     let mut whole = MemoryBlockStore::new();
     let root = put(
         &mut whole,
@@ -356,19 +361,17 @@ fn a_prefix_longer_than_the_key_before_it_is_refused() {
             None,
             vec![
                 raw_entry(0, first.as_bytes(), None),
-                raw_entry(first.len() as i64, b"x", None),
+                raw_entry(first.len() as i64, &[suffix], None),
             ],
         ),
     );
-    if mst::key_height(&longer) == 0 {
-        assert_eq!(
-            mst::load(&whole, &root)
-                .unwrap()
-                .into_keys()
-                .collect::<Vec<_>>(),
-            [first.clone(), longer]
-        );
-    }
+    assert_eq!(
+        mst::load(&whole, &root)
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>(),
+        [first.clone(), longer]
+    );
 }
 
 /// "The first entry in the array for a given node must contain the full key,
