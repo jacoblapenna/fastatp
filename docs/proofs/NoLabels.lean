@@ -474,7 +474,9 @@ felt lately; call that `w`, so the lift is `r + A w`. The pumps answer with
 
     dw/dt = θ (f(r + A w) - w)
 
-Measure the distance from home by V = d · A d, with d = w - home. When `A` is
+Measure the distance from home by V = d · A d, with d = w - home. (V is a true
+distance only when `A` is symmetric and positive definite. The theorem assumes
+neither; the reading of it as a distance does.) When `A` is
 symmetric, dV/dt is 2θ times the left side below. The theorem says that is never
 more than -2θ V, for any number of wells and any downhill pump curves. That is
 the inequality that makes the distance drain away at least exponentially; the
@@ -659,8 +661,9 @@ theorem row_best_is_best (Q' : Fin 3 → ℝ) (sameWater : ∑ i, Q' i = ∑ i, 
       Fin.sum_univ_three, Matrix.transpose_apply] <;> norm_num
 
 /-- **Home isn't cheap.** The settled field and the cheapest one deliver the
-same water, and the settled field costs 498 where the cheapest costs 494: 0.8%
-more, every minute, with nothing broken and every pump doing its honest best.
+same water, and the settled field costs 498 for every 494 the cheapest costs
+(the theorem has both over the same 1369): 0.8% more, every minute, with
+nothing broken and every pump doing its honest best.
 
 The cheapest plan holds the middle well well below where its own curve would
 put it, so its pump needs a speed drive (or a valve) to get there. No pump

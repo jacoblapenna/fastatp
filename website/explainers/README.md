@@ -58,7 +58,7 @@ the site the theme follows the reader's system, as on every page.
 | Explainer | Page | Live parts | What it explains |
 | --- | --- | --- | --- |
 | The repo's tree | `merkle-trees.md` | `hash-chain`, `roll-tree`, `walk-tree` (`src/merkle-trees/`) | Why a repo's records keep their order while the tree's shape changes with their keys, and what finding one record costs |
-| A proof a machine checked | `no-labels.md` | none yet | How to read a Lean theorem, and what `docs/proofs/NoLabels.lean` proves about any number of switches and wells. Its Lean blocks are the file's own text, held there by `tests/test_website.py` |
+| A proof a machine checked | `no-labels.md` | none yet | How to read a Lean theorem, and what `docs/proofs/NoLabels.lean` proves about any number of switches and wells. Its Lean blocks are excerpts of the file, word for word: `tests/test_website.py` fails when one is no longer in it |
 
 `src/lib/mst.js` is the atproto tree rule in JavaScript, following
 `rust/crates/fastatp-core/src/mst.rs` step for step. If the library's rule ever changes,

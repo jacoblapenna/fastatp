@@ -13,7 +13,7 @@ of wells.
 
 ## Step 1: how to read a theorem
 
-Here is the shortest theorem in the file. It is the algebra behind the
+Here is one of the shortest theorems in the file. It is the algebra behind the
 essay's crystal: square a sum and you get something neither part had.
 
 ```lean
@@ -170,7 +170,8 @@ theorem power_add (Q P : ι → ℝ) :
     power r A (Q + P) = power r A Q + power r A P + cross A Q P := by
 ```
 
-For two wells, the cross term is the product of their flows:
+For two wells, the cross term is the product of their flows, times how hard
+each pushes on the other:
 
 ```lean
 theorem cross_wells (i j : ι) (q p : ℝ) :
