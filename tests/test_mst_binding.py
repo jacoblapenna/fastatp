@@ -289,7 +289,7 @@ def test_a_crafted_commit_map_is_a_repo_error(change, message):
     assert str(caught.value) == message
 
 
-@pytest.mark.parametrize("field", ["version", "did", "data", "rev", "sig", "prev"])
+@pytest.mark.parametrize("field", ["version", "did", "data", "rev", "sig"])
 def test_a_commit_missing_a_field_says_which(field):
     obj = _commit_map()
     del obj[field]
@@ -321,9 +321,14 @@ def test_a_commit_is_read_as_exactly_what_was_signed():
     with pytest.raises(RepoError) as caught:
         Commit.from_dag_cbor(dagcbor.encode({**obj, "extra": 1}))
     assert str(caught.value) == "commit has a field it does not define: 'extra'"
+    without_prev = {key: value for key, value in obj.items() if key != "prev"}
+    with pytest.raises(RepoError) as caught:
+        Commit.from_dag_cbor(dagcbor.encode(without_prev))
+    assert str(caught.value) == "commit is missing field 'prev'"
     # a map is not a block: `from_map` takes the commit's own fields out of
-    # one that may carry others, as it always has
+    # one that may carry others or leave `prev` out, as it always has
     assert Commit.from_map({**obj, "extra": 1}) == commit
+    assert Commit.from_map(without_prev) == commit
     # a missing field is still named first
     del obj["rev"]
     with pytest.raises(RepoError, match="commit is missing field 'rev'"):

@@ -42,17 +42,28 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
-- A commit block is read only as exactly what was signed. One with no `prev`
-  key (the repository spec says it must exist, null or a link) was read as
-  if it had `prev: null`, and one with a field a commit does not define
-  was read without it. Either way the signature was then checked over
-  bytes the signer never saw, so the commit was refused as a bad
-  signature, which named the wrong thing, and its CID was not the CID of
-  its block. Both are now refused for what they are: a missing field, and
-  a field the commit does not define. Every commit FastATP or the
-  reference writes has `prev` and nothing extra, and reads as before.
-  Python's `Commit.from_map`, which takes a commit's fields out of a map
-  that may hold others, still does; it now needs `prev` among them.
+- A commit block is read only as exactly what was signed. A commit's
+  signature is over every field but `sig`, and FastATP checked it over a
+  fixed set of fields it rebuilt, so two changes to a signed block went
+  unseen. A field a commit does not define, added to the block after it
+  was signed, was dropped and the signature still verified. A block with
+  its `prev` key taken out was read as `prev: null` and verified the same
+  way (the repository spec says the key must exist, null or a link). In
+  both cases one signed commit could be served as blocks with different
+  CIDs, and the CID FastATP gave the commit was not the CID of the block
+  it had read. Both blocks are now refused for what they are: a missing
+  field, and a field the commit does not define. Every commit FastATP or
+  the reference writes has `prev` and nothing extra, and reads as before.
+  Python's `Commit.from_map` is unchanged: it takes a commit's fields out
+  of a map, which is not a block and may hold other keys or leave `prev`
+  out.
+- A Multikey, and so a `did:key`, is read only when it holds the
+  compressed point (33 bytes), as atproto's cryptography spec and its
+  reference implementation require. One holding the uncompressed point
+  was read as the same key, which gave one key two `did:key` spellings: a
+  peer comparing the strings would take them for two keys. FastATP never
+  wrote that form. The 2019 key types, which do carry uncompressed
+  points, are read as before.
 - A hand-written Python `Lexicon` class with a union of plain nested
   models (`first: Leaf | Crate`, where neither is a `Lexicon` subclass)
   reads its own records again. Such a member was written with no `$type`,
