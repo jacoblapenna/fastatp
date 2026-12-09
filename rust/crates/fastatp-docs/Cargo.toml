@@ -1,0 +1,20 @@
+[package]
+name = "fastatp-docs"
+version = "0.5.1-dev.0"
+description = "The Rust half of every code example the docs quote, run as tests so none can rot (never published)"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+fastatp = { path = "../fastatp" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+# a state directory that goes away with the test
+tempfile = "3"
+# stands in for a Postgres database in `own_storage`: the SQL shown is run.
+# The version and feature the `fastatp` crate builds, so nothing new is compiled
+rusqlite = { version = "0.43", features = ["bundled"] }

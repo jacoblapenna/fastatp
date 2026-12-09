@@ -339,9 +339,12 @@ dependency, never fastatp's (`AGENTS.md`: no new primitive dependency).
 An adapter is a few lines. For a TPM 2.0 through `tpm2-pytss`, the shape
 is:
 
+<!-- example: hardware_signer -->
 ```python
 import asyncio
 import hashlib
+
+from fastatp import Peer, Repo
 
 
 class TpmSigner:  # satisfies fastatp.Signer
@@ -366,6 +369,46 @@ class TpmSigner:  # satisfies fastatp.Signer
 
 peer = Peer(did, signing_key=TpmSigner(esys, handle, public_key))
 repo = await Repo.create(did, peer.signer)
+```
+
+```rust
+use fastatp::crypto::{CryptoError, HardwareSigner, PublicKey, Signer};
+use fastatp::repo::Repo;
+use fastatp::storage::Storage;
+use fastatp::BoxFuture;
+
+struct TpmSigner {
+    tpm: Tpm, // the key never leaves the TPM
+    handle: KeyHandle,
+    public_key: PublicKey,
+}
+
+impl HardwareSigner for TpmSigner {
+    fn public_key(&self) -> PublicKey {
+        self.public_key.clone()
+    }
+
+    fn sign<'a>(&'a self, message: &'a [u8]) -> BoxFuture<'a, Result<Vec<u8>, CryptoError>> {
+        Box::pin(async move {
+            // the TPM call blocks for ~20-50 ms; run it off the async workers
+            // and hand back exactly what the device returned (raw r||s, any S)
+            let (tpm, handle, message) = (self.tpm.clone(), self.handle, message.to_vec());
+            let signing = tokio::task::spawn_blocking(move || tpm.sign(handle, &message));
+            match signing.await {
+                Ok(Ok(signature)) => Ok(signature),
+                Ok(Err(refused)) => Err(CryptoError::SigningFailed(refused)),
+                Err(stopped) => Err(CryptoError::SigningFailed(stopped.to_string())),
+            }
+        })
+    }
+}
+
+let signer = Signer::hardware(TpmSigner {
+    tpm,
+    handle,
+    public_key,
+});
+let mut repo = Repo::create(did.as_str(), signer, Storage::memory()).await?;
 ```
 
 A YubiKey or an HSM is the same class with a PKCS#11 `C_Sign` in
@@ -456,7 +499,12 @@ CREATE TABLE tunnel_addresses (address TEXT PRIMARY KEY, did TEXT NOT NULL, repo
 The head store is the only adapter with any logic, and the logic is the
 conditional update:
 
+<!-- example: own_storage -->
 ```python
+from fastatp.cid import CID
+from fastatp.repo.head import Head
+
+
 class PostgresHeadStore:  # satisfies fastatp.repo.head.HeadStore
     def __init__(self, pool):
         self._pool = pool
@@ -499,9 +547,89 @@ class PostgresStorage:  # satisfies fastatp.Storage; one per repo
 
 identity = await Identity.bootstrap(
     domain="alice.example",
-    state_dir=...,
+    state_dir="state",
     storage=PostgresStorage(sync_conn, async_pool, "did:web:alice.example"),
 )
+```
+
+```rust
+use std::sync::Arc;
+
+use fastatp::cid::Cid;
+use fastatp::identity::Identity;
+use fastatp::storage::{Head, HeadStore, Storage, StorageError};
+use fastatp::BoxFuture;
+
+struct PostgresHeadStore {
+    pool: Pool,
+}
+
+impl HeadStore for PostgresHeadStore {
+    fn load<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<Option<Head>, StorageError>> {
+        Box::pin(async move {
+            let sql = "SELECT cid, seq FROM repo_heads WHERE did = $1";
+            let row = self.pool.query_opt(sql, &[&did]).await;
+            let Some(row) = row.map_err(StorageError::new)? else {
+                return Ok(None);
+            };
+            let cid = Cid::from_bytes(&row.get::<Vec<u8>>("cid")).map_err(StorageError::new)?;
+            let seq = u64::try_from(row.get::<i64>("seq")).map_err(StorageError::new)?;
+            Ok(Some(Head { cid, seq }))
+        })
+    }
+
+    fn swap<'a>(
+        &'a self,
+        did: &'a str,
+        expected: Option<&'a Head>,
+        new: &'a Head,
+    ) -> BoxFuture<'a, Result<bool, StorageError>> {
+        Box::pin(async move {
+            let (cid, seq) = (new.cid.to_bytes(), new.seq as i64);
+            let changed = match expected {
+                // a genesis: only if nothing is there yet
+                None => {
+                    let sql = "INSERT INTO repo_heads (did, cid, seq) VALUES ($1, $2, $3) \
+                               ON CONFLICT DO NOTHING";
+                    self.pool.execute(sql, &[&did, &cid, &seq]).await
+                }
+                // the swap: only if the head is still the expected one
+                Some(expected) => {
+                    let sql = "UPDATE repo_heads SET cid = $2, seq = $3 \
+                               WHERE did = $1 AND cid = $4 AND seq = $5";
+                    let (was, at) = (expected.cid.to_bytes(), expected.seq as i64);
+                    self.pool.execute(sql, &[&did, &cid, &seq, &was, &at]).await
+                }
+            };
+            Ok(changed.map_err(StorageError::new)? == 1) // exactly one row changed
+        })
+    }
+
+    fn delete<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<(), StorageError>> {
+        Box::pin(async move {
+            let sql = "DELETE FROM repo_heads WHERE did = $1";
+            let deleted = self.pool.execute(sql, &[&did]).await;
+            deleted.map(drop).map_err(StorageError::new)
+        })
+    }
+}
+
+// one per repo. Blocks and blobs are synchronous traits: a blocking
+// connection; heads is async: a pool. Two handles to one database.
+let storage = Storage::new(
+    Arc::new(PostgresBlockStore::new(&sync_conn, did)), // rows WHERE did = $1
+    Arc::new(PostgresHeadStore {
+        pool: async_pool.clone(), // keyed by DID already
+    }),
+    Some(Arc::new(PostgresBlobStore::new(&sync_conn, did))), // or None
+);
+
+let mut identity = Identity::builder()
+    .domain("alice.example")
+    .state_dir("state")
+    .storage(storage.clone())
+    .bootstrap()
+    .await?;
 ```
 
 Garbage collection under a shared database: a commit deletes only the

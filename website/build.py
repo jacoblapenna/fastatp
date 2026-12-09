@@ -356,6 +356,42 @@ def twin_text(page: Page, pages: dict[str, str], out: Path) -> str:
     return "".join(lines)
 
 
+# An example in both languages: a Python block with a Rust block right under
+# it (scripts/docs_examples.py holds the pair to files that run in CI).
+PAIR = re.compile(
+    r'<pre><code class="language-python">(?P<python>.*?)</code></pre>\n'
+    r'<pre><code class="language-rust">(?P<rust>.*?)</code></pre>\n',
+    re.S,
+)
+
+
+def language_tabs(body: str, url: str) -> str:
+    """Show a Python block and the Rust block under it as two tabs.
+
+    No script: a tab is a radio button and its label, and the stylesheet
+    shows the block that belongs to the one that is checked. Without the
+    stylesheet both blocks show, one under the other, each under its name.
+    """
+    count = 0
+
+    def tabs(pair: re.Match[str]) -> str:
+        nonlocal count
+        count += 1
+        name = f"lang-{slug(url.strip('/') or 'home').replace('/', '-')}-{count}"
+        return (
+            '<div class="langs-pair">\n'
+            f'<input type="radio" name="{name}" id="{name}-python" checked>'
+            f'<label for="{name}-python">Python</label>\n'
+            f'<input type="radio" name="{name}" id="{name}-rust">'
+            f'<label for="{name}-rust">Rust</label>\n'
+            f'<pre class="python"><code class="language-python">{pair["python"]}</code></pre>\n'
+            f'<pre class="rust"><code class="language-rust">{pair["rust"]}</code></pre>\n'
+            "</div>\n"
+        )
+
+    return PAIR.sub(tabs, body)
+
+
 def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
     # a docstring is text, never markup: `<did>` in one must show, not vanish
     md = MarkdownIt("commonmark", {"html": not page.generated})
@@ -392,7 +428,7 @@ def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
                 elif child.type == "html_inline":
                     child.content = rewrite_html(DEMO_CUE.sub("", child.content), link)
                     page.ids.update(HTML_ID.findall(child.content))
-    page.body = md.renderer.render(tokens, md.options, {})
+    page.body = language_tabs(md.renderer.render(tokens, md.options, {}), page.url)
     page.title = page.title or title or page.src
     page.description = page.description or clip(description)
     return link
