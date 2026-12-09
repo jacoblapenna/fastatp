@@ -30,6 +30,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
   reached through its host's interface (ADR 0012). Code that built a
   `PrivateChannel` by hand drops the argument; `wg_public_key`, the
   host's, stays. Rust never had the field.
+- Python's `WireGuardInterface` protocol gains `public_key()` and
+  `set_endpoint(public_key, endpoint)`, as the Rust trait has them (ADR
+  0012). An interface class of your own has to have both: `public_key`
+  returns the interface's own key (`wg show <ifname> public-key`), and
+  `set_endpoint` says where a peer already on the interface is sent to,
+  refusing a key that is not a peer. `MemoryWireGuardInterface` and
+  `WgToolInterface` already do. `PeerApp` checks the interface it is
+  handed, its reconciler's included, and raises `EnforcementError` naming
+  what is missing, when the app is built.
+- `PeerApp(wg_public_key=)` is removed. The interface always says its own
+  key, so an app is never told one that the interface might not hold.
 
 ### Added
 

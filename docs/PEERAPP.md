@@ -394,7 +394,7 @@ DID — anti-spoof + reachability in one record). A channel has a signing key of
 its own and no WireGuard key: an interface has one key, so every channel a
 service opens is reached through that one, at the overlay address it derives,
 and told apart by its DID (`?did=`). The app reads the key from its interface
-(`wg show <if> public-key`), or takes it as `PeerApp(wg_public_key=...)`. The
+(`wg show <if> public-key`). The
 requester's `follow_attested` adds that key, points WireGuard at the
 attestation's endpoint, and asks for the channel inside the tunnel
 (ADR 0012). That requires `grant` to accept a public key

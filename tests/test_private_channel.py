@@ -145,10 +145,6 @@ async def test_an_app_with_no_interface_opens_and_follows_no_private_channel():
         app.wg_public_key()
     with pytest.raises(EnforcementError, match="pass wg_interface to PeerApp"):
         await _open(app, issuer_did, issuer_wg)
-    # told a key and given no interface: still nothing to reach it through
-    _priv, told = generate_wireguard_keypair()
-    with pytest.raises(EnforcementError, match="pass wg_interface to PeerApp"):
-        await _open(PeerApp(server, wg_public_key=told), issuer_did, issuer_wg)
     with pytest.raises(EnforcementError, match="pass wg_interface to PeerApp"):
         await app.reply_private(cast("Envelope", None), {"$type": "com.example.reply"})
     attestation = build_attestation(
@@ -192,12 +188,8 @@ async def test_a_channel_is_reached_through_its_hosts_interface_key():
     # the issuer is on the interface, and the host's own key is not a peer
     assert set(interface.peers()) == {issuer_wg}
 
-    # an app told its key says that one, whatever its interface says
-    _priv, told = generate_wireguard_keypair()
-    assert PeerApp(server, wg_interface=interface, wg_public_key=told).wg_public_key() == told
-
-    # an interface that cannot say its key, and an app that was not told:
-    # no channel, and nothing was made on the way to finding out
+    # an interface that cannot say its key is not one: refused when it is
+    # handed over, by name, and not at the first channel
     class Silent:
         def __init__(self) -> None:
             self.held: dict[str, str] = {}
@@ -211,18 +203,22 @@ async def test_a_channel_is_reached_through_its_hosts_interface_key():
         def remove_peer(self, public_key: str) -> None:
             self.held.pop(public_key, None)
 
-    silent = Silent()
-    hosted = set(server.hosts())
-    with pytest.raises(EnforcementError, match="pass wg_public_key to PeerApp"):
-        await _open(PeerApp(server, wg_interface=silent), issuer_did, issuer_wg)
-    assert set(server.hosts()) == hosted
-    assert silent.held == {}
-    # told the key, the same interface serves
-    spoken = PeerApp(server, wg_interface=silent, wg_public_key=host_wg)
-    assert (await _open(spoken, issuer_did, issuer_wg)).wg_public_key == host_wg
-    # what is not a key is refused when it is given, not at the first channel
-    with pytest.raises(EnforcementError, match="not a valid WireGuard key"):
-        PeerApp(server, wg_interface=silent, wg_public_key="not a key")
+    with pytest.raises(
+        EnforcementError,
+        match="Silent is not a WireGuardInterface: it has no public_key and no set_endpoint",
+    ):
+        PeerApp(server, wg_interface=Silent())
+    # and so is a reconciler's, which the app would use
+    from fastatp.authz import WireGuardReconciler
+
+    with pytest.raises(EnforcementError, match="Silent is not a WireGuardInterface"):
+        PeerApp(server, WireGuardReconciler(server, Silent(), None))
+    # even beside a good one of the app's own: admit and evict go through it
+    with pytest.raises(EnforcementError, match="Silent is not a WireGuardInterface"):
+        PeerApp(server, WireGuardReconciler(server, Silent(), None), wg_interface=interface)
+    # the app is never told its key: the interface says
+    with pytest.raises(TypeError, match="wg_public_key"):
+        PeerApp(server, wg_interface=interface, wg_public_key=host_wg)  # type: ignore[call-arg]
 
 
 async def test_an_open_channels_counterpart_stays_through_a_reconcile():
