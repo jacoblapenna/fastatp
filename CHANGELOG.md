@@ -42,6 +42,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A Multikey, and so a `did:key`, is read only when it holds the
+  compressed point (33 bytes), as atproto's cryptography spec and its
+  reference implementation require. One holding the uncompressed point
+  was read as the same key, which gave one key two `did:key` spellings: a
+  peer comparing the strings would take them for two keys. FastATP never
+  wrote that form. The 2019 key types, which do carry uncompressed
+  points, are read as before.
 - A tree somebody else signed is now checked, as it is read, to be the
   tree its keys define. A repo's tree has one shape for a given set of
   keys: each key sits on the layer its hash gives it, and each subtree one
