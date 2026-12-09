@@ -17,6 +17,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Breaking
 
+- A Python model built from a lexicon document (`LexiconCatalog`,
+  `from_lexicon_json`) checks a definition that refers to itself all the
+  way down. Where a node holds nodes, directly, in an array, through a
+  union or by way of another definition, the inner values were taken
+  unchecked and left as plain dicts. They are now checked like the outer
+  one and are model objects (`tree.root.kids[0].n`, not
+  `tree.root.kids[0]["n"]`). The Rust core already checked to the depth of
+  the value. This closes the last known difference in ADR 0011.
 - A union in a hand-written Python `Lexicon` class is read off the wire
   (`from_json_dict`, `parse_record`) by its `$type`. A value with no
   `$type` is refused, where it was taken if some member fitted its

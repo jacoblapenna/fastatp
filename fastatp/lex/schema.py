@@ -475,8 +475,10 @@ class LexiconCatalog:
         if key in self._models:
             return self._models[key]
         if key in self._building:
-            # ref cycle: degrade to unvalidated data rather than recursing
-            return Any
+            # the definition refers to itself, directly or through others:
+            # it is still being built, so check against it when a value
+            # arrives, by which time it exists
+            return self._once_built(key)
         self._building.add(key)
         try:
             model = self._build_def(nsid, defname)
@@ -484,6 +486,31 @@ class LexiconCatalog:
             self._building.discard(key)
         self._models[key] = model
         return model
+
+    def _once_built(self, key: str) -> Any:
+        """A field type that checks a value against the definition ``key``
+        names, looked up at the moment of the check. A definition that
+        refers to itself is checked to the depth of the value this way, as
+        the Rust core checks it."""
+        adapters: list[Any] = []
+
+        def _validate(v: Any, info: Any) -> Any:
+            model = self._models[key]
+            context = info.context
+            from_wire = bool((context or {}).get(lex_types.WIRE))
+            if isinstance(model, type) and issubclass(model, BaseModel):
+                if isinstance(v, model):
+                    return v
+                return model.model_validate(v, strict=from_wire or None, context=context)
+            if not adapters:
+                from pydantic import TypeAdapter
+
+                adapters.append(TypeAdapter(model))
+            return adapters[0].validate_python(v, strict=from_wire or None, context=context)
+
+        from pydantic import PlainValidator
+
+        return Annotated[Any, PlainValidator(_validate)]
 
     def _build_def(self, nsid: str, defname: str) -> Any:
         defn = self._def(nsid, defname)
@@ -659,6 +686,10 @@ class LexiconCatalog:
                 raise ValueError("union value requires a $type field")
             canonical = found[:-5] if found.endswith("#main") else found
             model = mapping.get(canonical)
+            if model is not None:
+                # a member that was still being built when the union was
+                # read is built by now
+                model = self._models.get(canonical, model)
             if model is not None and isinstance(model, type) and issubclass(model, BaseModel):
                 # read as the record around it is being read: a member off
                 # the wire is held to the wire's rules too

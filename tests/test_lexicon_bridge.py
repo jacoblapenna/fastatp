@@ -423,3 +423,91 @@ def test_a_hand_written_union_takes_a_member_a_catalog_built():
         Sketch.from_json_dict({"shape": {"$type": "com.example.test.shapes#oval", "width": "3"}})
     with pytest.raises(LexiconValidationError):
         Sketch.from_json_dict({"shape": {"$type": "com.example.test.sketch#oval", "width": 3}})
+
+
+TREE = {
+    "lexicon": 1,
+    "id": "com.example.test.tree",
+    "defs": {
+        "main": {
+            "type": "record",
+            "key": "tid",
+            "record": {
+                "type": "object",
+                "required": ["root"],
+                "properties": {"root": {"type": "ref", "ref": "#node"}},
+            },
+        },
+        "node": {
+            "type": "object",
+            "required": ["n"],
+            "properties": {
+                "n": {"type": "integer"},
+                "kids": {"type": "array", "items": {"type": "ref", "ref": "#node"}},
+                "next": {"type": "union", "refs": ["#node", "#leaf"], "closed": True},
+            },
+        },
+        "leaf": {
+            "type": "object",
+            "required": ["v"],
+            "properties": {"v": {"type": "string"}, "back": {"type": "ref", "ref": "#node"}},
+        },
+    },
+}
+
+
+def test_a_definition_that_refers_to_itself_is_checked_all_the_way_down():
+    """A node holds nodes: directly, in an array, through a union, and by
+    way of another definition that points back. Each is checked however
+    deep it sits, where the inner ones used to be taken as they came."""
+    tree = LexiconCatalog()
+    tree.add(TREE)
+    model = tree.model_for("com.example.test.tree")
+    node, leaf = "com.example.test.tree#node", "com.example.test.tree#leaf"
+
+    read = model.from_json_dict(
+        {
+            "root": {
+                "n": 1,
+                "kids": [{"n": 2, "kids": [{"n": 3}]}],
+                "next": {"$type": leaf, "v": "x", "back": {"n": 4}},
+            }
+        }
+    )
+    assert read.root.kids[0].kids[0].n == 3  # a model, not a dict
+    assert read.root.next.back.n == 4
+
+    for name, root in [
+        (
+            "a string for an integer, three nodes down",
+            {"n": 1, "kids": [{"n": 2, "kids": [{"n": "3"}]}]},
+        ),
+        ("a node with no n, three nodes down", {"n": 1, "kids": [{"n": 2, "kids": [{}]}]}),
+        (
+            "a bad node behind another definition",
+            {"n": 1, "next": {"$type": leaf, "v": "x", "back": {"n": "4"}}},
+        ),
+        (
+            "a bad node inside a union inside a union",
+            {"n": 1, "next": {"$type": node, "n": 2, "next": {"$type": node}}},
+        ),
+        (
+            "a union member with no $type, two down",
+            {"n": 1, "next": {"$type": node, "n": 2, "next": {"n": 3}}},
+        ),
+    ]:
+        with pytest.raises(LexiconValidationError):
+            model.from_json_dict({"root": root})
+            pytest.fail(f"took {name}")
+
+    # built in code, it is the same check without the wire's strictness
+    with pytest.raises(ValidationError):
+        model(root={"n": 1, "kids": [{"n": 2, "kids": [{"n": "three"}]}]})
+
+    # however deep the value goes, the answer is a refusal or a record,
+    # never a crash
+    deep: dict = {"n": 0}
+    for _ in range(5000):
+        deep = {"n": 0, "kids": [deep]}
+    with pytest.raises(LexiconValidationError):
+        model.from_json_dict({"root": deep})
