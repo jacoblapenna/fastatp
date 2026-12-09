@@ -187,9 +187,8 @@ async def test_a_channel_is_reached_through_its_hosts_interface_key():
     channel = await _open(app, issuer_did, issuer_wg)
     assert channel.wg_public_key == host_wg == app.wg_public_key()
     assert channel.tunnel_ip == overlay_address(host_wg)
-    # nothing private is made, kept or shown
-    assert channel.wg_private_key == ""
-    assert "wg_private_key" not in repr(channel)
+    # the channel has no WireGuard key of its own, so no private one to keep
+    assert not hasattr(channel, "wg_private_key")
     # the issuer is on the interface, and the host's own key is not a peer
     assert set(interface.peers()) == {issuer_wg}
 

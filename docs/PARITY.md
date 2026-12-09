@@ -408,7 +408,6 @@ Python to Rust.
 | `PrivateChannel.issuer_did` | `app::PrivateChannel::issuer_did` |  |
 | `PrivateChannel.put_record` | `app::PrivateChannel::put_record` |  |
 | `PrivateChannel.tunnel_ip` | `authz::overlay_address` | Of `PrivateChannel::wg_public_key`. |
-| `PrivateChannel.wg_private_key` | none | **Python changes in 0.5.0:** the field goes. It is always empty: a channel has no WireGuard key of its own (ADR 0012). |
 | `PrivateChannel.wg_public_key` | `app::PrivateChannel::wg_public_key` |  |
 
 ## Errors

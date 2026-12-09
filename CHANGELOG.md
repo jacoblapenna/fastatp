@@ -25,6 +25,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
   reach. Pass `wg_interface=` (or a reconciler, whose interface is used).
   A test or a single-process example passes `MemoryWireGuardInterface()`
   itself. Rust already refused (`AppError::NoWireGuard`).
+- `PrivateChannel.wg_private_key` is removed from Python. It has been
+  empty since 0.4.6: a channel has no WireGuard key of its own and is
+  reached through its host's interface (ADR 0012). Code that built a
+  `PrivateChannel` by hand drops the argument; `wg_public_key`, the
+  host's, stays. Rust never had the field.
 
 ### Added
 
