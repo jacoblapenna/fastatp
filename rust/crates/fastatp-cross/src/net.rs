@@ -1,11 +1,19 @@
 //! A Rust peer on real sockets, on the `fastatp` crate alone: its DID
 //! server behind axum, and its resolvers over reqwest.
 //!
-//!   serve-did <state_dir> <domain> <port>
+//!   serve-did <state_dir> <domain> <port> [wg_public_key wg_endpoint]
 //!       Mint or load the did:web identity in `state_dir`, serve its
 //!       documents and chain on 127.0.0.1:<port> with the shelf intake on,
 //!       print one JSON line (`did`, `key`, `slug`) when listening, and
-//!       serve until killed.
+//!       serve until killed. With a WireGuard key, its document
+//!       publishes the key.
+//!   document
+//!       Build the DID document the JSON on stdin asks for (`did`, `key`
+//!       and any of `fragment`, `also_known_as`, `rotation_keys`,
+//!       `next_rotation_key_hashes`, `pds_endpoint`, `wireguard` as
+//!       `[key, endpoint|null]`, `services` as `[id, type, endpoint]`
+//!       triples) and print it as JSON. An option it does not know, or
+//!       one of the wrong shape, is refused.
 //!   resolve <did> [strict]
 //!       Resolve a did:key or did:web, its continuity twin checked; print
 //!       the document as JSON. Exit 1 with the refusal otherwise.
@@ -33,13 +41,24 @@
 //!       `state_dir`, serve its repo on 127.0.0.1:<port>, print one JSON
 //!       line (`did`), follow the peer and print another (`following`).
 //!       It thanks the peer for every note (`noted`) and says when the
-//!       peer thanks it (`thanked`). Each line of stdin is
-//!       `put <rkey> <text>`: write a note.
+//!       peer thanks it (`thanked`). It answers an ask with thanks that
+//!       carry the ask's context, and takes pushed proofs. Each line of
+//!       stdin is one of:
+//!         put <rkey> <text>         write a note
+//!         call <context>            ask the peer, wait for the record
+//!                                   that answers, and say so (`answered`)
+//!         push <url> <rkey> <text>  as a new did:key that hosts nothing,
+//!                                   sign a note and push its proof to
+//!                                   the app at the URL (`pushed`)
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use fastatp::app::PeerApp;
+use fastatp::app::{push_proof, Call, PeerApp};
+use fastatp::authz::WireGuardPeer;
+use fastatp::crypto::{decode_multikey, Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
+use fastatp::did::{DocumentBuilder, Service};
 use fastatp::identity::Identity;
 use fastatp::json;
 use fastatp::mirror::{MirrorError, RepoMirror};
@@ -48,12 +67,101 @@ use fastatp::repo::Repo;
 use fastatp::resolver::{ContinuityResolver, HttpFetch, KeyResolver, Resolver, WebResolver};
 use fastatp::server::{DidServer, Documents, PeerServer, RepoHandle};
 use fastatp::source::{FrameSource, SourceError, WebSocketSource};
+use fastatp::storage::Storage;
 use fastatp_core::sync::FrameError;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 const NOTE: &str = "com.example.crossSyncNote";
 
-fn runtime() -> Result<tokio::runtime::Runtime, String> {
+fn list_of_lists(services: Option<&serde_json::Value>) -> Result<Vec<Vec<String>>, String> {
+    let shape = "services must be a list of [id, type, endpoint]";
+    let Some(services) = services else {
+        return Ok(Vec::new());
+    };
+    let services = services.as_array().ok_or(shape)?;
+    let read = services.iter().map(|service| {
+        let parts = service.as_array()?.iter();
+        parts.map(|part| part.as_str().map(str::to_owned)).collect()
+    });
+    let read: Option<Vec<Vec<String>>> = read.collect();
+    read.ok_or(shape.into())
+}
+
+/// Build the document stdin asks for, on the `fastatp` crate alone.
+pub fn document(args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err("document (the options are JSON on stdin)".into());
+    }
+    let asked: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_reader(std::io::stdin()).map_err(|e| e.to_string())?;
+    const KNOWN: [&str; 9] = [
+        "did",
+        "key",
+        "fragment",
+        "also_known_as",
+        "rotation_keys",
+        "next_rotation_key_hashes",
+        "pds_endpoint",
+        "wireguard",
+        "services",
+    ];
+    if let Some(unknown) = asked.keys().find(|name| !KNOWN.contains(&name.as_str())) {
+        return Err(format!("{unknown} is not an option"));
+    }
+    // an option is absent, or it is of the shape asked for
+    let text = |name: &str| match asked.get(name) {
+        None => Ok(None),
+        Some(serde_json::Value::String(text)) => Ok(Some(text.as_str())),
+        Some(_) => Err(format!("{name} must be a string")),
+    };
+    let strings = |name: &str, items: &[serde_json::Value]| {
+        let texts = items.iter().map(|item| item.as_str().map(str::to_owned));
+        let texts: Option<Vec<String>> = texts.collect();
+        texts.ok_or(format!("{name} must be a list of strings"))
+    };
+    let list = |name: &str| match asked.get(name) {
+        None => Ok(Vec::new()),
+        Some(serde_json::Value::Array(items)) => strings(name, items),
+        Some(_) => Err(format!("{name} must be a list of strings")),
+    };
+    let key = decode_multikey(text("key")?.ok_or("key is required")?).map_err(|e| e.to_string())?;
+    let mut builder = DocumentBuilder::new(text("did")?.ok_or("did is required")?, &key)
+        .also_known_as(list("also_known_as")?)
+        .rotation_keys(list("rotation_keys")?)
+        .next_rotation_key_hashes(list("next_rotation_key_hashes")?);
+    if let Some(fragment) = text("fragment")? {
+        builder = builder.fragment(fragment);
+    }
+    if let Some(endpoint) = text("pds_endpoint")? {
+        builder = builder.pds_endpoint(endpoint);
+    }
+    if let Some(wireguard) = asked.get("wireguard") {
+        let shape = "wireguard must be [key, endpoint or null]";
+        let peer = match wireguard.as_array().map(Vec::as_slice) {
+            Some([serde_json::Value::String(key), endpoint]) => {
+                let peer = WireGuardPeer::new(key.as_str()).map_err(|e| e.to_string())?;
+                match endpoint {
+                    serde_json::Value::Null => peer,
+                    serde_json::Value::String(endpoint) => peer.at(endpoint.as_str()),
+                    _ => return Err(shape.into()),
+                }
+            }
+            _ => return Err(shape.into()),
+        };
+        builder = builder.service(peer.service().map_err(|e| e.to_string())?);
+    }
+    for service in list_of_lists(asked.get("services"))? {
+        let [id, kind, endpoint] = service.as_slice() else {
+            return Err("a service must be [id, type, endpoint]".into());
+        };
+        builder = builder.service(Service::new(id.as_str(), kind.as_str(), endpoint.as_str()));
+    }
+    let document = builder.build().map_err(|e| e.to_string())?;
+    println!("{}", json::from_value(&document));
+    Ok(())
+}
+
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -61,8 +169,12 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 }
 
 pub fn serve_did(args: &[String]) -> Result<(), String> {
-    let [state, domain, port] = args else {
-        return Err("serve-did <state_dir> <domain> <port>".into());
+    let (state, domain, port, wireguard) = match args {
+        [state, domain, port] => (state, domain, port, None),
+        [state, domain, port, key, endpoint] => (state, domain, port, Some((key, endpoint))),
+        _ => {
+            return Err("serve-did <state_dir> <domain> <port> [wg_public_key wg_endpoint]".into())
+        }
     };
     let port: u16 = port.parse().map_err(|_| "port must be a number")?;
     runtime()?.block_on(async {
@@ -74,6 +186,18 @@ pub fn serve_did(args: &[String]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let documents = Arc::new(Documents::new());
         documents.publish(&identity).map_err(|e| e.to_string())?;
+        if let Some((key, endpoint)) = wireguard {
+            let peer = WireGuardPeer::new(key.as_str())
+                .map_err(|e| e.to_string())?
+                .at(endpoint.as_str());
+            let document = identity
+                .document_builder()
+                .map_err(|e| e.to_string())?
+                .service(peer.service().map_err(|e| e.to_string())?)
+                .build()
+                .map_err(|e| e.to_string())?;
+            documents.put_document("", document);
+        }
         let server = DidServer::new(domain.as_str(), documents.clone()).shelf(documents);
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -258,6 +382,7 @@ pub fn follow(args: &[String]) -> Result<(), String> {
 }
 
 const THANKS: &str = "com.example.crossSyncThanks";
+const ASK: &str = "com.example.crossSyncAsk";
 
 pub fn app(args: &[String]) -> Result<(), String> {
     let [state, port, peer_did, peer_firehose] = args else {
@@ -297,6 +422,23 @@ pub fn app(args: &[String]) -> Result<(), String> {
                 Ok(())
             }
         });
+        // an ask is answered with thanks that carry its context
+        let replies = app.clone();
+        app.on(ASK, move |mail| {
+            let replies = replies.clone();
+            async move {
+                let context = mail.context_id().unwrap_or_default().to_owned();
+                let thanks = Value::map(vec![
+                    ("$type", Value::from(THANKS)),
+                    ("to", Value::from(mail.issuer_did.as_str())),
+                    ("context_id", Value::from(context.as_str())),
+                ]);
+                replies.emit(THANKS, &mail.rkey, thanks).await?;
+                Ok(())
+            }
+        });
+        // a proof pushed here goes to the same handlers
+        app.enable_push_intake();
         app.on(THANKS, |mail| async move {
             println!(
                 "{}",
@@ -311,7 +453,7 @@ pub fn app(args: &[String]) -> Result<(), String> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
             .map_err(|e| e.to_string())?;
-        let router = app.server().clone().router();
+        let router = app.router();
         tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router).await {
                 eprintln!("the server stopped: {error}");
@@ -335,6 +477,46 @@ pub fn app(args: &[String]) -> Result<(), String> {
                     app.emit(NOTE, rkey, note)
                         .await
                         .map_err(|e| e.to_string())?;
+                }
+                // ask the peer and wait for the record that answers
+                ["call", context] => {
+                    let ask = Value::map(vec![
+                        ("$type", Value::from(ASK)),
+                        ("context_id", Value::from(*context)),
+                    ]);
+                    let call = Call::reply(THANKS).timeout(Duration::from_secs(30));
+                    let reply = app
+                        .call_url(peer_did, ask, peer_firehose.as_str(), call)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "answered": reply.context_id(), "by": reply.issuer_did,
+                        })
+                    );
+                }
+                // a peer that hosts nothing signs one note and pushes its
+                // proof to the app at the URL
+                ["push", url, rkey, text @ ..] => {
+                    let pen = Signer::generate(SIGNING_ALGORITHM);
+                    let mut poster = Repo::create(pen.did_key(), pen, Storage::memory())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let note = Value::map(vec![
+                        ("$type", Value::from(NOTE)),
+                        ("text", Value::from(text.join(" ").as_str())),
+                    ]);
+                    poster
+                        .put_record(NOTE, rkey, note)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let proof = poster.prove(NOTE, rkey).map_err(|e| e.to_string())?;
+                    push_proof(url, &proof).await.map_err(|e| e.to_string())?;
+                    println!(
+                        "{}",
+                        serde_json::json!({"pushed": rkey, "as": poster.did()})
+                    );
                 }
                 _ => return Err(format!("unknown command: {line}")),
             }

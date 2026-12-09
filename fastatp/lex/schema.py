@@ -71,7 +71,13 @@ class _LexModel(BaseModel):
     # is a malformed document, not a coercible one (strictness pattern from
     # MarshalX/atproto@d2e4214 atproto_lexicon/models.py; verified safe
     # against the full com.atproto corpus round-trip)
-    model_config = ConfigDict(populate_by_name=True, extra="forbid", strict=True)
+    #
+    # extra="allow": a field the lexicon language does not name is not
+    # checked, as the atproto reference does not check it (its zod schemas
+    # are not strict), and is kept, so a document read and written again is
+    # the same document. A lexicon read from the record it is published as
+    # carries at least a ``$type`` beside what the language names.
+    model_config = ConfigDict(populate_by_name=True, extra="allow", strict=True)
 
 
 # --- field-level types --------------------------------------------------------

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fastatp_core::authz::{self, Grant};
+use fastatp_core::challenge::Speaker;
 use fastatp_core::cid::Cid;
 use fastatp_core::crypto::decode_ecdsa_did_key;
 use fastatp_core::dagcbor::{DagCborError, Value};
@@ -16,6 +17,7 @@ use fastatp_core::serve::{self, Listing, Refusal, SyncRoute};
 use fastatp_core::sync::{self, CommitFrame};
 use thiserror::Error;
 
+use super::gate::BrowserGate;
 use super::{Method, Request, Response};
 use crate::json;
 use crate::policy::{RefusedRead, RefusedReadHandler};
@@ -108,11 +110,43 @@ impl ResolvedCaller {
 ///
 /// A gated repo is read only by a caller this names. A server with no
 /// resolver names nobody, so its gated repos refuse everyone: the doorman
-/// fails closed. The resolver says who is asking. Whether that caller may
+/// fails closed. [`PeerServerBuilder::tunnel_callers`] is the resolver
+/// for a peer that admits over WireGuard. The resolver says who is asking. Whether that caller may
 /// read is never its call: that is read from the repo's own records.
 pub trait CallerResolver: Send + Sync {
     /// Who this request comes from.
     fn resolve<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Option<ResolvedCaller>>;
+}
+
+/// A builder's index for the tunnel doorman: which hosted repo granted
+/// the key behind an overlay address, and to whom.
+///
+/// Without one, the doorman reads every hosted repo's capabilities to
+/// name a caller, which suits a peer hosting a few repos and not a host
+/// of many. That host keeps "this address is this DID, granted in this
+/// repo" in its own database, updated as owners write and delete
+/// capabilities in the repos it hosts, and answers from it here.
+///
+/// The index decides nothing. It only says where to look first: an
+/// answer is used once the named repo, read then and there, still holds a
+/// live capability for that DID whose key derives this very address. A
+/// miss, or an answer the repo no longer backs, falls back to reading the
+/// repos. So a stale index costs time and never admits anyone.
+pub trait AddressLookup: Send + Sync {
+    /// The DID an overlay address belongs to and the DID of the repo
+    /// whose capability granted its key, or `None` for a miss.
+    fn lookup(&self, address: std::net::Ipv6Addr) -> BoxFuture<'_, Option<(String, String)>>;
+}
+
+/// How a server learns who is asking.
+#[derive(Clone)]
+enum Callers {
+    /// It does not: a gated repo refuses everyone.
+    Nobody,
+    /// By the tunnel address the request came from.
+    Tunnel,
+    /// By the builder's own resolver.
+    Resolver(Arc<dyn CallerResolver>),
 }
 
 type OwnerRule = Arc<dyn Fn(&Repo) -> Option<String> + Send + Sync>;
@@ -241,6 +275,9 @@ struct Host {
     window: usize,
     stream: Mutex<Stream>,
     announced: async_lock::Mutex<bool>,
+    /// Held across a grant or a revocation in this repo: each reads the
+    /// live capabilities and then writes, and two must not interleave.
+    authz: async_lock::Mutex<()>,
 }
 
 impl Host {
@@ -254,6 +291,7 @@ impl Host {
             window: hosting.backfill_window.unwrap_or(window),
             stream: Mutex::new(Stream::default()),
             announced: async_lock::Mutex::new(false),
+            authz: async_lock::Mutex::new(()),
         }
     }
 
@@ -388,7 +426,11 @@ struct Inner {
     primary: Arc<Host>,
     hosts: RwLock<HashMap<String, Arc<Host>>>,
     backfill_window: usize,
-    resolver: Option<Arc<dyn CallerResolver>>,
+    resolver: Callers,
+    /// Where the tunnel doorman looks first, when the builder keeps an index.
+    tunnel_lookup: Option<Arc<dyn AddressLookup>>,
+    /// Names browser callers, when the server has one.
+    gate: Option<BrowserGate>,
     on_refused_read: RwLock<Option<Arc<dyn RefusedReadHandler>>>,
 }
 
@@ -452,7 +494,9 @@ impl Inner {
 pub struct PeerServerBuilder {
     repo: Repo,
     backfill_window: usize,
-    resolver: Option<Arc<dyn CallerResolver>>,
+    resolver: Callers,
+    tunnel_lookup: Option<Arc<dyn AddressLookup>>,
+    gate: Option<BrowserGate>,
 }
 
 impl PeerServerBuilder {
@@ -463,10 +507,51 @@ impl PeerServerBuilder {
         self
     }
 
-    /// The doorman's identity seam for gated repos. Without one, a gated
-    /// repo refuses everyone.
+    /// The doorman's identity seam for gated repos. Without one, and
+    /// without [`tunnel_callers`](Self::tunnel_callers), a gated repo
+    /// refuses everyone.
     pub fn caller_resolver(mut self, resolver: impl CallerResolver + 'static) -> Self {
-        self.resolver = Some(Arc::new(resolver));
+        self.resolver = Callers::Resolver(Arc::new(resolver));
+        self
+    }
+
+    /// Name a caller by the tunnel address its request came from: the
+    /// subject of a live capability, in a repo hosted here, whose
+    /// WireGuard key derives that address
+    /// ([`PeerServer::tunnel_caller`]). This is the doorman for a peer
+    /// that admits with [`Reconciler::grant`](crate::authz::Reconciler::grant).
+    ///
+    /// Choosing it is saying that an overlay address can only reach this
+    /// server through its WireGuard interface, where the kernel has
+    /// already checked the key. That holds when the interface owns the
+    /// overlay prefix, as a configured one does. Do not choose it for a
+    /// server whose carrier would hand over a source address somebody
+    /// else could have written, such as a forwarded-for header.
+    pub fn tunnel_callers(mut self) -> Self {
+        self.resolver = Callers::Tunnel;
+        // the last choice is the whole choice: no index from an earlier one
+        self.tunnel_lookup = None;
+        self
+    }
+
+    /// [`tunnel_callers`](Self::tunnel_callers), asking `lookup` where to
+    /// look before reading every hosted repo: the doorman for a host of
+    /// many repos. See [`AddressLookup`] for what the index is trusted
+    /// with, which is nothing.
+    pub fn tunnel_callers_with(mut self, lookup: impl AddressLookup + 'static) -> Self {
+        self.resolver = Callers::Tunnel;
+        self.tunnel_lookup = Some(Arc::new(lookup));
+        self
+    }
+
+    /// Let browsers read gated repos here: the server answers
+    /// [`CHALLENGE_PATH`](super::CHALLENGE_PATH) with a nonce, and a
+    /// request that carries a pen's signed answer is named by `gate`
+    /// ([`PeerServer::browser_caller`]) when the server's own resolver
+    /// names nobody. A caller with a tunnel address or one your resolver
+    /// knows is still named that way first.
+    pub fn browser_gate(mut self, gate: BrowserGate) -> Self {
+        self.gate = Some(gate);
         self
     }
 
@@ -484,6 +569,8 @@ impl PeerServerBuilder {
                 hosts: RwLock::new(hosts),
                 backfill_window: self.backfill_window,
                 resolver: self.resolver,
+                tunnel_lookup: self.tunnel_lookup,
+                gate: self.gate,
                 on_refused_read: RwLock::new(None),
             }),
         }
@@ -548,7 +635,9 @@ impl PeerServer {
         PeerServerBuilder {
             repo,
             backfill_window: DEFAULT_BACKFILL,
-            resolver: None,
+            resolver: Callers::Nobody,
+            tunnel_lookup: None,
+            gate: None,
         }
     }
 
@@ -633,6 +722,16 @@ impl PeerServer {
         self.inner.dids()
     }
 
+    /// The handle of the repo hosted for `did`, or none if no such repo
+    /// is hosted or its time has passed: an expired repo is retired here.
+    pub async fn hosted(&self, did: &str) -> Option<RepoHandle> {
+        let host = self.resolve_host(Some(did)).await?;
+        Some(RepoHandle {
+            inner: self.inner.clone(),
+            host,
+        })
+    }
+
     /// The host for `did` (the primary for none), unless its time has
     /// passed: an expired repo is retired here, on the next request for it.
     async fn resolve_host(&self, did: Option<&str>) -> Option<Arc<Host>> {
@@ -650,10 +749,133 @@ impl PeerServer {
     }
 
     async fn resolve_caller(&self, request: &Request) -> Option<ResolvedCaller> {
-        match &self.inner.resolver {
-            Some(resolver) => resolver.resolve(request).await,
-            None => None,
+        let named = match &self.inner.resolver {
+            Callers::Resolver(resolver) => resolver.resolve(request).await,
+            Callers::Tunnel => self.tunnel_caller(request).await,
+            Callers::Nobody => None,
+        };
+        match named {
+            Some(caller) => Some(caller),
+            // a caller the first plane has no name for may be a browser
+            None => self.browser_caller(request).await,
         }
+    }
+
+    /// Who `request` comes from, going by the signed challenge it
+    /// carries: the answer of this server's browser gate
+    /// ([`PeerServerBuilder::browser_gate`]), for a resolver of your own
+    /// to fall back on. `None` without a gate, and for every knock that
+    /// fails.
+    ///
+    /// A pen that names no issuer is itself, proved by its signature. One
+    /// that names an issuer is that issuer only while a chain of
+    /// delegation records, each present now in its issuer's repo hosted
+    /// here, runs from the issuer down to the pen. A repo this server
+    /// does not host, or one whose hosting has run out, vouches for
+    /// nobody.
+    ///
+    /// The knock names one repo (`did`), and its nonce is spent by the
+    /// asking: call this once for a request.
+    pub async fn browser_caller(&self, request: &Request) -> Option<ResolvedCaller> {
+        let knock = self.inner.gate.as_ref()?.knock(request).await?;
+        let issuer = match knock.speaker {
+            // a documentless did:key speaks only for itself, and proved it
+            Speaker::Pen => return Some(ResolvedCaller::signature(knock.pen)),
+            Speaker::Issuer(issuer) => issuer,
+        };
+        // rooted in the issuer's own repo: that repo's word
+        crate::authz::walk_delegation_chain(&knock.pen, &issuer, self, now_micros())
+            .await
+            .map(|_| ResolvedCaller::by_repo(issuer.clone(), &issuer))
+    }
+
+    /// Who `request` comes from, going by the tunnel address it came
+    /// from: the subject of a live capability, in a repo hosted here,
+    /// whose WireGuard key derives exactly that address
+    /// ([`overlay_address`](crate::authz::overlay_address)). `None` when
+    /// the address is not known or no such capability is held.
+    ///
+    /// It is what [`PeerServerBuilder::tunnel_callers`] asks, here for a
+    /// [`CallerResolver`] of your own to fall back on. The answer is read
+    /// from the repos each time, so a revoked grant names nobody the
+    /// moment its record is gone. The caller is proved by the repo that
+    /// granted it and by no other: a grant makes nobody an owner of
+    /// another repo. When one key is granted in several repos here, the
+    /// repo the request asks for is the one that says who the caller is.
+    ///
+    /// Every hosted repo's capabilities are read on each call, which
+    /// suits a peer hosting a few repos. A host of many gives the server
+    /// an index of address to repo
+    /// ([`PeerServerBuilder::tunnel_callers_with`]): the repo asked for is
+    /// read first, then the repo the index names, and the rest only when
+    /// neither names the caller.
+    pub async fn tunnel_caller(&self, request: &Request) -> Option<ResolvedCaller> {
+        let std::net::IpAddr::V6(address) = request.remote? else {
+            return None;
+        };
+        let asked = request.query.iter().find(|(name, _)| name == "did");
+        let asked = asked.map_or(self.inner.primary.did.as_str(), |(_, did)| did.as_str());
+        if let Some(lookup) = &self.inner.tunnel_lookup {
+            // the repo being asked for speaks first, with or without an
+            // index: what the index says must never change who that repo
+            // says the caller is
+            if let Some(caller) = self.granted_in(asked, address, None).await {
+                return Some(caller);
+            }
+            if let Some((did, repo)) = lookup.lookup(address).await {
+                // a hit is only where to look: the repo it names must
+                // still say so, for this DID and this address
+                if let Some(caller) = self.granted_in(&repo, address, Some(&did)).await {
+                    return Some(caller);
+                }
+            }
+        }
+        let mut hosts: Vec<Arc<Host>> = {
+            let hosts = self.inner.hosts.read();
+            let hosts = hosts.unwrap_or_else(|poisoned| poisoned.into_inner());
+            hosts.values().cloned().collect()
+        };
+        // the repo being asked for speaks first: one key may be granted
+        // under different DIDs in different repos, and the caller is
+        // whoever the repo it is reading says it is
+        hosts.sort_by_key(|host| host.did != asked);
+        let now = SystemTime::now();
+        for host in hosts.iter().filter(|host| !host.is_expired(now)) {
+            let repo = host.repo.read().await;
+            let held = crate::authz::live_capabilities(&repo, now_micros());
+            let granted = held.into_iter().find(|(_, (_, capability))| {
+                // a key that is not one grants nobody
+                let key = capability.wg_public_key.as_deref();
+                key.and_then(|key| crate::authz::overlay_address(key).ok()) == Some(address)
+            });
+            if let Some((subject, _)) = granted {
+                return Some(ResolvedCaller::by_repo(subject, &host.did));
+            }
+        }
+        None
+    }
+
+    /// The caller the repo `repo_did`, hosted here and not expired, names
+    /// for an overlay address: the subject of a live capability whose key
+    /// derives it. With `only`, no other subject will do.
+    async fn granted_in(
+        &self,
+        repo_did: &str,
+        address: std::net::Ipv6Addr,
+        only: Option<&str>,
+    ) -> Option<ResolvedCaller> {
+        let host = self.inner.host(repo_did)?;
+        if host.is_expired(SystemTime::now()) {
+            return None;
+        }
+        let repo = host.repo.read().await;
+        let held = crate::authz::live_capabilities(&repo, now_micros());
+        let (subject, _) = held.into_iter().find(|(subject, (_, capability))| {
+            let key = capability.wg_public_key.as_deref();
+            only.is_none_or(|only| only == subject)
+                && key.and_then(|key| crate::authz::overlay_address(key).ok()) == Some(address)
+        })?;
+        Some(ResolvedCaller::by_repo(subject, &host.did))
     }
 
     /// The doorman's answer for a read of `host` by `caller`. A public
@@ -780,6 +1002,11 @@ impl PeerServer {
     pub async fn handle(&self, request: Request) -> Response {
         if request.method != Method::Get {
             return Response::error(405, "MethodNotAllowed", "only GET is answered");
+        }
+        if let Some(gate) = &self.inner.gate {
+            if request.path == super::CHALLENGE_PATH {
+                return gate.challenge();
+            }
         }
         let answer = match serve::sync_route(&request.path) {
             Some(SyncRoute::GetRepo) => self.get_repo(&request).await,
@@ -965,6 +1192,33 @@ impl PeerServer {
                 Subscription::ended()
             }
         }
+    }
+}
+
+/// A server answers a walk from the repos it hosts: one it does not
+/// host, or one whose hosting has run out, vouches for nobody.
+impl crate::authz::DelegationSource for PeerServer {
+    fn delegations<'a>(
+        &'a self,
+        did: &'a str,
+        now_micros: i64,
+    ) -> BoxFuture<'a, Option<Vec<(String, crate::authz::Delegation)>>> {
+        Box::pin(async move {
+            let host = {
+                let hosts = self.inner.hosts.read();
+                let hosts = hosts.unwrap_or_else(|poisoned| poisoned.into_inner());
+                hosts.get(did).cloned()
+            }?;
+            if host.is_expired(SystemTime::now()) {
+                return None;
+            }
+            let repo = host.repo.read().await;
+            Some(crate::authz::live_delegations_in(
+                &*repo,
+                now_micros,
+                Some(did),
+            ))
+        })
     }
 }
 
@@ -1278,6 +1532,11 @@ impl RepoHandle {
         self.host.expires_at
     }
 
+    /// Held across one grant or revocation in this repo.
+    pub(crate) async fn authz_lock(&self) -> async_lock::MutexGuard<'_, ()> {
+        self.host.authz.lock().await
+    }
+
     /// The repo, to read. Writers wait while this is held.
     pub async fn repo(&self) -> RepoRead<'_> {
         RepoRead(self.host.repo.read().await)
@@ -1377,7 +1636,7 @@ impl RepoHandle {
     }
 }
 
-fn now_micros() -> i64 {
+pub(crate) fn now_micros() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_micros().min(i64::MAX as u128) as i64)
@@ -1388,7 +1647,8 @@ pub(crate) fn now_iso() -> String {
     iso(now_micros())
 }
 
-fn iso(micros: i64) -> String {
+/// A time, in microseconds since 1970, as atproto writes one.
+pub(crate) fn iso(micros: i64) -> String {
     let (seconds, fraction) = (micros.div_euclid(1_000_000), micros.rem_euclid(1_000_000));
     let (days, second_of_day) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
     // days since 1970-01-01 to a civil date (Howard Hinnant's algorithm)
@@ -1435,7 +1695,12 @@ impl PeerServer {
                 let server = server.clone();
                 async move {
                     let request = super::carry::head(Method::Get, &uri, &extensions);
-                    upgrade.on_upgrade(move |socket| carry_firehose(server, request, socket))
+                    // Joined before the handshake is answered: a subscriber
+                    // that has connected is one the next commit reaches.
+                    // Joining after it left a moment in which a follower
+                    // was connected and a record written then passed it by.
+                    let subscription = server.subscribe(&request).await;
+                    upgrade.on_upgrade(move |socket| carry_firehose(subscription, socket))
                 }
             }
         };
@@ -1455,14 +1720,9 @@ impl PeerServer {
 
 /// Send a subscriber its frames until the stream ends or it goes away.
 #[cfg(feature = "axum")]
-async fn carry_firehose(
-    server: PeerServer,
-    request: Request,
-    mut socket: axum::extract::ws::WebSocket,
-) {
+async fn carry_firehose(mut subscription: Subscription, mut socket: axum::extract::ws::WebSocket) {
     use axum::extract::ws::Message;
 
-    let mut subscription = server.subscribe(&request).await;
     loop {
         tokio::select! {
             frame = subscription.next() => match frame {

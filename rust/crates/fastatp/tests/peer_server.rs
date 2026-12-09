@@ -799,6 +799,10 @@ fn a_repo_hosted_for_a_time_is_retired_and_its_subscribers_cut() {
             .unwrap();
         assert!(handle.expires_at().is_some());
         assert!(server.reap_expired().await.is_empty());
+        // the server gives the handle of a repo it hosts, by DID
+        let found = server.hosted(&channel_did).await.unwrap();
+        assert_eq!(found.did(), channel_did);
+        assert!(server.hosted("did:key:zNobodyHostedHere").await.is_none());
         let mut feed = server
             .subscribe(&firehose().with_query("did", &channel_did))
             .await;
@@ -814,6 +818,7 @@ fn a_repo_hosted_for_a_time_is_retired_and_its_subscribers_cut() {
         assert_eq!(feed.next().await, None);
         let read = Request::get(GET_REPO_PATH).with_query("did", &channel_did);
         assert_eq!(server.handle(read).await.status, 404);
+        assert!(server.hosted(&channel_did).await.is_none());
         assert_eq!(server.hosts(), vec![did.clone()]);
         // taking it down twice is nothing to do; the primary stays
         server.unregister(&channel_did).await.unwrap();
@@ -845,6 +850,14 @@ fn a_repo_hosted_for_a_time_is_retired_and_its_subscribers_cut() {
             .await
             .unwrap();
         assert_eq!(server.reap_expired().await, vec![idle_did]);
+        // nor is one handed out: asking for it retires it
+        let (late, _pen, _storage) = repo().await;
+        let late_did = late.did().to_owned();
+        server
+            .register(late, Hosting::public().expires_at(hour_ago))
+            .await
+            .unwrap();
+        assert!(server.hosted(&late_did).await.is_none());
         assert_eq!(server.hosts(), vec![did]);
     });
 }

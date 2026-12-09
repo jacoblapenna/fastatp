@@ -164,7 +164,7 @@ def test_the_tree_carries_one_version() -> None:
 
 def test_published_crates_carry_the_license() -> None:
     """A crate is packaged from its own folder, so each published one holds a copy."""
-    for crate in ("fastatp", "fastatp-core"):
+    for crate in ("fastatp", "fastatp-core", "fastatp-macros"):
         copy = REPO / "rust/crates" / crate / "LICENSE"
         assert copy.read_bytes() == (REPO / "LICENSE").read_bytes(), crate
 

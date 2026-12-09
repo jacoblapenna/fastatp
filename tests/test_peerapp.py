@@ -264,6 +264,55 @@ async def test_call_correlates_reply(two_apps):
     assert reply.price == "1.09" and reply.context_id == ctx
 
 
+async def test_call_is_answered_only_by_the_peer_that_was_called(two_apps):
+    """A record of the reply's type and context from anyone else this app
+    hears is not the reply: only the called peer's record answers."""
+    agent, tool = two_apps
+    await tool.app.admit(agent.did)
+    ctx = generate_tid()
+    waiting = asyncio.create_task(
+        agent.app.call(
+            tool.did,
+            QuoteRequest(context_id=ctx, pair="EURUSD"),
+            reply_type=Quote,
+            source=_src(tool, agent),
+            timeout=5,
+        )
+    )
+    await asyncio.sleep(0.05)
+
+    def heard(issuer: str, price: str) -> Envelope:
+        quote = Quote(context_id=ctx, price=price)
+        return Envelope(
+            issuer_did=issuer,
+            record_cid=quote.cid(),
+            received_at="2026-01-01T00:00:00Z",
+            record=quote,
+            collection=Quote.nsid,
+            rkey=generate_tid(),
+        )
+
+    # the very same content, so the same CID: it is not the reply, and it
+    # does not use up the real one by being seen first
+    await agent.app._enqueue("did:web:eve.example", heard("did:web:eve.example", "1.09"))
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+
+    # one call waits for a given reply at a time
+    with pytest.raises(ValueError, match="already waiting"):
+        await agent.app.call(
+            tool.did,
+            QuoteRequest(context_id=ctx, pair="EURUSD"),
+            reply_type=Quote,
+            source=_src(tool, agent),
+            timeout=5,
+        )
+    assert not waiting.done()
+
+    await agent.app._enqueue(tool.did, heard(tool.did, "1.09"))
+    assert (await waiting).price == "1.09"
+
+
 async def test_call_local_timeout_raises_without_reply(two_apps):
     agent, tool = two_apps
     await tool.app.admit(agent.did)  # agent may reach the tool (to hear a reply)
@@ -401,6 +450,13 @@ async def test_publish_schemas_only_advertised(two_apps):
     ids = {doc["id"] for doc in published}
     assert ids == {QuoteRequest.nsid}  # only the advertised lexicon
     assert tool.server.repo.record_count("com.atproto.lexicon.schema") == 1
+
+    # as atproto publishes a lexicon: the record's key is the NSID, so
+    # publishing again replaces it
+    await tool.app.publish_schemas()
+    assert tool.server.repo.record_count("com.atproto.lexicon.schema") == 1
+    record = tool.server.repo.get_record("com.atproto.lexicon.schema", QuoteRequest.nsid)
+    assert record == {**published[0], "$type": "com.atproto.lexicon.schema"}
 
 
 # --- focused unit coverage: error branches, ordering, transport helper --------
@@ -589,3 +645,132 @@ async def test_push_intake_off_by_default(two_apps):
     async with httpx.AsyncClient(transport=transport, base_url="http://tool") as client:
         resp = await client.post(PUSH_INTAKE_PATH, content=b"x")
         assert resp.status_code == 404  # route absent — nothing to probe
+
+
+async def test_a_followed_attestation_survives_a_reconcile_and_a_failed_one_leaves_nothing():
+    """The peer added for an attested channel has no capability in the app's
+    repo, so a reconcile must be told to keep it; and a follow that does not
+    open, or cannot be tried, leaves no peer on the interface."""
+    import base64
+
+    from fastatp import Peer, PeerApp, PeerServer, crypto
+    from fastatp.authz import MemoryWireGuardInterface, WireGuardReconciler
+    from fastatp.authz.attestation import build_attestation
+    from fastatp.authz.wireguard import overlay_address
+
+    key = crypto.generate_keypair("k256")
+    server = await PeerServer.create(
+        Peer(did=crypto.encode_did_key(key.public_key()), signing_key=key)
+    )
+    interface = MemoryWireGuardInterface()
+    app = PeerApp(server, reconciler=WireGuardReconciler(server, interface, resolver=None))
+    channel_key = crypto.generate_keypair("k256")
+    channel_did = crypto.encode_did_key(channel_key.public_key())
+    wg_key = base64.b64encode(bytes(range(1, 33))).decode()
+    pointer = build_attestation(
+        context_id="request-1",
+        ephemeral_did=channel_did,
+        wg_public_key=wg_key,
+        expires_at="2099-01-01T00:00:00.000Z",
+    )
+
+    # no URL: the host is dialled at the address its key derives, inside
+    # the tunnel, and the channel is asked for by its DID (ADR 0012)
+    dialled: list[str | None] = []
+    follow = app.follow
+
+    async def not_really(did, *, source=None, firehose_url=None, start_cursor=0):
+        dialled.append(firehose_url)
+        raise OSError("unreachable")
+
+    app.follow = not_really  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        await app.follow_attested(pointer)
+    app.follow = follow  # type: ignore[method-assign]
+    address = overlay_address(wg_key)
+    assert dialled == [f"ws://[{address}]/xrpc/com.atproto.sync.subscribeRepos?did={channel_did}"]
+    assert interface.peers() == {} and interface.endpoints() == {}
+
+    # an attestation that says where to send is where a new peer is sent,
+    # and a peer that was here already keeps the address it had
+    located = build_attestation(
+        context_id="request-2",
+        ephemeral_did=channel_did,
+        wg_public_key=wg_key,
+        expires_at="2099-01-01T00:00:00.000Z",
+        host="host.example:51820",
+    )
+
+    class Open:
+        async def open(self) -> None: ...
+        async def __aiter__(self):
+            await asyncio.Event().wait()
+            yield b""
+
+        def advance(self, cursor: int) -> None: ...
+        async def checkpoint(self, did: str):
+            return None
+
+        async def close(self) -> None: ...
+
+    await app.follow_attested(located, source=Open())
+    assert interface.endpoints() == {wg_key: "host.example:51820"}
+    await app.unfollow(channel_did)
+    assert interface.peers() == {} and interface.endpoints() == {}
+    interface.add_peer(wg_key, "fd5a::9/128")
+    interface.set_endpoint(wg_key, "known.example:51820")
+    await app.follow_attested(located, source=Open())
+    assert interface.endpoints() == {wg_key: "known.example:51820"}
+    await app.unfollow(channel_did)
+    interface.remove_peer(wg_key)
+
+    class Unreachable:
+        async def open(self) -> None:
+            raise OSError("unreachable")
+
+    with pytest.raises(OSError):
+        await app.follow_attested(pointer, source=Unreachable())
+    assert interface.peers() == {}
+    assert wg_key not in app.reconciler.pinned_pubkeys
+    # and a peer that was there already gets back what it had
+    interface.add_peer(wg_key, "fd5a::9/128")
+    with pytest.raises(OSError):
+        await app.follow_attested(pointer, source=Unreachable())
+    assert interface.peers() == {wg_key: "fd5a::9/128"}
+    interface.remove_peer(wg_key)
+
+    class Quiet:
+        async def open(self) -> None: ...
+        async def __aiter__(self):
+            await asyncio.Event().wait()
+            yield b""
+
+        def advance(self, cursor: int) -> None: ...
+        async def checkpoint(self, did: str):
+            return None
+
+        async def close(self) -> None: ...
+
+    await app.follow_attested(pointer, source=Quiet())
+    assert wg_key in interface.peers()
+    await app.reconciler.reconcile()
+    assert wg_key in interface.peers()
+    # following it again, by whatever key, opens nothing and so changes nothing
+    other_key = base64.b64encode(bytes(range(2, 34))).decode()
+    again = build_attestation(
+        context_id="request-1",
+        ephemeral_did=channel_did,
+        wg_public_key=other_key,
+        expires_at="2099-01-01T00:00:00.000Z",
+    )
+    await app.follow_attested(again, source=Unreachable())
+    assert set(interface.peers()) == {wg_key}
+    # the peer is there for the follow, and goes when it ends
+    await app.unfollow(channel_did)
+    assert interface.peers() == {}
+    assert wg_key not in app.reconciler.pinned_pubkeys
+    # unless a capability names the same key by then
+    await app.follow_attested(pointer, source=Quiet())
+    await app.admit(channel_did, wg_public_key=wg_key)
+    await app.aclose()
+    assert wg_key in interface.peers()

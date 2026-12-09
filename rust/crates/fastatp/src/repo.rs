@@ -416,6 +416,59 @@ impl Repo {
         })
     }
 
+    /// A frozen repo whose first state is a checkpoint its owner pushed:
+    /// what a host does when it is asked to keep a repo it has no pen
+    /// for. The CAR's commit must be `did`'s and must verify under
+    /// `verify_key`, the owner's key as the host knows it (from the
+    /// owner's DID document, or the DID itself when it is a `did:key`).
+    /// Later pushes go through [`import_car`](Repo::import_car).
+    ///
+    /// Fails with [`RepoError::AlreadyExists`] when the storage already
+    /// holds a head for `did`.
+    pub async fn from_car(
+        did: impl Into<String>,
+        data: &[u8],
+        verify_key: &AnyPublicKey,
+        storage: Storage,
+    ) -> Result<Repo, RepoError> {
+        let did = did.into();
+        let (commit, _entries, blocks) = read_car(data, Some(verify_key))?;
+        if commit.did != did {
+            return Err(RepoError::Invalid(format!(
+                "CAR is for {}, not {did}",
+                commit.did
+            )));
+        }
+        check_rev(&commit.rev)?;
+        if storage.heads.load(&did).await?.is_some() {
+            return Err(RepoError::AlreadyExists(did));
+        }
+        // which blocks this CAR brought: one the store already held may
+        // be another repo's, and is never this call's to remove
+        let mut brought = HashSet::new();
+        for (cid, block) in &blocks {
+            if !storage.blocks.has(cid)? {
+                brought.insert(cid.clone());
+            }
+            storage.blocks.put(cid, block)?; // blocks before head, always
+        }
+        let head = Head {
+            cid: commit.cid(),
+            seq: 0,
+        };
+        if !storage.heads.swap(&did, None, &head).await? {
+            // another writer made the head meanwhile. The blocks stay: a
+            // block nothing reaches is harmless, and one of these may be
+            // one that head reaches
+            return Err(RepoError::AlreadyExists(did));
+        }
+        let repo = Repo::open(did, None, storage).await?;
+        // a checkpoint may carry blocks its own commit does not reach: the
+        // signature says nothing for those, and a host does not keep them
+        repo.collect_orphans(brought)?;
+        Ok(repo)
+    }
+
     /// Remove the tree blocks a genesis added and will not use, except any
     /// the head now in the store reaches: another creator may have added the
     /// same empty tree at the same moment and won. A head that cannot be

@@ -288,15 +288,25 @@ class _HostedRepo:
             with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait((_EVICTED, b""))
 
-    async def catch_up(self, websocket: WebSocket, cursor: int | None) -> int | None:
-        """Replay history for a cursor; returns the last seq sent (or None to stop)."""
+    async def catch_up(
+        self, websocket: WebSocket, cursor: int | None, *, joined_at: int | None = None
+    ) -> int | None:
+        """Replay history for a cursor; returns the last seq sent (or None to stop).
+
+        ``joined_at`` is the seq the stream stood at when the subscriber's
+        queue was joined to it. A subscriber that asked for the live tail
+        is owed everything after that, not everything after now: a commit
+        that landed in between is in its queue, and must not be skipped.
+        """
         await self.announce()  # a subscriber is the first thing some hosts hear
         # where the stream starts for this cursor is the core's rule
         plan = _core.doorman_catch_up(
             cursor, self.seq, self._backfill[0][0] if self._backfill else None
         )
         if plan == "live":
-            return self.seq  # live tail only
+            # live tail only: from the join, or from the cursor when the
+            # subscriber already holds what was written since
+            return self.seq if joined_at is None else max(joined_at, cursor or 0)
         assert cursor is not None
         if plan == "future":
             await websocket.send_bytes(_refusal_frame(_core.serve_future_cursor(cursor, self.seq)))
@@ -1146,28 +1156,42 @@ class PeerServer:
     # --- firehose --------------------------------------------------------------
 
     async def _subscribe(self, websocket: WebSocket) -> None:
-        await websocket.accept()
         did = websocket.query_params.get("did")
         host = await self._open_read(websocket, did)
-        if host is None:
-            await websocket.send_bytes(_refusal_frame(_repo_not_found(did)))
-            await websocket.close()
-            return
         cursor = _core.serve_cursor(websocket.query_params.get("cursor"))
-        if isinstance(cursor, tuple):
-            await websocket.send_bytes(_refusal_frame(cursor))
+
+        async def refuse(refusal: tuple[int, str, str]) -> None:
+            await websocket.accept()
+            await websocket.send_bytes(_refusal_frame(refusal))
             await websocket.close()
-            return
+
+        if host is None:
+            return await refuse(_repo_not_found(did))
+        if isinstance(cursor, tuple):
+            return await refuse(cursor)
 
         queue: asyncio.Queue[tuple[int, bytes]] = asyncio.Queue(
             maxsize=max(host.backfill_window, 8)
         )
+        # Joined before the handshake is answered: a subscriber that has
+        # connected is one the next commit reaches. Joining after it left a
+        # moment in which a follower was connected and a record written then
+        # passed it by. The announcement comes first, so its frames are
+        # history to this subscriber, and the seq is read in the same step
+        # as the join: whatever is written from here on is in the queue.
+        await host.announce()
+        joined_at = host.seq
         host._queues.add(queue)
+        try:
+            await websocket.accept()
+        except BaseException:
+            host._queues.discard(queue)
+            raise
         # listen for client disconnect (and server shutdown) concurrently:
         # a send-only loop would block on the queue forever and stall shutdown
         receiver = asyncio.create_task(self._wait_disconnect(websocket))
         try:
-            last_sent = await host.catch_up(websocket, cursor)
+            last_sent = await host.catch_up(websocket, cursor, joined_at=joined_at)
             if last_sent is None:
                 return  # FutureCursor: closed
             while not receiver.done():

@@ -23,6 +23,7 @@ mod resolve;
 mod serve;
 mod sync;
 mod syntax;
+mod wireguard;
 
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -120,6 +121,21 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(syntax::syntax_cid, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_at_uri, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_grapheme_len, module)?)?;
+    module.add(
+        "WIREGUARD_OVERLAY_PREFIX",
+        pyo3::types::PyBytes::new(module.py(), &fastatp_core::wireguard::OVERLAY_PREFIX),
+    )?;
+    module.add_function(wrap_pyfunction!(wireguard::wireguard_check_key, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        wireguard::wireguard_overlay_address,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(wireguard::wireguard_build_uri, module)?)?;
+    module.add_function(wrap_pyfunction!(wireguard::wireguard_parse_uri, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        wireguard::wireguard_check_endpoint,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(authz::authz_is_expired, module)?)?;
     module.add_function(wrap_pyfunction!(authz::authz_rkey_minted, module)?)?;
     module.add_function(wrap_pyfunction!(authz::authz_newest_live, module)?)?;

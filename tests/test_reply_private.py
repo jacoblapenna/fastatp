@@ -129,7 +129,7 @@ async def test_reply_private_without_self_attestation_is_a_clear_error():
         assert "self-attestation" in str(e)
 
 
-async def test_reply_private_allocates_distinct_channel_ips():
+async def test_two_reply_channels_are_two_repos_behind_one_interface_key():
     app, _server, _key = await _tool_app()
     r1, att1 = _requester()
     r2 = crypto.generate_keypair("k256")
@@ -149,5 +149,8 @@ async def test_reply_private_allocates_distinct_channel_ips():
     ctx2 = _envelope(WantAd(context_id="ctx-2", need="b"), r2_did)
     ch1 = await app.reply_private(ctx1, Result(context_id=CTX, finding="1"))
     ch2 = await app.reply_private(ctx2, Result(context_id="ctx-2", finding="2"))
-    assert ch1.tunnel_ip != ch2.tunnel_ip
+    # two repos, each with its own signing key, told apart by DID...
     assert ch1.did != ch2.did
+    # ...and one way in: the host's interface, under its one key (ADR 0012)
+    assert ch1.wg_public_key == ch2.wg_public_key == app.wg_public_key()
+    assert ch1.tunnel_ip == ch2.tunnel_ip

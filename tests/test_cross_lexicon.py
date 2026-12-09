@@ -1,0 +1,303 @@
+"""One lexicon, written in Pydantic and with the Rust derive (ADR 0011).
+
+The two must export the same ``lexicon: 1`` document and give the same answer
+on the same records. Skips cleanly when no Rust toolchain is present.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Annotated, Any
+
+import annotated_types
+import pytest
+from pydantic import BaseModel, Field
+
+from fastatp import Lexicon, Peer, PeerApp, PeerServer, Repo, crypto
+from fastatp.lex.schema import LexiconCatalog
+from fastatp.lex.types import (
+    Blob,
+    Bytes,
+    CidLink,
+    Datetime,
+    Did,
+    KnownValues,
+    MaxGraphemes,
+    MaxLength,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+RUST_DIR = REPO_ROOT / "rust"
+CARGO = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
+if not (Path(CARGO).exists() and RUST_DIR.exists()):
+    pytest.skip("rust toolchain/workspace not present", allow_module_level=True)
+
+CID = "bafyreiclp443lavogvhj3d2ob2cxbfuscni2k5jk7bebjzg7khl3esabwq"
+
+
+# The same types as rust/crates/fastatp-cross/src/lexicon.rs.
+class Place(BaseModel):
+    name: Annotated[str, MaxGraphemes(64)]
+    tags: Annotated[list[str], annotated_types.MaxLen(3)] | None = None
+
+
+class Sensor(Lexicon):
+    """A sensor that takes readings."""
+
+    nsid = "com.example.telemetry.sensor"
+    owner: Did
+
+
+class Reading(Lexicon):
+    """A pressure reading
+    from one sensor."""
+
+    nsid = "com.example.telemetry.reading"
+    record_key = "any"
+    pressure_psi: Annotated[int, annotated_types.Ge(0), annotated_types.Le(10000)]
+    note: Annotated[str, MaxLength(1000), MaxGraphemes(300)] | None = None
+    taken_at: Datetime = Field(alias="takenAt", description="When it was taken.")
+    sensor: Did
+    unit: Annotated[str, KnownValues(["psi", "kpa"])] | None = None
+    ok: bool
+    place: Place | None = None
+    raw: Bytes | None = None
+    photo: Blob | None = None
+    previous: CidLink | None = None
+    extra: Any | None = None
+    source: Sensor | None = None
+    samples: list[int] | None = None
+    about: Sensor | None = None  # see test_the_union_is_written_differently
+
+
+@pytest.fixture(scope="session")
+def cross_bin() -> Path:
+    env = dict(os.environ, PATH=f"{Path(CARGO).parent}:{os.environ.get('PATH', '')}")
+    subprocess.run(
+        [CARGO, "build", "-q", "-p", "fastatp-cross"],
+        cwd=RUST_DIR,
+        env=env,
+        check=True,
+        timeout=600,
+    )
+    return RUST_DIR / "target" / "debug" / "fastatp-cross"
+
+
+def _rust(cross_bin: Path, *args: str) -> Any:
+    result = subprocess.run(
+        [str(cross_bin), "lexicon", *args], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def _canonical(doc: Any) -> str:
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def test_the_sensor_document_is_the_same(cross_bin):
+    assert _canonical(_rust(cross_bin, "doc", "sensor")) == _canonical(Sensor.to_lexicon_json())
+
+
+def test_the_reading_document_is_the_same_but_for_the_union(cross_bin):
+    rust = _rust(cross_bin, "doc", "reading")
+    python = Reading.to_lexicon_json()
+    # Pydantic has no way to write a union of one: `about` is a plain ref
+    # there. Everything else is the same document, byte for byte.
+    assert rust["defs"]["main"]["record"]["properties"].pop("about") == {
+        "type": "union",
+        "refs": ["com.example.telemetry.sensor"],
+    }
+    assert python["defs"]["main"]["record"]["properties"].pop("about") == {
+        "type": "ref",
+        "ref": "com.example.telemetry.sensor",
+    }
+    assert _canonical(rust) == _canonical(python)
+
+
+GOOD = {
+    "$type": "com.example.telemetry.reading",
+    "pressure_psi": 14,
+    "takenAt": "2026-12-07T12:00:00.000Z",
+    "sensor": "did:web:sensor.example.com",
+    "ok": True,
+}
+
+# name, what to change in GOOD, whether the record is valid
+RECORDS: list[tuple[str, dict[str, Any], bool]] = [
+    ("the least a reading needs", {}, True),
+    (
+        "every field",
+        {
+            "note": "calm",
+            "unit": "bar",  # known values are advice, not an enum
+            "place": {"name": "well 4", "tags": ["north", "deep"]},
+            "raw": {"$bytes": "aGVsbG8"},
+            "photo": {"$type": "blob", "ref": {"$link": CID}, "mimeType": "image/png", "size": 9},
+            "previous": {"$link": CID},
+            "extra": {"anything": [1, 2, {"deep": True}]},
+            "source": {"$type": "com.example.telemetry.sensor", "owner": "did:web:a.example.com"},
+            "samples": [1, 2, 3],
+            "about": {"$type": "com.example.telemetry.sensor", "owner": "did:web:a.example.com"},
+        },
+        True,
+    ),
+    ("a required field left out", {"ok": None}, False),
+    ("an integer under its minimum", {"pressure_psi": -1}, False),
+    ("an integer over its maximum", {"pressure_psi": 10001}, False),
+    ("a boolean where an integer goes", {"pressure_psi": True}, False),
+    ("a string where an integer goes", {"pressure_psi": "14"}, False),
+    ("an integer where a boolean goes", {"ok": 1}, False),
+    ("a did that is not one", {"sensor": "sensor.example.com"}, False),
+    ("a datetime that is not one", {"takenAt": "yesterday"}, False),
+    ("a datetime with no timezone", {"takenAt": "2026-12-07T12:00:00"}, False),
+    ("a note of 300 graphemes", {"note": "é" * 300}, True),
+    ("a note of 301 graphemes", {"note": "é" * 301}, False),
+    ("a note of 1001 bytes in 251 graphemes", {"note": "👍" * 250 + "x"}, False),
+    ("a place with no name", {"place": {"tags": []}}, False),
+    ("a place with four tags", {"place": {"name": "w", "tags": ["a", "b", "c", "d"]}}, False),
+    ("a place that is not an object", {"place": "well 4"}, False),
+    ("bytes that are a string", {"raw": "aGVsbG8"}, False),
+    ("a link that is not a CID", {"previous": {"$link": "green"}}, False),
+    (
+        "a blob with no size",
+        {"photo": {"$type": "blob", "ref": {"$link": CID}, "mimeType": "image/png"}},
+        False,
+    ),
+    ("samples holding a string", {"samples": [1, "2"]}, False),
+    (
+        "a source of the wrong type",
+        {"source": {"$type": "com.example.other", "owner": "did:web:a.example.com"}},
+        False,
+    ),
+    ("a source whose owner is not a did", {"source": {"owner": "nobody"}}, False),
+    ("a field the lexicon does not name", {"colour": "blue"}, True),
+]
+
+
+# Records the lexicon refuses and a hand-written Pydantic class takes: Pydantic
+# reads a field in its lax mode, where "14" is an integer and 1 is a boolean.
+# Models built from a lexicon document (LexiconCatalog) are strict and refuse
+# them, as Rust does. Recorded in ADR 0011; this set shrinks to nothing when
+# the hand-written classes are made strict.
+LAX_IN_A_HAND_WRITTEN_CLASS = {
+    "a boolean where an integer goes",
+    "a string where an integer goes",
+    "an integer where a boolean goes",
+    "samples holding a string",
+}
+
+
+def _record(change: dict[str, Any]) -> dict[str, Any]:
+    record = {**GOOD, **change}
+    return {k: v for k, v in record.items() if v is not None}
+
+
+def test_python_and_rust_give_the_same_answer_on_every_record(cross_bin, tmp_path):
+    records = [_record(change) for _, change, _ in RECORDS]
+    path = tmp_path / "records.json"
+    path.write_text(json.dumps(records))
+    rust = _rust(cross_bin, "check", str(path))
+    for (name, _, valid), record, answer in zip(RECORDS, records, rust, strict=True):
+        try:
+            Reading.from_json_dict(record)
+            python = True
+        except Exception:
+            python = False
+        assert (answer is not None) == valid, f"Rust on {name!r}"
+        assert python == (valid or name in LAX_IN_A_HAND_WRITTEN_CLASS), f"Python on {name!r}"
+
+
+def test_a_rust_record_reads_back_the_same_in_python(cross_bin, tmp_path):
+    (change,) = [change for name, change, _ in RECORDS if name == "every field"]
+    record = _record(change)
+    path = tmp_path / "records.json"
+    path.write_text(json.dumps([record]))
+    (back,) = _rust(cross_bin, "check", str(path))
+    assert back == record
+    reading = Reading.from_json_dict(back)
+    assert reading.cid() == Reading.from_json_dict(record).cid()
+
+
+def test_pydantic_generated_from_the_rust_document_agrees_too(cross_bin, tmp_path):
+    """The document Rust derives is one Python can build models from: a
+    catalog of the two Rust documents gives the same answers again."""
+    catalog = LexiconCatalog()
+    catalog.add(_rust(cross_bin, "doc", "sensor"))
+    catalog.add(_rust(cross_bin, "doc", "reading"))
+    from fastatp import lexicon
+
+    # the catalog registers its models over ours: put the registry back whole
+    before = dict(lexicon._REGISTRY)
+    try:
+        model = catalog.model_for("com.example.telemetry.reading")
+        for name, change, valid in RECORDS:
+            try:
+                model.from_json_dict(_record(change))
+                took = True
+            except Exception:
+                took = False
+            assert took == valid, name
+    finally:
+        lexicon._REGISTRY.clear()
+        lexicon._REGISTRY.update(before)
+
+
+SCHEMA = "com.atproto.lexicon.schema"
+
+
+async def test_python_reads_the_lexicons_a_rust_peer_published(cross_bin, tmp_path):
+    """A Rust app publishes its lexicons into its repo; Python verifies the
+    repo and checks records with what it found there."""
+    car = tmp_path / "rust.car"
+    did = _rust(cross_bin, "publish", str(car))["did"]
+    repo = await Repo.create(did, crypto.generate_keypair("k256"))
+    await repo.import_car(car.read_bytes(), verify_key=crypto.decode_ecdsa_did_key(did))
+
+    # a schema record's key is its lexicon's NSID
+    assert sorted(rkey for rkey, _ in repo.list_records(SCHEMA)) == [Reading.nsid, Sensor.nsid]
+    from fastatp import lexicon
+
+    before = dict(lexicon._REGISTRY)
+    try:
+        catalog = LexiconCatalog()
+        for nsid in (Sensor.nsid, Reading.nsid):
+            record = repo.get_record(SCHEMA, nsid)
+            assert record is not None and record["$type"] == SCHEMA
+            assert record["id"] == nsid
+            catalog.add(record)
+        model = catalog.model_for(Reading.nsid)
+        for name, change, valid in RECORDS:
+            try:
+                model.from_json_dict(_record(change))
+                took = True
+            except Exception:
+                took = False
+            assert took == valid, name
+    finally:
+        lexicon._REGISTRY.clear()
+        lexicon._REGISTRY.update(before)
+
+
+async def test_rust_reads_the_lexicons_a_python_peer_published(cross_bin, tmp_path):
+    key = crypto.generate_keypair("k256")
+    did = crypto.encode_did_key(key.public_key())
+    app = PeerApp(await PeerServer.create(Peer(did=did, signing_key=key)))
+
+    @app.on(Reading, advertise=True)
+    async def reading(record, envelope): ...
+
+    @app.on(Sensor, advertise=True)
+    async def sensor(record, envelope): ...
+
+    await app.publish_schemas()
+    car = tmp_path / "python.car"
+    car.write_bytes(app.server.repo.export_car())
+    records = tmp_path / "records.json"
+    records.write_text(json.dumps([_record(change) for _, change, _ in RECORDS]))
+
+    answers = _rust(cross_bin, "read", str(car), did, str(records))
+    for (name, _, valid), answer in zip(RECORDS, answers, strict=True):
+        assert answer == valid, name

@@ -14,21 +14,34 @@
 //! - [`PeerServer`]: hosts repos and serves them over the sync routes and
 //!   a firehose. Its firehose is a [`Subscription`]: a stream of frames to
 //!   send, which the `axum` feature carries over a WebSocket.
+//! - [`BrowserGate`]: how a peer server learns which browser is asking,
+//!   by a signed, single-use challenge and never a login.
+//! - [`BrowserAssets`]: serves a built browser peer bundle from a
+//!   directory you name, and only one built from this crate's release.
 
+mod assets;
 mod did;
+mod gate;
 mod peer;
 
+pub use assets::{AssetsError, BrowserAssets};
 pub use did::{DidServer, DidSource, Documents, ShelfStore};
 pub use fastatp_core::serve::{
     Refusal, FIREHOSE_PATH, GET_BLOB_PATH, GET_LATEST_COMMIT_PATH, GET_RECORD_PATH, GET_REPO_PATH,
     LIST_BLOBS_PATH, LIST_REPOS_PATH, REV_HEADER, SEQ_HEADER,
 };
 pub use fastatp_core::shelf::{ShelfRefusal, SHELF_INTAKE_PATH};
+pub use gate::{
+    challenge_message, BrowserGate, ChallengeError, GateError, CHALLENGE_LABEL, CHALLENGE_PATH,
+    MAX_NONCE_LEN,
+};
 #[cfg(feature = "http")]
-pub(crate) use peer::now_iso;
+pub(crate) use peer::iso;
+pub(crate) use peer::{now_iso, now_micros};
 pub use peer::{
-    CallerResolver, Hosting, PeerServer, PeerServerBuilder, PeerServerError, RepoHandle, RepoRead,
-    RepoWrite, ResolvedCaller, Subscription, ACTION_SUBSCRIBE, CAPABILITY_COLLECTION,
+    AddressLookup, CallerResolver, Hosting, PeerServer, PeerServerBuilder, PeerServerError,
+    RepoHandle, RepoRead, RepoWrite, ResolvedCaller, Subscription, ACTION_SUBSCRIBE,
+    CAPABILITY_COLLECTION,
 };
 
 /// The HTTP methods a FastATP server answers.
@@ -147,6 +160,12 @@ impl Response {
             status,
             &serde_json::json!({"error": error, "message": message}),
         )
+    }
+
+    /// Set the body.
+    pub fn with_body(mut self, body: impl Into<Vec<u8>>) -> Self {
+        self.body = body.into();
+        self
     }
 
     /// Add a header.

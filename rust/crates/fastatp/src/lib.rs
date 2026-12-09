@@ -22,9 +22,18 @@
 //!   serves them over the sync routes and a firehose. A server answers
 //!   requests and opens no socket; the `axum` feature (on by default)
 //!   makes it a router, the firehose a WebSocket.
+//!   A browser gate lets a peer server name a browser by a signed,
+//!   single-use knock, with no login, and the browser peer's built
+//!   files are served from a directory you name.
 //! - `app` (with the `http` feature): `PeerApp`, a peer as an
 //!   application. It writes records, follows other peers, and hands
 //!   the records that verified to the handler registered for their type.
+//!   It admits and evicts other peers, and follows a repo an attestation
+//!   points at. `call` writes a request record and waits for the record
+//!   that answers it, and an app can take in record proofs pushed to it.
+//! - [`authz`]: who may reach a peer, as signed capability records, and
+//!   the WireGuard peer list that enforces them. A grant is a record and
+//!   then a peer on the interface; a revocation is the record gone.
 //! - [`mirror`]: a verified copy of another peer's repo, kept from the
 //!   firehose frames and checkpoints it is fed.
 //! - [`source`]: where a mirror's frames come from. With the `http`
@@ -32,6 +41,9 @@
 //!   firehose over a WebSocket and reconnects from the cursor it reached.
 //! - [`proof`]: checking a record proof against a resolver: signed mail,
 //!   verified by whoever holds it.
+//! - [`lexicon`]: a struct that is a record type, with
+//!   `#[derive(Lexicon)]` (the `derive` feature), and a catalog of lexicon
+//!   documents that says whether a record is valid for one.
 //! - [`policy`]: the decisions a builder can take over, by name.
 //! - [`storage`]: where a repo is kept. SQLite is built in (the `sqlite`
 //!   feature, on by default), memory is for tests, and three small traits
@@ -41,8 +53,7 @@
 //! - the atproto wire format: [`cid`], [`tid`], [`dagcbor`], [`car`], and
 //!   [`json`] for records as JSON.
 //!
-//! Private channels arrive release by release. Within a minor
-//! version this crate's API only grows.
+//! Within a minor version this crate's API only grows.
 //!
 //! A peer written in Rust and one written in Python keep the same files:
 //! the same state directory and the same SQLite tables. A device can switch
@@ -76,8 +87,10 @@ pub use fastatp_core::{car, cid, dagcbor, tid};
 
 #[cfg(feature = "http")]
 pub mod app;
+pub mod authz;
 pub mod identity;
 pub mod json;
+pub mod lexicon;
 pub mod mirror;
 pub mod policy;
 pub mod proof;
@@ -106,7 +119,10 @@ pub mod crypto {
 /// DID documents and the continuity chain that makes a `did:web`
 /// self-certifying.
 pub mod did {
-    pub use fastatp_core::continuity::{rotation_key_hash, Chain, ChainPage, ContinuityError};
+    pub use fastatp_core::continuity::{
+        rotation_key_hash, Chain, ChainPage, ContinuityError, DocumentBuilder, Service,
+        PDS_SERVICE_ID, PDS_SERVICE_TYPE,
+    };
 }
 
 /// A repo's signed commit.

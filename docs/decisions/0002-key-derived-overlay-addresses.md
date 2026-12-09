@@ -56,13 +56,18 @@ Consequences in the code:
   record cannot claim an address it does not hold the key for. Findings #1
   and #19 have nothing left to lie about. The scoped-proof rule from 0001
   stays as defence in depth.
-- Private channels derive their address from the channel's own fresh key;
-  the per-channel allocator is gone.
+- A private channel is reached at the address its host's interface key
+  derives; the per-channel allocator is gone.
+  *Amended by [ADR 0012](0012-a-private-channel-rides-its-hosts-tunnel.md):
+  this said a channel derived its address from a fresh WireGuard key of
+  its own. No interface held that key, so a channel has none.*
 - The prefix is a protocol constant like a port number, not a registry: it
   names no service. A builder who changes it gets an isolated network whose
   peers can never talk to peers at large, which is what a VPN-like
   deployment wants and what an app whose users should meet other apps'
-  users must never do.
+  users must never do. Since 0.4.6 the prefix is written once, in the
+  Rust core (`OVERLAY_PREFIX` in `fastatp-core`'s `wireguard` module);
+  Python's `OVERLAY_PREFIX` is read from it.
 
 ## Why not the alternatives
 

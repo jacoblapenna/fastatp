@@ -1,0 +1,23 @@
+[package]
+name = "fastatp-macros"
+version = "0.4.6-dev.0"
+description = "The derive macros of the fastatp crate: a struct that is a lexicon. Depend on fastatp, which re-exports them."
+documentation = "https://docs.rs/fastatp"
+readme = "README.md"
+keywords = ["atproto", "at-protocol", "lexicon", "derive"]
+categories = ["encoding"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+# The three crates every derive macro is written with.
+syn = { version = "2", default-features = false, features = ["derive", "parsing", "printing", "proc-macro", "clone-impls"] }
+quote = { version = "1", default-features = false, features = ["proc-macro"] }
+proc-macro2 = { version = "1", default-features = false, features = ["proc-macro"] }

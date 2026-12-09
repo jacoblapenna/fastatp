@@ -29,7 +29,31 @@ atproto interop vectors. `PeerApp` (with the `http` feature) puts these together
 writes records, follows other peers, and hands the records that verified
 to the handler you registered for their type
 ([`examples/two_peers.rs`](examples/two_peers.rs) runs two of them on
-real sockets). Private channels arrive release by release.
+real sockets). `#[derive(Lexicon)]` makes a struct a record type with
+its own lexicon document, and a record is checked against it whenever
+the type is made into one or read from one. A `PeerApp` takes a
+handler for such a type (`on_record`) and publishes the lexicons it
+was told to with `advertise` (`publish_schemas`). It lets another
+peer in with `admit`, which signs a capability record into its repo
+and adds the peer's WireGuard key to the interface you built the app
+with (`PeerApp::builder(..).wireguard(..)`, without which neither call
+does anything but fail), and cuts it off with `evict`: the record is the authorization, and there is
+no token. `call` writes a request record and waits for the peer's record
+that answers it: nothing is invoked on the peer and no connection is
+held for the answer. An app that calls `enable_push_intake` takes in
+record proofs pushed to it (`push_proof` sends one), which is how a peer
+that hosts nothing posts a signed record. A browser has no tunnel to
+be named by, so a peer server with a `BrowserGate` names it by a knock:
+a nonce good once, signed by the browser's pen, with no login and
+nothing issued. `BrowserAssets` serves the built browser peer, and
+[`examples/hosted_peer.rs`](examples/hosted_peer.rs) is a host the
+browser peer signs up, logs in and recovers against. A reply only its
+asker may read goes in a private channel: `reply_private` opens a gated
+repo of its own behind the app's one WireGuard interface, lets the
+asker's key in, and attests to where it is, and `call_private` is the
+asker's side of that. Both need the app's interface
+(`PeerApp::builder(..).wireguard(..)`), and the server that hosts a
+channel needs `tunnel_callers`, or nobody is let in to read it.
 
 ```rust
 use fastatp::dagcbor::Value;
@@ -91,14 +115,15 @@ a `Fetch` (one HTTP GET), a server answers a `Request` with a `Response`,
 and a firehose is a `Subscription` that hands out frames to send, so
 they run on whatever HTTP stack you have.
 
-`cargo add fastatp` gives you all three features, so a peer stores,
-resolves and serves with nothing else to choose:
+`cargo add fastatp` gives you all four features, so a peer stores,
+resolves, serves and has typed records with nothing else to choose:
 
 | Feature | Gives |
 | --- | --- |
+| `derive` | `#[derive(Lexicon)]`, `LexiconObject` and `LexiconUnion`: a struct as a record type. Compiles the macro crate, which is Rust alone |
 | `sqlite` | `Storage::sqlite`, the built-in durable storage, with SQLite compiled in |
 | `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls; `source::WebSocketSource`, a WebSocket client to follow a firehose, on tokio-tungstenite; `app::PeerApp`, which follows with it |
-| `axum` | `DidServer::router()` and `PeerServer::router()`: a server as an `axum::Router`, the firehose a WebSocket |
+| `axum` | `DidServer::router()`, `PeerServer::router()` and `BrowserAssets::router()`: a server as an `axum::Router`, the firehose a WebSocket |
 
 `http` and `axum` run on tokio. The application still starts the runtime
 and binds the listener.
@@ -109,7 +134,7 @@ build toolchain has one. If you run another HTTP stack or another
 runtime, turn the defaults off and name what you keep:
 
 ```sh
-cargo add fastatp --no-default-features --features sqlite
+cargo add fastatp --no-default-features --features derive,sqlite
 ```
 
 If your target has no C compiler (a cross build with no C toolchain,
@@ -123,7 +148,8 @@ With `http` off, implement `Fetch` over the client you have, and
 `FrameSource` over whatever brings a follower its frames. With `axum`
 off, pass each request to a server's `handle`, and send a subscriber the
 frames `PeerServer::subscribe` gives. With `sqlite` off,
-implement the storage traits. With all three off, the crate has no C
+implement the storage traits. With `derive` off, check records with a
+`lexicon::Catalog` of documents. With all four off, the crate has no C
 code and no runtime in it.
 
 Within a minor version this crate's API only grows.

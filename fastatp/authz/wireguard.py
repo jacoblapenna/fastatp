@@ -33,13 +33,10 @@ the local kernel must allow an IPv6 address on a virtual interface, which
 from __future__ import annotations
 
 import base64
-import binascii
-import hashlib
 import ipaddress
 import pathlib
 import shutil
 import subprocess
-import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -47,6 +44,7 @@ from typing import Protocol
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import x25519
 
+from fastatp import _core
 from fastatp.did.document import DIDDocument, Service
 from fastatp.exceptions import EnforcementError
 
@@ -58,12 +56,18 @@ WIREGUARD_SERVICE_ID = "#wireguard"
 # plus the first 64 bits of SHA-256 of its raw WireGuard public key, so any
 # two peers agree on each other's address with nothing crossing the wire.
 #
-# Change this to make an isolated network: peers built with a different
-# prefix can never talk to peers at large. That is what a VPN-like deployment
-# that must never see outside peers wants, and what an app whose users should
-# meet other apps' users must never do. It names no service and is not a
+# A different prefix makes an isolated network: peers built with one can
+# never talk to peers at large. That is what a VPN-like deployment that must
+# never see outside peers wants, and what an app whose users should meet
+# other apps' users must never do. It names no service and is not a
 # registry: it is a protocol constant, like a port number.
-OVERLAY_PREFIX = ipaddress.IPv6Network("fd5a:7a7f:9c3e::/64")
+#
+# The prefix is written once, in the core (`OVERLAY_PREFIX` in
+# `rust/crates/fastatp-core/src/wireguard.rs`), so the two languages cannot
+# come to differ, and a Rust peer always uses it. Python reads this name each
+# time it derives an address, so assigning it moves Python peers only: an
+# isolated network that has Rust peers changes the core's.
+OVERLAY_PREFIX = ipaddress.IPv6Network((_core.WIREGUARD_OVERLAY_PREFIX + bytes(8), 64))
 
 
 def overlay_address(wg_public_key: str) -> str:
@@ -71,9 +75,8 @@ def overlay_address(wg_public_key: str) -> str:
     plus the first 64 bits of SHA-256 over the raw 32-byte key. Deterministic,
     collision-resistant (a 1-in-2^64 event), and computed identically by
     every peer, which is why no address is ever assigned or published."""
-    raw = base64.b64decode(validate_wireguard_key(wg_public_key))
-    interface_id = int.from_bytes(hashlib.sha256(raw).digest()[:8], "big")
-    return str(ipaddress.IPv6Address(int(OVERLAY_PREFIX.network_address) | interface_id))
+    prefix = OVERLAY_PREFIX.network_address.packed[:8]
+    return _core.wireguard_overlay_address(prefix, wg_public_key)
 
 
 def check_overlay_support(ifname: str, *, proc_root: str = "/proc") -> None:
@@ -100,12 +103,7 @@ def check_overlay_support(ifname: str, *, proc_root: str = "/proc") -> None:
 
 def validate_wireguard_key(key: str) -> str:
     """A WireGuard static key: 32 bytes, standard base64 (44 chars)."""
-    try:
-        raw = base64.b64decode(key, validate=True)
-    except (binascii.Error, ValueError):
-        raise EnforcementError(f"not a valid WireGuard key: {key!r}") from None
-    if len(raw) != 32:
-        raise EnforcementError(f"WireGuard keys are 32 bytes, got {len(raw)}")
+    _core.wireguard_check_key(key)
     return key
 
 
@@ -155,9 +153,7 @@ def build_wireguard_uri(wg_public_key: str, host: str | None = None) -> str:
     Used both in the DID-document service entry and in a channel/self
     attestation.
     """
-    validate_wireguard_key(wg_public_key)
-    query = urllib.parse.urlencode({"pubkey": wg_public_key})
-    return f"wg://{host or ''}?{query}"
+    return _core.wireguard_build_uri(wg_public_key, host)
 
 
 def parse_wireguard_uri(uri: str, *, context: str = "endpoint") -> WireGuardPeerInfo:
@@ -167,20 +163,8 @@ def parse_wireguard_uri(uri: str, *, context: str = "endpoint") -> WireGuardPeer
     ignored: the address it names is not the one the key derives, and a peer
     acting on it would configure the wrong address and never connect.
     """
-    parsed = urllib.parse.urlparse(uri)
-    if parsed.scheme != "wg":
-        raise EnforcementError(f"{context} must be a wg:// URI")
-    params = urllib.parse.parse_qs(parsed.query)
-    pubkey = params.get("pubkey", [""])[0]
-    if not pubkey:
-        raise EnforcementError(f"{context} is missing pubkey")
-    if "ip" in params:
-        raise EnforcementError(
-            f"{context} carries an ip; overlay addresses are derived from the key since "
-            "0.3 and never published — republish the entry without it"
-        )
-    validate_wireguard_key(pubkey)
-    return WireGuardPeerInfo(public_key=pubkey, endpoint=parsed.netloc or None)
+    public_key, endpoint = _core.wireguard_parse_uri(uri, context)
+    return WireGuardPeerInfo(public_key=public_key, endpoint=endpoint)
 
 
 def build_wireguard_service(wg_public_key: str, endpoint: str | None = None) -> Service:
@@ -208,6 +192,12 @@ def parse_wireguard_service(doc: DIDDocument) -> WireGuardPeerInfo:
     raise EnforcementError(f"{doc.id}: document has no {WIREGUARD_SERVICE_TYPE} service")
 
 
+def _checked_endpoint(endpoint: str) -> str:
+    """A ``host:port`` fit to hand to ``wg``. It comes out of a record
+    somebody else signed, so anything that is not one is refused here."""
+    return _core.wireguard_check_endpoint(endpoint)
+
+
 class WireGuardInterface(Protocol):
     """The enforcement backend: a live WireGuard peer list."""
 
@@ -219,21 +209,55 @@ class WireGuardInterface(Protocol):
 
     def remove_peer(self, public_key: str) -> None: ...
 
+    # Two more that an interface may have, and the shipped ones do (ADR
+    # 0012). They are not part of this protocol so that an interface written
+    # before them still is one:
+    #
+    #   def public_key(self) -> str          this interface's own key
+    #   def set_endpoint(self, public_key: str, endpoint: str) -> None
+
 
 class MemoryWireGuardInterface:
-    """In-memory peer list for tests, dry runs, and change planning."""
+    """In-memory peer list for tests, dry runs, and change planning.
 
-    def __init__(self) -> None:
+    An interface has one key of its own (ADR 0012). ``public_key`` is this
+    one's; without it one is made up, and nothing holds its private half,
+    because nothing here shakes hands.
+    """
+
+    def __init__(self, public_key: str | None = None) -> None:
         self._peers: dict[str, str] = {}
+        self._endpoints: dict[str, str] = {}
+        self._public_key = (
+            validate_wireguard_key(public_key)
+            if public_key is not None
+            else generate_wireguard_keypair()[1]
+        )
+
+    def public_key(self) -> str:
+        """This interface's own public key."""
+        return self._public_key
 
     def peers(self) -> dict[str, str]:
         return dict(self._peers)
 
+    def endpoints(self) -> dict[str, str]:
+        """The address each peer is sent to, where one was set:
+        ``{public_key: host:port}``."""
+        return dict(self._endpoints)
+
     def add_peer(self, public_key: str, allowed_ips: str) -> None:
         self._peers[validate_wireguard_key(public_key)] = allowed_ips
 
+    def set_endpoint(self, public_key: str, endpoint: str) -> None:
+        validate_wireguard_key(public_key)
+        if public_key not in self._peers:
+            raise EnforcementError(f"no peer {public_key!r} to set an endpoint for: add it first")
+        self._endpoints[public_key] = _checked_endpoint(endpoint)
+
     def remove_peer(self, public_key: str) -> None:
         self._peers.pop(public_key, None)
+        self._endpoints.pop(public_key, None)
 
 
 class WgToolInterface:
@@ -307,12 +331,34 @@ class WgToolInterface:
                 result[parts[0]] = "" if ips == "(none)" else ips.replace(" ", ",")
         return result
 
+    def public_key(self) -> str:
+        """This interface's own public key (``wg show <ifname> public-key``):
+        the one key every tunnel to this host is addressed to (ADR 0012)."""
+        said = self._invoke(["wg", "show", self.ifname, "public-key"]).strip()
+        if said == "(none)":
+            raise EnforcementError(
+                f"{self.ifname!r} has no private key, so no public key to be reached by: "
+                f"set one (wg set {self.ifname} private-key <file>)"
+            )
+        return validate_wireguard_key(said)
+
     def add_peer(self, public_key: str, allowed_ips: str) -> None:
         validate_wireguard_key(public_key)
         # wg set expects a comma-separated allowed-ips list; accept either
         # form on input and normalize so multi-IP peers don't churn
         normalized = ",".join(p for p in allowed_ips.replace(",", " ").split() if p)
         self._invoke(["wg", "set", self.ifname, "peer", public_key, "allowed-ips", normalized])
+
+    def set_endpoint(self, public_key: str, endpoint: str) -> None:
+        """Say where a peer is sent to (``host:port``): what the side that
+        sends the first packet needs, and the other side learns from it."""
+        validate_wireguard_key(public_key)
+        endpoint = _checked_endpoint(endpoint)
+        # `wg set peer K endpoint E` makes K a peer if it is not one, and a
+        # peer is a key that may shake hands: an endpoint never admits
+        if public_key not in self.peers():
+            raise EnforcementError(f"no peer {public_key!r} to set an endpoint for: add it first")
+        self._invoke(["wg", "set", self.ifname, "peer", public_key, "endpoint", endpoint])
 
     def remove_peer(self, public_key: str) -> None:
         validate_wireguard_key(public_key)

@@ -15,6 +15,260 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Added
+
+- [`docs/PARITY.md`](docs/PARITY.md) maps every public Python name, each
+  public member of a class and each option to the Rust name that does the
+  same job, or says why there is none. A test fails when a Python name is
+  missing from it or, where there is a Rust toolchain, a Rust name in it
+  does not exist in the crate. It
+  also marks what Rust does not have yet, and where Python will change in
+  0.5.0 because Rust is the better of the two.
+- `did::DocumentBuilder` (Rust) builds a DID document as Python's
+  `build_did_document` does: the DID, the key that signs for it, and the
+  fragment, other names, rotation keys, repo endpoint and service entries
+  its owner gives. `authz::WireGuardPeer::service` is the entry that
+  publishes a WireGuard key, as `build_wireguard_service` is, and
+  `Identity::document_builder` starts from a `did:web` identity's own
+  DID, key and twin, so a peer can add to the document it serves (a
+  `did:key` identity has no document to add to). The same options
+  give the same document in both languages, and a test holds a Python
+  peer granting a Rust one by the document it serves.
+- `authz::walk_delegation_chain` (Rust) answers "is this pen vouched for
+  by that DID, right now" with the chain of delegation records that says
+  so, as Python's function of the same name does. It reads the repos an
+  `authz::DelegationSource` gives it: a `Repo`, a `RepoMirror`, several
+  of either, a `PeerServer` for the repos it hosts, or any type a
+  builder implements `DelegationSource` for. The browser gate walked the
+  chain already, and now does it with this; a builder's own
+  `CallerResolver` can call it to decide whom a pen speaks for. The
+  same repos give the same chain in both languages, held by a test.
+  Where two
+  chains reach a pen, Rust now takes the one vouched for first in the
+  repo, as Python does; it used to take the one whose DID sorted first.
+  Whether a pen is vouched for never depended on it.
+- `PeerServer::hosted` (Rust) gives the handle of a repo the server
+  hosts, by DID, as Python's `hosted_repo` gives the repo.
+  `authz::Delegation::is_expired` (Rust) says whether a delegation has
+  ended, as the other records do.
+- The Rust tunnel doorman takes a builder's index, as the Python one
+  does with `lookup=`. `PeerServerBuilder::tunnel_callers_with` is
+  `tunnel_callers` with a `server::AddressLookup`: a host of many repos
+  keeps "this overlay address is this DID, granted in this repo" in its
+  own database and answers from it, so the doorman does not read every
+  hosted repo to name a caller. The index decides nothing: an answer is
+  used only once the named repo still holds a live capability for that
+  DID whose key derives that address, the repo being read is asked
+  before the index is, and a miss or a stale row falls back to reading
+  the repos.
+- The Rust server side of the browser login. The browser peer signs up,
+  logs in, syncs across devices and recovers against a host written in
+  Rust as it does against the Python one, and a test runs the same
+  client against both.
+  - `server::BrowserGate` is the gate: a nonce good once
+    (`CHALLENGE_PATH`), signed by the browser's pen for the repo it asks
+    for. `PeerServerBuilder::browser_gate` gives a peer server one, and
+    its doorman then names a caller by the knock when no tunnel address
+    does: the pen itself, or the identity a live chain of delegation
+    records in a hosted repo lets it speak for. Nothing is issued: no
+    token, no session, no cookie. `PeerServer::browser_caller` is that
+    lookup, for a `caller_resolver` of your own to fall back on.
+  - `authz::Delegation` is the delegation record (one pen speaks for an
+    identity), and `authz::live_delegations` lists the ones in a repo
+    that have not expired.
+  - `Repo::from_car` makes a frozen repo from the first checkpoint its
+    owner pushed, verified against the owner's key: how a host keeps a
+    repo whose pen it never holds.
+  - `server::BrowserAssets` serves a built browser peer bundle from a
+    directory you name, and refuses one built from another release than
+    the crate. The crate carries no bundle of its own.
+  - `examples/hosted_peer.rs` is such a host, start to end: a shelf, a
+    gated peer server, and the two routes a builder adds to take a
+    signup and a pushed checkpoint.
+  - `Response::with_body` sets a response's body.
+- Private channels on the Rust `PeerApp`, as Python has them
+  (ADR 0012). A Rust peer and a Python peer answer each other privately
+  over a real WireGuard tunnel, and a test runs that both ways.
+  - `PeerApp::open_private_channel` opens a channel for one counterpart:
+    a gated `did:key` repo of its own on the app's server, behind the
+    WireGuard interface the app already has, with the counterpart's key
+    let in. `app::Channel` says how (`issuer_key`, `endpoint`, `ttl`) and
+    `app::PrivateChannel` is the open channel (`put_record`,
+    `attestation`, `close`).
+  - `PeerApp::reply_private` answers a request in a channel only its
+    sender reads, and attests to where the channel is (`app::Reply`).
+    `PeerApp::call_private` and `call_private_url` are the other side:
+    say how the caller is reached, wait for the peer's attestation, and
+    take the reply from the channel it points at and nowhere else
+    (`app::PrivateCall`).
+  - `PeerAppBuilder::channel_endpoint` is where the app's channels say
+    WireGuard is sent to.
+  - `authz::WireGuardInterface` has `public_key`, the interface's own
+    key, and `set_endpoint`, where a peer is sent to. `WgTool` asks and
+    tells `wg`; `MemoryWireGuard::with_public_key` and `endpoints` are
+    for tests.
+- `PeerApp(wg_public_key=...)` and `PeerApp.wg_public_key()` (Python):
+  the key the app's interface is reached by, for a setup where the
+  interface cannot be asked. `WgToolInterface` and
+  `MemoryWireGuardInterface` have `public_key()` and `set_endpoint()`.
+- The Rust `PeerApp` calls a peer and takes pushed proofs.
+  - `PeerApp::call` writes a request record in the app's repo and waits
+    for the record of the peer's that answers it: the first of the reply
+    type (`Call::reply`) whose `context_id` is the request's. Nothing is
+    invoked on the peer and no connection is held for the reply: the
+    peer is followed, as for any of its records, and stays followed.
+    `Call::timeout` is
+    the caller giving up, and cancels nothing.
+  - `PeerApp::enable_push_intake` takes in record proofs pushed to the
+    app (`PUSH_INTAKE_PATH`), and `enable_push_intake_with` asks a
+    policy before a record is handed on: after the proof verified, and
+    after the deprecated-key handler if the signer's key is one. `PeerApp::handle` and
+    `PeerApp::router` answer a push and leave everything else to the
+    app's server; `push_proof` sends one. `on_deprecated_key` takes
+    `Seen::PushedProof` as well as `Seen::Commit`, each with its own
+    handler.
+  - `proof::verify_detailed` is `proof::verify` that also names the
+    algorithm of the key the commit verified under.
+- Lexicons in the `fastatp` crate (ADR 0011). Nothing changes for a
+  Python user: a Pydantic `Lexicon` class is what it was.
+  - `#[derive(Lexicon)]` makes a struct a record type. It has its
+    `lexicon: 1` document, built from its fields (`lexicon_json()`), and
+    turns into and out of a record (`to_value()`, `from_value()`), checked
+    against that document both ways: a record its own lexicon refuses is
+    neither made nor read. `#[derive(LexiconObject)]` is an object inside
+    a record and `#[derive(LexiconUnion)]` a union of record types.
+    `#[lexicon(...)]` on a field names its string format and its limits.
+    A field with no Lexicon equivalent, such as a float, does not compile.
+  - `fastatp::lexicon::Catalog` holds lexicon documents and says whether
+    a record is valid for one, from the JSON alone, following refs and
+    unions across documents. It is how a record of someone else's
+    lexicon is checked.
+  - The derives are the new `derive` feature, on by default, and live in
+    a third published crate, `fastatp-macros`, which `fastatp`
+    re-exports: depend on `fastatp` alone.
+  - The same lexicon written in Pydantic and with the derive exports the
+    same document, and a test holds that.
+- The Rust `PeerApp` handles typed records and publishes its lexicons,
+  as the Python one does.
+  - `on_record` (and `on_record_ordered`) registers a handler for a
+    record type by the type itself: the handler gets the struct beside
+    the envelope, and a record that verified but that the type's lexicon
+    refuses never reaches it. `on`, by a `$type` string, is unchanged.
+  - `advertise::<L>()` chooses a lexicon to publish and
+    `publish_schemas()` writes each chosen document into the app's repo.
+
+- Capabilities in the `fastatp` crate: who may reach a peer, as signed
+  records, and the WireGuard peer list that enforces them. Nothing
+  changes for a Python user.
+  - `fastatp::authz` has the `Capability`, `Revocation` and `Attestation`
+    records, as Python writes them, and a `Reconciler` over a repo and a
+    WireGuard interface: `grant` signs a capability and then adds the
+    peer, `revoke` deletes the record, leaves a revocation and removes
+    the peer, and `reconcile` ends what expired and makes the interface
+    match the live records. Three things stay on the interface whatever
+    is revoked or reconciled: a key that is pinned, a key another live
+    grant still names, and, while a live record names no key at all,
+    every peer, since one of them may be that record's. The interface is
+    a trait: `WgTool` drives the `wg` tool and `MemoryWireGuard` is for
+    tests.
+  - `PeerApp` has `admit`, `evict`, `attest` and `follow_attested`, for
+    an app built with `PeerApp::builder(..).wireguard(interface)`.
+    `pinned_peers` names keys it never removes.
+  - `PeerServerBuilder::tunnel_callers()` is a doorman for gated repos
+    that names a caller by the overlay address its request came from:
+    the subject of a live capability whose key derives that address.
+    It is chosen, not the default: a server built without it, and
+    without a `caller_resolver`, still refuses every read of a gated
+    repo. Choose it only where an overlay address can reach the server
+    through its WireGuard interface alone, which holds when that
+    interface owns the overlay prefix, and never behind a proxy that
+    passes on a source address somebody else wrote. `PeerServer::tunnel_caller` is the same answer for a resolver
+    of your own to fall back on.
+
+### Changed
+
+- What two peers must agree on about WireGuard (what a key is, the
+  overlay address it derives, and the `wg://` URI) is decided in the
+  core, for both languages. `fastatp.authz.wireguard` answers as it did,
+  and `OVERLAY_PREFIX` still decides the prefix.
+
+### Fixed
+
+- A firehose subscriber is joined before its WebSocket handshake is
+  answered, in both servers. It was joined just after, which left a
+  moment in which a follower had connected and a record written then
+  passed it by: with no cursor it never arrived, and a `call` made right
+  after a follow could wait for a reply that had already been sent. The
+  moment was as long as the doorman took to name the caller, so a gated
+  repo behind a slow resolver showed it most. A follower that has
+  connected now hears the next commit.
+- A private channel is reached through its host's WireGuard interface
+  (ADR 0012). `PeerApp.open_private_channel` (Python, and so
+  `reply_private`) made a new WireGuard key for every channel and put
+  its public half in the attestation. No interface held that key, so on
+  a real tunnel the requester added a peer nobody answers as and never
+  reached the channel. It worked only on the in-memory test interface,
+  and for a builder who wrote the attestation by hand, as the tutorials
+  do. The attestation now carries the key of the interface the app runs
+  on, read from the interface or given as `PeerApp(wg_public_key=...)`,
+  and opening a channel with neither is refused. `PrivateChannel.wg_private_key`
+  is now empty; the field stays until a breaking release removes it.
+- `PeerApp.follow_attested` reaches the channel it follows. With no
+  `firehose_url` it asked the attestation's endpoint, which is where
+  WireGuard's UDP goes, for HTTP. It asks the overlay address the
+  attested key derives, on port 80, and tells the interface to send that
+  peer's WireGuard to the endpoint, when the attestation names one and
+  the peer is new to the interface.
+- An open private channel's counterpart stays on the interface through
+  a reconcile (Python). The capability that explains its key is in the
+  channel's repo, not the app's own, so an app with a reconciler removed
+  the key on its next pass and the requester lost its tunnel. The key is
+  kept while a channel needs it. `PrivateChannel.close` takes it off
+  again, unless a capability in the app's repo, another open channel, an
+  attested follow or a pin still needs it; a channel left to end at its
+  TTL stops holding the key then, and the next reconcile removes it.
+- `PeerApp.call` (Python) is answered only by the peer that was called.
+  A record of the reply's type with the request's `context_id` from any
+  other peer the app followed was returned as the reply. For a private
+  call the reply is the one in the channel the service attested to.
+  The reply is also matched as it arrives, so a full handler queue or
+  another peer's record with the same content no longer costs a call its
+  answer, and a second call waiting for the same reply is refused with
+  `ValueError` where it used to take the first one's place.
+- A proof pushed to a `PeerApp` (Python) whose handler queue was full was
+  answered 202 and dropped. It is answered 503, so the pusher knows to
+  push it again.
+- Revoking a grant no longer cuts off another grantee that shares its
+  WireGuard key (two DIDs on one machine). `WireGuardReconciler.revoke`
+  removed the key from the interface whoever else it still admitted;
+  it now stays while a live capability names it, as a superseded key
+  already did.
+- Revoking a capability that names no key (one written before 0.3) no
+  longer asks the grantee's DID document which key to remove. A key the
+  document names today is not one the grantor signed for; what no live
+  record explains is pruned instead.
+- `PeerApp.follow_attested` keeps the channel's peer through a
+  reconcile. No capability in the app's own repo explains that peer, so
+  the app's reconciler removed it on its next pass and the follow lost
+  its tunnel. The peer is kept for as long as the follow lasts and comes
+  off when it ends, unless a live capability names the same key, the
+  key is pinned, or another attested follow is on the same peer. A
+  follow that does not open leaves the interface as it was, and one with
+  no host to follow changes nothing.
+- `PeerApp.publish_schemas` (Python) writes a lexicon as atproto
+  publishes one: a `com.atproto.lexicon.schema` record whose key is the
+  lexicon's NSID and which carries its `$type`. It wrote each under a
+  new TID with no `$type`, so nothing that resolves a lexicon by its
+  NSID could find it, and publishing twice left two records. Publishing
+  again now replaces the record. Records published under a TID by an
+  earlier version stay in the repo until deleted.
+- A lexicon document with a field the lexicon language does not name is
+  accepted, as the atproto reference accepts it: the field is not
+  checked, and Python keeps it when the document is written again.
+  `LexiconCatalog.add` refused such a document, which meant it refused a
+  lexicon read from the record it was published as, since that carries a
+  `$type`. A field the language does name is held to it as before.
+
 ## [0.4.5] - 2026-12-07
 
 ### Added

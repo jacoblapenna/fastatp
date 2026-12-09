@@ -65,6 +65,16 @@ pub fn is_valid_nonce(nonce: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// A new nonce for a host to hand out: 32 bytes from the OS, as unpadded
+/// base64url (43 characters), the shape Python's `secrets.token_urlsafe(32)`
+/// gives. Whoever mints it keeps it and takes it back once.
+#[cfg(feature = "rand")]
+pub fn fresh_nonce() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the OS gives randomness");
+    data_encoding::BASE64URL_NOPAD.encode(&bytes)
+}
+
 /// The bytes a pen signs to knock for `repo_did`. Checks both fields first.
 pub fn challenge_message(repo_did: &str, nonce: &str) -> Result<Vec<u8>, ChallengeError> {
     if !is_valid_did_syntax(repo_did) {
@@ -119,6 +129,14 @@ mod tests {
     const DID: &str = "did:web:shelf.example:abc";
     const NONCE: &str = "n0nce_-A";
     const EXPECTED: &[u8] = b"fastatp-challenge-v1\ndid:web:shelf.example:abc\nn0nce_-A";
+
+    #[cfg(feature = "rand")]
+    #[test]
+    fn a_fresh_nonce_is_a_valid_one_and_never_the_same_twice() {
+        let (one, two) = (fresh_nonce(), fresh_nonce());
+        assert!(is_valid_nonce(&one) && one.len() == 43);
+        assert_ne!(one, two);
+    }
 
     #[test]
     fn message_is_label_did_nonce_newline_separated() {

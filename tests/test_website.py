@@ -43,6 +43,7 @@ def test_every_page_is_written_with_its_markdown_twin(built: tuple[Path, list]) 
         "/philosophy/",
         "/tutorials/",
         "/api/",
+        "/docs/",
         "/resources/",
         "/decisions/",
     } <= {p.url for p in pages}
@@ -58,7 +59,7 @@ def test_every_page_has_its_own_title_and_a_description(built: tuple[Path, list]
     assert len(titles) == len(set(titles))
     assert all(p.description for p in pages), [p.url for p in pages if not p.description]
     # words on either side of a line break in the source stay two words
-    hosted = next(p for p in pages if p.url == "/resources/hosted-peers/")
+    hosted = next(p for p in pages if p.url == "/docs/hosted-peers/")
     assert "will not run their own" in hosted.description
 
 
@@ -144,7 +145,57 @@ def test_every_page_carries_the_site_header(built: tuple[Path, list]) -> None:
     assert (out / "header.css").is_file()
     for page in out.rglob("index.html"):
         text = page.read_text()
+        if 'http-equiv="refresh"' in text:
+            continue  # an address a page used to have: it only says where the page went
         assert '<header class="top">' in text and 'href="/header.css"' in text, page
+
+
+def test_the_header_keeps_the_docs_under_one_tab(built: tuple[Path, list]) -> None:
+    """Five tabs and GitHub. Everything a reader looks something up in is
+    under Docs: in its menu, and on the page the tab goes to. Resources is
+    the explainers and nothing else."""
+    out, _ = built
+    site = _site()
+    home = (out / "index.html").read_text()
+    nav = home[home.index("<nav>") : home.index("</nav>")]
+    tabs = re.findall(r'<a href="([^"]+)"[^>]*>([^<]+)</a>', nav)
+    under = nav[nav.index('<span class="under">') : nav.index("</span></span>")]
+    menu = re.findall(r'<a href="([^"]+)">([^<]+)</a>', under)
+    assert menu == [(to, name) for name, to in site.DOCS]
+    top = [tab for tab in tabs if tab not in menu]
+    names = [name for _, name in top]
+    assert names == ["Tutorials", "Docs", "Resources", "Essays", "Search", "GitHub"]
+    assert "aria-current" not in nav
+
+    # a page under Docs marks the tab, and itself in the menu
+    for _, to in site.DOCS:
+        text = (out / to.strip("/") / "index.html").read_text()
+        assert '<a href="/docs/" aria-current=page>Docs</a>' in text, to
+        assert f'<a href="{to}" aria-current=page>' in text, to
+    for to in (*site.DOCS_MORE, "/docs/hosted-peers/"):
+        text = (out / to.strip("/") / "index.html").read_text()
+        assert '<a href="/docs/" aria-current=page>Docs</a>' in text, to
+    deep = (out / "decisions/0005-rust-core-two-front-ends/index.html").read_text()
+    assert '<a href="/docs/" aria-current=page>Docs</a>' in deep
+    assert '<a href="/tutorials/" aria-current=page>' not in deep
+
+    # the page the tab goes to lists every doc: the menu's pages, each
+    # note in docs/, and the pages for contributors
+    docs = (out / "docs/index.html").read_text()
+    listed = [to for _, to in site.DOCS] + list(site.DOCS_MORE)
+    for to in listed:
+        assert f'href="{to}"' in docs[docs.index("<article") :], to
+    root = Path(__file__).resolve().parent.parent
+    resources = (out / "resources/index.html").read_text()
+    for note in (root / "docs").glob("*.md"):
+        name = site.slug(note.stem)
+        assert f'href="/docs/{name}/"' in docs, note.name
+        # a note is a doc, not a resource, and the address it had still answers
+        assert f'href="/resources/{name}/"' not in resources, note.name
+        old = (out / "resources" / name / "index.html").read_text()
+        assert f'content="0; url=/docs/{name}/"' in old, note.name
+        assert f"https://fastatp.com/docs/{name}.md" in (out / f"resources/{name}.md").read_text()
+    assert 'href="/resources/merkle-trees/"' in resources
 
 
 def test_the_built_site_can_be_searched(built: tuple[Path, list]) -> None:
@@ -179,7 +230,7 @@ def test_a_model_is_told_what_to_read_first(built: tuple[Path, list]) -> None:
     assert site.NOT_FASTAPI in llms
     order = ["## Start here", "/status.md", "/readme.md", "## Tutorials", "/tutorials/agents.md"]
     order += [f"/tutorials/{site.slug(g.name)}.md" for g in site.guides() if g.name]
-    order += ["## API reference", "## Resources", "## Decision records"]
+    order += ["## API reference", "## Docs", "## Resources", "## Decision records"]
     places = [llms.index(mark) for mark in order]
     assert places == sorted(places), order
     full = (out / "llms-full.txt").read_text()

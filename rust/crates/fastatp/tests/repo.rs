@@ -769,3 +769,65 @@ fn the_futures_a_peer_awaits_are_send() {
     assert_send(&fastatp::identity::Identity::builder().bootstrap());
     assert_send(&pen.sign(b"x"));
 }
+
+#[test]
+fn a_host_keeps_a_repo_from_the_checkpoint_its_owner_pushed() {
+    pollster::block_on(async {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let did = pen.did_key();
+        let mut owned = Repo::create(&did, pen.clone(), Storage::memory())
+            .await
+            .unwrap();
+        let note = Value::map(vec![("text", Value::from("mine"))]);
+        owned
+            .put_record("com.example.note", "a", note.clone())
+            .await
+            .unwrap();
+        let pushed = owned.export_car().unwrap();
+        let key = pen.public_key();
+
+        // signed by somebody else, or for another DID: not hosted
+        let other = Signer::generate(SIGNING_ALGORITHM);
+        let refused = Repo::from_car(&did, &pushed, &other.public_key(), Storage::memory()).await;
+        assert!(refused.is_err());
+        let refused = Repo::from_car(other.did_key(), &pushed, &key, Storage::memory()).await;
+        assert!(matches!(refused, Err(RepoError::Invalid(why)) if why.contains("CAR is for")));
+
+        let storage = Storage::memory();
+        let hosted = Repo::from_car(&did, &pushed, &key, storage.clone())
+            .await
+            .unwrap();
+        // the owner's state, with no pen here: it reads and never commits
+        assert!(hosted.frozen());
+        assert_eq!(hosted.rev(), owned.rev());
+        assert_eq!(
+            hosted.get_record("com.example.note", "a").unwrap(),
+            Some(note)
+        );
+        // and it is hosted once
+        let again = Repo::from_car(&did, &pushed, &key, storage).await;
+        assert!(matches!(again, Err(RepoError::AlreadyExists(held)) if held == did));
+
+        // a checkpoint padded with blocks its commit does not reach is the
+        // owner's state all the same, and the padding is not kept
+        let (roots, mut blocks) = fastatp::car::decode_car(&pushed).unwrap();
+        let padding = b"signed by nobody".to_vec();
+        blocks.push((Cid::from_raw(&padding), padding));
+        let padded = fastatp::car::encode_car(&roots, &blocks);
+        let hosted = Repo::from_car(&did, &padded, &key, Storage::memory())
+            .await
+            .unwrap();
+        assert_eq!(hosted.rev(), owned.rev());
+        assert_no_garbage(&hosted);
+
+        // padding that names a block the store already held removes
+        // nothing: that block may be another repo's
+        let shared = Storage::memory();
+        let (theirs, held) = blocks.last().cloned().unwrap();
+        shared.blocks.put(&theirs, &held).unwrap();
+        Repo::from_car(&did, &padded, &key, shared.clone())
+            .await
+            .unwrap();
+        assert_eq!(shared.blocks.get(&theirs).unwrap(), Some(held));
+    });
+}

@@ -1,6 +1,6 @@
 [package]
 name = "fastatp"
-version = "0.4.5"
+version = "0.4.6-dev.0"
 description = "Signed records between sovereign peers on atproto (AT Protocol): the Rust front end of FastATP"
 documentation = "https://docs.rs/fastatp"
 readme = "README.md"
@@ -14,11 +14,17 @@ repository.workspace = true
 homepage.workspace = true
 
 [features]
-# All three are on by default, so `cargo add fastatp` gives a peer that
+# All four are on by default, so `cargo add fastatp` gives a peer that
 # stores, resolves and serves with nothing else to choose. That default
 # needs a C compiler to build (SQLite and the TLS library are compiled
 # in). To pick, set `default-features = false` and name the ones you want.
-default = ["sqlite", "http", "axum"]
+default = ["sqlite", "http", "axum", "derive"]
+# `derive` is `#[derive(Lexicon)]` and its two companions
+# (`fastatp::lexicon`): a struct that is a record type. It compiles the
+# macro crate and what a macro is written with (syn, quote and
+# proc-macro2), which run only while the program is compiled. Leave it out to
+# check records with a `lexicon::Catalog` of documents alone.
+derive = ["dep:fastatp-macros"]
 # `sqlite` is the built-in durable storage (`Storage::sqlite`), the same
 # files the Python package's `SqliteStorage` keeps. It compiles SQLite in,
 # so nothing has to be installed. Leave it out to bring your own database.
@@ -48,7 +54,8 @@ axum = ["dep:axum", "dep:tokio"]
 [dependencies]
 # Exact pin: the two crates are released together under one version, and
 # `fastatp` is the crate to depend on (see README.md).
-fastatp-core = { path = "../fastatp-core", version = "=0.4.5" }
+fastatp-core = { path = "../fastatp-core", version = "=0.4.6-dev.0" }
+fastatp-macros = { path = "../fastatp-macros", version = "=0.4.6-dev.0", optional = true }
 thiserror = "2"
 serde_json = "1"
 data-encoding = "2"
@@ -71,9 +78,15 @@ futures-util = { version = "0.3", default-features = false, features = ["std"], 
 name = "two_peers"
 required-features = ["http", "axum"]
 
+[[example]]
+name = "hosted_peer"
+required-features = ["axum"]
+
 [dev-dependencies]
 pollster = "1.0"
 # the example's listener; the crate's own axum has no server in it
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "ws"] }
+# already in the tree under the HTTP client: the example host reads a query with it
+form_urlencoded = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
 tempfile = "3"

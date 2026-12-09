@@ -40,12 +40,12 @@ from fastatp.authz.capability import ACTION_SUBSCRIBE
 from fastatp.authz.reconciler import WireGuardReconciler
 from fastatp.authz.wireguard import (
     MemoryWireGuardInterface,
-    generate_wireguard_keypair,
     overlay_address,
+    validate_wireguard_key,
 )
 from fastatp.cid import CID
 from fastatp.crypto import accepted_algorithms, encode_did_key, generate_keypair
-from fastatp.exceptions import FastATPError, RepoError
+from fastatp.exceptions import EnforcementError, FastATPError, RepoError
 from fastatp.lexicon import Lexicon, parse_record
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo
 from fastatp.repo.sync import RepoMirror, decode_frame
@@ -86,6 +86,13 @@ PushPolicy = Callable[[str, str, int], bool]
 to accept a pushed record (rate-limit / size-cap / filter). Default: accept."""
 
 PUSH_INTAKE_PATH = "/xrpc/dev.fastatp.repo.pushProof"
+
+
+class _PushShed(Exception):
+    """A pushed proof verified and was admitted, and the handler queue was
+    full: the record was shed, and the pusher is told so."""
+
+
 _ATTEST_CACHE_MAX = 4096  # LRU cap on the attestation discovery cache
 
 
@@ -119,22 +126,29 @@ class Envelope:
 class PrivateChannel:
     """A live ephemeral private-response repo.
 
-    A fresh ``did:key`` + repo + WG identity, hosted gated with a TTL, admitting
-    exactly one counterpart by public key. The reply is written into it and a
-    signed :class:`Attestation` points at it; when the TTL passes the host makes
-    it unroutable and cuts subscribers (producer-authoritative lifetime, ADR
+    A fresh ``did:key`` + repo, hosted gated with a TTL, admitting exactly one
+    counterpart by public key. The reply is written into it and a signed
+    :class:`Attestation` points at it; when the TTL passes the host makes it
+    unroutable and cuts subscribers (producer-authoritative lifetime, ADR
     0015). Writes go only through this handle — never ``emit(did=...)``.
+
+    The channel has a signing key and no WireGuard key of its own (ADR
+    0012): it is reached through its host's interface, under the host's key,
+    and told apart from the host's other repos by its DID.
     """
 
     handle: RepoHandle
     ephemeral_did: str
+    # the key of the interface the channel is reached through: its host's
     wg_public_key: str
-    # repr=False: never let the channel's WG private key leak into a log,
-    # traceback, or str(channel) (a service opens one of these per request)
+    # Always empty, and removed in 0.5.0. A channel used to be given a
+    # WireGuard key of its own that no interface held (ADR 0012).
     wg_private_key: str = field(repr=False)
     endpoint_host: str | None
     expires_at: str
     issuer_did: str
+    # what the app that opened the channel does when it closes
+    _release: Callable[[], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
 
     @property
     def did(self) -> str:
@@ -142,8 +156,8 @@ class PrivateChannel:
 
     @property
     def tunnel_ip(self) -> str:
-        """The channel's overlay address: derived from its WG key, never
-        allocated. The host answers on it by adding it to its interface."""
+        """The overlay address the channel is reached at: its host's, derived
+        from the host interface's key, never allocated."""
         return overlay_address(self.wg_public_key)
 
     async def put_record(
@@ -152,8 +166,13 @@ class PrivateChannel:
         return await self.handle.put_record(collection, rkey, record)
 
     async def close(self) -> None:
-        """Retire the channel now (before its TTL)."""
+        """Retire the channel now (before its TTL): the host stops serving
+        it, and its counterpart's key comes off the interface unless a
+        capability in the app's own repo, another open channel or an
+        attested follow still needs it."""
         await self.handle.unregister()
+        if self._release is not None:
+            await self._release()
 
 
 @dataclass
@@ -389,6 +408,7 @@ class PeerApp:
         dedupe_limit: int = 100_000,
         wg_interface: Any = None,
         channel_endpoint: str | None = None,
+        wg_public_key: str | None = None,
         accept_algorithms: Iterable[str] | None = None,
     ) -> None:
         self.server = server
@@ -407,12 +427,26 @@ class PeerApp:
             reconciler.interface if reconciler else MemoryWireGuardInterface()
         )
         self._channel_endpoint = channel_endpoint
+        # refused here, not when the first channel is opened
+        self._wg_public_key = (
+            validate_wireguard_key(wg_public_key) if wg_public_key is not None else None
+        )
+        # the channels this app has open, by DID: the key the counterpart was
+        # let in by, and the timer that ends the hold when the channel does
+        self._channels: dict[str, tuple[str, asyncio.TimerHandle]] = {}
+        # the keys this app pinned on its reconciler for those channels
+        self._channel_pins: set[str] = set()
         # discovery cache: shipped Attestations seen inbound, by context_id (0015),
         # LRU-bounded so a firehose of attestations can't grow it without bound
         self._attestations: OrderedDict[str, list[tuple[str, Attestation]]] = OrderedDict()
         self._attestation_waiters: dict[tuple[str, str], asyncio.Future[Attestation]] = {}
         self._registrations: dict[str, _Registration] = {}
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
+        # the attested peers being followed, by the DID followed: the key,
+        # and whether this app added it to the interface
+        self._attested: dict[str, tuple[str, bool]] = {}
+        # the keys this app pinned on its reconciler for those follows
+        self._attested_pins: set[str] = set()
         self._refusal_handlers: dict[str, hooks.RefusalHandler] = {}
         self._deprecated_key_handlers: dict[str, hooks.DeprecatedKeyHandler] = {}
         self._follow_ended_handler: hooks.FollowEndedHandler | None = None
@@ -425,6 +459,8 @@ class PeerApp:
         self._dedupe_limit = dedupe_limit
         self._seen: OrderedDict[bytes, None] = OrderedDict()
         self._waiters: dict[tuple[str, str], asyncio.Future[Lexicon]] = {}
+        # whose record answers each waiting call: nobody else's does
+        self._waiter_from: dict[tuple[str, str], str] = {}
         self._push_policy: PushPolicy | None = None
         self._push_verifier: Any = None
         self._closed = False
@@ -699,19 +735,41 @@ class PeerApp:
     async def publish_schemas(self) -> list[dict[str, Any]]:
         """Publish a schema record for every ``advertise=True`` handler — and
         only those (per-lexicon opt-in, never publish-everything). Returns the
-        emitted ``lexicon: 1`` docs so they can also be posted to a board."""
-        from fastatp.tid import generate_tid
+        emitted ``lexicon: 1`` docs so they can also be posted to a board.
 
+        Each is written as atproto publishes a lexicon: a
+        ``com.atproto.lexicon.schema`` record whose key is the lexicon's
+        NSID, so publishing again replaces it."""
         published = []
-        for reg in self._registrations.values():
+        for nsid, reg in self._registrations.items():
             if not reg.advertise:
                 continue
             doc = reg.lexicon_cls.to_lexicon_json()
-            await self.emit("com.atproto.lexicon.schema", generate_tid(), doc)
+            record = {**doc, "$type": "com.atproto.lexicon.schema"}
+            await self.emit("com.atproto.lexicon.schema", nsid, record)
             published.append(doc)
         return published
 
     # --- private-response channels -----------------------------------------------
+
+    def wg_public_key(self) -> str:
+        """The public key of this app's WireGuard interface: the one key
+        every private channel it opens is reached through (ADR 0012).
+
+        It is what the app was given as ``wg_public_key``, or else what its
+        interface says. Raises :class:`EnforcementError` when neither is so.
+        """
+        if self._wg_public_key is not None:
+            return self._wg_public_key
+        says = getattr(self._wg_interface, "public_key", None)
+        if says is None:
+            raise EnforcementError(
+                "a private channel is reached through this peer's WireGuard interface, "
+                f"and {type(self._wg_interface).__name__} cannot say its public key: "
+                "pass wg_public_key to PeerApp"
+            )
+        key: str = says()
+        return key
 
     async def open_private_channel(
         self,
@@ -723,15 +781,21 @@ class PeerApp:
     ) -> PrivateChannel:
         """Spin an ephemeral ``did:key`` reply repo that admits only ``issuer_did``.
 
-        Mints a fresh signing key + WG keypair + in-memory repo, registers it
-        gated with ``ttl``, and admits the issuer **by public key**
-        into the *channel* repo so the doorman lets exactly that one peer read
-        it. The channel's overlay address is derived from its fresh WG key
-        (what the attestation points at); ``issuer_wg_public_key`` is the
-        documentless requester's key (from its want ad / self-attestation),
-        whose address is derived the same way. A ``did:web`` issuer is
-        admitted by resolving its document instead (omit the key).
+        Mints a fresh signing key + in-memory repo, registers it gated with
+        ``ttl``, and admits the issuer **by public key** into the *channel*
+        repo so the doorman lets exactly that one peer read it. The channel
+        is reached through this host's own WireGuard interface (ADR 0012):
+        what the attestation points at is that interface's key, and the
+        channel is told apart by its DID. ``issuer_wg_public_key`` is the
+        documentless requester's key (from its want ad / self-attestation).
+        A ``did:web`` issuer is admitted by resolving its document instead
+        (omit the key).
+
+        Raises :class:`EnforcementError`, before anything is made, when the
+        app does not know its interface's public key: pass ``wg_public_key``
+        to :class:`PeerApp`, or use an interface that can say it.
         """
+        wg_public = self.wg_public_key()
         signing_key = generate_keypair()
         ephemeral_did = encode_did_key(signing_key.public_key())
         repo = await Repo.create(ephemeral_did, signing_key)
@@ -743,24 +807,70 @@ class PeerApp:
                 raise ValueError(
                     "a did:key issuer must be admitted by public key: pass issuer_wg_public_key"
                 )
-            await recon.grant(
+            _, granted = await recon.grant(
                 issuer_did, wg_public_key=issuer_wg_public_key, actions=(ACTION_SUBSCRIBE,)
             )
         else:
-            await recon.grant(issuer_did, actions=(ACTION_SUBSCRIBE,))  # resolve the doc
+            # resolve the doc
+            _, granted = await recon.grant(issuer_did, actions=(ACTION_SUBSCRIBE,))
+        self._hold_channel_peer(ephemeral_did, granted.wg_public_key, ttl)
 
-        wg_private, wg_public = generate_wireguard_keypair()
         expires_at = _iso(datetime.now(UTC) + timedelta(seconds=ttl))
         channel = PrivateChannel(
             handle=handle,
             ephemeral_did=ephemeral_did,
             wg_public_key=wg_public,
-            wg_private_key=wg_private,
+            wg_private_key="",
             endpoint_host=endpoint_host,
             expires_at=expires_at,
             issuer_did=issuer_did,
+            _release=lambda: self._let_go_channel(ephemeral_did),
         )
         return channel
+
+    def _hold_channel_peer(self, channel_did: str, key: str | None, ttl: float) -> None:
+        """Keep an open channel's counterpart on the interface. The
+        capability that explains its key is in the channel's repo, not this
+        app's, so the app's reconciler would take the key off on its next
+        pass: it is pinned for as long as the channel is open."""
+        if key is None:
+            return
+        if self.reconciler is not None and key not in self.reconciler.pinned_pubkeys:
+            self.reconciler.pinned_pubkeys.add(key)
+            self._channel_pins.add(key)
+        # the host stops serving the channel at its TTL: the hold ends with it
+        timer = asyncio.get_running_loop().call_later(ttl, self._end_channel_hold, channel_did)
+        self._channels[channel_did] = (key, timer)
+
+    def _end_channel_hold(self, channel_did: str) -> str | None:
+        """The channel is over: stop pinning its counterpart's key, unless
+        another open channel or an attested follow is on the same key.
+        Returns the key when nothing of this app's holds it any more."""
+        held = self._channels.pop(channel_did, None)
+        if held is None:
+            return None
+        key, timer = held
+        timer.cancel()
+        if any(other[0] == key for other in self._channels.values()):
+            return None
+        if key in self._channel_pins:
+            self._channel_pins.discard(key)
+            if any(followed[0] == key for followed in self._attested.values()):
+                # the follow of that peer needs the pin now
+                self._attested_pins.add(key)
+                return None
+            if self.reconciler is not None:
+                self.reconciler.pinned_pubkeys.discard(key)
+        return key
+
+    async def _let_go_channel(self, channel_did: str) -> None:
+        """A channel was closed: its counterpart's key comes off the
+        interface, unless something else still explains it."""
+        key = self._end_channel_hold(channel_did)
+        if key is None or any(followed[0] == key for followed in self._attested.values()):
+            return
+        if self.reconciler is not None:
+            await self.reconciler._forget_peer(key)
 
     async def attest(
         self, channel: PrivateChannel, context_id: str, *, to: str | None = None
@@ -849,36 +959,86 @@ class PeerApp:
     ) -> str:
         """Reach the channel an :class:`Attestation` points at, and follow it.
 
-        Adds the channel as a WireGuard peer **by public key** (from the
-        attestation) so it is reachable, then subscribes to its
-        ephemeral firehose (routed by ``?did=``). The attestation was already
+        Adds the channel's host as a WireGuard peer **by public key** (from
+        the attestation) so it is reachable, sets where that peer is sent to
+        when the attestation says and the peer is new here, then subscribes
+        to the channel's firehose at the host's overlay address (routed by
+        ``?did=``). ``firehose_url`` is for a host that serves somewhere
+        else than port 80 of that address. The attestation was already
         verified against the poster's DID when it was received; here we only
         refuse an expired one (consumer-advisory TTL). Returns the
         ephemeral DID now being followed.
+
+        The peer is on the interface for as long as the follow lasts. When
+        it ends (``unfollow``, ``aclose``, or the firehose ending) the key
+        comes off again, unless a live capability in this app's repo names
+        it or it was pinned already. The expiry is asked once, here: a
+        follow that is open when it passes stays open.
         """
         from fastatp.server.peer_server import FIREHOSE_PATH
 
         if attestation.is_expired():
             raise ValueError(f"attestation for {attestation.context_id!r} has expired")
         info = attestation.peer_info()
-        self._wg_interface.add_peer(info.public_key, info.allowed_ips)  # reachability
 
+        # everything that can be refused is, before the interface changes
         if source is None:
             url = firehose_url
             if url is None:
-                if not info.endpoint:
-                    raise ValueError(
-                        "attestation has no endpoint host; pass firehose_url to reach the channel"
-                    )
-                url = f"ws://{info.endpoint}{FIREHOSE_PATH}"
+                # the host's address inside the tunnel, which its key derives:
+                # the attestation's endpoint is where WireGuard sends, not HTTP
+                url = f"ws://[{info.tunnel_ip}]{FIREHOSE_PATH}"
             sep = "&" if "?" in url else "?"
             firehose_url = f"{url}{sep}did={attestation.ephemeral_did}"
-        await self.follow(
-            attestation.ephemeral_did,
-            source=source,
-            firehose_url=firehose_url,
-            start_cursor=start_cursor,
+
+        # already followed: nothing opens, so nothing changes
+        if attestation.ephemeral_did in self._followed:
+            return attestation.ephemeral_did
+
+        # what the interface held for this key before, if anything
+        before = self._wg_interface.peers().get(info.public_key)
+        self._wg_interface.add_peer(info.public_key, info.allowed_ips)  # reachability
+        # this side sends the first packet, so it needs somewhere to send it.
+        # Only for a peer this call added: one that was here keeps the
+        # address it had, whatever a record says about its key
+        set_endpoint = getattr(self._wg_interface, "set_endpoint", None)
+        if before is None and info.endpoint and set_endpoint is not None:
+            try:
+                set_endpoint(info.public_key, info.endpoint)
+            except BaseException:
+                self._wg_interface.remove_peer(info.public_key)
+                raise
+        # no capability in this app's repo explains the channel's peer, so a
+        # reconcile would take it off again: it is kept while the follow lasts
+        pinned = self.reconciler is not None and (
+            info.public_key not in self.reconciler.pinned_pubkeys
         )
+        if pinned:
+            self.reconciler.pinned_pubkeys.add(info.public_key)
+            self._attested_pins.add(info.public_key)
+        was = self._attested.get(attestation.ephemeral_did)
+        self._attested[attestation.ephemeral_did] = (info.public_key, before is None)
+        try:
+            await self.follow(
+                attestation.ephemeral_did,
+                source=source,
+                firehose_url=firehose_url,
+                start_cursor=start_cursor,
+            )
+        except BaseException:
+            # a follow that did not open leaves the interface as it was
+            if was is None:
+                del self._attested[attestation.ephemeral_did]
+            else:
+                self._attested[attestation.ephemeral_did] = was
+            if pinned:
+                self.reconciler.pinned_pubkeys.discard(info.public_key)
+                self._attested_pins.discard(info.public_key)
+            if before is None:
+                self._wg_interface.remove_peer(info.public_key)
+            else:
+                self._wg_interface.add_peer(info.public_key, before)
+            raise
         return attestation.ephemeral_did
 
     def _cache_attestation(self, issuer_did: str, attestation: Attestation) -> None:
@@ -958,6 +1118,10 @@ class PeerApp:
                 accepted = await self._ingest_pushed_proof(body)
             except FastATPError as e:
                 return JSONResponse({"error": "invalid", "message": str(e)}, status_code=400)
+            except _PushShed:
+                # verified and admitted, and not handed on: say so, so the
+                # pusher knows to try again
+                return JSONResponse({"error": "overloaded"}, status_code=503)
             if not accepted:
                 return JSONResponse({"error": "rejected"}, status_code=403)
             return Response(status_code=202)
@@ -992,7 +1156,7 @@ class PeerApp:
 
         collection, _, rkey = verified.path.partition("/")
         now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-        await self._enqueue(
+        queued = await self._enqueue(
             issuer,
             Envelope(
                 issuer_did=issuer,
@@ -1003,6 +1167,8 @@ class PeerApp:
                 rkey=rkey,
             ),
         )
+        if not queued:
+            raise _PushShed
         return True
 
     # --- following / ingestion --------------------------------------------------
@@ -1049,6 +1215,32 @@ class PeerApp:
         with contextlib.suppress(asyncio.CancelledError):
             await task
         await source.close()
+        await self._let_go_attested(producer_did)
+
+    async def _let_go_attested(self, producer_did: str) -> None:
+        """The follow of ``producer_did`` is over: if it was an attested
+        peer's, its key comes off the interface, unless something else
+        still explains it."""
+        held = self._attested.pop(producer_did, None)
+        if held is None:
+            return
+        key, added = held
+        if any(other[0] == key for other in self._attested.values()):
+            return  # another follow is still on the same peer
+        if any(channel[0] == key for channel in self._channels.values()):
+            # an open channel's counterpart: the pin is the channel's now
+            if key in self._attested_pins:
+                self._attested_pins.discard(key)
+                self._channel_pins.add(key)
+            return
+        if self.reconciler is None:
+            if added:
+                self._wg_interface.remove_peer(key)
+            return
+        if key in self._attested_pins:
+            self._attested_pins.discard(key)
+            self.reconciler.pinned_pubkeys.discard(key)
+        await self.reconciler._forget_peer(key)
 
     async def _ingest(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> None:
         try:
@@ -1124,6 +1316,7 @@ class PeerApp:
         """Take a follow off the books from inside its own task."""
         if self._followed.pop(producer_did, None) is not None:
             await source.close()
+            await self._let_go_attested(producer_did)
 
     async def _follow_ended(self, source: FrameSource, ended: hooks.FollowEnded) -> None:
         """A follow ended that nobody asked to end: forget it, so it can be
@@ -1134,6 +1327,7 @@ class PeerApp:
         del self._followed[ended.did]
         with contextlib.suppress(Exception):
             await source.close()
+        await self._let_go_attested(ended.did)
         await hooks.tell(self._follow_ended_handler, "on_follow_ended", ended)
 
     async def _ask_deprecated_key(self, seen: hooks.DeprecatedKey) -> bool:
@@ -1274,7 +1468,37 @@ class PeerApp:
 
     # --- handler execution (decoupled from ingestion) --------------------------
 
-    async def _enqueue(self, producer_did: str, env: Envelope) -> None:
+    def _answer(self, env: Envelope) -> None:
+        """Hand a verified record to the call waiting for it, if one is.
+
+        Only the peer that was called answers: the same type and context
+        from anyone else this app follows is not the reply. It is asked as
+        the record arrives, before the handler queue and the de-duplication
+        by CID, so neither a full queue nor another peer's record with the
+        same content can cost a call its reply.
+        """
+        corr = env.context_id
+        if corr is None:
+            return
+        waited = (type(env.record).nsid, corr)
+        fut = self._waiters.get(waited)
+        if fut is not None and not fut.done() and self._waiter_from.get(waited) == env.issuer_did:
+            fut.set_result(env.record)
+
+    def _wait_for(self, key: tuple[str, str], issuer_did: str) -> asyncio.Future[Lexicon]:
+        """Put a call on the books: the reply ``key`` names, from
+        ``issuer_did``. One call waits for a given reply at a time."""
+        if key in self._waiters:
+            raise ValueError(f"a call is already waiting for a {key[0]} that answers {key[1]!r}")
+        future: asyncio.Future[Lexicon] = asyncio.get_running_loop().create_future()
+        self._waiters[key] = future
+        self._waiter_from[key] = issuer_did
+        return future
+
+    async def _enqueue(self, producer_did: str, env: Envelope) -> bool:
+        """Queue a verified record for its handler. False when the queue was
+        full and the record was shed."""
+        self._answer(env)
         queue = self._queues.get(producer_did)
         if queue is None:
             queue = asyncio.Queue(maxsize=self._queue_size)
@@ -1291,6 +1515,8 @@ class PeerApp:
                 env.rkey,
             )
             await hooks.tell(self._dropped_handler, "on_dropped", env)
+            return False
+        return True
 
     async def _worker(self, producer_did: str, queue: asyncio.Queue[Envelope | None]) -> None:
         inflight: set[asyncio.Task[None]] = set()
@@ -1336,13 +1562,6 @@ class PeerApp:
         if isinstance(env.record, Attestation):
             self._cache_attestation(env.issuer_did, env.record)
 
-        # resolve any app.call waiter interested in this record
-        corr = env.context_id
-        if corr is not None:
-            fut = self._waiters.get((type(env.record).nsid, corr))
-            if fut is not None and not fut.done():
-                fut.set_result(env.record)
-
         if reg is None:
             return  # unknown $type for this app: ignored (waiter/cache may still have fired)
         if reg.admit_issuer and self.reconciler is not None:
@@ -1377,7 +1596,10 @@ class PeerApp:
         whose ``correlation`` field matches the request's.
 
         Not RPC-with-a-login: no connection is held; the reply is a durable
-        signed record. ``timeout`` is a **local** give-up (raises
+        signed record. Only ``peer_did``'s record answers (for a private
+        call, the record in the channel it attested to): the same type and
+        context from another peer this app follows is not the reply.
+        ``timeout`` is a **local** give-up (raises
         ``asyncio.TimeoutError`` here, cancels nothing on the peer); a missing
         reply's *meaning* comes from the tool's published liveness contract,
         not this deadline. Subscribes to the peer BEFORE emitting so a fast
@@ -1421,14 +1643,13 @@ class PeerApp:
         # subscribe-before-emit: be following the peer before the request goes out
         await self.follow(peer_did, source=source, firehose_url=firehose_url)
 
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[Lexicon] = loop.create_future()
-        self._waiters[key] = future
+        future = self._wait_for(key, peer_did)
         try:
             await self.emit(collection or request.nsid, rkey or generate_tid(), request)
             return await asyncio.wait_for(future, timeout)
         finally:
             self._waiters.pop(key, None)
+            self._waiter_from.pop(key, None)
 
     async def _call_private(
         self,
@@ -1478,8 +1699,9 @@ class PeerApp:
 
         engagement = await self._await_attestation(corr, issuer_did=peer_did, timeout=_remaining())
         key = (reply_type.nsid, corr)
-        future: asyncio.Future[Lexicon] = loop.create_future()
-        self._waiters[key] = future
+        # the private reply is the channel's: the repo the service's signed
+        # attestation points at
+        future = self._wait_for(key, engagement.ephemeral_did)
         try:
             await self.follow_attested(
                 engagement, firehose_url=channel_firehose_url, source=channel_source
@@ -1487,6 +1709,7 @@ class PeerApp:
             return await asyncio.wait_for(future, _remaining())
         finally:
             self._waiters.pop(key, None)
+            self._waiter_from.pop(key, None)
 
     # --- lifecycle -------------------------------------------------------------
 
@@ -1507,6 +1730,9 @@ class PeerApp:
         for att_fut in self._attestation_waiters.values():
             if not att_fut.done():
                 att_fut.cancel()
+        # no timer outlives the app; an open channel is the server's to end
+        for _key, timer in self._channels.values():
+            timer.cancel()
 
 
 async def push_proof(url: str, proof: bytes, *, timeout: float = 10.0) -> None:
