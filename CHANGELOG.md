@@ -206,7 +206,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   connected now hears the next commit.
 - A Python server's live tail starts where the subscriber joined. A
   commit that landed while the handshake was being answered was in the
-  subscriber's queue and was then skipped as already sent.
+  subscriber's queue and was then skipped as already sent. It is sent
+  now.
 - An identity is not minted for a domain that makes no `did:web` (Rust
   and the browser peer). `Identity::builder().domain("not a domain")`
   succeeded and failed later, when its document was built or served;
