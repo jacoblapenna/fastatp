@@ -338,7 +338,7 @@ Python to Rust.
 | `PeerApp(queue_size=)` | `app::PeerAppBuilder::queue_size` |  |
 | `PeerApp(dedupe=)` | `app::PeerAppBuilder::dedupe` |  |
 | `PeerApp(dedupe_limit=)` | `app::PeerAppBuilder::dedupe_limit` |  |
-| `PeerApp(wg_interface=)` | `app::PeerAppBuilder::wireguard` | With no interface given, neither opens or follows a private channel: Python raises `EnforcementError`, Rust returns `AppError::NoWireGuard`. A reconciler's interface counts as given. |
+| `PeerApp(wg_interface=)` | `app::PeerAppBuilder::wireguard` | With no interface given, neither opens nor follows a private channel: Python raises `EnforcementError`, Rust returns `AppError::NoWireGuard`. A reconciler's interface counts as given. |
 | `PeerApp(channel_endpoint=)` | `app::PeerAppBuilder::channel_endpoint` |  |
 | `PeerApp(accept_algorithms=)` | `app::PeerAppBuilder::accepting` |  |
 | `PeerApp.aclose` | `app::PeerApp::close` |  |

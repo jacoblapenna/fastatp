@@ -286,6 +286,8 @@ define your own request/reply lexicons.
 from fastatp import PeerApp
 
 app = PeerApp(server)  # a PeerServer for this peer's DID
+# for the private lines at the end, give it this peer's WireGuard interface too:
+#     app = PeerApp(server, wg_interface=WgToolInterface("wg0"))
 
 
 @app.on(InspectionRequest)  # your lexicon, in your namespace
@@ -295,9 +297,9 @@ async def handle(req, ctx):
     await app.emit(InspectionResult.nsid, generate_tid(), result)  # a durable signed reply
 
 
-# a private, one-shot reply on an ephemeral channel only the requester can read
-# (the app is built with the WireGuard interface the channel is reached through,
-# PeerApp(server, wg_interface=...), and refuses without one):
+# a private, one-shot reply on an ephemeral channel only the requester can read.
+# The channel is reached through the app's WireGuard interface, and an app
+# built without one refuses:
 #     await app.reply_private(ctx, result, ttl=120)
 # consumer side, same call site as the public path:
 #     reply = await agent.call(tool_did, req, reply_type=InspectionResult, private=True)

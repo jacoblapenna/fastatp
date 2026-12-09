@@ -134,7 +134,7 @@ async def run_board_rendezvous() -> dict:
     )
     # One process, so the WireGuard interface is the in-memory one: it keeps
     # the peers it is told and moves no packets. A deployed peer passes
-    # LinuxWireGuardInterface here; an app given none opens no private channel.
+    # WgToolInterface here; an app given none opens no private channel.
     service = PeerApp(
         service_server,
         resolver=resolver,
@@ -215,7 +215,9 @@ async def run_board_rendezvous() -> dict:
     requester = PeerApp(
         await PeerServer.create(Peer(did=req_did, signing_key=req_key)),
         resolver=resolver,
-        wg_interface=MemoryWireGuardInterface(),
+        # the key the requester's self-attestation said, above: the service
+        # admitted that key, so it is the one this interface has to hold
+        wg_interface=MemoryWireGuardInterface(public_key=req_wg),
     )
 
     @requester.on(Inspection)
