@@ -147,6 +147,10 @@ def mst_validate_key(key: str) -> None:
     """Raise ValueError unless ``key`` is collection/rkey in the allowed
     characters and length."""
 
+def mst_validate_record_path(key: str) -> None:
+    """Raise ValueError unless ``key`` is a path a record may be written
+    at: a collection NSID, a slash, and a record key."""
+
 def mst_key_height(key: str) -> int:
     """A key's layer: the leading zero bits of its SHA-256, two at a time."""
 

@@ -29,8 +29,24 @@ from fastatp.repo.store import BlockStore
 
 def validate_mst_key(key: str) -> str:
     """Return ``key`` if it is ``collection/rkey`` in the allowed characters
-    and length; raise ``ValueError`` otherwise."""
+    and length; raise ``ValueError`` otherwise.
+
+    This is the rule a tree is read by, the one the reference implementation
+    reads with. A path a record is written at is held to the stricter
+    :func:`validate_record_path`.
+    """
     _core.mst_validate_key(key)
+    return key
+
+
+def validate_record_path(key: str) -> str:
+    """Return ``key`` if a record may be written at it; raise ``ValueError``
+    otherwise.
+
+    The repository spec's rule for a path: a collection NSID, a ``/``, and a
+    record key of at most 512 characters that is not ``.`` or ``..``.
+    """
+    _core.mst_validate_record_path(key)
     return key
 
 

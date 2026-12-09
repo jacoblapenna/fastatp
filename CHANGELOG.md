@@ -69,6 +69,36 @@ To upgrade safely within one minor line, pin with `~=`, for example
   peer comparing the strings would take them for two keys. FastATP never
   wrote that form. The 2019 key types, which do carry uncompressed
   points, are read as before.
+- A tree somebody else signed is now checked, as it is read, to be the
+  tree its keys define. A repo's tree has one shape for a given set of
+  keys: each key sits on the layer its hash gives it, and each subtree one
+  layer under its parent. Reading checked only that keys came in order, so
+  a signer could put a key on the wrong layer, leave an empty node in the
+  tree, or write a key's shared prefix longer than the key before it (it
+  was cut short to fit), and a repo file, a checkpoint and a record proof
+  over such a tree were all accepted. FastATP's own two ways of reading
+  (a full read, and a lookup of one path) agreed with each other on every
+  such tree, so this is listed as a fix. But the tree was not one another
+  implementation would build from the same records, several refuse it
+  outright, and a reader that finds a key by its layer would not find
+  that key. Every read now refuses such a tree: a full read, a lookup of
+  one path, and a proof, which holds only part of a tree, by the same
+  rules on each node it touches. Python raises `RepoError`, and a proof
+  is refused as any proof that does not prove is; Rust refuses with a new
+  `MstError` variant per rule, and `Proof::record` answers
+  `ProofError::MalformedTree` for a named path over such a tree, where it
+  said `NotWitnessed`. A key read out of a tree must also be a repo path
+  (`collection/rkey` in the allowed characters), by the rule the atproto
+  reference implementation reads with. Following a `#commit` was not
+  affected: it already rebuilt the tree from its keys and compared roots.
+  Nothing FastATP wrote is refused.
+- A record is no longer written at a record key the spec forbids: `.`,
+  `..`, or one over 512 characters (`Repo.put_record`, `apply_writes`, in
+  Python and Rust). These passed the check on the path as a whole. A repo
+  that already holds such a record still loads, serves and proves it, and
+  can delete it; it can not update it. The Rust core's own `Repo` now
+  holds a collection to the full NSID rule too, as the Python `Repo` and
+  the `fastatp` crate's already did.
 - A hand-written Python `Lexicon` class with a union of plain nested
   models (`first: Leaf | Crate`, where neither is a `Lexicon` subclass)
   reads its own records again. Such a member was written with no `$type`,
@@ -87,6 +117,18 @@ To upgrade safely within one minor line, pin with `~=`, for example
   with the palette's `Datetime` was not affected, and is the type to use
   where every digit must be kept: a `datetime` drops digits past the
   microsecond and cannot hold the year 0000, which is refused.
+- A language tag is read as the atproto reference reads it. Two kinds of
+  tag were judged differently. A tag whose extended-language subtag has an
+  upper-case letter, such as `zs-IrU`, was refused, and the reference
+  takes three letters in either case there, so a record another
+  implementation wrote and accepted could fail validation here. And a tag
+  whose language is five to eight lower-case letters, such as `vitest` or
+  `arevela`, was accepted, where the reference's strict reading takes two
+  or three lower-case letters and nothing longer. Both now get the
+  reference's answer, in the Python `Language` type and
+  `validate_language` and in the Rust core, and so in any record checked
+  against a lexicon with a `language` field. No interop vector covered
+  either kind; both are pinned now.
 
 ## [0.5.0] - 2026-12-09
 

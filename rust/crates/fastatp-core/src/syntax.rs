@@ -390,6 +390,11 @@ fn is_private(part: &str) -> bool {
     part == "x" || part == "X"
 }
 
+/// An extended-language subtag: three letters, in either case.
+fn is_extended(part: &str) -> bool {
+    part.len() == 3 && all(part, u8::is_ascii_alphabetic)
+}
+
 fn is_script(part: &str) -> bool {
     part.len() == 4 && all(part, u8::is_ascii_alphabetic)
 }
@@ -422,26 +427,28 @@ fn is_private_tail(parts: &[&str]) -> bool {
             .all(|part| (1..=8).contains(&part.len()) && all(part, u8::is_ascii_alphanumeric))
 }
 
-/// Whether the subtags are a language tag in the shape the interop vectors
-/// accept: a lower-case language of 2 or 3 letters (with up to three
-/// extended-language subtags) or of 5 to 8, then an optional script, an
+/// Whether the subtags are a language tag as the reference's strict
+/// `parseLanguageString` reads one (`packages/syntax/src/language.ts`): a
+/// lower-case language of 2 or 3 letters, up to three extended-language
+/// subtags of 3 letters in either case, then an optional script, an
 /// optional region, variants, extensions and a private-use tail.
+///
+/// The reference's pattern also takes a language of 4 to 8 letters, or of
+/// upper case, and `parseLanguageString` then refuses it
+/// (`hasStrictPrimarySubtag`); both are refused here in one step.
 ///
 /// No subtag fits two of those places, so reading each one into the first
 /// place it fits finds the reading if there is one.
 fn is_language_tag(parts: &[&str]) -> bool {
-    let lower = |part: &str, sizes: std::ops::RangeInclusive<usize>| {
-        sizes.contains(&part.len()) && all(part, u8::is_ascii_lowercase)
-    };
-    let mut at = 1;
-    if lower(parts[0], 2..=3) {
-        let mut extended = 0;
-        while extended < 3 && parts.get(at).is_some_and(|part| lower(part, 3..=3)) {
-            at += 1;
-            extended += 1;
-        }
-    } else if !lower(parts[0], 5..=8) {
+    let primary = parts[0];
+    if !matches!(primary.len(), 2 | 3) || !all(primary, u8::is_ascii_lowercase) {
         return false;
+    }
+    let mut at = 1;
+    let mut extended = 0;
+    while extended < 3 && parts.get(at).is_some_and(|part| is_extended(part)) {
+        at += 1;
+        extended += 1;
     }
     if parts.get(at).is_some_and(|part| is_script(part)) {
         at += 1;
@@ -472,14 +479,12 @@ fn is_language_tag(parts: &[&str]) -> bool {
 /// Whether a variant or an extension's opening character comes twice,
 /// whatever its case.
 fn repeats_a_variant_or_singleton(parts: &[&str]) -> bool {
-    let alpha = |part: &str, size: usize| part.len() == size && all(part, u8::is_ascii_alphabetic);
+    // the language is 2 or 3 letters by now, so extended subtags may follow
     let mut at = 1;
-    if matches!(parts[0].len(), 2 | 3) {
-        let mut extended = 0;
-        while extended < 3 && parts.get(at).is_some_and(|part| alpha(part, 3)) {
-            at += 1;
-            extended += 1;
-        }
+    let mut extended = 0;
+    while extended < 3 && parts.get(at).is_some_and(|part| is_extended(part)) {
+        at += 1;
+        extended += 1;
     }
     if parts.get(at).is_some_and(|part| is_script(part)) {
         at += 1;
@@ -511,7 +516,17 @@ fn repeats_a_variant_or_singleton(parts: &[&str]) -> bool {
     false
 }
 
-/// A BCP 47 language tag, as strictly as the interop vectors read one.
+/// A BCP 47 language tag, as the reference's strict `parseLanguageString`
+/// reads one (`packages/syntax/src/language.ts` in `bluesky-social/atproto`).
+///
+/// The reference has two readings. `parseLanguageString` is the one its
+/// current lexicon validator uses for the `language` format
+/// (`isLanguageString` in `packages/lex/lex-schema/src/core/string-format.ts`)
+/// and the one the interop vectors hold a validator to: it refuses a repeated
+/// variant, and a language that is not 2 or 3 lower-case letters. The lenient
+/// `isValidLanguage`, which the older `packages/lexicon` validator calls,
+/// takes both, and so fails `language_parse_invalid.txt` and two lines of
+/// `language_syntax_invalid.txt`. This is the strict one.
 pub fn language(v: &str) -> Check {
     if GRANDFATHERED.contains(&v) {
         return Ok(());
