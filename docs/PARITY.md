@@ -118,6 +118,8 @@ Python to Rust.
 | `Peer.verify(expected_signer=)` | `proof::Expect::signer` |  |
 | `Peer.verify(path=)` | `proof::Expect::path` |  |
 | `Peer.verify(context=)` | none | It is handed to `authorize`, which Rust does not have: see `Peer(authorize=)`. |
+| `Peer.verify_absent` | `proof::verify_absent` | The path is an argument in both. Rust answers with the tree root as well (`VerifiedAbsence.data`); Python with the algorithm of the key. |
+| `Peer.verify_absent(expected_signer=)` | `proof::Expect::signer` |  |
 | `Peer.verify_detailed` | `proof::verify_detailed` |  |
 | `Peer.verify_detailed(expected_signer=)` | `proof::Expect::signer` |  |
 | `Peer.verify_detailed(path=)` | `proof::Expect::path` |  |
@@ -210,6 +212,7 @@ Python to Rust.
 | `Repo.open(blobs=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
 | `Repo.open(storage=)` | `repo::Repo::open` |  |
 | `Repo.prove` | `repo::Repo::prove` |  |
+| `Repo.prove_absent` | `repo::Repo::prove_absent` |  |
 | `Repo.put_record` | `repo::Repo::put_record` |  |
 | `Repo.read_car` | `repo::Repo::from_car` | Rust gives the repo the CAR holds, frozen, not its parts. |
 | `Repo.read_car(verify_key=)` | `repo::Repo::from_car` | Always given in Rust: a CAR is not read unverified. |
