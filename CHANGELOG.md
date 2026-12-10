@@ -90,7 +90,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   pattern such as `image/*` matched a `mimeType` with no subtype (`image`);
   it now matches only what starts `image/`. A lexicon document whose `ref`
   holds two `#` (`com.example.thing#a#b`) was accepted and is now refused
-  when the document is checked, in a `ref` and in a union's `refs`. And a
+  when the document is checked, in a `ref` and in a union's `refs`, by
+  the Rust core and by Python's `LexiconDoc`. And a
   CAR block addressed by a hash other than SHA-256 was refused as a block
   that "does not hash to its CID", which is not what was wrong with it; it
   is refused as an unsupported hash (Rust `CarError::UnsupportedHash`).

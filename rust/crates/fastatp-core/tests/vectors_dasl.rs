@@ -213,7 +213,7 @@ fn dasl_fixtures() {
 /// The matrix was generated with covalence's limit of 126 containers inside
 /// one another; FastATP's `MAX_DEPTH` is 128. A depth limit is each
 /// implementation's own guard against running out of stack, not a rule of
-/// the format, so these three (127 deep) are well inside FastATP's limit.
+/// the format, so these three (127 deep) are one level below FastATP's limit.
 /// The matrix's other two depth lines are refused here as well, for the
 /// float they carry, and count as agreement.
 const WITHIN_FASTATP_DEPTH: [&str; 3] = [

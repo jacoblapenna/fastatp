@@ -126,7 +126,7 @@ fn a_token_is_named_by_a_ref_never_written_as_a_field() {
 }
 
 #[test]
-fn a_wildcard_mime_type_needs_a_subtype_to_match() {
+fn a_wildcard_mime_type_matches_by_its_prefix() {
     // the reference's blob schema matches `image/*` by the prefix `image/`
     let mut catalog = Catalog::new();
     catalog

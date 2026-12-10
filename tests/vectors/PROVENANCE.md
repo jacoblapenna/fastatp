@@ -107,8 +107,12 @@ above, and run the test.
 
 - **Source:** <https://github.com/jcalabro/shrike> (`testdata/`)
 - **Commit:** `f51dffde722d0e4936fd1ced0fd13c3c97d9378c` (2026-12-02)
-- **License:** dual MIT / Apache-2.0, "Copyright (c) 2026 Jim Calabro and
-  Contributors"; see `shrike/LICENSE-MIT`.
+- **License:** dual MIT / Apache-2.0, at the user's choice. All three of
+  shrike's licence files are copied beside the vectors as they are
+  upstream: `shrike/LICENSE-DUAL` (the statement of the dual licence,
+  "Copyright (c) 2026 Jim Calabro and Contributors"), `shrike/LICENSE-MIT`
+  (whose own notice reads "Copyright (c) 2025 Jim Calabro") and
+  `shrike/LICENSE-APACHE`.
 
 Copied byte for byte, keeping shrike's file names and folders:
 

@@ -619,6 +619,43 @@ fn absent_paths_end_at_nothing_in_the_reference_proofs() {
     assert_eq!(ran, 30);
 }
 
+/// Every proof of absence the reference verified verifies here: nothing is
+/// at the path under the signed tree root.
+#[test]
+fn absence_proofs_from_the_reference_verify() {
+    use fastatp_core::repo::VerifiedAbsence;
+
+    let v: ProofVectors = read("repo_proofs/ts_vectors.json");
+    let mut ran = 0;
+    for case in &v.cases {
+        if case.expect.is_some() {
+            continue;
+        }
+        let name = &case.name;
+        let car = b64(&case.proof);
+        let key = decode_did_key(&case.signing_key).unwrap();
+        let path = format!("{}/{}", v.collection, case.rkey);
+
+        let proof = Proof::open(&car).unwrap();
+        assert!(commit_is_trusted(name, &proof, &case.did, &key), "{name}");
+        assert_eq!(proof.commit.data.to_string(), case.data_cid, "{name}");
+        let absence: Result<VerifiedAbsence, ProofError> = proof.absent(&path);
+        assert!(absence.is_ok(), "{name}: {:?}", absence.err());
+        ran += 1;
+    }
+    assert_eq!(ran, 30);
+
+    // and a path that holds a record is not proved absent
+    for case in &v.cases {
+        if variant(&case.name) != "ok" || case.expect.is_none() {
+            continue;
+        }
+        let path = format!("{}/{}", v.collection, case.rkey);
+        let proof = Proof::open(&b64(&case.proof)).unwrap();
+        assert!(proof.absent(&path).is_err(), "{}", case.name);
+    }
+}
+
 // --- firehose_commits/ -----------------------------------------------------------
 //
 // Four `#commit` events recorded from the network in February 2025, in the
