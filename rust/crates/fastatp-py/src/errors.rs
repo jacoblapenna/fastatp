@@ -217,6 +217,7 @@ fn mst_error(error: MstError) -> PyErr {
         }
         MstError::DagCbor(inner) => return DataModelError::new_err(inner.to_string()),
         MstError::KeyAbsent(key) => format!("key {} is not present in the tree", repr(key)),
+        MstError::KeyPresent(key) => format!("key {} is present in the tree", repr(key)),
         MstError::OpMismatch { action, key } => {
             format!("{action} op for {} does not match the diff tree", repr(key))
         }
@@ -480,6 +481,10 @@ fn proof_error(error: ProofError) -> PyErr {
         }
         ProofError::NotWitnessed(path) => {
             format!("proof does not witness a record at {}", repr(&path))
+        }
+        ProofError::Present(path) => format!("proof shows a record at {}", repr(&path)),
+        ProofError::AbsenceNotWitnessed(path) => {
+            format!("proof does not reach where {} would be", repr(&path))
         }
         ProofError::EmptyProof => "proof witnesses 0 records; pass path= to select one".to_owned(),
         ProofError::Ambiguous(count) => {

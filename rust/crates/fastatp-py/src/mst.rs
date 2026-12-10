@@ -246,6 +246,22 @@ impl MstBlocks {
         })
     }
 
+    fn prove_absent<'py>(
+        &self,
+        py: Python<'py>,
+        root: &Bound<'py, PyCid>,
+        key: &str,
+    ) -> PyResult<Asked<'py>> {
+        let outcome = mst::prove_absent(&self.store, &root.get().inner, key);
+        self.settle(py, outcome, |path| {
+            let out = PyList::empty(py);
+            for cid in path {
+                out.append(py_cid(py, cid)?)?;
+            }
+            Ok(out.into_any())
+        })
+    }
+
     fn covering_proof<'py>(
         &self,
         py: Python<'py>,

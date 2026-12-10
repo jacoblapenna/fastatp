@@ -40,6 +40,24 @@ To upgrade safely within one minor line, pin with `~=`, for example
   its records. A follower that means to go back
   to an older state starts a new mirror.
 
+### Added
+
+- A repo can prove that it holds no record at a path, to anyone, as it
+  already proves that it holds one. `Repo.prove_absent(collection, rkey)`
+  (Rust `Repo::prove_absent`) makes the proof: the signed commit and the
+  tree nodes from its root down to where the record would be. Python
+  `Peer.verify_absent(proof, path)` and Rust `proof::verify_absent` check
+  it with nothing but a resolver, and answer with who signed and at which
+  rev (`VerifiedAbsence`). A capability or a delegation is taken back by
+  deleting its record, and until now only someone reading the repo could
+  see that it was gone; this lets a third party be shown. The proof is of
+  one commit: it does not say the repo has no newer one, so the reader
+  compares its rev with how recent the word needs to be. A tree node the
+  proof does not carry is an error, never absence, so leaving a block out
+  is not a way to say a record is gone. The bytes are what atproto's
+  `com.atproto.sync.getRecord` returns for a record that does not exist.
+  Design: `docs/decisions/0013-a-proof-that-a-record-is-not-there.md`.
+
 ### Fixed
 
 - A commit block is read only as exactly what was signed. A commit's
