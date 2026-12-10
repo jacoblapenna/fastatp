@@ -17,6 +17,32 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Security
 
+- A resolver can be told to fetch only from public addresses. A
+  `did:web` names a host its author chose, and where that name points is
+  the author's choice too, so a peer that resolves DIDs for strangers
+  could be made to send a request to its own loopback, to a private
+  address beside it, or to a cloud metadata address. `host_policy` could
+  not stop that: it sees the name, and a public name can point anywhere.
+  Python: `WebResolver(public_addresses_only=True)`, and the same argument
+  on `ContinuityResolver` for the chain it fetches and for its default
+  base (a base you pass is configured by itself). Rust:
+  `HttpFetch::public_addresses_only()`, which fails a fetch with
+  `FetchError::NotPublic`, and `resolver::is_public_address` for a `Fetch`
+  of your own. A host that is, or whose name resolves to, a loopback,
+  private, link-local, carrier-NAT, documentation or multicast address
+  does not resolve; an IPv6 address that carries an IPv4 one is judged by
+  that one; a name with any such address is refused whole. The request
+  then goes to the address that was checked, with the certificate still
+  checked against the name, so a second lookup cannot answer differently.
+  Only addresses handed out for the internet count as public, so the
+  reserved and single-protocol IPv6 ranges are refused too. No redirect is
+  followed with it on. A refused host does not resolve, which a chain of
+  resolvers reads as a miss, as it does a host `host_policy` refuses: every
+  resolver in a chain that fetches needs the setting.
+  It is off unless asked for: peers on one private network resolve each
+  other at private addresses, and that keeps working unchanged. Turn it on
+  where strangers choose the DIDs. In Rust, proxies from the environment
+  are not used with it.
 - A follower no longer goes back to an older state of a repo it follows.
   A signed commit stays validly signed for ever, so anyone who once saw an
   old `#sync` event, or an old copy of the repo, could send it to a
@@ -42,6 +68,21 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A repo can prove that it holds no record at a path, to anyone, as it
+  already proves that it holds one. `Repo.prove_absent(collection, rkey)`
+  (Rust `Repo::prove_absent`) makes the proof: the signed commit and the
+  tree nodes from its root down to where the record would be. Python
+  `Peer.verify_absent(proof, path)` and Rust `proof::verify_absent` check
+  it with nothing but a resolver, and answer with who signed and at which
+  rev (`VerifiedAbsence`). A capability or a delegation is taken back by
+  deleting its record, and until now only someone reading the repo could
+  see that it was gone; this lets a third party be shown. The proof is of
+  one commit: it does not say the repo has no newer one, so the reader
+  compares its rev with how recent the word needs to be. A tree node the
+  proof does not carry is an error, never absence, so leaving a block out
+  is not a way to say a record is gone. The bytes are what atproto's
+  `com.atproto.sync.getRecord` returns for a record that does not exist.
+  Design: `docs/decisions/0013-a-proof-that-a-record-is-not-there.md`.
 - A new follow can be told "nothing older than this", which completes the
   follower fix above. That fix compares with the commit a follower holds,
   and a follower holds it in memory: started again it held nothing, and
@@ -76,6 +117,39 @@ To upgrade safely within one minor line, pin with `~=`, for example
   Python's `Commit.from_map` is unchanged: it takes a commit's fields out
   of a map, which is not a block and may hold other keys or leave `prev`
   out.
+- A commit keeps the sync spec's limits, on the way out and on the way
+  in: at most 200 record operations, a record block of at most 1,000,000
+  bytes, and blocks of at most 2,000,000 bytes as the CAR they are sent
+  as. None was checked, so a repo could sign a commit no relay would
+  carry, and a follower took an event of any size up to the frame cap.
+  Writes that would make a commit over a limit are now refused before
+  anything is committed, and nothing staged for the commit is left in the
+  store: Python raises the new `CommitTooLarge` (a `RepoError`), Rust
+  returns `RepoError::Limit` holding a `LimitError`, and the limits are
+  the constants `repo::MAX_COMMIT_OPS`, `MAX_RECORD_BLOCK` and
+  `MAX_COMMIT_BLOCKS`. Nothing is split for you, because a commit is all
+  or nothing and two commits are not: send the writes as several commits,
+  and put data too large for a record in a blob. A batch is judged by
+  what it leaves, as the commit that announces it is: one operation for
+  each path whose record differs after the batch (a path created and
+  deleted in the same batch is none), and only the record a path ends
+  with. If one `apply_writes` of yours left more than 200 paths
+  different, or left a record over 1,000,000 bytes, that call now fails. A follower refuses a
+  `#commit` over a limit as a bad event (`SyncError::Limit`), and refuses
+  blocks that are too large before reading a byte of them. A `#sync` and
+  a checkpoint are not held to a commit's limits: they may carry a whole
+  repo.
+- A follower checks three more things about the shape of a `#commit`,
+  each of which the sync spec states and none of which was checked: the
+  CAR in `blocks` names the commit as its first root
+  (`SyncError::RootNotCommit`); a path has one op
+  (`SyncError::DuplicatePath`; most such events already failed another
+  check, and one that repeated an op which changed nothing did not); a
+  create names no previous record and a delete no new one
+  (`SyncError::CreateWithPrev`, `SyncError::DeleteWithCid`). Python raises
+  `RepoError` for each. The check of an event's ops by inversion alone
+  (`verify_commit_inversion`) refuses the same ops. FastATP never sent an
+  event shaped any of these ways.
 - A Multikey, and so a `did:key`, is read only when it holds the
   compressed point (33 bytes), as atproto's cryptography spec and its
   reference implementation require. One holding the uncompressed point
@@ -143,6 +217,22 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `validate_language` and in the Rust core, and so in any record checked
   against a lexicon with a `language` field. No interop vector covered
   either kind; both are pinned now.
+- A number in a CID or a CAR is read in one spelling only. These numbers
+  are varints, and a varint with a spare zero group on the end (`0x81
+  0x00` for 1, where the short form is `0x01`) was read as the same
+  number. So one CID could arrive as several byte strings, each printing
+  as a different CID string, and a link written that way inside a record
+  decoded and encoded back to the same bytes, in a codec that is meant to
+  accept one form of everything. Every varint reader now refuses a
+  spelling longer than the number needs: a CID's version, codec, hash code
+  and digest length, wherever the CID comes from (its bytes, any of its
+  string forms, a link in a record, a root or a section of a CAR), and a
+  CAR's header and section lengths. Python raises what it raises for any
+  other malformed input there (`ValueError` for a CID and for
+  `read_varint`, `DataModelError` for a link, `RepoError` for a CAR), with
+  the words "non-minimal varint"; Rust has the new
+  `VarintError::NonMinimal`. FastATP has always written the short form, so
+  nothing it wrote is affected.
 
 ## [0.5.0] - 2026-12-09
 

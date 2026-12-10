@@ -141,4 +141,55 @@ mod tests {
         data.extend_from_slice(&section);
         assert!(matches!(decode_car(&data), Err(CarError::TruncatedSection)));
     }
+
+    #[test]
+    fn a_length_has_one_spelling() {
+        let cid = Cid::from_dag_cbor(b"\xf6");
+        let car = encode_car(
+            std::slice::from_ref(&cid),
+            &[(cid.clone(), b"\xf6".to_vec())],
+        );
+        assert!(decode_car(&car).is_ok());
+        let header_len = usize::from(car[0]);
+        assert!(header_len < 0x80, "the header length is one byte here");
+        let (header, section) = car[1..].split_at(header_len);
+        let section_len = section[0];
+        assert!(section_len < 0x80, "and so is the section length");
+        let invalid = |data: &[u8]| match decode_car(data) {
+            Err(CarError::Invalid(reason)) => reason,
+            other => panic!("expected an invalid CAR, got {other:?}"),
+        };
+
+        // the header length with a spare zero group
+        let mut data = vec![car[0] | 0x80, 0x00];
+        data.extend_from_slice(&car[1..]);
+        assert_eq!(invalid(&data), "non-minimal varint");
+
+        // the section length with one
+        let mut data = vec![car[0]];
+        data.extend_from_slice(header);
+        data.extend_from_slice(&[section_len | 0x80, 0x00]);
+        data.extend_from_slice(&section[1..]);
+        assert_eq!(invalid(&data), "non-minimal varint");
+
+        // a length that does not fit in 64 bits
+        let mut data = vec![0x80; 9];
+        data.push(0x02);
+        data.extend_from_slice(&car[1..]);
+        assert_eq!(invalid(&data), "varint too long");
+
+        // the section's own CID with its codec spelled long: the block
+        // still hashes to the CID those numbers name, and it is refused
+        let mut body = vec![0x01, 0xf1, 0x00];
+        body.extend_from_slice(&cid.as_bytes()[2..]);
+        body.push(0xf6);
+        let mut data = vec![car[0]];
+        data.extend_from_slice(header);
+        data.push(body.len() as u8);
+        data.extend_from_slice(&body);
+        assert!(matches!(
+            decode_car(&data),
+            Err(CarError::SectionCid(reason)) if reason == "non-minimal varint"
+        ));
+    }
 }

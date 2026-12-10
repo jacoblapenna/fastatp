@@ -29,7 +29,7 @@
 use fastatp_core::repo::Proof;
 use thiserror::Error;
 
-pub use fastatp_core::repo::{ProofError, VerifiedRecord};
+pub use fastatp_core::repo::{ProofError, VerifiedAbsence, VerifiedRecord};
 
 use crate::crypto::{AcceptedAlgorithms, Algorithm};
 use crate::resolver::{signing_keys, KeysError, ResolveError, Resolver};
@@ -56,7 +56,8 @@ impl<'a> Expect<'a> {
     }
 
     /// The record to read, as `collection/rkey`. Without it the proof must
-    /// carry exactly one record.
+    /// carry exactly one record. [`verify_absent`] is told its path
+    /// directly and does not read this.
     pub fn path(mut self, path: &'a str) -> Self {
         self.path = Some(path);
         self
@@ -135,6 +136,64 @@ pub async fn verify_detailed<R: Resolver + ?Sized>(
     resolver: &R,
     expect: Expect<'_>,
 ) -> Result<(VerifiedRecord, Algorithm), VerifyError> {
+    let (opened, algorithm) = signed(proof, resolver, expect).await?;
+    Ok((opened.record(expect.path)?, algorithm))
+}
+
+/// Verify a proof that a repo holds no record at `path`
+/// (`collection/rkey`), made by
+/// [`Repo::prove_absent`](crate::repo::Repo::prove_absent).
+///
+/// The commit is checked exactly as [`verify`] checks it: its signer's
+/// document is resolved and its signature must verify under one of that
+/// document's signing keys. Then the tree is followed from the signed
+/// root down to where the record would be, and every node on the way must
+/// have come with the proof. A node that did not is an error
+/// ([`ProofError::AbsenceNotWitnessed`]), never absence; a record found
+/// there is [`ProofError::Present`].
+///
+/// The answer is about one commit: it names the signer, the `rev` and the
+/// tree root. It does not say the repo has no newer commit. A caller
+/// deciding whether something was taken back compares the `rev` with the
+/// one it saw the record at, and with how recent it needs the word to be.
+///
+/// ```
+/// use fastatp::dagcbor::Value;
+/// use fastatp::identity::Identity;
+/// use fastatp::proof::{self, Expect};
+/// use fastatp::resolver::KeyResolver;
+///
+/// # pollster::block_on(async {
+/// let mut alice = Identity::builder().bootstrap().await?;
+/// let note = Value::map(vec![("text", Value::from("hello"))]);
+/// alice.repo_mut().put_record("com.example.note", "first", note).await?;
+/// alice.repo_mut().delete_record("com.example.note", "first").await?;
+/// let gone = alice.repo().prove_absent("com.example.note", "first")?;
+///
+/// let expect = Expect::any().signer(alice.did());
+/// let absent = proof::verify_absent(&gone, "com.example.note/first", &KeyResolver, expect).await?;
+/// assert_eq!(absent.rev, alice.repo().rev());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// # }).unwrap();
+/// ```
+pub async fn verify_absent<R: Resolver + ?Sized>(
+    proof: &[u8],
+    path: &str,
+    resolver: &R,
+    expect: Expect<'_>,
+) -> Result<VerifiedAbsence, VerifyError> {
+    let (opened, _) = signed(proof, resolver, expect).await?;
+    Ok(opened.absent(path)?)
+}
+
+/// Open a proof and verify its commit's signature under a signing key of
+/// the DID the commit names. What the tree under that commit holds is the
+/// caller's next question.
+async fn signed<R: Resolver + ?Sized>(
+    proof: &[u8],
+    resolver: &R,
+    expect: Expect<'_>,
+) -> Result<(Proof, Algorithm), VerifyError> {
     // the proof is opened far enough to name its commit; nothing in it is
     // trusted until that commit's signature verifies
     let opened = Proof::open(proof)?;
@@ -162,5 +221,6 @@ pub async fn verify_detailed<R: Resolver + ?Sized>(
     let Some(proved) = keys.iter().find(|key| opened.commit.verify(*key)) else {
         return Err(ProofError::SignatureInvalid.into());
     };
-    Ok((opened.record(expect.path)?, proved.algorithm()))
+    let algorithm = proved.algorithm();
+    Ok((opened, algorithm))
 }

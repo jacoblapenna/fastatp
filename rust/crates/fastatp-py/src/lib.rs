@@ -83,6 +83,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(resolve::resolve_document_status, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_chain_status, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_cache_seconds, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        resolve::resolve_is_public_address,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_did_key_document, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_twin_to_check, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_check_twin, module)?)?;
@@ -148,6 +152,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         sync::sync_verify_commit_inversion,
         module
     )?)?;
+    module.add_function(wrap_pyfunction!(sync::sync_check_ops, module)?)?;
+    module.add_function(wrap_pyfunction!(sync::sync_check_record, module)?)?;
+    module.add_function(wrap_pyfunction!(sync::sync_check_blocks, module)?)?;
     module.add_function(wrap_pyfunction!(sync::sync_open_commit, module)?)?;
     module.add_function(wrap_pyfunction!(sync::sync_open_sync, module)?)?;
     module.add_function(wrap_pyfunction!(sync::sync_open_checkpoint, module)?)?;

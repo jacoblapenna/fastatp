@@ -37,6 +37,7 @@ import_exception!(fastatp.exceptions, AlgorithmNotAccepted);
 import_exception!(fastatp.exceptions, CommitGap);
 import_exception!(fastatp.exceptions, StaleCheckpoint);
 import_exception!(fastatp.exceptions, StaleEvent);
+import_exception!(fastatp.exceptions, CommitTooLarge);
 import_exception!(fastatp.exceptions, MalformedTree);
 import_exception!(fastatp.exceptions, SignatureInvalid);
 import_exception!(fastatp.exceptions, FirehoseErrorFrame);
@@ -217,6 +218,7 @@ fn mst_error(error: MstError) -> PyErr {
         }
         MstError::DagCbor(inner) => return DataModelError::new_err(inner.to_string()),
         MstError::KeyAbsent(key) => format!("key {} is not present in the tree", repr(key)),
+        MstError::KeyPresent(key) => format!("key {} is present in the tree", repr(key)),
         MstError::OpMismatch { action, key } => {
             format!("{action} op for {} does not match the diff tree", repr(key))
         }
@@ -427,6 +429,7 @@ fn sync_error(error: SyncError) -> PyErr {
             ))
         }
         SyncError::NothingHeld => return CommitGap::new_err(error.to_string()),
+        SyncError::Limit(_) => return CommitTooLarge::new_err(error.to_string()),
         SyncError::PrevDataMismatch { event, local } => {
             return CommitGap::new_err(format!(
                 "prevData mismatch: event says {} but local data root is {local}",
@@ -480,6 +483,13 @@ fn proof_error(error: ProofError) -> PyErr {
         }
         ProofError::NotWitnessed(path) => {
             format!("proof does not witness a record at {}", repr(&path))
+        }
+        ProofError::BadPath(path) => {
+            format!("{} is not a record path a repo could hold", repr(&path))
+        }
+        ProofError::Present(path) => format!("proof shows a record at {}", repr(&path)),
+        ProofError::AbsenceNotWitnessed(path) => {
+            format!("proof does not reach where {} would be", repr(&path))
         }
         ProofError::EmptyProof => "proof witnesses 0 records; pass path= to select one".to_owned(),
         ProofError::Ambiguous(count) => {

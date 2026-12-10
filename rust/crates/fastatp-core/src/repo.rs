@@ -13,7 +13,7 @@
 //! wall-clock `time` field (that stamp belongs to the serving firehose, which
 //! is not part of the core).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use thiserror::Error;
 
@@ -23,6 +23,7 @@ use crate::commit::{Commit, CommitError};
 use crate::crypto::{AnyPublicKey, Signer};
 use crate::dagcbor::{self, Value};
 use crate::mst::{self, BlockStore, MemoryBlockStore, MstError};
+use crate::sync::{self, LimitError};
 use crate::tid;
 
 #[derive(Debug, Error)]
@@ -44,6 +45,41 @@ pub enum RepoError {
     Commit(#[from] CommitError),
     #[error("DAG-CBOR error: {0}")]
     DagCbor(#[from] dagcbor::DagCborError),
+    /// The writes would make a commit over one of the sync spec's limits.
+    #[error("{0}")]
+    Limit(#[from] LimitError),
+}
+
+/// Refuse writes that cannot be one commit: more operations than a commit
+/// announces, or a record whose block is too large. `held` says whether a
+/// path holds a record now. Checked before anything is stored. What the
+/// commit's blocks come to is known only once its tree is built, and is
+/// checked then.
+///
+/// A batch is judged by what it leaves, as the commit that announces it
+/// is: one operation for each path it changes, however often the path is
+/// written, none for a path it creates and deletes again, and only the
+/// record a path ends with.
+pub fn check_write_limits(
+    writes: &[WriteOp],
+    held: impl Fn(&str) -> bool,
+) -> Result<(), RepoError> {
+    // the last write to each path is what the commit leaves there
+    let mut last: HashMap<String, &WriteOp> = HashMap::new();
+    for write in writes {
+        last.insert(write.path(), write);
+    }
+    let mut ops = 0;
+    for (path, write) in &last {
+        match (&write.action, &write.record) {
+            (WriteAction::Delete, _) | (_, None) => ops += usize::from(held(path)),
+            (_, Some(record)) => {
+                sync::check_record(path, dagcbor::encode(record)?.len())?;
+                ops += 1;
+            }
+        }
+    }
+    Ok(sync::check_ops(ops)?)
 }
 
 /// Where a repo's `rev` TIDs come from. Injectable so the wasm peer can stamp
@@ -406,6 +442,7 @@ impl<S: Signer> Repo<S> {
                 "apply_writes requires at least one write".into(),
             ));
         }
+        check_write_limits(&writes, |path| self.entries.contains_key(path))?;
         // validate against the ACCUMULATED batch state, not just the committed
         // state — two creates for one path in a batch is a protocol error
         let mut pending: HashSet<String> = self.entries.keys().cloned().collect();
@@ -482,11 +519,6 @@ impl<S: Signer> Repo<S> {
         self.store.put(commit_cid.clone(), commit_bytes.clone());
 
         let new_mst_nodes = mst::node_cids(self.store.as_ref(), &root)?;
-        self.entries = new_entries;
-        self.commit = commit.clone();
-        self.commit_cid = commit_cid.clone();
-        self.root = root;
-        self.mst_nodes = new_mst_nodes.clone();
 
         // event blocks: the commit, MST nodes new in this commit, new records
         let mut event_blocks = vec![(commit_cid.clone(), commit_bytes)];
@@ -497,7 +529,28 @@ impl<S: Signer> Repo<S> {
                 .ok_or_else(|| RepoError::MissingBlock(cid.clone()))?;
             event_blocks.push((cid.clone(), block));
         }
-        event_blocks.extend(new_record_blocks);
+        // the records the commit leaves in place, each once: one a later
+        // write of the same batch replaced or deleted is not part of it
+        let written: HashSet<&Cid> = ops.iter().filter_map(|op| op.cid.as_ref()).collect();
+        let mut announced = HashSet::new();
+        for (cid, data) in new_record_blocks {
+            if written.contains(&cid) && announced.insert(cid.clone()) {
+                event_blocks.push((cid, data));
+            }
+        }
+        // a commit too large to announce does not land: the head has not
+        // moved, so what was staged for it is unreachable and collected
+        let size = car::encode_car(std::slice::from_ref(&commit_cid), &event_blocks).len();
+        if let Err(over) = sync::check_blocks(size) {
+            self.collect_garbage();
+            return Err(over.into());
+        }
+
+        self.entries = new_entries;
+        self.commit = commit.clone();
+        self.commit_cid = commit_cid.clone();
+        self.root = root;
+        self.mst_nodes = new_mst_nodes;
 
         let event = CommitEvent {
             rev: commit.rev.clone(),
@@ -585,6 +638,33 @@ impl<S: Signer> Repo<S> {
         let mut needed = vec![self.commit_cid.clone()];
         needed.extend(mst::prove_path(self.store.as_ref(), &self.root, &key)?);
         needed.push(record_cid.clone());
+        let mut blocks = Vec::new();
+        for cid in needed {
+            let data = self
+                .store
+                .get(&cid)
+                .ok_or_else(|| RepoError::MissingBlock(cid.clone()))?;
+            blocks.push((cid, data));
+        }
+        Ok(car::encode_car(
+            std::slice::from_ref(&self.commit_cid),
+            &blocks,
+        ))
+    }
+
+    /// A standalone proof that no record is at this path: CAR of commit +
+    /// the MST path to where the record would be.
+    ///
+    /// Anyone holding it can verify, with nothing but the issuer's public
+    /// key, that this repo's signed state at this commit holds no such
+    /// record. It says nothing of any other commit.
+    pub fn prove_absent(&self, collection: &str, rkey: &str) -> Result<Vec<u8>, RepoError> {
+        let key = format!("{collection}/{rkey}");
+        if self.entries.contains_key(&key) {
+            return Err(RepoError::RecordExists(key));
+        }
+        let mut needed = vec![self.commit_cid.clone()];
+        needed.extend(mst::prove_absent(self.store.as_ref(), &self.root, &key)?);
         let mut blocks = Vec::new();
         for cid in needed {
             let data = self
@@ -691,6 +771,31 @@ pub enum ProofError {
     MissingRecordBlock,
     #[error("record block is not valid DAG-CBOR: {0}")]
     BadRecord(String),
+    /// Asked whether a path is absent, and the proof shows a record there.
+    #[error("proof shows a record at {0:?}")]
+    Present(String),
+    /// Asked whether a path is absent, and the proof does not bring the
+    /// tree nodes down to where the record would be. A block that is not
+    /// there is never read as a record that is not there.
+    #[error("proof does not reach where {0:?} would be")]
+    AbsenceNotWitnessed(String),
+    /// Asked whether a path is absent, and it is not a path a tree could
+    /// hold. That is the question's fault, not the proof's.
+    #[error("{0:?} is not a record path a repo could hold")]
+    BadPath(String),
+}
+
+/// A path verified to hold no record, and whose word that is: the repo
+/// `did` signed, at the commit `rev`, over the tree `data`. It is the
+/// state of that one commit. Whether the repo has a newer one, and what
+/// that holds, it does not say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedAbsence {
+    pub did: String,
+    pub rev: String,
+    pub data: Cid,
+    pub collection: String,
+    pub rkey: String,
 }
 
 /// A verified record and its provenance, mirroring what `Peer.verify_detailed`
@@ -782,6 +887,57 @@ impl Proof {
             record,
         })
     }
+}
+
+impl Proof {
+    /// That the proof's commit holds no record at `path`
+    /// (`collection/rkey`): the tree nodes from the signed root down to
+    /// where the record would be are all here, each is the node its link
+    /// says it is, and none of them holds the path.
+    ///
+    /// A node the proof did not bring is an error
+    /// ([`ProofError::AbsenceNotWitnessed`]), never absence: leaving a
+    /// block out must not be a way to say a record is gone.
+    pub fn absent(&self, path: &str) -> Result<VerifiedAbsence, ProofError> {
+        let commit = &self.commit;
+        if mst::validate_mst_key(path).is_err() {
+            return Err(ProofError::BadPath(path.to_owned()));
+        }
+        match mst::get(&self.store, &commit.data, path) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(ProofError::Present(path.to_owned())),
+            Err(MstError::MissingBlock(_)) => {
+                return Err(ProofError::AbsenceNotWitnessed(path.to_owned()))
+            }
+            Err(malformed) => return Err(ProofError::MalformedTree(malformed)),
+        }
+        let (collection, rkey) = path
+            .split_once('/')
+            .ok_or_else(|| ProofError::BadPath(path.to_owned()))?;
+        Ok(VerifiedAbsence {
+            did: commit.did.clone(),
+            rev: commit.rev.clone(),
+            data: commit.data.clone(),
+            collection: collection.to_owned(),
+            rkey: rkey.to_owned(),
+        })
+    }
+}
+
+/// Verify a proof of absence against a known public key: parse the CAR,
+/// check the commit signature, and re-derive that the signed MST root
+/// holds no record at `path`. DID-document resolution stays out of the
+/// core, as for [`verify_proof`].
+pub fn verify_absence(
+    proof: &[u8],
+    public_key: &AnyPublicKey,
+    path: &str,
+) -> Result<VerifiedAbsence, ProofError> {
+    let proof = Proof::open(proof)?;
+    if !proof.commit.verify(public_key) {
+        return Err(ProofError::SignatureInvalid);
+    }
+    proof.absent(path)
 }
 
 /// Verify a record proof against a known public key: parse the CAR, check

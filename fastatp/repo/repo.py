@@ -58,10 +58,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Union
 
-from fastatp import dagcbor, datamodel
+from fastatp import _core, dagcbor, datamodel
 from fastatp.cid import CID
 from fastatp.crypto import AnyPrivateKey, AnyPublicKey, Signer, as_signer
 from fastatp.exceptions import (
+    CommitTooLarge,
     DataModelError,
     FastATPError,
     HeadMoved,
@@ -448,6 +449,13 @@ class Repo:
         ``None`` (the repo already holds exactly this). A ``create`` whose
         path now holds different bytes fails as it always has. Contention
         beyond the retries surfaces as :class:`HeadMoved`.
+
+        One call is one commit, and a commit has limits (the sync spec's):
+        200 paths, 1,000,000 bytes a record, and 2,000,000 bytes for the
+        blocks it announces. Writes over one raise :class:`CommitTooLarge`
+        and commit nothing. Nothing is split for you, because a commit is
+        all or nothing and two commits are not: call again with fewer
+        writes, and put data too large for a record in a blob.
         """
         if not writes:
             raise RepoError("apply_writes requires at least one write")
@@ -503,10 +511,30 @@ class Repo:
             needed.append(WriteOp(action, final.collection, final.rkey, final.record))
         return needed
 
+    def _check_limits(self, writes: list[WriteOp]) -> None:
+        """Refuse writes that cannot be one commit, before anything is stored.
+
+        A batch is judged by what it leaves, as the commit that announces
+        it is: one operation for each path it changes, however often the
+        path is written, none for a path it creates and deletes again, and
+        only the record a path ends with.
+        """
+        # the last write to each path is what the commit leaves there
+        last = {write.path: write for write in writes}
+        ops = 0
+        for path, write in last.items():
+            if write.action == "delete" or write.record is None:
+                ops += path in self._entries
+            else:
+                _core.sync_check_record(path, len(_record_bytes(write.record)))
+                ops += 1
+        _core.sync_check_ops(ops)
+
     async def _apply_writes_locked(self, writes: list[WriteOp]) -> CommitEvent:
         # validate against the ACCUMULATED batch state, not just the committed
         # state — two creates for one path in a batch is a protocol error
         pending = set(self._entries)
+        self._check_limits(writes)
         for write in writes:
             validate_nsid(write.collection)
             # a record is written only at a path the spec allows. A delete is
@@ -608,6 +636,12 @@ class Repo:
                 raise RepoError(f"store lost freshly written MST block {cid}")
             event_blocks[cid] = block
         event_blocks.update(new_record_blocks)
+        try:
+            # a commit too large to announce does not land
+            _core.sync_check_blocks(len(encode_car([commit_cid], event_blocks)))
+        except CommitTooLarge:
+            self._drop_staged(staged_nodes | {commit_cid}, brought)
+            raise
 
         if not await self.head_store.swap(self.did, self._head, new_head):
             # another process extended this head first: take its head, then
@@ -750,6 +784,30 @@ class Repo:
             data = self.store.get(cid)
             if data is None:
                 raise RepoError(f"reachable block {cid} missing from store")
+            blocks[cid] = data
+        return encode_car([self.commit_cid], blocks)
+
+    def prove_absent(self, collection: str, rkey: str) -> bytes:
+        """A standalone proof that this repo holds no record at this path:
+        CAR of commit + the MST path down to where the record would be.
+
+        Anyone holding it can verify, with nothing but a DID resolver, that
+        the repo's signed state at this commit has no such record
+        (``Peer.verify_absent()``). It is how a record's being gone is shown
+        to a third party: a capability or a delegation that was deleted,
+        say. The proof is of this commit and no other, so whoever checks it
+        reads its ``rev`` and decides whether that is recent enough.
+
+        RepoError when a record is at the path.
+        """
+        key = f"{collection}/{rkey}"
+        if key in self._entries:
+            raise RepoError(f"record already exists at {key}")
+        blocks: dict[CID, bytes] = {}
+        for cid in [self.commit_cid, *self.mst.prove_absent(self.root, key)]:
+            data = self.store.get(cid)
+            if data is None:
+                raise RepoError(f"block {cid} missing from store")
             blocks[cid] = data
         return encode_car([self.commit_cid], blocks)
 

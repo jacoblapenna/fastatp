@@ -240,6 +240,21 @@ Required surface — all generic, nothing domain-specific:
       the workorder example uses the public path (mutual admission), which is
       correct for that topology.
 
+  **Beside atproto's service auth.** A reader who knows atproto will look
+  for its service-to-service token here. That token is a JWT signed with
+  the caller's own signing key: it names the caller, the service it is
+  for, and one method, and it is good for about a minute. No secret is
+  shared, and a key does sign, which is why it is worth comparing. The
+  difference is what gets signed. A service-auth token authorizes a call:
+  it is presented with a request, the answer comes back on the same
+  connection, and when the token expires nothing is left that says what
+  was asked or answered. `call` signs the request itself, as a record in
+  the caller's repo, and what comes back is a record in the tool's repo.
+  Both stay, both can be shown to a third party and checked, and neither
+  side held a connection open or issued anything to the other. Who may
+  ask at all is a capability record and the doorman, not a token's
+  audience field.
+
 ## Handler execution & concurrency
 
 The topology (one `RepoMirror` per admitted producer -> dispatch) is fixed;
