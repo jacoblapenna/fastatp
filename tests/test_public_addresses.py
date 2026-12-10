@@ -180,6 +180,29 @@ async def test_a_checked_address_that_cannot_be_reached_is_passed_over(monkeypat
     await r.aclose()
 
 
+async def test_every_address_tried_shares_one_time_budget(monkeypatch):
+    """A name with many addresses that do not answer costs the timeout once."""
+    _points_at(monkeypatch, *(f"93.184.216.{n}" for n in range(1, 40)))
+    given: list[float] = []
+
+    class Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            given.append(request.extensions["timeout"]["connect"])
+            await asyncio.sleep(0.05)
+            raise httpx.ConnectTimeout("no answer", request=request)
+
+    r = WebResolver(
+        client=httpx.AsyncClient(transport=Slow()), public_addresses_only=True, timeout=0.2
+    )
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(DIDResolutionTimeout):
+        await r("did:web:alice.example")
+    assert asyncio.get_running_loop().time() - started < 1.0
+    # each attempt was given what was left, and they stopped when it ran out
+    assert len(given) < 10 and given == sorted(given, reverse=True)
+    await r.aclose()
+
+
 async def test_a_lookup_that_does_not_answer_in_time_is_a_timeout(monkeypatch):
     async def lookup(host: str, port: int) -> list[str]:
         await asyncio.sleep(30)
@@ -199,6 +222,20 @@ async def test_a_continuity_resolver_asked_for_public_only_fetches_the_document_
     with pytest.raises(DIDNotFound, match="not a public address"):
         await checked("did:web:127.0.0.1%3A8000")
     assert ContinuityResolver()._base is resolver_module.web_resolver
+
+    # the resolver it made is its own to close; one it was given is not
+    owned = ContinuityResolver(public_addresses_only=True)
+    made = owned._base
+    assert isinstance(made, WebResolver)
+    held = made._get_client()
+    await owned.aclose()
+    assert held.is_closed
+    given = WebResolver()
+    kept = given._get_client()
+    await ContinuityResolver(given, public_addresses_only=True).aclose()
+    assert not kept.is_closed
+    await given.aclose()
+    await ContinuityResolver().aclose()  # nothing of its own: nothing happens
 
 
 async def test_by_default_the_address_is_not_looked_at(monkeypatch):

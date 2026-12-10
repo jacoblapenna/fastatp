@@ -48,8 +48,12 @@ async def _public_get(client: httpx.AsyncClient, url: str, timeout: float) -> ht
     parsed = httpx.URL(url)
     host = parsed.host
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    # one budget for the lookup and every address tried: a name that
+    # resolves to many addresses that do not answer costs `timeout`, not
+    # `timeout` for each
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + timeout
     try:
-        # the lookup is part of the request, and has the same time to answer
         addresses = await asyncio.wait_for(_lookup(host, port), timeout)
     except TimeoutError:
         raise httpx.ConnectTimeout(f"{host}: the name lookup timed out") from None
@@ -63,12 +67,17 @@ async def _public_get(client: httpx.AsyncClient, url: str, timeout: float) -> ht
             raise _NotPublic(f"host {host!r} is at {address}, which is not a public address")
     # every address was checked, so any of them may answer: one that cannot
     # be connected to is passed over, as a client that dials by name does
-    for address in dict.fromkeys(addresses[:-1]):
+    tried = list(dict.fromkeys(addresses))
+    for address in tried:
+        left = deadline - clock()
+        if left <= 0:
+            break
         try:
-            return await _pinned_get(client, parsed, address, timeout)
+            return await _pinned_get(client, parsed, address, left)
         except (httpx.ConnectError, httpx.ConnectTimeout):
-            continue
-    return await _pinned_get(client, parsed, addresses[-1], timeout)
+            if address == tried[-1]:
+                raise
+    raise httpx.ConnectTimeout(f"{host}: no address answered in time")
 
 
 async def _pinned_get(
@@ -302,13 +311,12 @@ class ContinuityResolver:
         timeout: float = 10.0,
         public_addresses_only: bool = False,
     ) -> None:
-        if base is None:
-            # the shared default fetches from anywhere, so a resolver asked
-            # for public addresses only gets one of its own that does not
-            base = (
-                WebResolver(public_addresses_only=True) if public_addresses_only else web_resolver
-            )
-        self._base = base
+        # the shared default fetches from anywhere, so a resolver asked for
+        # public addresses only gets one of its own that does not
+        self._owned: WebResolver | None = None
+        if base is None and public_addresses_only:
+            self._owned = WebResolver(public_addresses_only=True)
+        self._base = base or self._owned or web_resolver
         self.strict = strict
         self._chain_fetch = chain_fetch
         self._timeout = timeout
@@ -334,6 +342,13 @@ class ContinuityResolver:
         # head carries the served signing key; anything else fails closed
         _core.resolve_check_twin(did, served, twin, None if chain is None else chain._pages())
         return doc
+
+    async def aclose(self) -> None:
+        """Close the resolver this one made for itself, when it made one
+        (no ``base`` given, with ``public_addresses_only=True``). A ``base``
+        that was passed is the caller's to close."""
+        if self._owned is not None:
+            await self._owned.aclose()
 
     async def _fetch_chain(self, twin: str) -> dict | None:
         if self._chain_fetch is not None:

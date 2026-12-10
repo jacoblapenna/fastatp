@@ -140,6 +140,7 @@ Python to Rust.
 | `ContinuityResolver(chain_fetch=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
 | `ContinuityResolver(timeout=)` | `resolver::HttpFetch::with_timeout` |  |
 | `ContinuityResolver(public_addresses_only=)` | `resolver::HttpFetch::public_addresses_only` | In Python it covers the chain fetch and the default base; a base you pass is configured by itself. In Rust, build one such `HttpFetch` and give it to the base resolver and to the chain fetch. |
+| `ContinuityResolver.aclose` | none | Nothing to close: it is released when dropped. |
 | `PLCResolver` | `resolver::PlcResolver` |  |
 | `PLCResolver(directory=)` | `resolver::PlcResolver::new` | Always given in Rust: the crate names no directory. |
 | `PLCResolver(verify=)` | `resolver::PlcResolver::verify` |  |
