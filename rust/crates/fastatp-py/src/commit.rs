@@ -85,6 +85,12 @@ pub fn commit_from_map<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Fields<'py>> {
             entries.push((name.to_owned(), value));
         }
     }
+    // a map is not a block: one that leaves `prev` out says what a commit
+    // with `prev: null` says, as it always has here. A block must hold the
+    // key, and `commit_from_dag_cbor` refuses one that does not
+    if !entries.iter().any(|(name, _)| name == "prev") {
+        entries.push(("prev".to_owned(), Value::Null));
+    }
     let commit = Commit::from_value(&Value::Map(entries)).map_err(Error::from)?;
     fields(py, commit)
 }

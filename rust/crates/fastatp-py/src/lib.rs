@@ -60,6 +60,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(mst::mst_build, module)?)?;
     module.add_function(wrap_pyfunction!(mst::mst_build_frontier, module)?)?;
     module.add_function(wrap_pyfunction!(mst::mst_validate_key, module)?)?;
+    module.add_function(wrap_pyfunction!(mst::mst_validate_record_path, module)?)?;
     module.add_function(wrap_pyfunction!(mst::mst_key_height, module)?)?;
     module.add_function(wrap_pyfunction!(mst::mst_common_prefix_len, module)?)?;
     module.add_function(wrap_pyfunction!(commit::commit_from_map, module)?)?;
