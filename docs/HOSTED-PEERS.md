@@ -687,10 +687,13 @@ software key. No sqlite is created there.
 
 ### A record you were shown stays provable
 
-Both tiers control who can read a repo. Neither makes what was read
-deniable. A record read from a gated repo is still a signed record: the
-reader can keep it with its proof, and show it to anyone, who can check
-that the repo's key signed for it without ever being admitted to the repo.
+Gating controls who can read a repo, and Tier 2 also encrypts payload
+fields, so only the holders of the key read their plaintext. Neither
+makes what was read deniable. A record read from a gated repo is still
+part of a signed repo: the identity's pen signed the commit, and the path
+through the commit's tree proves the record is in it. The reader can keep
+the record with that proof and show it to anyone, who can check it against
+the identity's published keys without ever being admitted to the repo.
 Gating decides who gets the record from you; it does not bind what they
 do with it afterwards.
 
