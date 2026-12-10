@@ -651,6 +651,33 @@ impl<S: Signer> Repo<S> {
             &blocks,
         ))
     }
+
+    /// A standalone proof that no record is at this path: CAR of commit +
+    /// the MST path to where the record would be.
+    ///
+    /// Anyone holding it can verify, with nothing but the issuer's public
+    /// key, that this repo's signed state at this commit holds no such
+    /// record. It says nothing of any other commit.
+    pub fn prove_absent(&self, collection: &str, rkey: &str) -> Result<Vec<u8>, RepoError> {
+        let key = format!("{collection}/{rkey}");
+        if self.entries.contains_key(&key) {
+            return Err(RepoError::RecordExists(key));
+        }
+        let mut needed = vec![self.commit_cid.clone()];
+        needed.extend(mst::prove_absent(self.store.as_ref(), &self.root, &key)?);
+        let mut blocks = Vec::new();
+        for cid in needed {
+            let data = self
+                .store
+                .get(&cid)
+                .ok_or_else(|| RepoError::MissingBlock(cid.clone()))?;
+            blocks.push((cid, data));
+        }
+        Ok(car::encode_car(
+            std::slice::from_ref(&self.commit_cid),
+            &blocks,
+        ))
+    }
 }
 
 /// Light NSID shape check on the write path (full validation is the Lexicon
@@ -744,6 +771,31 @@ pub enum ProofError {
     MissingRecordBlock,
     #[error("record block is not valid DAG-CBOR: {0}")]
     BadRecord(String),
+    /// Asked whether a path is absent, and the proof shows a record there.
+    #[error("proof shows a record at {0:?}")]
+    Present(String),
+    /// Asked whether a path is absent, and the proof does not bring the
+    /// tree nodes down to where the record would be. A block that is not
+    /// there is never read as a record that is not there.
+    #[error("proof does not reach where {0:?} would be")]
+    AbsenceNotWitnessed(String),
+    /// Asked whether a path is absent, and it is not a path a tree could
+    /// hold. That is the question's fault, not the proof's.
+    #[error("{0:?} is not a record path a repo could hold")]
+    BadPath(String),
+}
+
+/// A path verified to hold no record, and whose word that is: the repo
+/// `did` signed, at the commit `rev`, over the tree `data`. It is the
+/// state of that one commit. Whether the repo has a newer one, and what
+/// that holds, it does not say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedAbsence {
+    pub did: String,
+    pub rev: String,
+    pub data: Cid,
+    pub collection: String,
+    pub rkey: String,
 }
 
 /// A verified record and its provenance, mirroring what `Peer.verify_detailed`
@@ -835,6 +887,57 @@ impl Proof {
             record,
         })
     }
+}
+
+impl Proof {
+    /// That the proof's commit holds no record at `path`
+    /// (`collection/rkey`): the tree nodes from the signed root down to
+    /// where the record would be are all here, each is the node its link
+    /// says it is, and none of them holds the path.
+    ///
+    /// A node the proof did not bring is an error
+    /// ([`ProofError::AbsenceNotWitnessed`]), never absence: leaving a
+    /// block out must not be a way to say a record is gone.
+    pub fn absent(&self, path: &str) -> Result<VerifiedAbsence, ProofError> {
+        let commit = &self.commit;
+        if mst::validate_mst_key(path).is_err() {
+            return Err(ProofError::BadPath(path.to_owned()));
+        }
+        match mst::get(&self.store, &commit.data, path) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(ProofError::Present(path.to_owned())),
+            Err(MstError::MissingBlock(_)) => {
+                return Err(ProofError::AbsenceNotWitnessed(path.to_owned()))
+            }
+            Err(malformed) => return Err(ProofError::MalformedTree(malformed)),
+        }
+        let (collection, rkey) = path
+            .split_once('/')
+            .ok_or_else(|| ProofError::BadPath(path.to_owned()))?;
+        Ok(VerifiedAbsence {
+            did: commit.did.clone(),
+            rev: commit.rev.clone(),
+            data: commit.data.clone(),
+            collection: collection.to_owned(),
+            rkey: rkey.to_owned(),
+        })
+    }
+}
+
+/// Verify a proof of absence against a known public key: parse the CAR,
+/// check the commit signature, and re-derive that the signed MST root
+/// holds no record at `path`. DID-document resolution stays out of the
+/// core, as for [`verify_proof`].
+pub fn verify_absence(
+    proof: &[u8],
+    public_key: &AnyPublicKey,
+    path: &str,
+) -> Result<VerifiedAbsence, ProofError> {
+    let proof = Proof::open(proof)?;
+    if !proof.commit.verify(public_key) {
+        return Err(ProofError::SignatureInvalid);
+    }
+    proof.absent(path)
 }
 
 /// Verify a record proof against a known public key: parse the CAR, check

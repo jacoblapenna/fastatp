@@ -787,6 +787,30 @@ class Repo:
             blocks[cid] = data
         return encode_car([self.commit_cid], blocks)
 
+    def prove_absent(self, collection: str, rkey: str) -> bytes:
+        """A standalone proof that this repo holds no record at this path:
+        CAR of commit + the MST path down to where the record would be.
+
+        Anyone holding it can verify, with nothing but a DID resolver, that
+        the repo's signed state at this commit has no such record
+        (``Peer.verify_absent()``). It is how a record's being gone is shown
+        to a third party: a capability or a delegation that was deleted,
+        say. The proof is of this commit and no other, so whoever checks it
+        reads its ``rev`` and decides whether that is recent enough.
+
+        RepoError when a record is at the path.
+        """
+        key = f"{collection}/{rkey}"
+        if key in self._entries:
+            raise RepoError(f"record already exists at {key}")
+        blocks: dict[CID, bytes] = {}
+        for cid in [self.commit_cid, *self.mst.prove_absent(self.root, key)]:
+            data = self.store.get(cid)
+            if data is None:
+                raise RepoError(f"block {cid} missing from store")
+            blocks[cid] = data
+        return encode_car([self.commit_cid], blocks)
+
     @staticmethod
     def read_car(
         data: bytes, verify_key: AnyPublicKey | None = None

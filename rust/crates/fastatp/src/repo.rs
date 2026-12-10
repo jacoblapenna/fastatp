@@ -1191,6 +1191,28 @@ impl Repo {
         )
     }
 
+    /// A standalone proof that this repo holds no record at this path: a
+    /// CAR of the commit and the tree path down to where the record would
+    /// be. Anyone holding it can verify, with nothing but the owner's
+    /// public key, that the repo's signed state at this commit has no such
+    /// record ([`proof::verify_absent`](crate::proof::verify_absent)).
+    ///
+    /// It is how a record's being gone is shown to a third party: a
+    /// capability or a delegation that was deleted, say. The proof is of
+    /// this commit and no other, so whoever checks it reads its `rev` and
+    /// decides whether that is recent enough. A path that holds a record
+    /// is refused as [`RepoError::RecordExists`].
+    pub fn prove_absent(&self, collection: &str, rkey: &str) -> Result<Vec<u8>, RepoError> {
+        let key = format!("{collection}/{rkey}");
+        if self.entries.contains_key(&key) {
+            return Err(RepoError::RecordExists(key));
+        }
+        let path = tree(&*self.storage.blocks, |view| {
+            mst::prove_absent(view, self.root(), &key)
+        })?;
+        self.car_of(std::iter::once(self.commit_cid.clone()).chain(path))
+    }
+
     /// Replace this repo's state with a CAR's contents (a checkpoint load).
     ///
     /// A checkpoint is not a commit: nothing is signed and there is no

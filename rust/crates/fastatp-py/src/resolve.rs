@@ -59,6 +59,15 @@ pub fn resolve_cache_seconds(cache_control: &str, cap: f64) -> f64 {
     resolve::cache_seconds(cache_control, cap)
 }
 
+/// Whether an IP address, as text, is one on the public internet.
+#[pyfunction]
+pub fn resolve_is_public_address(address: &str) -> PyResult<bool> {
+    let parsed: std::net::IpAddr = address.parse().map_err(|_| {
+        pyo3::exceptions::PyValueError::new_err(format!("not an IP address: {address:?}"))
+    })?;
+    Ok(resolve::is_public_address(parsed))
+}
+
 /// A did:key's document, as its JSON dict.
 #[pyfunction]
 pub fn resolve_did_key_document<'py>(

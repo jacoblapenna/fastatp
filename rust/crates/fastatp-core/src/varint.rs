@@ -1,7 +1,15 @@
 //! Unsigned LEB128 varints (multiformats "unsigned-varint").
 //!
-//! Values are `u64`, continuation bit 0x80, and a varint longer than 64 bits
+//! Seven bits of the value per byte, lowest first, with 0x80 set on every
+//! byte but the last. Values are `u64`, and a varint with more than 64 bits
 //! of payload is rejected.
+//!
+//! This is the one reader of varints in the core: a CID's version, codec,
+//! hash code and digest length, and a CAR's header and section lengths, all
+//! come through [`decode`]. A number has exactly one accepted spelling
+//! here, the shortest one. A CID is an address, and two byte strings that
+//! read as the same CID would be two addresses for one block, so a longer
+//! spelling is refused, not read.
 
 use thiserror::Error;
 
@@ -12,9 +20,12 @@ pub enum VarintError {
     Truncated,
     #[error("varint too long")]
     TooLong,
+    #[error("non-minimal varint")]
+    NonMinimal,
 }
 
-/// Append `value` to `out` as an unsigned varint.
+/// Append `value` to `out` as an unsigned varint, in its shortest form,
+/// which is the only form [`decode`] reads.
 pub fn write(value: u64, out: &mut Vec<u8>) {
     let mut value = value;
     loop {
@@ -37,7 +48,11 @@ pub fn encode(value: u64) -> Vec<u8> {
 }
 
 /// Read one varint from `data` at `offset`; returns `(value, new_offset)`.
+///
+/// Refuses a varint that ends early, one whose value does not fit in a
+/// `u64`, and one that is not the shortest spelling of its value.
 pub fn decode(data: &[u8], offset: usize) -> Result<(u64, usize), VarintError> {
+    let start = offset;
     let mut value: u64 = 0;
     let mut shift: u32 = 0;
     let mut offset = offset;
@@ -52,6 +67,12 @@ pub fn decode(data: &[u8], offset: usize) -> Result<(u64, usize), VarintError> {
         }
         value |= bits << shift;
         if byte & 0x80 == 0 {
+            // a last byte of zero after other bytes adds nothing to the
+            // value: the same number has a shorter spelling, and only that
+            // one is accepted (0x80 0x00 is not another way to write 0)
+            if byte == 0 && offset - start > 1 {
+                return Err(VarintError::NonMinimal);
+            }
             return Ok((value, offset));
         }
         shift += 7;
@@ -99,5 +120,37 @@ mod tests {
         assert_eq!(decode(&[0x80], 0), Err(VarintError::Truncated));
         assert_eq!(decode(&[], 0), Err(VarintError::Truncated));
         assert_eq!(decode(&[0x80; 11], 0), Err(VarintError::TooLong));
+    }
+
+    #[test]
+    fn only_the_shortest_spelling_is_read() {
+        // each of these spells a number that has a shorter form
+        let cases: [(&[u8], &[u8]); 5] = [
+            (&[0x80, 0x00], &[0x00]),             // 0
+            (&[0x81, 0x00], &[0x01]),             // 1
+            (&[0xf1, 0x00], &[0x71]),             // 0x71, dag-cbor
+            (&[0x80, 0x80, 0x00], &[0x00]),       // 0, three bytes
+            (&[0xac, 0x82, 0x00], &[0xac, 0x02]), // 300
+        ];
+        for (long, short) in cases {
+            assert_eq!(decode(long, 0), Err(VarintError::NonMinimal), "{long:02x?}");
+            assert!(decode(short, 0).is_ok(), "{short:02x?}");
+        }
+        // ten bytes ending in zero is non-minimal too: a spare group at
+        // the very top is still a spare group
+        let mut data = vec![0x80u8; 9];
+        data.push(0x00);
+        assert_eq!(decode(&data, 0), Err(VarintError::NonMinimal));
+        // the rule counts from where the varint starts, not from the
+        // start of the data: a lone zero after other bytes is still 0
+        assert_eq!(decode(&[0xff, 0x00], 1), Ok((0, 2)));
+        assert_eq!(decode(&[0xff, 0x80, 0x00], 1), Err(VarintError::NonMinimal));
+        // a zero byte in the middle carries no rule: 0x80 0x01 is 128
+        assert_eq!(decode(&[0x80, 0x01], 0), Ok((128, 2)));
+        // and the writer never produces a form the reader refuses
+        for value in [0u64, 1, 127, 128, 16_383, 16_384, 1 << 63, u64::MAX] {
+            let encoded = encode(value);
+            assert_eq!(decode(&encoded, 0), Ok((value, encoded.len())));
+        }
     }
 }
