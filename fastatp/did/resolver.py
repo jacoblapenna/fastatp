@@ -316,7 +316,7 @@ class ContinuityResolver:
         self._owned: WebResolver | None = None
         if base is None and public_addresses_only:
             self._owned = WebResolver(public_addresses_only=True)
-        self._base = base or self._owned or web_resolver
+        self._base: DIDResolver = base if base is not None else (self._owned or web_resolver)
         self.strict = strict
         self._chain_fetch = chain_fetch
         self._timeout = timeout
