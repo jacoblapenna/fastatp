@@ -101,6 +101,39 @@ To upgrade safely within one minor line, pin with `~=`, for example
   Python's `Commit.from_map` is unchanged: it takes a commit's fields out
   of a map, which is not a block and may hold other keys or leave `prev`
   out.
+- A commit keeps the sync spec's limits, on the way out and on the way
+  in: at most 200 record operations, a record block of at most 1,000,000
+  bytes, and blocks of at most 2,000,000 bytes as the CAR they are sent
+  as. None was checked, so a repo could sign a commit no relay would
+  carry, and a follower took an event of any size up to the frame cap.
+  Writes that would make a commit over a limit are now refused before
+  anything is committed, and nothing staged for the commit is left in the
+  store: Python raises the new `CommitTooLarge` (a `RepoError`), Rust
+  returns `RepoError::Limit` holding a `LimitError`, and the limits are
+  the constants `repo::MAX_COMMIT_OPS`, `MAX_RECORD_BLOCK` and
+  `MAX_COMMIT_BLOCKS`. Nothing is split for you, because a commit is all
+  or nothing and two commits are not: send the writes as several commits,
+  and put data too large for a record in a blob. A batch is judged by
+  what it leaves, as the commit that announces it is: one operation for
+  each path whose record differs after the batch (a path created and
+  deleted in the same batch is none), and only the record a path ends
+  with. If one `apply_writes` of yours left more than 200 paths
+  different, or left a record over 1,000,000 bytes, that call now fails. A follower refuses a
+  `#commit` over a limit as a bad event (`SyncError::Limit`), and refuses
+  blocks that are too large before reading a byte of them. A `#sync` and
+  a checkpoint are not held to a commit's limits: they may carry a whole
+  repo.
+- A follower checks three more things about the shape of a `#commit`,
+  each of which the sync spec states and none of which was checked: the
+  CAR in `blocks` names the commit as its first root
+  (`SyncError::RootNotCommit`); a path has one op
+  (`SyncError::DuplicatePath`; most such events already failed another
+  check, and one that repeated an op which changed nothing did not); a
+  create names no previous record and a delete no new one
+  (`SyncError::CreateWithPrev`, `SyncError::DeleteWithCid`). Python raises
+  `RepoError` for each. The check of an event's ops by inversion alone
+  (`verify_commit_inversion`) refuses the same ops. FastATP never sent an
+  event shaped any of these ways.
 - A Multikey, and so a `did:key`, is read only when it holds the
   compressed point (33 bytes), as atproto's cryptography spec and its
   reference implementation require. One holding the uncompressed point

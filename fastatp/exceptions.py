@@ -110,6 +110,18 @@ class StaleCheckpoint(RepoError):
     holds, loaded again, is taken and changes nothing."""
 
 
+class CommitTooLarge(RepoError):
+    """A commit over one of the sync spec's limits: more than 200 record
+    operations, a record block over 1,000,000 bytes, or blocks over
+    2,000,000 bytes as the CAR they are sent as.
+
+    A repo raises it for writes that would make such a commit, and nothing
+    is committed: send the writes as several commits, and put data too
+    large for a record in a blob. A follower raises it for an event that
+    is over the limits, which it refuses as a bad event: what a peer may
+    not send, a peer does not accept."""
+
+
 class StaleEvent(RepoError):
     """A ``#sync`` or ``#commit`` from before the state a follower holds:
     an old event sent again. Its signature is as good as the day it was

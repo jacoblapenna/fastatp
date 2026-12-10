@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use fastatp_core::cid::Cid;
 use fastatp_core::dagcbor::Value;
-use fastatp_core::sync::{self, Event, Synced};
+use fastatp_core::sync::{self, Event, SyncError, Synced};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
@@ -74,6 +74,24 @@ pub fn sync_verify_commit_inversion<'py>(
 pub struct SyncEvent {
     event: Event,
     body: Value,
+}
+
+/// Raise ``CommitTooLarge`` for more operations than one commit announces.
+#[pyfunction]
+pub fn sync_check_ops(count: usize) -> PyResult<()> {
+    Ok(sync::check_ops(count).map_err(|e| Error::from(SyncError::from(e)))?)
+}
+
+/// Raise ``CommitTooLarge`` for a record block, at a path, that is too large.
+#[pyfunction]
+pub fn sync_check_record(at: &str, size: usize) -> PyResult<()> {
+    Ok(sync::check_record(at, size).map_err(|e| Error::from(SyncError::from(e)))?)
+}
+
+/// Raise ``CommitTooLarge`` for a commit's blocks, as a CAR, that are too large.
+#[pyfunction]
+pub fn sync_check_blocks(size: usize) -> PyResult<()> {
+    Ok(sync::check_blocks(size).map_err(|e| Error::from(SyncError::from(e)))?)
 }
 
 /// Open a `#commit` body.

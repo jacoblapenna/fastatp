@@ -459,6 +459,9 @@ class SyncEvent:
         each op in order, ``(path, action, cid, record)`` for each record
         created or updated, and their blocks."""
 
+def sync_check_ops(count: int) -> None: ...
+def sync_check_record(at: str, size: int) -> None: ...
+def sync_check_blocks(size: int) -> None: ...
 def sync_open_commit(body: Mapping[str, Any]) -> SyncEvent:
     """Open a ``#commit`` body."""
 

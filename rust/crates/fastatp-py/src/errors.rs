@@ -37,6 +37,7 @@ import_exception!(fastatp.exceptions, AlgorithmNotAccepted);
 import_exception!(fastatp.exceptions, CommitGap);
 import_exception!(fastatp.exceptions, StaleCheckpoint);
 import_exception!(fastatp.exceptions, StaleEvent);
+import_exception!(fastatp.exceptions, CommitTooLarge);
 import_exception!(fastatp.exceptions, MalformedTree);
 import_exception!(fastatp.exceptions, SignatureInvalid);
 import_exception!(fastatp.exceptions, FirehoseErrorFrame);
@@ -428,6 +429,7 @@ fn sync_error(error: SyncError) -> PyErr {
             ))
         }
         SyncError::NothingHeld => return CommitGap::new_err(error.to_string()),
+        SyncError::Limit(_) => return CommitTooLarge::new_err(error.to_string()),
         SyncError::PrevDataMismatch { event, local } => {
             return CommitGap::new_err(format!(
                 "prevData mismatch: event says {} but local data root is {local}",
