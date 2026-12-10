@@ -142,6 +142,13 @@ impl Commit {
     ) -> Result<Commit, CommitError> {
         validate_did(&did)?;
         tid::validate_tid(&rev)?;
+        // nothing is signed that this reader would refuse to read back
+        if !data.is_dag_cbor_sha256() {
+            return Err(CommitError::BadLink {
+                field: "data",
+                link: data,
+            });
+        }
         let unsigned = Value::map(vec![
             ("did", Value::String(did.clone())),
             ("rev", Value::String(rev.clone())),
@@ -272,6 +279,20 @@ mod tests {
             Commit::from_value(&Value::Map(entries))
         };
         assert_eq!(with("prev", &good).unwrap().prev, Some(good));
+        let raw = odd(&[1, 0x55, 0x12, 32], 32);
+        let signer = crate::crypto::SoftwareSigner::new(crate::crypto::PrivateKey::generate(
+            crate::crypto::Curve::K256,
+        ));
+        let made = pollster::block_on(Commit::create(
+            "did:web:a.example".into(),
+            raw.clone(),
+            "3jzfcijpj2z2a".into(),
+            &signer,
+        ));
+        assert!(matches!(
+            made,
+            Err(CommitError::BadLink { field: "data", link }) if link == raw
+        ));
         for link in [
             odd(&[1, 0x55, 0x12, 32], 32),
             odd(&[1, 0x70, 0x12, 32], 32),
