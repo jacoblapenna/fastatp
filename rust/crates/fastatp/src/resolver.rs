@@ -361,13 +361,14 @@ type HostPolicy = Box<dyn Fn(&str) -> bool + Send + Sync>;
 /// handed, say) makes those requests on their behalf, and guards that as
 /// it guards any public request that makes it do work:
 ///
-/// - **Where the GET goes.** The name in a DID can point at this machine's
-///   loopback or at a private address beside it, so a stranger can make
-///   the app send a GET to something they could not reach themselves. A
-///   [`host_policy`] refuses hosts by name (allow one domain, refuse bare
-///   addresses); it does not see the address a name points at. To judge
-///   by address, give the resolver a [`Fetch`] that does, or stop it at
-///   the network.
+/// - **Where the request goes.** A DID that names loopback itself
+///   (`localhost`, `127.0.0.1`, `::1`) is fetched over plain HTTP, so from
+///   a stranger it is a GET to a port on this machine: refuse those names
+///   with a [`host_policy`]. Every other name is fetched over HTTPS with
+///   the certificate checked against the name, so a name pointed at a
+///   private address gets a connection and a failed handshake there, never
+///   a request. A [`host_policy`] does not see the address a name points
+///   at; stop that at the network if it matters.
 /// - **How many.** Many peers handed one DID all GET the same host, and
 ///   one stranger can hand an app many DIDs. Limit how much a stranger can
 ///   make the app resolve. The cache here answers repeats of a DID it

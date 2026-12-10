@@ -364,23 +364,31 @@ there is nothing to guard: a peer on a private network resolves its
 neighbours at private addresses, and that is the product working.
 
 An app that resolves DIDs strangers choose is different. A proof names its
-own signer, so an app that checks whatever proof it is handed sends a GET
+own signer, so an app that checks whatever proof it is handed makes a request
 wherever the stranger's DID points. FastATP does not decide that for the
 app. It is a public request that makes the app do work, and is guarded like
 any other:
 
-- **Where the GET goes.** The name can point at the app's own loopback or at
-  a private address beside it. What comes back is used only if it is that
-  DID's own document (its `id` must be the DID asked for), so the stranger
-  gains no say over anybody else's keys. The GET itself is the harm: it has
-  been made, to something the stranger could not reach. The
-  resolver's `host_policy` refuses hosts by name; it does not see the
-  address a name points at. An app that must judge by address does it in the
-  HTTP client it gives the resolver (Python `client=`, Rust a `Fetch` of its
-  own), or at the network, where a rule on outbound traffic covers every
-  request the app makes and not only this one.
-  A `ContinuityResolver` makes a second request, for the chain of a DID that
-  names a twin, and it is guarded apart from the first: Python's
+- **Where the request goes.** There are two cases, and they differ.
+  - A DID that names loopback itself (`did:web:localhost%3A8080`, or
+    `127.0.0.1`, or `::1`) is fetched over plain HTTP, because that is how a
+    peer is developed on one machine. Handed over by a stranger, it is a GET
+    to a port on the app's own machine. A `host_policy` that refuses those
+    names stops it, and an app that takes DIDs from strangers sets one.
+  - Every other name is fetched over HTTPS, and the name's owner chooses
+    where it points, a private address beside the app included. The
+    certificate is checked against the name, so a service at that address
+    which holds no certificate for the name gets a connection and a failed
+    handshake, and never a request. What the stranger can learn is whether
+    something answered there. `host_policy` judges the name and does not see
+    the address it points at; an app that minds even the connection stops it
+    at the network, where a rule on outbound traffic covers every request the
+    app makes and not only this one.
+
+  What comes back is used only if it is that DID's own document (its `id`
+  must be the DID asked for), so a stranger gains no say over anybody else's
+  keys. A `ContinuityResolver` makes a second request, for the chain of a
+  DID that names a twin, and it is guarded apart from the first: Python's
   `chain_fetch=`, and in Rust the `Fetch` the `ContinuityResolver` is built
   with.
 - **How many.** If many peers can each be handed the same DID, they all GET
