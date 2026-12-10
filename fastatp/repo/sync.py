@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from fastatp import _core, crypto, dagcbor, datamodel, hooks
@@ -143,6 +144,40 @@ def _repo_errors(fn: Any) -> Any:
     return wrapper
 
 
+@dataclass(frozen=True)
+class FollowStatus:
+    """Where a follower is with one producer's repo: the commit it holds.
+
+    It is what a follower can keep between runs. A mirror holds its state
+    in memory, so one started again holds nothing, and a signed commit
+    stays validly signed for ever: without something kept, the first state
+    a new mirror is shown is adopted however old it is. Save ``rev`` and
+    ``data`` (two short strings; ``data.encode()`` is the CID as text)
+    wherever the application keeps its state, and give them to the next
+    mirror as ``newer_than=FollowStatus(rev, CID.decode(text))``: it then
+    refuses anything older, from its first event.
+    """
+
+    #: The rev of the commit held.
+    rev: str
+    #: The root of the tree that commit signs (its ``data``). Always a
+    #: CID when read. Text given here is read into one, but a type checker
+    #: is told the truth about what the field holds, so typed code passes
+    #: ``CID.decode(text)``.
+    data: CID
+    #: The sequence number of the last event taken in, when there was one.
+    #: It is not the event that brought the commit above: after a ``#sync``
+    #: whose repo has not been fetched yet it is already that event's,
+    #: while ``rev`` and ``data`` still name the commit held. A floor is
+    #: ``rev`` and ``data`` only.
+    seq: int | None = None
+    #: How many records are held.
+    records: int = 0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "data", CID.decode(self.data))
+
+
 class RepoMirror:
     """Verified follower of one producer's repo.
 
@@ -156,9 +191,18 @@ class RepoMirror:
         resolver: DIDResolver | None = None,
         *,
         accept_algorithms: Iterable[str] | None = None,
+        newer_than: FollowStatus | None = None,
     ) -> None:
         self.did = did
         self.resolver = resolver
+        #: Nothing older than this is adopted, from the first event on: a
+        #: checkpoint, a ``#sync`` or a ``#commit`` at an older rev, or at
+        #: the same rev over another tree, is refused as stale exactly as
+        #: one older than the commit held is, and the very state it names
+        #: is taken. A new mirror holds nothing to compare with, so give
+        #: it the :attr:`status` a mirror of the same producer had when
+        #: the application last saved it. Only ``rev`` and ``data`` are read.
+        self.newer_than = newer_than
         #: The record-signing algorithms this mirror accepts: what atproto
         #: verifies unless set (:func:`fastatp.crypto.accepted_algorithms`).
         #: A commit signed with any other is refused with
@@ -178,6 +222,15 @@ class RepoMirror:
     @property
     def rev(self) -> str | None:
         return self.commit.rev if self.commit else None
+
+    @property
+    def status(self) -> FollowStatus | None:
+        """Where this mirror is: the commit it holds, for an application to
+        save and give a later mirror as ``newer_than``. None before the
+        first commit is adopted."""
+        if self.commit is None:
+            return None
+        return FollowStatus(self.commit.rev, self.commit.data, self.seq, len(self.entries))
 
     async def signing_keys(self) -> list[AnyPublicKey]:
         """Candidate signing keys, re-resolved per verification.
@@ -291,15 +344,25 @@ class RepoMirror:
         self.commit = commit
         self.resync_target = None
 
+    def _pending_floor(self) -> tuple[str, CID] | None:
+        """The later of the two states a mirror can be held to without
+        holding them: the one a ``#sync`` named and this mirror has yet to
+        fetch, and the one its builder said nothing may be older than."""
+        target, given = self.resync_target, self.newer_than
+        found = [(state.rev, state.data) for state in (target, given) if state is not None]
+        return max(found, key=lambda state: state[0]) if found else None
+
     def _floor(self) -> tuple[str | None, CID | None]:
         """The rev and tree root nothing adopted may be older than: the
-        state held, or the one a ``#sync`` named and this mirror has yet to
-        fetch, whichever is later. A state between the two is newer than
-        what is held and still an old one: adopting it would end the fetch
-        short of where the producer said it is."""
-        held, target = self.commit, self.resync_target
-        floor = target if target and (held is None or target.rev > held.rev) else held
-        return (floor.rev, floor.data) if floor else (None, None)
+        state held, the one a ``#sync`` named and this mirror has yet to
+        fetch, or the one its builder gave, whichever is latest. A state
+        between two of them is newer than what is held and still an old
+        one: adopting it would end the fetch short of where the producer
+        said it is, or go back past where the builder last saw it."""
+        held, pending = self.commit, self._pending_floor()
+        if pending is not None and (held is None or pending[0] > held.rev):
+            return pending
+        return (held.rev, held.data) if held else (None, None)
 
     async def load_checkpoint(self, car: bytes) -> None:
         """Adopt a full current-state CAR (a ``getRepo`` body) as local state.
@@ -327,8 +390,11 @@ class RepoMirror:
         # while a state a #sync named is still to be fetched, a commit from
         # before it is an old one too, though it builds on what is held: it
         # could bring a record the named state no longer has
-        if self.resync_target is not None:
-            event.advances("#commit", self.resync_target.rev, self.resync_target.data)
+        # and so is one from before the state the builder said nothing may
+        # be older than
+        pending = self._pending_floor()
+        if pending is not None:
+            event.advances("#commit", *pending)
         # the core checks the event against what this mirror holds, by
         # induction (the announced ops rebuild the signed root) and by
         # inversion (the event's own blocks lead back to prevData), and

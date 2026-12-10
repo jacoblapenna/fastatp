@@ -34,7 +34,7 @@ from fastatp.exceptions import (
 )
 from fastatp.lexicon import Lexicon, parse_record
 
-__all__ = ["AuthorizeHook", "Peer", "VerifiedRecord", "chain"]
+__all__ = ["AuthorizeHook", "Peer", "VerifiedAbsence", "VerifiedRecord", "chain"]
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,27 @@ class VerifiedRecord:
     record: Lexicon
     issuer_did: str
     record_cid: CID
+    path: str
+    #: The type of the key the commit verified under, as
+    #: :func:`fastatp.crypto.algorithm_of` names it.
+    algorithm: str | None = None
+
+
+@dataclass(frozen=True)
+class VerifiedAbsence:
+    """A path verified to hold no record, and whose word that is.
+
+    Returned by :meth:`Peer.verify_absent`. It is the state of one commit:
+    the repo ``issuer_did`` signed, at ``rev``, held no record at ``path``.
+    Whether that repo has a newer commit, and what it holds, this does not
+    say; compare ``rev`` with the one a record was seen at, and with how
+    recent the word needs to be.
+    """
+
+    issuer_did: str
+    #: The rev of the commit the proof is rooted at.
+    rev: str
+    #: The ``collection/rkey`` that holds no record.
     path: str
     #: The type of the key the commit verified under, as
     #: :func:`fastatp.crypto.algorithm_of` names it.
@@ -157,24 +178,10 @@ class Peer:
         decode ``verify`` already does. Callers that need this metadata (e.g.
         push intake building an Envelope) use this to avoid a redundant decode.
         """
-        from fastatp import _core, datamodel
-        from fastatp.repo.commit import Commit
+        from fastatp import datamodel
 
-        # the core opens the proof and names its commit; nothing is trusted
-        # until that commit's signature verifies against a resolved key
-        opened = _core.proof_open(proof)
-        did, data, rev, sig, prev = opened.commit()
-        commit = Commit(did=did, data=data, rev=rev, sig=sig, prev=prev)
-
+        opened, commit, proved = await self._signed(proof, expected_signer)
         issuer = commit.did
-        if expected_signer is not None and issuer != expected_signer:
-            raise SignerMismatch(f"expected signer {expected_signer!r}, proof signed by {issuer!r}")
-        # the commit carries no key hint, so try the document's candidate
-        # signing keys (#atproto-fragment method first) until one verifies
-        candidate_keys = await self._resolve_keys(issuer)
-        proved = next((key for key in candidate_keys if commit.verify(key)), None)
-        if proved is None:
-            raise SignatureInvalid(f"{issuer}: commit signature does not verify")
 
         # which record the proof witnesses under the signed root is the
         # core's answer: the one at `path`, or the only one that came along
@@ -200,6 +207,65 @@ class Peer:
             path=resolved_path,
             algorithm=algorithm_of(proved),
         )
+
+    async def verify_absent(
+        self,
+        proof: bytes,
+        path: str,
+        *,
+        expected_signer: str | None = None,
+    ) -> VerifiedAbsence:
+        """Verify a proof that a repo holds no record at ``path``
+        (``collection/rkey``), made by ``Repo.prove_absent()``.
+
+        The commit is checked exactly as :meth:`verify` checks it: the
+        issuer's DID document is resolved and the signature must verify
+        under one of its signing keys. Then the tree is followed from the
+        signed root down to where the record would be, and every node on
+        the way must have come with the proof. A node that did not is an
+        error, never absence: leaving a block out is not a way to say a
+        record is gone.
+
+        The answer is about one commit, and names its ``rev``. It does not
+        say the repo has no newer commit. The ``authorize()`` hook is not
+        run: there is no record for it to judge.
+
+        Raises ``SignatureInvalid`` when the proof shows a record at the
+        path, or does not reach where it would be, and otherwise what
+        :meth:`verify` raises.
+        """
+        opened, commit, proved = await self._signed(proof, expected_signer)
+        opened.absent(path)
+        return VerifiedAbsence(
+            issuer_did=commit.did,
+            rev=commit.rev,
+            path=path,
+            algorithm=algorithm_of(proved),
+        )
+
+    async def _signed(self, proof: bytes, expected_signer: str | None) -> tuple[Any, Any, Any]:
+        """Open a proof and verify its commit's signature under a signing
+        key of the DID the commit names: ``(opened, commit, key)``. What
+        the tree under that commit holds is the caller's next question."""
+        from fastatp import _core
+        from fastatp.repo.commit import Commit
+
+        # the core opens the proof and names its commit; nothing is trusted
+        # until that commit's signature verifies against a resolved key
+        opened = _core.proof_open(proof)
+        did, data, rev, sig, prev = opened.commit()
+        commit = Commit(did=did, data=data, rev=rev, sig=sig, prev=prev)
+
+        issuer = commit.did
+        if expected_signer is not None and issuer != expected_signer:
+            raise SignerMismatch(f"expected signer {expected_signer!r}, proof signed by {issuer!r}")
+        # the commit carries no key hint, so try the document's candidate
+        # signing keys (#atproto-fragment method first) until one verifies
+        candidate_keys = await self._resolve_keys(issuer)
+        proved = next((key for key in candidate_keys if commit.verify(key)), None)
+        if proved is None:
+            raise SignatureInvalid(f"{issuer}: commit signature does not verify")
+        return opened, commit, proved
 
     async def _resolve_keys(self, issuer: str) -> list[Any]:
         """Candidate record-signing keys for a DID, in preference order.

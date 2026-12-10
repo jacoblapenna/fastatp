@@ -43,6 +43,9 @@ pub enum MstError {
     NonUtf8Key(Cid),
     #[error("key '{0}' is not present in the tree")]
     KeyAbsent(String),
+    /// A proof of absence was asked for a key the tree holds.
+    #[error("key '{0}' is present in the tree")]
+    KeyPresent(String),
     #[error("{0}")]
     DagCbor(#[from] dagcbor::DagCborError),
     #[error("MST keys are out of order in node {0}")]
@@ -717,6 +720,23 @@ pub fn prove_path(store: &dyn BlockStore, root: &Cid, key: &str) -> Result<Vec<C
     match descend(store, root, ROOT, key, &mut |cid| path.push(cid.clone()))? {
         Some(_) => Ok(path),
         None => Err(MstError::KeyAbsent(key.to_owned())),
+    }
+}
+
+/// Node CIDs along the lookup path for an absent key (a proof of absence).
+///
+/// The path ends at the node where the key would sit, which holds neither
+/// the key nor a link under which it could be. Together with the signed
+/// commit, these nodes let a verifier re-derive that a lookup of the key
+/// in the signed root finds nothing: every node on the way is checked
+/// against the link that led to it, so there is no other place in the
+/// tree the key could be found.
+pub fn prove_absent(store: &dyn BlockStore, root: &Cid, key: &str) -> Result<Vec<Cid>, MstError> {
+    validate_mst_key(key)?;
+    let mut path = Vec::new();
+    match descend(store, root, ROOT, key, &mut |cid| path.push(cid.clone()))? {
+        None => Ok(path),
+        Some(_) => Err(MstError::KeyPresent(key.to_owned())),
     }
 }
 

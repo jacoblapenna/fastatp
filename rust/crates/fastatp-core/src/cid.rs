@@ -68,6 +68,11 @@ pub struct Cid {
 
 impl Cid {
     /// Validate and wrap binary CIDv1 bytes (version, codec, multihash length).
+    ///
+    /// Each of the four numbers at the front must be in its shortest varint
+    /// form, so one CID has one byte form: a longer spelling of the same
+    /// numbers would print as a different string and be a second address
+    /// for the same block.
     pub fn from_bytes(raw: &[u8]) -> Result<Cid, CidError> {
         let (version, off) =
             varint::decode(raw, 0).map_err(|e| CidError::Malformed(e.to_string()))?;
@@ -216,6 +221,44 @@ mod tests {
         raw.extend([0x80u8; 9]);
         raw.push(0x02);
         assert!(matches!(Cid::from_bytes(&raw), Err(CidError::Malformed(_))));
+    }
+
+    #[test]
+    fn a_longer_spelling_of_the_same_cid_is_refused() {
+        let cid = Cid::from_raw(b"hello world");
+        let raw = cid.to_bytes();
+        assert_eq!(&raw[..4], &[0x01, 0x55, 0x12, 0x20]);
+        let digest = &raw[4..];
+        // each of the four numbers in turn, written with a spare zero group
+        let prefixes: [&[u8]; 4] = [
+            &[0x81, 0x00, 0x55, 0x12, 0x20], // version
+            &[0x01, 0xd5, 0x00, 0x12, 0x20], // codec
+            &[0x01, 0x55, 0x92, 0x00, 0x20], // hash code
+            &[0x01, 0x55, 0x12, 0xa0, 0x00], // digest length
+        ];
+        for prefix in prefixes {
+            let mut long = prefix.to_vec();
+            long.extend_from_slice(digest);
+            assert_eq!(
+                Cid::from_bytes(&long),
+                Err(CidError::Malformed("non-minimal varint".into())),
+                "{prefix:02x?}"
+            );
+            // and so is its string form, which would otherwise be a second
+            // name for the same block
+            let text = format!("b{}", base32_lower(&long));
+            assert_eq!(
+                Cid::parse(&text),
+                Err(CidError::Malformed("non-minimal varint".into()))
+            );
+        }
+        // the shortest spelling is still read, multi-byte codec included
+        assert_eq!(Cid::from_bytes(&raw).unwrap(), cid);
+        // and so is anything `create` writes, whatever the codec
+        for codec in [0u64, 0x7f, 0x80, 0x0200, 1 << 32, 1 << 63, u64::MAX] {
+            let made = Cid::create(codec, b"data");
+            assert_eq!(Cid::from_bytes(&made.to_bytes()).unwrap().codec(), codec);
+        }
     }
 
     #[test]
