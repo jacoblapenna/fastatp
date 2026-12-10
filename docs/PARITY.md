@@ -118,6 +118,8 @@ Python to Rust.
 | `Peer.verify(expected_signer=)` | `proof::Expect::signer` |  |
 | `Peer.verify(path=)` | `proof::Expect::path` |  |
 | `Peer.verify(context=)` | none | It is handed to `authorize`, which Rust does not have: see `Peer(authorize=)`. |
+| `Peer.verify_absent` | `proof::verify_absent` | The path is an argument in both. Rust answers with the tree root as well (`VerifiedAbsence.data`); Python with the algorithm of the key. |
+| `Peer.verify_absent(expected_signer=)` | `proof::Expect::signer` |  |
 | `Peer.verify_detailed` | `proof::verify_detailed` |  |
 | `Peer.verify_detailed(expected_signer=)` | `proof::Expect::signer` |  |
 | `Peer.verify_detailed(path=)` | `proof::Expect::path` |  |
@@ -139,6 +141,8 @@ Python to Rust.
 | `ContinuityResolver(strict=)` | `resolver::ContinuityResolver::strict` |  |
 | `ContinuityResolver(chain_fetch=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
 | `ContinuityResolver(timeout=)` | `resolver::HttpFetch::with_timeout` |  |
+| `ContinuityResolver(public_addresses_only=)` | `resolver::HttpFetch::public_addresses_only` | In Python it covers the chain fetch and the default base; a base you pass is configured by itself. In Rust, build one such `HttpFetch` and give it to the base resolver and to the chain fetch. |
+| `ContinuityResolver.aclose` | none | Nothing to close: it is released when dropped. |
 | `PLCResolver` | `resolver::PlcResolver` |  |
 | `PLCResolver(directory=)` | `resolver::PlcResolver::new` | Always given in Rust: the crate names no directory. |
 | `PLCResolver(verify=)` | `resolver::PlcResolver::verify` |  |
@@ -154,6 +158,7 @@ Python to Rust.
 | `WebResolver(client=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
 | `WebResolver(host_policy=)` | `resolver::WebResolver::host_policy` |  |
 | `WebResolver(max_cache_age=)` | `resolver::WebResolver::max_cache_age` |  |
+| `WebResolver(public_addresses_only=)` | `resolver::HttpFetch::public_addresses_only` | Set on the client the resolver fetches with. |
 | `WebResolver.aclose` | none | Nothing to close: it is released when dropped. |
 | `WebResolver.invalidate` | `resolver::WebResolver::invalidate` |  |
 | `web_resolver` | `resolver::ContinuityResolver::new`, `resolver::WebResolver::new` | The two it puts together. |
@@ -207,6 +212,7 @@ Python to Rust.
 | `Repo.open(blobs=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
 | `Repo.open(storage=)` | `repo::Repo::open` |  |
 | `Repo.prove` | `repo::Repo::prove` |  |
+| `Repo.prove_absent` | `repo::Repo::prove_absent` |  |
 | `Repo.put_record` | `repo::Repo::put_record` |  |
 | `Repo.read_car` | `repo::Repo::from_car` | Rust gives the repo the CAR holds, frozen, not its parts. |
 | `Repo.read_car(verify_key=)` | `repo::Repo::from_car` | Always given in Rust: a CAR is not read unverified. |

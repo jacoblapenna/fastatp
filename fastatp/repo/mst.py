@@ -122,6 +122,15 @@ class MST:
         path: list[CID] = self._ask("prove_path", root, key)
         return path
 
+    def prove_absent(self, root: CID, key: str) -> list[CID]:
+        """Node CIDs along the lookup path for an absent key (a proof of
+        absence): down to the node where the key would sit, which holds
+        neither it nor a link it could be under. RepoError when the tree
+        holds the key.
+        """
+        path: list[CID] = self._ask("prove_absent", root, key)
+        return path
+
     # --- covering proofs (repository spec: "Repository Diffs") --------------
 
     def covering_proof(self, root: CID, key: str) -> set[CID]:

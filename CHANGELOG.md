@@ -17,6 +17,32 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Security
 
+- A resolver can be told to fetch only from public addresses. A
+  `did:web` names a host its author chose, and where that name points is
+  the author's choice too, so a peer that resolves DIDs for strangers
+  could be made to send a request to its own loopback, to a private
+  address beside it, or to a cloud metadata address. `host_policy` could
+  not stop that: it sees the name, and a public name can point anywhere.
+  Python: `WebResolver(public_addresses_only=True)`, and the same argument
+  on `ContinuityResolver` for the chain it fetches and for its default
+  base (a base you pass is configured by itself). Rust:
+  `HttpFetch::public_addresses_only()`, which fails a fetch with
+  `FetchError::NotPublic`, and `resolver::is_public_address` for a `Fetch`
+  of your own. A host that is, or whose name resolves to, a loopback,
+  private, link-local, carrier-NAT, documentation or multicast address
+  does not resolve; an IPv6 address that carries an IPv4 one is judged by
+  that one; a name with any such address is refused whole. The request
+  then goes to the address that was checked, with the certificate still
+  checked against the name, so a second lookup cannot answer differently.
+  Only addresses handed out for the internet count as public, so the
+  reserved and single-protocol IPv6 ranges are refused too. No redirect is
+  followed with it on. A refused host does not resolve, which a chain of
+  resolvers reads as a miss, as it does a host `host_policy` refuses: every
+  resolver in a chain that fetches needs the setting.
+  It is off unless asked for: peers on one private network resolve each
+  other at private addresses, and that keeps working unchanged. Turn it on
+  where strangers choose the DIDs. In Rust, proxies from the environment
+  are not used with it.
 - A follower no longer goes back to an older state of a repo it follows.
   A signed commit stays validly signed for ever, so anyone who once saw an
   old `#sync` event, or an old copy of the repo, could send it to a
@@ -39,6 +65,24 @@ To upgrade safely within one minor line, pin with `~=`, for example
   holds, sent again as a `#sync` or a checkpoint, still changes none of
   its records. A follower that means to go back
   to an older state starts a new mirror.
+
+### Added
+
+- A repo can prove that it holds no record at a path, to anyone, as it
+  already proves that it holds one. `Repo.prove_absent(collection, rkey)`
+  (Rust `Repo::prove_absent`) makes the proof: the signed commit and the
+  tree nodes from its root down to where the record would be. Python
+  `Peer.verify_absent(proof, path)` and Rust `proof::verify_absent` check
+  it with nothing but a resolver, and answer with who signed and at which
+  rev (`VerifiedAbsence`). A capability or a delegation is taken back by
+  deleting its record, and until now only someone reading the repo could
+  see that it was gone; this lets a third party be shown. The proof is of
+  one commit: it does not say the repo has no newer one, so the reader
+  compares its rev with how recent the word needs to be. A tree node the
+  proof does not carry is an error, never absence, so leaving a block out
+  is not a way to say a record is gone. The bytes are what atproto's
+  `com.atproto.sync.getRecord` returns for a record that does not exist.
+  Design: `docs/decisions/0013-a-proof-that-a-record-is-not-there.md`.
 
 ### Fixed
 

@@ -192,6 +192,14 @@ impl RecordProof {
         fields(py, self.proof.commit.clone())
     }
 
+    /// That the proof's commit holds no record at `path`. SignatureInvalid
+    /// when the proof shows a record there, or does not bring every tree
+    /// node down to where it would be.
+    fn absent(&self, path: &Bound<'_, PyString>) -> PyResult<()> {
+        self.proof.absent(&text(path)?).map_err(Error::from)?;
+        Ok(())
+    }
+
     /// The record the proof witnesses, as `(path, cid, record)`: the one at
     /// `path`, or with no path the only record whose block came with the
     /// proof. SignatureInvalid when there is no such record.
