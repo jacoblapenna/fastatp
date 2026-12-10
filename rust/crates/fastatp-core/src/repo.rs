@@ -743,6 +743,14 @@ pub fn read_car(
         store.put(cid.clone(), block.clone());
     }
     let entries = mst::load(&store, &commit.data)?;
+    // a repo CAR is the whole repo: a record the signed tree names and the
+    // CAR does not bring is a CAR cut short, not a smaller repo
+    if let Some(absent) = entries
+        .values()
+        .find(|cid| !store.blocks().contains_key(*cid))
+    {
+        return Err(RepoError::MissingBlock(absent.clone()));
+    }
     Ok((commit, entries, blocks))
 }
 
