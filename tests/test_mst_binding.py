@@ -352,12 +352,15 @@ def test_inversion_and_proof_messages():
 
 # --- commits ---------------------------------------------------------------------
 
+# a commit names its tree, and an older commit, by a DAG-CBOR CID
+TREE = CID.for_dag_cbor(b"tree")
+
 
 def _commit_map() -> dict[str, object]:
     return {
         "did": "did:web:a.example",
         "rev": "3jzfcijpj2z2a",
-        "data": VALUE,
+        "data": TREE,
         "prev": None,
         "version": 3,
         "sig": b"s" * 64,
@@ -366,12 +369,12 @@ def _commit_map() -> dict[str, object]:
 
 def test_a_commit_reads_back_from_its_map_and_its_block():
     commit = Commit.from_map(_commit_map())
-    assert commit == Commit(did="did:web:a.example", data=VALUE, rev="3jzfcijpj2z2a", sig=b"s" * 64)
+    assert commit == Commit(did="did:web:a.example", data=TREE, rev="3jzfcijpj2z2a", sig=b"s" * 64)
     assert commit.to_dag_cbor() == dagcbor.encode(_commit_map())
     assert Commit.from_dag_cbor(commit.to_dag_cbor()) == commit
     # fields a commit does not have are carried by the map and ignored
     assert Commit.from_map({**_commit_map(), "extra": [1.5]}) == commit
-    assert Commit.from_map({**_commit_map(), "prev": VALUE}).prev == VALUE
+    assert Commit.from_map({**_commit_map(), "prev": TREE}).prev == TREE
 
 
 @pytest.mark.parametrize(
@@ -388,8 +391,8 @@ def test_a_commit_reads_back_from_its_map_and_its_block():
         ({"prev": 1}, "commit field has the wrong type"),
         ({"sig": object()}, "commit field has the wrong type"),
         # the JSON forms of a link and of bytes are not a CID and bytes
-        ({"data": {"$link": str(VALUE)}}, "commit field has the wrong type"),
-        ({"prev": {"$link": str(VALUE)}}, "commit field has the wrong type"),
+        ({"data": {"$link": str(TREE)}}, "commit field has the wrong type"),
+        ({"prev": {"$link": str(TREE)}}, "commit field has the wrong type"),
         ({"sig": {"$bytes": "c2ln"}}, "commit field has the wrong type"),
         ({"sig": bytearray(b"s" * 64)}, "commit field has the wrong type"),
         ({"version": 3.0}, "unsupported commit version 3.0"),

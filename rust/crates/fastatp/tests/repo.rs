@@ -194,6 +194,72 @@ fn a_write_the_repo_cannot_make_is_refused_and_leaves_nothing_behind() {
 }
 
 #[test]
+fn writes_that_cannot_be_one_commit_are_refused_and_leave_nothing_behind() {
+    use fastatp::repo::{LimitError, MAX_COMMIT_BLOCKS, MAX_COMMIT_OPS, MAX_RECORD_BLOCK};
+
+    run(async {
+        let (mut repo, _pen, _storage) = fresh().await;
+        repo.put_record(NOTE, "first", note("kept")).await.unwrap();
+        let rev = repo.rev().to_owned();
+        let of = |size: usize| note(&"x".repeat(size));
+        let unchanged = |repo: &Repo| {
+            assert_eq!(repo.rev(), rev);
+            assert_no_garbage(repo);
+        };
+
+        // more paths than a commit announces operations
+        let many = (0..=MAX_COMMIT_OPS)
+            .map(|n| WriteOp::create(NOTE, &format!("n{n}"), note("x")))
+            .collect();
+        assert!(matches!(
+            repo.apply_writes(many).await,
+            Err(RepoError::Limit(LimitError::Ops(count))) if count == MAX_COMMIT_OPS + 1
+        ));
+        unchanged(&repo);
+
+        // a record too large for a block
+        let refused = repo.put_record(NOTE, "big", of(MAX_RECORD_BLOCK)).await;
+        assert!(matches!(
+            &refused,
+            Err(RepoError::Limit(LimitError::Record { at, .. })) if at == "com.example.note/big"
+        ));
+        assert!(refused
+            .unwrap_err()
+            .to_string()
+            .contains("belongs in a blob"));
+        unchanged(&repo);
+
+        // records that each fit and together do not
+        let three = |names: &[&str]| -> Vec<WriteOp> {
+            names
+                .iter()
+                // each its own record: the same bytes twice are one block
+                .map(|name| WriteOp::create(NOTE, name, note(&name.repeat(700_000))))
+                .collect()
+        };
+        let refused = repo.apply_writes(three(&["a", "b", "c"])).await;
+        assert!(matches!(
+            &refused,
+            Err(RepoError::Limit(LimitError::Blocks(size))) if *size > MAX_COMMIT_BLOCKS
+        ));
+        assert!(refused
+            .unwrap_err()
+            .to_string()
+            .contains("send the writes as several commits"));
+        unchanged(&repo);
+
+        // the same writes as two commits land, each within the limit
+        for batch in [three(&["a", "b"]), three(&["c"])] {
+            let event = repo.apply_writes(batch).await.unwrap().unwrap();
+            assert!(event.blocks_car().len() <= MAX_COMMIT_BLOCKS);
+            verify_commit_inversion(&body(repo.did(), &event)).unwrap();
+        }
+        assert_eq!(repo.record_count(None), 4);
+        assert_no_garbage(&repo);
+    });
+}
+
+#[test]
 fn a_follower_can_verify_every_commit_by_inverting_it() {
     run(async {
         let (mut repo, pen, _) = fresh().await;

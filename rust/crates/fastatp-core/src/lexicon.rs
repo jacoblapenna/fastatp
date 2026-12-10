@@ -795,6 +795,10 @@ fn check_blob(schema: &Value, value: &Value, path: &str) -> Check {
         if text("$type") != Some("blob") {
             return fail(path, "a blob's $type must be \"blob\"");
         }
+        // The data-model spec says a blob's `ref` is a raw-codec CID. It
+        // is not checked: the interop vectors hold a valid record whose
+        // blobs are linked by a DAG-CBOR CID (record-data-valid.json), and
+        // where the prose and a vector disagree the vector is followed.
         let (Some(Value::Link(_)), Some(mime), Some(size)) = (
             value.get("ref"),
             text("mimeType"),

@@ -1,0 +1,22 @@
+# Property tests on the paths that read bytes someone else wrote.
+#
+# Not a member of the workspace and never a merge gate: these tests draw
+# random inputs, so a run can fail on one change and pass on the next. A
+# separate job runs them on every pull request and reports; the
+# deterministic suite stays the only gate (CONTRIBUTING.md). A failure
+# here that is real becomes an ordinary test in the suite, with the input
+# that showed it.
+[package]
+name = "fastatp-props"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# its own workspace: `cargo test --workspace` in `rust/` does not build it
+[workspace]
+
+[dev-dependencies]
+fastatp-core = { path = "../crates/fastatp-core" }
+proptest = { version = "1", default-features = false, features = ["std"] }
+pollster = "1.0"

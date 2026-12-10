@@ -13,7 +13,7 @@
 //! wall-clock `time` field (that stamp belongs to the serving firehose, which
 //! is not part of the core).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use thiserror::Error;
 
@@ -23,6 +23,7 @@ use crate::commit::{Commit, CommitError};
 use crate::crypto::{AnyPublicKey, Signer};
 use crate::dagcbor::{self, Value};
 use crate::mst::{self, BlockStore, MemoryBlockStore, MstError};
+use crate::sync::{self, LimitError};
 use crate::tid;
 
 #[derive(Debug, Error)]
@@ -44,6 +45,41 @@ pub enum RepoError {
     Commit(#[from] CommitError),
     #[error("DAG-CBOR error: {0}")]
     DagCbor(#[from] dagcbor::DagCborError),
+    /// The writes would make a commit over one of the sync spec's limits.
+    #[error("{0}")]
+    Limit(#[from] LimitError),
+}
+
+/// Refuse writes that cannot be one commit: more operations than a commit
+/// announces, or a record whose block is too large. `held` says whether a
+/// path holds a record now. Checked before anything is stored. What the
+/// commit's blocks come to is known only once its tree is built, and is
+/// checked then.
+///
+/// A batch is judged by what it leaves, as the commit that announces it
+/// is: one operation for each path it changes, however often the path is
+/// written, none for a path it creates and deletes again, and only the
+/// record a path ends with.
+pub fn check_write_limits(
+    writes: &[WriteOp],
+    held: impl Fn(&str) -> bool,
+) -> Result<(), RepoError> {
+    // the last write to each path is what the commit leaves there
+    let mut last: HashMap<String, &WriteOp> = HashMap::new();
+    for write in writes {
+        last.insert(write.path(), write);
+    }
+    let mut ops = 0;
+    for (path, write) in &last {
+        match (&write.action, &write.record) {
+            (WriteAction::Delete, _) | (_, None) => ops += usize::from(held(path)),
+            (_, Some(record)) => {
+                sync::check_record(path, dagcbor::encode(record)?.len())?;
+                ops += 1;
+            }
+        }
+    }
+    Ok(sync::check_ops(ops)?)
 }
 
 /// Where a repo's `rev` TIDs come from. Injectable so the wasm peer can stamp
@@ -406,6 +442,7 @@ impl<S: Signer> Repo<S> {
                 "apply_writes requires at least one write".into(),
             ));
         }
+        check_write_limits(&writes, |path| self.entries.contains_key(path))?;
         // validate against the ACCUMULATED batch state, not just the committed
         // state — two creates for one path in a batch is a protocol error
         let mut pending: HashSet<String> = self.entries.keys().cloned().collect();
@@ -482,11 +519,6 @@ impl<S: Signer> Repo<S> {
         self.store.put(commit_cid.clone(), commit_bytes.clone());
 
         let new_mst_nodes = mst::node_cids(self.store.as_ref(), &root)?;
-        self.entries = new_entries;
-        self.commit = commit.clone();
-        self.commit_cid = commit_cid.clone();
-        self.root = root;
-        self.mst_nodes = new_mst_nodes.clone();
 
         // event blocks: the commit, MST nodes new in this commit, new records
         let mut event_blocks = vec![(commit_cid.clone(), commit_bytes)];
@@ -497,7 +529,28 @@ impl<S: Signer> Repo<S> {
                 .ok_or_else(|| RepoError::MissingBlock(cid.clone()))?;
             event_blocks.push((cid.clone(), block));
         }
-        event_blocks.extend(new_record_blocks);
+        // the records the commit leaves in place, each once: one a later
+        // write of the same batch replaced or deleted is not part of it
+        let written: HashSet<&Cid> = ops.iter().filter_map(|op| op.cid.as_ref()).collect();
+        let mut announced = HashSet::new();
+        for (cid, data) in new_record_blocks {
+            if written.contains(&cid) && announced.insert(cid.clone()) {
+                event_blocks.push((cid, data));
+            }
+        }
+        // a commit too large to announce does not land: the head has not
+        // moved, so what was staged for it is unreachable and collected
+        let size = car::encode_car(std::slice::from_ref(&commit_cid), &event_blocks).len();
+        if let Err(over) = sync::check_blocks(size) {
+            self.collect_garbage();
+            return Err(over.into());
+        }
+
+        self.entries = new_entries;
+        self.commit = commit.clone();
+        self.commit_cid = commit_cid.clone();
+        self.root = root;
+        self.mst_nodes = new_mst_nodes;
 
         let event = CommitEvent {
             rev: commit.rev.clone(),
@@ -690,6 +743,14 @@ pub fn read_car(
         store.put(cid.clone(), block.clone());
     }
     let entries = mst::load(&store, &commit.data)?;
+    // a repo CAR is the whole repo: a record the signed tree names and the
+    // CAR does not bring is a CAR cut short, not a smaller repo
+    if let Some(absent) = entries
+        .values()
+        .find(|cid| !store.blocks().contains_key(*cid))
+    {
+        return Err(RepoError::MissingBlock(absent.clone()));
+    }
     Ok((commit, entries, blocks))
 }
 

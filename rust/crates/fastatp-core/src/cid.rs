@@ -113,6 +113,14 @@ impl Cid {
         Cid::create(RAW_CODEC, data)
     }
 
+    /// Whether this is the one kind of link a repo is built from: CIDv1,
+    /// DAG-CBOR, SHA-256 with its 32 bytes. A commit's `data` and `prev`
+    /// and a tree node's links to other nodes are written this way and,
+    /// by the repository spec, are invalid any other way.
+    pub fn is_dag_cbor_sha256(&self) -> bool {
+        self.raw.len() == 36 && self.raw[..4] == [1, DAG_CBOR_CODEC as u8, SHA2_256 as u8, 32]
+    }
+
     /// Parse a multibase CID string (`b…` base32 is atproto's native form).
     pub fn parse(value: &str) -> Result<Cid, CidError> {
         let mut chars = value.chars();
