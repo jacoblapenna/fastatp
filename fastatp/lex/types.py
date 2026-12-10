@@ -199,7 +199,11 @@ def multibase_decode(s: str) -> bytes:
 
 
 def read_varint(data: bytes, offset: int) -> tuple[int, int]:
-    """Read an unsigned LEB128 varint; returns (value, new offset)."""
+    """Read an unsigned LEB128 varint; returns (value, new offset).
+
+    Only the shortest spelling of a number is read: one with a spare zero
+    group on the end (``0x80 0x00`` for 0) raises ``ValueError``.
+    """
     return _core.read_varint(data, offset)
 
 

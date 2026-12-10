@@ -104,6 +104,39 @@ def test_malformed_bytes_raise_value_error(raw: bytes) -> None:
 
 
 @pytest.mark.parametrize(
+    "prefix",
+    [
+        b"\x81\x00\x55\x12\x20",  # the version, as two bytes
+        b"\x01\xd5\x00\x12\x20",  # the codec
+        b"\x01\x55\x92\x00\x20",  # the hash code
+        b"\x01\x55\x12\xa0\x00",  # the digest length
+        b"\x01\xd5\x80\x00\x12\x20",  # the codec again, as three
+    ],
+)
+def test_a_cid_has_one_byte_form(prefix: bytes) -> None:
+    # each number at the front of a CID is a varint, and a varint with a
+    # spare zero group on the end reads as the same number: the same CID,
+    # under other bytes and so under another string
+    digest = hashlib.sha256(b"hello world").digest()
+    short = b"\x01\x55\x12\x20" + digest
+    assert CID(short) == CID.for_raw(b"hello world")
+    long = prefix + digest
+    for value in (long, bytearray(long), memoryview(long), _reference_string(long)):
+        with pytest.raises(ValueError, match="non-minimal varint"):
+            CID.decode(value)
+    with pytest.raises(ValueError, match="non-minimal varint"):
+        CID(long)
+    # the other multibase spellings come to the same refusal
+    for text in (
+        "f" + long.hex(),
+        "m" + base64.b64encode(long).decode().rstrip("="),
+        "u" + base64.urlsafe_b64encode(long).decode().rstrip("="),
+    ):
+        with pytest.raises(ValueError, match="non-minimal varint"):
+            CID.decode(text)
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "",

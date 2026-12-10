@@ -17,6 +17,32 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Security
 
+- A resolver can be told to fetch only from public addresses. A
+  `did:web` names a host its author chose, and where that name points is
+  the author's choice too, so a peer that resolves DIDs for strangers
+  could be made to send a request to its own loopback, to a private
+  address beside it, or to a cloud metadata address. `host_policy` could
+  not stop that: it sees the name, and a public name can point anywhere.
+  Python: `WebResolver(public_addresses_only=True)`, and the same argument
+  on `ContinuityResolver` for the chain it fetches and for its default
+  base (a base you pass is configured by itself). Rust:
+  `HttpFetch::public_addresses_only()`, which fails a fetch with
+  `FetchError::NotPublic`, and `resolver::is_public_address` for a `Fetch`
+  of your own. A host that is, or whose name resolves to, a loopback,
+  private, link-local, carrier-NAT, documentation or multicast address
+  does not resolve; an IPv6 address that carries an IPv4 one is judged by
+  that one; a name with any such address is refused whole. The request
+  then goes to the address that was checked, with the certificate still
+  checked against the name, so a second lookup cannot answer differently.
+  Only addresses handed out for the internet count as public, so the
+  reserved and single-protocol IPv6 ranges are refused too. No redirect is
+  followed with it on. A refused host does not resolve, which a chain of
+  resolvers reads as a miss, as it does a host `host_policy` refuses: every
+  resolver in a chain that fetches needs the setting.
+  It is off unless asked for: peers on one private network resolve each
+  other at private addresses, and that keeps working unchanged. Turn it on
+  where strangers choose the DIDs. In Rust, proxies from the environment
+  are not used with it.
 - A follower no longer goes back to an older state of a repo it follows.
   A signed commit stays validly signed for ever, so anyone who once saw an
   old `#sync` event, or an old copy of the repo, could send it to a
@@ -142,6 +168,22 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `validate_language` and in the Rust core, and so in any record checked
   against a lexicon with a `language` field. No interop vector covered
   either kind; both are pinned now.
+- A number in a CID or a CAR is read in one spelling only. These numbers
+  are varints, and a varint with a spare zero group on the end (`0x81
+  0x00` for 1, where the short form is `0x01`) was read as the same
+  number. So one CID could arrive as several byte strings, each printing
+  as a different CID string, and a link written that way inside a record
+  decoded and encoded back to the same bytes, in a codec that is meant to
+  accept one form of everything. Every varint reader now refuses a
+  spelling longer than the number needs: a CID's version, codec, hash code
+  and digest length, wherever the CID comes from (its bytes, any of its
+  string forms, a link in a record, a root or a section of a CAR), and a
+  CAR's header and section lengths. Python raises what it raises for any
+  other malformed input there (`ValueError` for a CID and for
+  `read_varint`, `DataModelError` for a link, `RepoError` for a CAR), with
+  the words "non-minimal varint"; Rust has the new
+  `VarintError::NonMinimal`. FastATP has always written the short form, so
+  nothing it wrote is affected.
 
 ## [0.5.0] - 2026-12-09
 

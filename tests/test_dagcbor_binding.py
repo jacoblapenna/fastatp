@@ -337,6 +337,60 @@ def test_a_section_cannot_declare_a_digest_longer_than_itself():
         decode_car(bytes([len(header)]) + header + bytes([len(section)]) + section)
 
 
+def _long(value: int) -> bytes:
+    """A one-byte varint spelled as two: the same number, with a spare group."""
+    assert value < 0x80
+    return bytes([value | 0x80, 0x00])
+
+
+def test_a_car_length_has_one_spelling():
+    cid, data = _block(b"\xf6")
+    header = dagcbor.encode({"roots": [cid], "version": 1})
+    section = bytes(cid) + data
+    car = bytes([len(header)]) + header + bytes([len(section)]) + section
+    assert car == encode_car([cid], {cid: data})
+    assert decode_car(car) == ([cid], {cid: data})
+    # the header length, then the section length, with a spare zero group
+    with pytest.raises(RepoError, match="invalid CAR: non-minimal varint"):
+        decode_car(_long(len(header)) + header + bytes([len(section)]) + section)
+    with pytest.raises(RepoError, match="invalid CAR: non-minimal varint"):
+        decode_car(bytes([len(header)]) + header + _long(len(section)) + section)
+    # the section's own CID with its codec spelled long: the block still
+    # hashes to the CID those numbers name
+    raw = bytes(cid)
+    long_cid = raw[:1] + _long(raw[1]) + raw[2:]
+    body = long_cid + data
+    with pytest.raises(RepoError, match="invalid CID in CAR section: non-minimal varint"):
+        decode_car(bytes([len(header)]) + header + bytes([len(body)]) + body)
+    # and a root in the header spelled that way
+    long_root = b"\xd8\x2a\x58" + bytes([len(long_cid) + 1]) + b"\x00" + long_cid
+    long_header = header.replace(dagcbor.encode(cid), long_root)
+    assert long_header != header
+    with pytest.raises(RepoError, match="header"):
+        decode_car(bytes([len(long_header)]) + long_header + bytes([len(section)]) + section)
+
+
+def test_a_link_has_one_byte_form():
+    cid = CID.for_raw(b"hello world")
+    raw = bytes(cid)
+    assert raw[:4] == b"\x01\x55\x12\x20"
+    short = b"\xd8\x2a\x58\x25\x00" + raw
+    assert dagcbor.encode(cid) == short
+    assert dagcbor.decode(short) == cid
+    # the same link with one of its four numbers a byte longer: the CBOR
+    # around it is canonical, and it used to decode to a link that printed
+    # as another CID string
+    for at in range(4):
+        long = b"\xd8\x2a\x58\x26\x00" + raw[:at] + _long(raw[at]) + raw[at + 1 :]
+        with pytest.raises(DataModelError, match=r"invalid CID in tag 42.*non-minimal varint"):
+            dagcbor.decode(long)
+        # inside a record, where a link usually sits
+        with pytest.raises(DataModelError, match="non-minimal varint"):
+            dagcbor.decode(b"\xa1\x61l" + long)
+        with pytest.raises(DataModelError, match="non-minimal varint"):
+            dagcbor.decode_first(long + b"rest")
+
+
 # --- varint ---------------------------------------------------------------------
 
 
@@ -356,3 +410,26 @@ def test_read_varint():
         read_varint(b"\xff" * 9 + b"\x02", 0)
     with pytest.raises(ValueError, match="varint too long"):
         read_varint(b"\x80" * 10 + b"\x01", 0)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\x80\x00",  # 0
+        b"\x81\x00",  # 1
+        b"\xf1\x00",  # 0x71
+        b"\x80\x80\x00",  # 0, three bytes
+        b"\xac\x82\x00",  # 300
+        b"\x80" * 9 + b"\x00",  # 0, ten bytes
+    ],
+)
+def test_read_varint_takes_only_the_shortest_spelling(data: bytes):
+    for value in (data, bytearray(data), memoryview(data)):
+        with pytest.raises(ValueError, match="non-minimal varint"):
+            read_varint(value, 0)
+    # counted from where the varint starts, not from the start of the data
+    with pytest.raises(ValueError, match="non-minimal varint"):
+        read_varint(b"\xff" + data, 1)
+    assert read_varint(b"\xff\x00", 1) == (0, 2)
+    # a zero byte in the middle is part of the number
+    assert read_varint(b"\x80\x01", 0) == (128, 2)

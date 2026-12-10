@@ -539,6 +539,45 @@ mod tests {
     }
 
     #[test]
+    fn a_link_has_one_byte_form() {
+        // a raw sha-256 CID in tag 42, as it is written: 37 bytes after the
+        // 0x00 prefix makes a payload head of 0x58 0x25
+        let cid = Cid::from_raw(b"hello world");
+        let digest = cid.as_bytes()[4..].to_vec();
+        let digest = digest.as_slice();
+        let mut short = vec![0xd8, 0x2a, 0x58, 0x25, 0x00, 0x01, 0x55, 0x12, 0x20];
+        short.extend_from_slice(digest);
+        assert_eq!(decode(&short), Ok(Value::Link(cid.clone())));
+        assert_eq!(enc(&Value::Link(cid)), short);
+        // the same link with one number spelled a byte longer (version as
+        // 0x81 0x00, codec as 0xd5 0x00, ...): the CBOR around it is
+        // canonical, and it used to decode as a link that printed as a
+        // different CID string
+        let long_forms: [&[u8]; 4] = [
+            &[0x81, 0x00, 0x55, 0x12, 0x20],
+            &[0x01, 0xd5, 0x00, 0x12, 0x20],
+            &[0x01, 0x55, 0x92, 0x00, 0x20],
+            &[0x01, 0x55, 0x12, 0xa0, 0x00],
+        ];
+        for prefix in long_forms {
+            let mut long = vec![0xd8, 0x2a, 0x58, 0x26, 0x00];
+            long.extend_from_slice(prefix);
+            long.extend_from_slice(digest);
+            assert_eq!(
+                decode(&long),
+                Err(DagCborError::BadCid(
+                    "malformed CID: non-minimal varint".into()
+                )),
+                "{prefix:02x?}"
+            );
+            // and inside a record, where a link usually sits
+            let mut record = vec![0xa1, 0x61, b'l'];
+            record.extend_from_slice(&long);
+            assert!(matches!(decode(&record), Err(DagCborError::BadCid(_))));
+        }
+    }
+
+    #[test]
     fn negative_integers_round_trip() {
         for i in [-1i64, -24, -25, -256, -65536, i64::MIN + 1, i64::MIN] {
             let encoded = enc(&i.into());
