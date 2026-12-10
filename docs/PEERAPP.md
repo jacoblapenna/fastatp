@@ -356,6 +356,35 @@ A status saved a while ago is still a floor: it bounds how far back a follow
 can be taken, to the moment of the save. Save it as often as that bound
 matters to the application.
 
+### Resolving a DID somebody else chose
+
+A `did:web` names a host its author chose, and resolving it is a GET to that
+host. A peer resolves the DIDs it follows, and its builder chose those, so
+there is nothing to guard: a peer on a private network resolves its
+neighbours at private addresses, and that is the product working.
+
+An app that resolves DIDs strangers choose is different. A proof names its
+own signer, so an app that checks whatever proof it is handed sends a GET
+wherever the stranger's DID points. FastATP does not decide that for the
+app. It is a public request that makes the app do work, and is guarded like
+any other:
+
+- **Where the GET goes.** The name can point at the app's own loopback or at
+  a private address beside it. Nothing the stranger sends back is believed
+  (a document that is not the DID's never verifies anything), but the GET
+  itself has been made, to something the stranger could not reach. The
+  resolver's `host_policy` refuses hosts by name; it does not see the
+  address a name points at. An app that must judge by address does it in the
+  HTTP client it gives the resolver (Python `client=`, Rust a `Fetch` of its
+  own), or at the network, where a rule on outbound traffic covers every
+  request the app makes and not only this one.
+- **How many.** If many peers can each be handed the same DID, they all GET
+  the same host at once, and whoever handed it out has borrowed them to
+  flood it. One stranger can also hand one app many DIDs. Limit how much a
+  stranger can make the app resolve, as it limits anything else a stranger
+  can ask of it. The resolver's cache answers repeats of a DID it already
+  holds, and nothing else.
+
 ## Conveniences & composition patterns
 
 Ergonomic sugar over the primitives above. Each stays optional and must not

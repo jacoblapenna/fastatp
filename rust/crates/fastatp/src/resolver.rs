@@ -42,7 +42,6 @@ use fastatp_core::crypto::{decode_multikey, AcceptedAlgorithms, Algorithm, AnyPu
 use fastatp_core::dagcbor::Value;
 use fastatp_core::plc::{self, PlcError};
 use fastatp_core::resolve;
-pub use fastatp_core::resolve::is_public_address;
 use thiserror::Error;
 
 use crate::json::{self, JsonError};
@@ -233,16 +232,6 @@ pub enum FetchError {
     /// certificate, a body cut short).
     #[error("{0}")]
     Failed(String),
-    /// The host is, or its name points at, an address that is not on the
-    /// public internet, and the client was told to reach only those
-    /// (`HttpFetch::public_addresses_only`).
-    #[error("{host} is at {address}, which is not a public address")]
-    NotPublic {
-        /// The host that was asked for.
-        host: String,
-        /// The address that is not public.
-        address: std::net::IpAddr,
-    },
 }
 
 /// The one thing a resolver needs from the network: an HTTP GET.
@@ -364,14 +353,25 @@ type HostPolicy = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// A `did:web` resolved over HTTPS.
 ///
-/// Resolving a DID means a request to a host the DID's author chose. On a
-/// private network that is the product working as designed; a verifier
-/// that untrusted peers can reach should set a [`host_policy`] to say
-/// which hosts it will fetch from (allow one domain, say). A host policy
-/// sees the name and not where the name points: to keep every fetch off
-/// loopback and private addresses, give the resolver an `HttpFetch` built
-/// with `public_addresses_only`, or check [`is_public_address`] in a
-/// [`Fetch`] of your own.
+/// Resolving a DID means a GET to a host the DID's author chose. For the
+/// DIDs a peer follows that is the product working as designed, on a
+/// private network as on the internet: the builder chose them.
+///
+/// An app that resolves DIDs strangers choose (it checks any proof it is
+/// handed, say) makes those requests on their behalf, and guards that as
+/// it guards any public request that makes it do work:
+///
+/// - **Where the GET goes.** The name in a DID can point at this machine's
+///   loopback or at a private address beside it, so a stranger can make
+///   the app send a GET to something they could not reach themselves. A
+///   [`host_policy`] refuses hosts by name (allow one domain, refuse bare
+///   addresses); it does not see the address a name points at. To judge
+///   by address, give the resolver a [`Fetch`] that does, or stop it at
+///   the network.
+/// - **How many.** Many peers handed one DID all GET the same host, and
+///   one stranger can hand an app many DIDs. Limit how much a stranger can
+///   make the app resolve. The cache here answers repeats of a DID it
+///   already holds, and nothing else.
 ///
 /// A document is cached for as long as its server's `Cache-Control:
 /// max-age` says, and never longer than [`max_cache_age`], so a key
@@ -657,8 +657,6 @@ impl Resolver for ChainResolver {
 
 #[cfg(feature = "http")]
 mod http {
-    use std::net::{IpAddr, SocketAddr};
-
     use super::*;
 
     /// A [`Fetch`] built on `reqwest`: no redirects followed, a time limit
@@ -669,73 +667,10 @@ mod http {
     ///
     /// `reqwest` runs on tokio, so futures of a resolver using this are
     /// awaited on a tokio runtime.
-    ///
-    /// A resolver fetches from a host the DID's author chose, and where
-    /// that host's name points is the author's choice too. A peer that
-    /// resolves DIDs for strangers and has services of its own beside it
-    /// (a database, a cloud metadata address) should build this with
-    /// [`public_addresses_only`](HttpFetch::public_addresses_only).
     #[derive(Debug, Clone)]
     pub struct HttpFetch {
         client: reqwest::Client,
-        timeout: Duration,
-        public_only: bool,
         max_body: usize,
-    }
-
-    /// The address a name resolved to is not public: what the DNS step of
-    /// a public-only client fails with, found again in the request's error.
-    #[derive(Debug)]
-    struct NotPublic {
-        host: String,
-        address: IpAddr,
-    }
-
-    impl std::fmt::Display for NotPublic {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(
-                f,
-                "{} is at {}, not a public address",
-                self.host, self.address
-            )
-        }
-    }
-
-    impl std::error::Error for NotPublic {}
-
-    /// Looks a name up and gives the connection its addresses only when
-    /// every one is public, so the address checked is the address dialled.
-    struct PublicOnly;
-
-    impl reqwest::dns::Resolve for PublicOnly {
-        fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-            Box::pin(async move {
-                let host = name.as_str().to_owned();
-                let found: Vec<SocketAddr> =
-                    tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-                if let Some(inside) = found.iter().find(|a| !is_public_address(a.ip())) {
-                    return Err(Box::new(NotPublic {
-                        host,
-                        address: inside.ip(),
-                    })
-                        as Box<dyn std::error::Error + Send + Sync>);
-                }
-                Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
-            })
-        }
-    }
-
-    fn client(timeout: Duration, public_only: bool) -> Result<reqwest::Client, FetchError> {
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(timeout);
-        if public_only {
-            // a proxy would do the lookup itself, where it cannot be checked
-            builder = builder.no_proxy().dns_resolver(Arc::new(PublicOnly));
-        }
-        builder
-            .build()
-            .map_err(|error| FetchError::Failed(error.to_string()))
     }
 
     impl HttpFetch {
@@ -747,39 +682,15 @@ mod http {
 
         /// A client that gives each request `timeout`.
         pub fn with_timeout(timeout: Duration) -> Result<Self, FetchError> {
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(timeout)
+                .build()
+                .map_err(|error| FetchError::Failed(error.to_string()))?;
             Ok(HttpFetch {
-                client: client(timeout, false)?,
-                timeout,
-                public_only: false,
+                client,
                 max_body: 8 << 20,
             })
-        }
-
-        /// Reach only addresses on the public internet
-        /// ([`is_public_address`]): a host that is, or whose name points
-        /// at, a loopback, private or link-local address is not fetched
-        /// from, and the fetch fails with [`FetchError::NotPublic`]. The
-        /// check is made on the addresses the connection is then opened
-        /// to, so a name cannot pass it and be dialled somewhere else. A
-        /// name with any address that is not public is refused whole.
-        ///
-        /// A refused host does not resolve, which a [`chain`] reads as a
-        /// miss, as it does a host a `host_policy` refuses: it moves on
-        /// to its next resolver. So give every resolver that fetches a
-        /// client built this way (one `HttpFetch` can be cloned into
-        /// each); a resolver left with a plain client still fetches from
-        /// anywhere.
-        ///
-        /// It is off unless asked for: peers on one private network
-        /// resolve each other at private addresses, and that is the
-        /// product working as designed. Turn it on where strangers choose
-        /// the DIDs. Proxies from the environment are not used with it,
-        /// because a proxy would look the name up out of reach of the
-        /// check.
-        pub fn public_addresses_only(mut self) -> Result<Self, FetchError> {
-            self.client = client(self.timeout, true)?;
-            self.public_only = true;
-            Ok(self)
         }
 
         /// The most bytes of a body that are read; a longer one fails.
@@ -790,16 +701,6 @@ mod http {
     }
 
     fn failed(error: reqwest::Error) -> FetchError {
-        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
-        while let Some(inner) = cause {
-            if let Some(refused) = inner.downcast_ref::<NotPublic>() {
-                return FetchError::NotPublic {
-                    host: refused.host.clone(),
-                    address: refused.address,
-                };
-            }
-            cause = inner.source();
-        }
         if error.is_timeout() {
             FetchError::Timeout(error.to_string())
         } else {
@@ -810,24 +711,6 @@ mod http {
     impl Fetch for HttpFetch {
         fn get<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<Response, FetchError>> {
             Box::pin(async move {
-                if self.public_only {
-                    // a host written as an address is never looked up, so
-                    // it is checked here
-                    let parsed = reqwest::Url::parse(url)
-                        .map_err(|error| FetchError::Failed(error.to_string()))?;
-                    let address = parsed.host_str().and_then(|host| {
-                        host.trim_start_matches('[')
-                            .trim_end_matches(']')
-                            .parse::<IpAddr>()
-                            .ok()
-                    });
-                    if let Some(address) = address.filter(|a| !is_public_address(*a)) {
-                        return Err(FetchError::NotPublic {
-                            host: address.to_string(),
-                            address,
-                        });
-                    }
-                }
                 let mut response = self.client.get(url).send().await.map_err(failed)?;
                 let status = response.status().as_u16();
                 let cache_control = response

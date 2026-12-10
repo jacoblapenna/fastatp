@@ -17,32 +17,6 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Security
 
-- A resolver can be told to fetch only from public addresses. A
-  `did:web` names a host its author chose, and where that name points is
-  the author's choice too, so a peer that resolves DIDs for strangers
-  could be made to send a request to its own loopback, to a private
-  address beside it, or to a cloud metadata address. `host_policy` could
-  not stop that: it sees the name, and a public name can point anywhere.
-  Python: `WebResolver(public_addresses_only=True)`, and the same argument
-  on `ContinuityResolver` for the chain it fetches and for its default
-  base (a base you pass is configured by itself). Rust:
-  `HttpFetch::public_addresses_only()`, which fails a fetch with
-  `FetchError::NotPublic`, and `resolver::is_public_address` for a `Fetch`
-  of your own. A host that is, or whose name resolves to, a loopback,
-  private, link-local, carrier-NAT, documentation or multicast address
-  does not resolve; an IPv6 address that carries an IPv4 one is judged by
-  that one; a name with any such address is refused whole. The request
-  then goes to the address that was checked, with the certificate still
-  checked against the name, so a second lookup cannot answer differently.
-  Only addresses handed out for the internet count as public, so the
-  reserved and single-protocol IPv6 ranges are refused too. No redirect is
-  followed with it on. A refused host does not resolve, which a chain of
-  resolvers reads as a miss, as it does a host `host_policy` refuses: every
-  resolver in a chain that fetches needs the setting.
-  It is off unless asked for: peers on one private network resolve each
-  other at private addresses, and that keeps working unchanged. Turn it on
-  where strangers choose the DIDs. In Rust, proxies from the environment
-  are not used with it.
 - A follower no longer goes back to an older state of a repo it follows.
   A signed commit stays validly signed for ever, so anyone who once saw an
   old `#sync` event, or an old copy of the repo, could send it to a
