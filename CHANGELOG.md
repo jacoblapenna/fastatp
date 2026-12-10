@@ -71,9 +71,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
   or nothing and two commits are not: send the writes as several commits,
   and put data too large for a record in a blob. A batch is judged by
   what it leaves, as the commit that announces it is: one operation for
-  each path it changes, and only the record a path ends with. If one
-  `apply_writes` of yours changed more than 200 paths, or left a record
-  over 1,000,000 bytes, that call now fails. A follower refuses a
+  each path whose record differs after the batch (a path created and
+  deleted in the same batch is none), and only the record a path ends
+  with. If one `apply_writes` of yours left more than 200 paths
+  different, or left a record over 1,000,000 bytes, that call now fails. A follower refuses a
   `#commit` over a limit as a bad event (`SyncError::Limit`), and refuses
   blocks that are too large before reading a byte of them. A `#sync` and
   a checkpoint are not held to a commit's limits: they may carry a whole
