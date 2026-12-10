@@ -163,7 +163,8 @@ async def test_a_base_resolver_that_is_falsey_is_still_the_base():
     # A resolver you pass is the one used, whatever its truth value: only
     # leaving `base` out picks the default.
     class Empty:
-        asked: list[str] = []
+        def __init__(self) -> None:
+            self.asked: list[str] = []
 
         def __len__(self) -> int:
             return 0
