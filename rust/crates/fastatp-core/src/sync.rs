@@ -486,9 +486,21 @@ impl Event {
     }
 
     /// The whole key to CID map under the commit, when the event carries
-    /// the whole tree.
+    /// the whole repo: every node of the tree and every record it names.
+    ///
+    /// A record whose block did not come is [`MstError::MissingBlock`], as
+    /// a node that did not come is. Otherwise a repo cut short after its
+    /// tree would be taken for the whole of it, and the records left out
+    /// would be paths nobody could read.
     pub fn load(&self) -> Result<BTreeMap<String, Cid>, MstError> {
-        mst::load(&self.store, &self.commit.data)
+        let entries = mst::load(&self.store, &self.commit.data)?;
+        match entries
+            .values()
+            .find(|cid| !self.blocks().contains_key(*cid))
+        {
+            Some(absent) => Err(MstError::MissingBlock(absent.clone())),
+            None => Ok(entries),
+        }
     }
 
     /// Refuse a state the follower is already at or past. `local` is the

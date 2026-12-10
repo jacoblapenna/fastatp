@@ -102,6 +102,19 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A repo CAR that lacks a record's block is refused, where it was read as
+  the whole repo. Everything that reads a whole repo walked the signed
+  tree and never asked whether the records it names came along: a CAR cut
+  off after its tree nodes was taken as the repo, with paths whose records
+  could not be read. A follower that loaded such a checkpoint held those
+  paths, and `PeerApp` passed over the records it could not read without a
+  word, so a host could keep records from ever reaching their handlers by
+  serving a short `getRepo`. Now `Repo.read_car`, `import_car` and a
+  follower's checkpoint load refuse it (Python `RepoError`; Rust
+  `RepoError::MissingBlock` and `MstError::MissingBlock`), and a `#sync`
+  that brings the tree without the records is a state to fetch, as one
+  that brings no tree is. A `#commit` was already held to the records its
+  ops name. Found by the property tests.
 - The links a repo is built from are read only as the repository spec
   writes them. A commit's `data` and `prev`, and a tree node's links to
   the nodes under it, are CIDv1 with the DAG-CBOR codec and a SHA-256

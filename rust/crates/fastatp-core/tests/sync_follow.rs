@@ -762,3 +762,46 @@ fn the_inversion_check_refuses_ops_a_follower_refuses() {
     }
     verify_commit_inversion(&story.next).unwrap();
 }
+
+// --- a whole repo brings every record ------------------------------------------
+
+/// A repo CAR is the whole repo. One cut short after its tree, so that a
+/// record the signed tree names did not come, is refused by everything
+/// that reads a whole repo: it is not a smaller repo, and the paths left
+/// without a record would be ones nobody could read.
+#[test]
+fn a_repo_car_without_one_of_its_records_is_not_the_repo() {
+    use fastatp_core::mst::MstError;
+    use fastatp_core::repo::read_car;
+
+    let story = story();
+    let full = story.repo.export_car().unwrap();
+    let (roots, blocks) = decode_car(&full).unwrap();
+    let entries = Event::open_checkpoint(&full).unwrap().load().unwrap();
+    assert_eq!(entries.len(), 3);
+
+    for absent in entries.values() {
+        let fewer: Vec<(Cid, Vec<u8>)> = blocks
+            .iter()
+            .filter(|(cid, _)| cid != absent)
+            .cloned()
+            .collect();
+        assert_eq!(fewer.len(), blocks.len() - 1);
+        let cut = encode_car(&roots, &fewer);
+
+        assert!(matches!(
+            read_car(&cut, Some(&story.signer_key.clone().into())),
+            Err(RepoError::MissingBlock(cid)) if cid == *absent
+        ));
+        let checkpoint = Event::open_checkpoint(&cut).unwrap();
+        assert!(matches!(
+            checkpoint.load(),
+            Err(MstError::MissingBlock(cid)) if cid == *absent
+        ));
+        // as a #sync it is a state named and not brought: fetch the repo
+        let rev = Value::String(checkpoint.commit.rev.clone());
+        let body = Value::map(vec![("blocks", Value::Bytes(cut)), ("rev", rev)]);
+        let event = Event::open_sync(&body).unwrap();
+        assert_eq!(event.apply_sync(&body, None).unwrap(), Synced::Resync);
+    }
+}
