@@ -373,6 +373,13 @@ pub fn mst_validate_key(key: &str) -> PyResult<()> {
     Ok(mst::validate_mst_key(key).map_err(Error::from)?)
 }
 
+/// Raise `ValueError` unless `key` is a path a record may be written at: a
+/// collection NSID, a `/`, and a record key.
+#[pyfunction]
+pub fn mst_validate_record_path(key: &str) -> PyResult<()> {
+    Ok(mst::validate_record_path(key).map_err(Error::from)?)
+}
+
 /// A key's layer: the leading zero bits of its SHA-256, two at a time.
 #[pyfunction]
 pub fn mst_key_height(key: &str) -> u32 {

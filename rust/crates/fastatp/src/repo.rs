@@ -775,7 +775,7 @@ impl Repo {
             syntax::nsid(&write.collection)
                 .map_err(|e| RepoError::Invalid(format!("invalid collection: {e}")))?;
             let path = write.path();
-            mst::validate_mst_key(&path)?;
+            fastatp_core::repo::check_write_path(write)?;
             match write.action {
                 WriteAction::Create => {
                     if write.record.is_none() {
