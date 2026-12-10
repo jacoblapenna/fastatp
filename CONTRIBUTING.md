@@ -111,6 +111,16 @@ tutorial that breaks when the library changes under it fails the gate like
 any other test. A pull request that adds a tutorial adds it to that job
 (`tutorials` in `.github/workflows/test.yml`) in the same change.
 
+Property tests run beside the suite and are not part of the gate. They
+live in `rust/props`, outside the workspace, and try the code that reads
+foreign bytes on inputs drawn at random: bytes that decode are the bytes
+the value encodes to, no reader panics, a proof with a block left out
+proves nothing else. Because the inputs are random, a run can fail on one
+push and pass on the next, so the `properties` workflow reports and never
+blocks. Run them with `cargo test` in `rust/props` (`PROPTEST_CASES=5000`
+for a longer look). When one fails for a real reason, add the input it
+prints to the deterministic suite as an ordinary test, and fix it there.
+
 An automated review should run on every pull request. It is advisory: no
 finding, on its own, blocks a merge, and you may disagree with any of them.
 What it asks of you is an answer. Before a maintainer reads your pull
