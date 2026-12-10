@@ -281,7 +281,7 @@ mod tests {
         assert_eq!(with("prev", &good).unwrap().prev, Some(good));
         let raw = odd(&[1, 0x55, 0x12, 32], 32);
         let signer = crate::crypto::SoftwareSigner::new(crate::crypto::PrivateKey::generate(
-            crate::crypto::Curve::K256,
+            crate::crypto::SIGNING_ALGORITHM,
         ));
         let made = pollster::block_on(Commit::create(
             "did:web:a.example".into(),
