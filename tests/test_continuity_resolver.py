@@ -157,3 +157,21 @@ async def test_late_adoption_the_alias_appears_and_verifies():
         verified = await ContinuityResolver(WebResolver())(f"did:web:{domain}")
         assert verified is not None
         assert verified.id == f"did:web:{domain}"
+
+
+async def test_a_base_resolver_that_is_falsey_is_still_the_base():
+    # A resolver you pass is the one used, whatever its truth value: only
+    # leaving `base` out picks the default.
+    class Empty:
+        asked: list[str] = []
+
+        def __len__(self) -> int:
+            return 0
+
+        async def __call__(self, did: str):
+            self.asked.append(did)
+            return None
+
+    base = Empty()
+    assert await ContinuityResolver(base)("did:web:nobody.example") is None
+    assert base.asked == ["did:web:nobody.example"]

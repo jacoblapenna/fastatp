@@ -217,7 +217,7 @@ class ContinuityResolver:
         chain_fetch: ChainFetch | None = None,
         timeout: float = 10.0,
     ) -> None:
-        self._base = base or web_resolver
+        self._base = base if base is not None else web_resolver
         self.strict = strict
         self._chain_fetch = chain_fetch
         self._timeout = timeout

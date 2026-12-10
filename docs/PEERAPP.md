@@ -370,14 +370,19 @@ app. It is a public request that makes the app do work, and is guarded like
 any other:
 
 - **Where the GET goes.** The name can point at the app's own loopback or at
-  a private address beside it. Nothing the stranger sends back is believed
-  (a document that is not the DID's never verifies anything), but the GET
-  itself has been made, to something the stranger could not reach. The
+  a private address beside it. What comes back is used only if it is that
+  DID's own document (its `id` must be the DID asked for), so the stranger
+  gains no say over anybody else's keys. The GET itself is the harm: it has
+  been made, to something the stranger could not reach. The
   resolver's `host_policy` refuses hosts by name; it does not see the
   address a name points at. An app that must judge by address does it in the
   HTTP client it gives the resolver (Python `client=`, Rust a `Fetch` of its
   own), or at the network, where a rule on outbound traffic covers every
   request the app makes and not only this one.
+  A `ContinuityResolver` makes a second request, for the chain of a DID that
+  names a twin, and it is guarded apart from the first: Python's
+  `chain_fetch=`, and in Rust the `Fetch` the `ContinuityResolver` is built
+  with.
 - **How many.** If many peers can each be handed the same DID, they all GET
   the same host at once, and whoever handed it out has borrowed them to
   flood it. One stranger can also hand one app many DIDs. Limit how much a
