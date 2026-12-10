@@ -20,13 +20,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
 ### Security
 
 - A follower no longer goes back to an older state of a repo it follows.
-  A signed commit stays validly signed for ever, so anyone who once saw an
-  old `#sync` event, or an old copy of the repo, could send it to a
-  follower again, and the follower (`RepoMirror`, and so `PeerApp`)
-  adopted it: the signature was checked and the rev was not. Records the
-  producer had since deleted came back, and a deleted record is how a
-  capability is revoked, so a revoked grant could be granted again to that
-  follower. A `#sync` or a checkpoint at a rev older than the commit held,
+  A signed commit stays validly signed for ever, so the host or relay a
+  follower reads a repo from could send it an old `#sync` event, or an
+  old copy of the repo, again, and the follower (`RepoMirror`, and so
+  `PeerApp`) adopted it: the signature was checked and the rev was not.
+  Nobody else can do this: a follower takes events only from the source
+  its app chose. Records the producer had since deleted came back, and a
+  deleted record is how a capability is revoked, so to that follower a
+  grant that had been taken back was there again. A `#sync` or a checkpoint at a rev older than the commit held,
   or at the same rev over another tree, is now refused and nothing
   changes; so is one older than a state an earlier `#sync` named and the
   follower has yet to fetch. A `#commit` at the rev held or before it is
@@ -84,13 +85,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
   off after its tree nodes was taken as the repo, with paths whose records
   could not be read. A follower that loaded such a checkpoint held those
   paths, and `PeerApp` passed over the records it could not read without a
-  word, so a host could keep records from ever reaching their handlers by
-  serving a short `getRepo`. Now `Repo.read_car`, `import_car` and a
+  word. A host can always keep records back by serving nothing; what was
+  wrong is that a short `getRepo` passed for the whole repo, so the
+  follower had no reason to think anything was missing. Now `Repo.read_car`, `import_car` and a
   follower's checkpoint load refuse it (Python `RepoError`; Rust
   `RepoError::MissingBlock` and `MstError::MissingBlock`), and a `#sync`
   that brings the tree without the records is a state to fetch, as one
   that brings no tree is. A `#commit` was already held to the records its
   ops name. Found by the property tests.
+- A base resolver passed to Python's `ContinuityResolver` is the one used,
+  whatever its truth value. An object that counts as false (one with a
+  length of zero, say) was passed over for the default resolver.
 - The links a repo is built from are read only as the repository spec
   writes them. A commit's `data` and `prev`, and a tree node's links to
   the nodes under it, are CIDv1 with the DAG-CBOR codec and a SHA-256
