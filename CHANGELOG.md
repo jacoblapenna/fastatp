@@ -150,6 +150,22 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `validate_language` and in the Rust core, and so in any record checked
   against a lexicon with a `language` field. No interop vector covered
   either kind; both are pinned now.
+- A number in a CID or a CAR is read in one spelling only. These numbers
+  are varints, and a varint with a spare zero group on the end (`0x81
+  0x00` for 1, where the short form is `0x01`) was read as the same
+  number. So one CID could arrive as several byte strings, each printing
+  as a different CID string, and a link written that way inside a record
+  decoded and encoded back to the same bytes, in a codec that is meant to
+  accept one form of everything. Every varint reader now refuses a
+  spelling longer than the number needs: a CID's version, codec, hash code
+  and digest length, wherever the CID comes from (its bytes, any of its
+  string forms, a link in a record, a root or a section of a CAR), and a
+  CAR's header and section lengths. Python raises what it raises for any
+  other malformed input there (`ValueError` for a CID and for
+  `read_varint`, `DataModelError` for a link, `RepoError` for a CAR), with
+  the words "non-minimal varint"; Rust has the new
+  `VarintError::NonMinimal`. FastATP has always written the short form, so
+  nothing it wrote is affected.
 
 ## [0.5.0] - 2026-12-09
 
