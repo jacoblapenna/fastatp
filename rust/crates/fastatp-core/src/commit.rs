@@ -38,6 +38,11 @@ pub enum CommitError {
     /// that field could never be checked, or named by its own CID.
     #[error("commit has a field it does not define: '{0}'")]
     UnknownField(String),
+    /// `data` or `prev` is a link, but not the kind a repo is built from:
+    /// CIDv1, DAG-CBOR, SHA-256. The repository spec writes both that way
+    /// and no other.
+    #[error("commit field '{field}' links by {link}, which is not a DAG-CBOR SHA-256 CID")]
+    BadLink { field: &'static str, link: Cid },
     #[error("invalid did: {0:?}")]
     BadDid(String),
     #[error("invalid rev: {0}")]
@@ -181,12 +186,25 @@ impl Commit {
         // bytes the signer never saw
         let prev = field("prev")?;
         let did = did.as_str().ok_or(CommitError::BadFieldType)?.to_owned();
-        let data = data.as_link().ok_or(CommitError::BadFieldType)?.clone();
+        // the tree root and the old commit are named one way: a link of
+        // another codec or hash could never be followed to a node or a
+        // commit, so it is refused here and not as a missing block later
+        let repo_link = |field: &'static str, link: &Cid| {
+            if link.is_dag_cbor_sha256() {
+                Ok(link.clone())
+            } else {
+                Err(CommitError::BadLink {
+                    field,
+                    link: link.clone(),
+                })
+            }
+        };
+        let data = repo_link("data", data.as_link().ok_or(CommitError::BadFieldType)?)?;
         let rev = rev.as_str().ok_or(CommitError::BadFieldType)?.to_owned();
         let sig = sig.as_bytes().ok_or(CommitError::BadFieldType)?.to_vec();
         let prev = match prev {
             Value::Null => None,
-            Value::Link(c) => Some(c.clone()),
+            Value::Link(c) => Some(repo_link("prev", c)?),
             _ => return Err(CommitError::BadFieldType),
         };
         // and nothing else may be there, for the same reason: what is
@@ -232,6 +250,43 @@ mod tests {
         entries.retain(|(key, _)| *key != without);
         entries.extend(extra.iter().cloned());
         Value::map(entries)
+    }
+
+    /// The repository spec: `data` and `prev` are DAG-CBOR, SHA-256 CIDs.
+    /// A link of another codec, another hash or another digest length in
+    /// either is refused, and names the field.
+    #[test]
+    fn a_commit_names_its_tree_and_its_old_commit_one_way() {
+        let odd = |head: &[u8], digest: usize| {
+            let mut raw = head.to_vec();
+            raw.extend(std::iter::repeat_n(7, digest));
+            Cid::from_bytes(&raw).unwrap()
+        };
+        let good = Cid::from_dag_cbor(b"older");
+        let with = |field: &'static str, link: &Cid| {
+            let mut entries = match commit_map(&[], field) {
+                Value::Map(entries) => entries,
+                _ => unreachable!(),
+            };
+            entries.push((field.to_owned(), Value::Link(link.clone())));
+            Commit::from_value(&Value::Map(entries))
+        };
+        assert_eq!(with("prev", &good).unwrap().prev, Some(good));
+        for link in [
+            odd(&[1, 0x55, 0x12, 32], 32),
+            odd(&[1, 0x70, 0x12, 32], 32),
+            odd(&[1, 0x71, 0x11, 20], 20),
+            odd(&[1, 0x71, 0x13, 64], 64),
+            odd(&[1, 0x71, 0x12, 31], 31),
+            odd(&[1, 0x71, 0x12, 0], 0),
+        ] {
+            for field in ["data", "prev"] {
+                assert!(matches!(
+                    with(field, &link),
+                    Err(CommitError::BadLink { field: f, link: l }) if f == field && l == link
+                ));
+            }
+        }
     }
 
     /// The signature is over every field but `sig`, and the CID over

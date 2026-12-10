@@ -42,6 +42,19 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- The links a repo is built from are read only as the repository spec
+  writes them. A commit's `data` and `prev`, and a tree node's links to
+  the nodes under it, are CIDv1 with the DAG-CBOR codec and a SHA-256
+  hash; the spec says a repo holding any other kind there is invalid.
+  FastATP read any well-formed CID in those places, so a commit or a node
+  naming its tree by, say, a raw-codec or SHA-512 link was taken as far
+  as the next block and failed there as a missing block, or not at all
+  when the reader never followed the link. Now it is refused where it is
+  read, naming the field or the node: `RepoError` in Python, and in Rust
+  the new `CommitError::BadLink` and `MstError::BadNodeLink`. A tree's
+  link to a record is left as it was, since the spec keeps reading those
+  lenient, and so is the `ref` of a blob. FastATP has only ever written
+  the one kind, so nothing it wrote is affected.
 - A commit block is read only as exactly what was signed. A commit's
   signature is over every field but `sig`, and FastATP checked it over a
   fixed set of fields it rebuilt, so two changes to a signed block went

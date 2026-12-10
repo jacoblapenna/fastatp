@@ -64,6 +64,8 @@ pub enum MstError {
         "MST node {cid} holds keys of layer {found} where its parent's link puts layer {expected}"
     )]
     WrongLayer { cid: Cid, expected: u32, found: u32 },
+    #[error("MST node {node} links a node by {link}, which is not a DAG-CBOR SHA-256 CID")]
+    BadNodeLink { node: Cid, link: Cid },
     #[error("MST node {0} links a subtree below layer 0")]
     SubtreeBelowLayerZero(Cid),
     #[error("MST node {0} is empty and is not the root")]
@@ -438,9 +440,22 @@ fn check_node_shape(value: Value, cid: &Cid) -> Result<Node, MstError> {
     let (Some(entries_value), Some(left_value)) = (value.get("e"), value.get("l")) else {
         return Err(MstError::MalformedNode(cid.clone()));
     };
+    // a link to another node is written one way, and by the repository
+    // spec is invalid any other way; a link to a record (`v`) is the
+    // record author's, and the spec leaves reading it lenient
+    let node_link = |link: &Cid| {
+        if link.is_dag_cbor_sha256() {
+            Ok(Some(link.clone()))
+        } else {
+            Err(MstError::BadNodeLink {
+                node: cid.clone(),
+                link: link.clone(),
+            })
+        }
+    };
     let left = match left_value {
         Value::Null => None,
-        Value::Link(c) => Some(c.clone()),
+        Value::Link(c) => node_link(c)?,
         _ => return Err(MstError::MalformedNode(cid.clone())),
     };
     let Value::Array(raw_entries) = entries_value else {
@@ -469,7 +484,7 @@ fn check_node_shape(value: Value, cid: &Cid) -> Result<Node, MstError> {
         // as a node without `l` is
         let tree = match raw.get("t") {
             Some(Value::Null) => None,
-            Some(Value::Link(c)) => Some(c.clone()),
+            Some(Value::Link(c)) => node_link(c)?,
             _ => return Err(MstError::MalformedEntry(cid.clone())),
         };
 
