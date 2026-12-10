@@ -126,6 +126,70 @@ fn a_token_is_named_by_a_ref_never_written_as_a_field() {
 }
 
 #[test]
+fn a_wildcard_mime_type_needs_a_subtype_to_match() {
+    // the reference's blob schema matches `image/*` by the prefix `image/`
+    let mut catalog = Catalog::new();
+    catalog
+        .add(value(&serde_json::json!({
+            "lexicon": 1,
+            "id": "com.example.picture",
+            "defs": {"main": {"type": "record", "key": "any", "record": {
+                "type": "object",
+                "properties": {"image": {"type": "blob", "accept": ["image/*", "text/plain"]}}
+            }}}
+        })))
+        .unwrap();
+    let picture = |mime: &str| {
+        value(&serde_json::json!({
+            "$type": "com.example.picture",
+            "image": {
+                "$type": "blob",
+                "ref": {"$link": "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy"},
+                "mimeType": mime,
+                "size": 4
+            }
+        }))
+    };
+    for accepted in ["image/png", "image/", "text/plain"] {
+        assert!(
+            catalog.validate_record(&picture(accepted)).is_ok(),
+            "{accepted}"
+        );
+    }
+    for refused in ["image", "imagex/png", "text/html", "text"] {
+        assert!(
+            catalog.validate_record(&picture(refused)).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn a_ref_names_one_definition() {
+    // the reference: "fails validation when ref uri has multiple hash
+    // segments" (lex-document, lexicon-schema-builder.test.ts)
+    let doc = |field: serde_json::Value| {
+        value(&serde_json::json!({
+            "lexicon": 1,
+            "id": "com.example.invalid",
+            "defs": {
+                "main": {"type": "object", "properties": {"test": field}},
+                "test": {"type": "object", "properties": {}}
+            }
+        }))
+    };
+    let twice = "com.example.invalid#test#test";
+    assert!(check_doc(&doc(serde_json::json!({"type": "ref", "ref": twice}))).is_err());
+    let union = serde_json::json!({"type": "union", "refs": ["#test", twice]});
+    assert!(check_doc(&doc(union)).is_err());
+    let array = serde_json::json!({"type": "array", "items": {"type": "ref", "ref": "#a#b"}});
+    assert!(check_doc(&doc(array)).is_err());
+    for once in ["#test", "com.example.invalid#test", "com.example.invalid"] {
+        assert!(check_doc(&doc(serde_json::json!({"type": "ref", "ref": once}))).is_ok());
+    }
+}
+
+#[test]
 fn a_field_the_language_does_not_name_is_passed_over() {
     // the reference's schemas are not strict; a lexicon read from the
     // record it is published as has a `$type` at least

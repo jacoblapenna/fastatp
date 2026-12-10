@@ -42,6 +42,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- Three small readings now match the atproto reference. A blob `accept`
+  pattern such as `image/*` matched a `mimeType` with no subtype (`image`);
+  it now matches only what starts `image/`. A lexicon document whose `ref`
+  holds two `#` (`com.example.thing#a#b`) was accepted and is now refused
+  when the document is checked, in a `ref` and in a union's `refs`. And a
+  CAR block addressed by a hash other than SHA-256 was refused as a block
+  that "does not hash to its CID", which is not what was wrong with it; it
+  is refused as an unsupported hash (Rust `CarError::UnsupportedHash`).
 - A commit block is read only as exactly what was signed. A commit's
   signature is over every field but `sig`, and FastATP checked it over a
   fixed set of fields it rebuilt, so two changes to a signed block went

@@ -391,7 +391,9 @@ def _mime_matches(pattern: str, mime: str) -> bool:
     if pattern == "*/*":
         return True
     if pattern.endswith("/*"):
-        return mime.split("/")[0] == pattern.split("/")[0]
+        # `image/*` is anything that starts `image/`, as the reference reads
+        # it: a bare `image`, with no subtype, is not one
+        return mime.startswith(pattern[:-1])
     return mime == pattern
 
 

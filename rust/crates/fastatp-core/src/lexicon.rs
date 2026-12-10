@@ -365,7 +365,29 @@ fn check_schema(value: &Value, allowed: &[&str], path: &str) -> Check {
                 return fail(path, format!("invalid record key clause {key:?}"));
             }
         }
+        // a ref names one definition: `nsid`, `nsid#name` or `#name`. The
+        // reference refuses a second `#` when the document is loaded
+        "ref" => {
+            let reference = value.get("ref").and_then(Value::as_str).unwrap_or_default();
+            check_ref(reference, path)?;
+        }
+        "union" => {
+            for reference in value
+                .get("refs")
+                .and_then(Value::as_array)
+                .unwrap_or_default()
+            {
+                check_ref(reference.as_str().unwrap_or_default(), path)?;
+            }
+        }
         _ => {}
+    }
+    Ok(())
+}
+
+fn check_ref(reference: &str, path: &str) -> Check {
+    if reference.matches('#').count() > 1 {
+        return fail(path, format!("ref {reference:?} has more than one '#'"));
     }
     Ok(())
 }
@@ -747,7 +769,11 @@ fn check_format(format: &str, value: &str) -> Result<(), syntax::SyntaxError> {
 fn mime_matches(pattern: &str, mime: &str) -> bool {
     match pattern.strip_suffix("/*") {
         Some("*") => true,
-        Some(family) => mime.split('/').next() == Some(family),
+        // `image/*` is anything that starts `image/`, as the reference
+        // reads it: a bare `image`, with no subtype, is not one
+        Some(family) => mime
+            .strip_prefix(family)
+            .is_some_and(|rest| rest.starts_with('/')),
         None => pattern == mime,
     }
 }
