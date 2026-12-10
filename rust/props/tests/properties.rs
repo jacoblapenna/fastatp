@@ -59,7 +59,9 @@ fn damaged(whole: Vec<u8>) -> impl Strategy<Value = Vec<u8>> {
     let len = whole.len().max(1);
     (
         vec((0..len, any::<u8>()), 0..4),
-        prop::option::of((0..len, 0..len)),
+        // the cut may run to the very end: a reader is also handed bytes
+        // that stop early
+        prop::option::of((0..len, 0..=len)),
     )
         .prop_map(move |(changes, cut)| {
             let mut bytes = whole.clone();
@@ -245,15 +247,29 @@ proptest! {
         prop_assert_eq!(repo.root(), other.root());
     }
 
-    /// A repo CAR with a little damage is refused or is read as a repo
-    /// whose every record is one the signed tree names; no reader panics.
+    /// A repo CAR with a little damage is refused, or is read as exactly
+    /// the repo that was signed; no reader panics.
     #[test]
-    fn a_damaged_repo_car_never_panics_a_reader(
-        bytes in record_keys().prop_flat_map(|keys| {
-            damaged(signed_repo(&keys).0.export_car().unwrap())
+    fn a_damaged_repo_car_is_refused_or_is_the_signed_repo(
+        (held, public, bytes) in record_keys().prop_flat_map(|keys| {
+            let (repo, public) = signed_repo(&keys);
+            let held: BTreeMap<String, Cid> = repo
+                .list_records(NOTE)
+                .into_iter()
+                .map(|(rkey, cid)| (format!("{NOTE}/{rkey}"), cid))
+                .collect();
+            (Just(held), Just(public), damaged(repo.export_car().unwrap()))
         })
     ) {
         read_everything(&bytes);
+        // with the signature checked, what is read is what was signed:
+        // every record, each with its block
+        if let Ok((_, entries, blocks)) = repo::read_car(&bytes, Some(&public)) {
+            prop_assert_eq!(&entries, &held);
+            for cid in entries.values() {
+                prop_assert!(blocks.iter().any(|(have, _)| have == cid));
+            }
+        }
         if let Ok((roots, blocks)) = decode_car(&bytes) {
             // what a CAR reader hands on, a CAR writer writes back
             prop_assert_eq!(decode_car(&encode_car(&roots, &blocks)).unwrap(), (roots, blocks));
@@ -303,7 +319,10 @@ proptest! {
         }
         read_everything(&proof);
         if let Ok(read) = repo::verify_proof(&proof, &public, None) {
-            let held = repo.get_record(&read.collection, &read.rkey).unwrap();
+            // still the record the proof was made for, at its path
+            prop_assert_eq!(read.collection.as_str(), NOTE);
+            prop_assert_eq!(&read.rkey, rkey);
+            let held = repo.get_record(NOTE, rkey).unwrap();
             prop_assert_eq!(held, Some(read.record));
         }
     }

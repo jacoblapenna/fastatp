@@ -117,8 +117,8 @@ foreign bytes on inputs drawn at random: bytes that decode are the bytes
 the value encodes to, no reader panics, a proof with a block left out
 proves nothing else. Because the inputs are random, a run can fail on one
 push and pass on the next, so the `properties` workflow reports and never
-blocks. Run them with `cargo test` in `rust/props` (`PROPTEST_CASES=5000`
-for a longer look). When one fails for a real reason, add the input it
+blocks. Run them with `cargo test` in `rust/props`, or
+`PROPTEST_CASES=5000 cargo test` for a longer look. When one fails for a real reason, add the input it
 prints to the deterministic suite as an ordinary test, and fix it there.
 
 An automated review should run on every pull request. It is advisory: no
