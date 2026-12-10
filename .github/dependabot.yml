@@ -30,6 +30,16 @@ updates:
     groups:
       rust:
         patterns: ["*"]
+  - package-ecosystem: cargo
+    # the property tests (not in the wheel, not a merge gate)
+    directory: /rust/props
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      rust-props:
+        patterns: ["*"]
   - package-ecosystem: rust-toolchain
     # rust-toolchain.toml at the repo root
     directory: /

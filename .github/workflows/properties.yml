@@ -1,0 +1,45 @@
+# Property tests on the code that reads bytes someone else wrote
+# (rust/props). They draw their inputs at random, so this workflow is kept
+# apart from test.yml on purpose: it is not a merge gate and must never be
+# made a required check. A red run here is a report to read, not a verdict.
+# When it finds something real, the input it prints becomes an ordinary test
+# in the deterministic suite, and the fix is gated there.
+#
+# Inputs are pinned as in test.yml: actions by commit SHA, the Rust toolchain
+# by rust-toolchain.toml, the crates by rust/props/Cargo.lock.
+name: properties
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# the job checks the code out and runs cargo: it needs nothing else
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  properties:
+    name: property tests (not a gate)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust/props
+    env:
+      # how many inputs each property is tried on
+      PROPTEST_CASES: "2000"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update && rustc --version
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Every property, on inputs drawn at random
+        run: cargo test --locked

@@ -15,6 +15,7 @@ build/
 .coverage.*
 htmlcov/
 rust/target/
+rust/props/target/
 # the compiled fastatp._core module an editable install leaves in the tree
 fastatp/*.so
 fastatp/*.pyd
