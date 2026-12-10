@@ -68,6 +68,21 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A commit block is read only as exactly what was signed. A commit's
+  signature is over every field but `sig`, and FastATP checked it over a
+  fixed set of fields it rebuilt, so two changes to a signed block went
+  unseen. A field a commit does not define, added to the block after it
+  was signed, was dropped and the signature still verified. A block with
+  its `prev` key taken out was read as `prev: null` and verified the same
+  way (the repository spec says the key must exist, null or a link). In
+  both cases one signed commit could be served as blocks with different
+  CIDs, and the CID FastATP gave the commit was not the CID of the block
+  it had read. Both blocks are now refused for what they are: a missing
+  field, and a field the commit does not define. Every commit FastATP or
+  the reference writes has `prev` and nothing extra, and reads as before.
+  Python's `Commit.from_map` is unchanged: it takes a commit's fields out
+  of a map, which is not a block and may hold other keys or leave `prev`
+  out.
 - A Multikey, and so a `did:key`, is read only when it holds the
   compressed point (33 bytes), as atproto's cryptography spec and its
   reference implementation require. One holding the uncompressed point
