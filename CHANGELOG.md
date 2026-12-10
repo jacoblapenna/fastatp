@@ -66,8 +66,55 @@ To upgrade safely within one minor line, pin with `~=`, for example
   its records. A follower that means to go back
   to an older state starts a new mirror.
 
+### Added
+
+- A repo can prove that it holds no record at a path, to anyone, as it
+  already proves that it holds one. `Repo.prove_absent(collection, rkey)`
+  (Rust `Repo::prove_absent`) makes the proof: the signed commit and the
+  tree nodes from its root down to where the record would be. Python
+  `Peer.verify_absent(proof, path)` and Rust `proof::verify_absent` check
+  it with nothing but a resolver, and answer with who signed and at which
+  rev (`VerifiedAbsence`). A capability or a delegation is taken back by
+  deleting its record, and until now only someone reading the repo could
+  see that it was gone; this lets a third party be shown. The proof is of
+  one commit: it does not say the repo has no newer one, so the reader
+  compares its rev with how recent the word needs to be. A tree node the
+  proof does not carry is an error, never absence, so leaving a block out
+  is not a way to say a record is gone. The bytes are what atproto's
+  `com.atproto.sync.getRecord` returns for a record that does not exist.
+  Design: `docs/decisions/0013-a-proof-that-a-record-is-not-there.md`.
+- A new follow can be told "nothing older than this", which completes the
+  follower fix above. That fix compares with the commit a follower holds,
+  and a follower holds it in memory: started again it held nothing, and
+  took the first state it was shown, however old. `follow_status(did)` on
+  a `PeerApp` (and `status` on a `RepoMirror`) is where a follow is, as a
+  `FollowStatus`: the rev and tree root of the commit held, with the last
+  seq and the record count. Save the rev and the root, and start the next
+  follow with them: Python `follow(did, ..., newer_than=FollowStatus(rev,
+  data))` and `RepoMirror(newer_than=)`, Rust `follow_newer_than` and
+  `RepoMirror::newer_than`. A checkpoint, a `#sync` or a `#commit` older
+  than that is refused as stale from the first event on, and leaves the
+  follower as it was. The very state the status names is not older, and
+  is taken. Nothing else is kept between runs: a restarted follower
+  still fetches each repo again and hands its records to the handlers
+  again, and a handler that must not act twice keys what it did on the
+  record's CID (`docs/PEERAPP.md`).
+
 ### Fixed
 
+- The links a repo is built from are read only as the repository spec
+  writes them. A commit's `data` and `prev`, and a tree node's links to
+  the nodes under it, are CIDv1 with the DAG-CBOR codec and a SHA-256
+  hash; the spec says a repo holding any other kind there is invalid.
+  FastATP read any well-formed CID in those places, so a commit or a node
+  naming its tree by, say, a raw-codec or SHA-512 link was taken as far
+  as the next block and failed there as a missing block, or not at all
+  when the reader never followed the link. Now it is refused where it is
+  read, naming the field or the node: `RepoError` in Python, and in Rust
+  the new `CommitError::BadLink` and `MstError::BadNodeLink`. A tree's
+  link to a record is left as it was, since the spec keeps reading those
+  lenient, and so is the `ref` of a blob. FastATP has only ever written
+  the one kind, so nothing it wrote is affected.
 - A commit block is read only as exactly what was signed. A commit's
   signature is over every field but `sig`, and FastATP checked it over a
   fixed set of fields it rebuilt, so two changes to a signed block went
@@ -83,6 +130,39 @@ To upgrade safely within one minor line, pin with `~=`, for example
   Python's `Commit.from_map` is unchanged: it takes a commit's fields out
   of a map, which is not a block and may hold other keys or leave `prev`
   out.
+- A commit keeps the sync spec's limits, on the way out and on the way
+  in: at most 200 record operations, a record block of at most 1,000,000
+  bytes, and blocks of at most 2,000,000 bytes as the CAR they are sent
+  as. None was checked, so a repo could sign a commit no relay would
+  carry, and a follower took an event of any size up to the frame cap.
+  Writes that would make a commit over a limit are now refused before
+  anything is committed, and nothing staged for the commit is left in the
+  store: Python raises the new `CommitTooLarge` (a `RepoError`), Rust
+  returns `RepoError::Limit` holding a `LimitError`, and the limits are
+  the constants `repo::MAX_COMMIT_OPS`, `MAX_RECORD_BLOCK` and
+  `MAX_COMMIT_BLOCKS`. Nothing is split for you, because a commit is all
+  or nothing and two commits are not: send the writes as several commits,
+  and put data too large for a record in a blob. A batch is judged by
+  what it leaves, as the commit that announces it is: one operation for
+  each path whose record differs after the batch (a path created and
+  deleted in the same batch is none), and only the record a path ends
+  with. If one `apply_writes` of yours left more than 200 paths
+  different, or left a record over 1,000,000 bytes, that call now fails. A follower refuses a
+  `#commit` over a limit as a bad event (`SyncError::Limit`), and refuses
+  blocks that are too large before reading a byte of them. A `#sync` and
+  a checkpoint are not held to a commit's limits: they may carry a whole
+  repo.
+- A follower checks three more things about the shape of a `#commit`,
+  each of which the sync spec states and none of which was checked: the
+  CAR in `blocks` names the commit as its first root
+  (`SyncError::RootNotCommit`); a path has one op
+  (`SyncError::DuplicatePath`; most such events already failed another
+  check, and one that repeated an op which changed nothing did not); a
+  create names no previous record and a delete no new one
+  (`SyncError::CreateWithPrev`, `SyncError::DeleteWithCid`). Python raises
+  `RepoError` for each. The check of an event's ops by inversion alone
+  (`verify_commit_inversion`) refuses the same ops. FastATP never sent an
+  event shaped any of these ways.
 - A Multikey, and so a `did:key`, is read only when it holds the
   compressed point (33 bytes), as atproto's cryptography spec and its
   reference implementation require. One holding the uncompressed point

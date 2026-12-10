@@ -43,6 +43,9 @@ pub enum MstError {
     NonUtf8Key(Cid),
     #[error("key '{0}' is not present in the tree")]
     KeyAbsent(String),
+    /// A proof of absence was asked for a key the tree holds.
+    #[error("key '{0}' is present in the tree")]
+    KeyPresent(String),
     #[error("{0}")]
     DagCbor(#[from] dagcbor::DagCborError),
     #[error("MST keys are out of order in node {0}")]
@@ -64,6 +67,8 @@ pub enum MstError {
         "MST node {cid} holds keys of layer {found} where its parent's link puts layer {expected}"
     )]
     WrongLayer { cid: Cid, expected: u32, found: u32 },
+    #[error("MST node {node} links a node by {link}, which is not a DAG-CBOR SHA-256 CID")]
+    BadNodeLink { node: Cid, link: Cid },
     #[error("MST node {0} links a subtree below layer 0")]
     SubtreeBelowLayerZero(Cid),
     #[error("MST node {0} is empty and is not the root")]
@@ -438,9 +443,22 @@ fn check_node_shape(value: Value, cid: &Cid) -> Result<Node, MstError> {
     let (Some(entries_value), Some(left_value)) = (value.get("e"), value.get("l")) else {
         return Err(MstError::MalformedNode(cid.clone()));
     };
+    // a link to another node is written one way, and by the repository
+    // spec is invalid any other way; a link to a record (`v`) is the
+    // record author's, and the spec leaves reading it lenient
+    let node_link = |link: &Cid| {
+        if link.is_dag_cbor_sha256() {
+            Ok(Some(link.clone()))
+        } else {
+            Err(MstError::BadNodeLink {
+                node: cid.clone(),
+                link: link.clone(),
+            })
+        }
+    };
     let left = match left_value {
         Value::Null => None,
-        Value::Link(c) => Some(c.clone()),
+        Value::Link(c) => node_link(c)?,
         _ => return Err(MstError::MalformedNode(cid.clone())),
     };
     let Value::Array(raw_entries) = entries_value else {
@@ -469,7 +487,7 @@ fn check_node_shape(value: Value, cid: &Cid) -> Result<Node, MstError> {
         // as a node without `l` is
         let tree = match raw.get("t") {
             Some(Value::Null) => None,
-            Some(Value::Link(c)) => Some(c.clone()),
+            Some(Value::Link(c)) => node_link(c)?,
             _ => return Err(MstError::MalformedEntry(cid.clone())),
         };
 
@@ -702,6 +720,23 @@ pub fn prove_path(store: &dyn BlockStore, root: &Cid, key: &str) -> Result<Vec<C
     match descend(store, root, ROOT, key, &mut |cid| path.push(cid.clone()))? {
         Some(_) => Ok(path),
         None => Err(MstError::KeyAbsent(key.to_owned())),
+    }
+}
+
+/// Node CIDs along the lookup path for an absent key (a proof of absence).
+///
+/// The path ends at the node where the key would sit, which holds neither
+/// the key nor a link under which it could be. Together with the signed
+/// commit, these nodes let a verifier re-derive that a lookup of the key
+/// in the signed root finds nothing: every node on the way is checked
+/// against the link that led to it, so there is no other place in the
+/// tree the key could be found.
+pub fn prove_absent(store: &dyn BlockStore, root: &Cid, key: &str) -> Result<Vec<Cid>, MstError> {
+    validate_mst_key(key)?;
+    let mut path = Vec::new();
+    match descend(store, root, ROOT, key, &mut |cid| path.push(cid.clone()))? {
+        None => Ok(path),
+        Some(_) => Err(MstError::KeyPresent(key.to_owned())),
     }
 }
 

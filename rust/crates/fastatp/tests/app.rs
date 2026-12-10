@@ -2022,3 +2022,127 @@ async fn a_subscriber_that_has_connected_hears_the_next_commit() {
     feed.close().await;
     serving.abort();
 }
+
+/// Frames sent once, in order, on a stream that then stays open.
+struct Replay(std::collections::VecDeque<Vec<u8>>);
+
+impl FrameSource for Replay {
+    fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
+        Box::pin(async move {
+            match self.0.pop_front() {
+                Some(frame) => Ok(Some(frame)),
+                None => std::future::pending().await,
+            }
+        })
+    }
+
+    fn advance(&mut self, _cursor: i64) {}
+
+    fn checkpoint<'a>(
+        &'a mut self,
+        _did: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn close(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// A follow keeps what it holds in memory. One begun again after a
+/// restart takes the first state it is shown, however old, unless it is
+/// given the status the last one saved.
+#[tokio::test]
+async fn a_follow_begun_again_with_its_saved_status_refuses_an_old_repo() {
+    use fastatp::mirror::FollowStatus;
+    use fastatp_core::sync::{encode_frame, sync_frame_body};
+
+    /// The producer's whole repo as it is now, as a `#sync` frame.
+    async fn whole(alice: &PeerApp) -> Vec<u8> {
+        let answer = alice.server().handle(Request::get(GET_REPO_PATH)).await;
+        let rev = alice.server().primary().repo().await.rev().to_owned();
+        let body = sync_frame_body(&alice.did(), 9, &rev, &answer.body, "2026-12-09T20:00:00Z");
+        encode_frame("#sync", &body).unwrap()
+    }
+
+    let alice = app().await;
+    alice.emit(NOTE, "grant", note("yes")).await.unwrap();
+    let old = whole(&alice).await;
+
+    // a follower takes that state, and says where it is
+    let bob = app().await;
+    let mut notes = collect(&bob, NOTE);
+    assert!(bob.follow_status(&alice.did()).is_none());
+    bob.follow(&alice.did(), Replay([old.clone()].into()))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut notes).await.rkey, "grant");
+    let then = bob.follow_status(&alice.did()).unwrap();
+    assert_eq!(then.records, 1);
+
+    // the grant is taken back; the follower hears, saves its status, stops
+    alice
+        .server()
+        .primary()
+        .delete_record(NOTE, "grant")
+        .await
+        .unwrap();
+    let now = whole(&alice).await;
+    bob.unfollow(&alice.did()).await;
+    bob.follow(&alice.did(), Replay([now.clone()].into()))
+        .await
+        .unwrap();
+    until("the newer state is held", || {
+        bob.follow_status(&alice.did())
+            .is_some_and(|status| status.rev > then.rev)
+    })
+    .await;
+    let saved = bob.follow_status(&alice.did()).unwrap();
+    assert_eq!(saved.records, 0);
+    bob.close().await;
+    assert!(bob.follow_status(&alice.did()).is_none());
+
+    // started again with nothing saved, it takes the old repo and acts on
+    // the grant a second time
+    let naive = app().await;
+    let mut notes = collect(&naive, NOTE);
+    naive
+        .follow(&alice.did(), Replay([old.clone()].into()))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut notes).await.rkey, "grant");
+    naive.close().await;
+
+    // started again with the status it saved, the old repo is refused as
+    // a bad event, the handler is not called, and the state it was at is
+    // taken
+    let again = app().await;
+    let mut notes = collect(&again, NOTE);
+    let refused = Arc::new(Mutex::new(Vec::new()));
+    let told = refused.clone();
+    again.on_refusal(Refusal::BadEvent, move |refusal: &Refused<'_>| {
+        told.lock().unwrap().push(refusal.error.to_string());
+        Next::Ignore
+    });
+    let floor = FollowStatus::new(saved.rev.clone(), saved.data.clone());
+    again
+        .follow_newer_than(&alice.did(), Replay([old, now].into()), &floor)
+        .await
+        .unwrap();
+    until("the saved state is held again", || {
+        again.follow_status(&alice.did()).is_some()
+    })
+    .await;
+    let held = again.follow_status(&alice.did()).unwrap();
+    assert_eq!((&held.rev, &held.data), (&saved.rev, &saved.data));
+    assert!(quiet(&mut notes).await);
+    let refused = refused.lock().unwrap().clone();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].contains("is not newer than"), "{refused:?}");
+    again.close().await;
+}

@@ -124,6 +124,7 @@ class MstBlocks:
     def get(self, root: CID, key: str) -> tuple[list[CID], CID | None]: ...
     def node_cids(self, root: CID) -> tuple[list[CID], set[CID] | None]: ...
     def prove_path(self, root: CID, key: str) -> tuple[list[CID], list[CID] | None]: ...
+    def prove_absent(self, root: CID, key: str) -> tuple[list[CID], list[CID] | None]: ...
     def covering_proof(self, root: CID, key: str) -> tuple[list[CID], set[CID] | None]: ...
     def flatten_frontier(self, root: CID) -> tuple[list[CID], list[tuple[Any, ...]] | None]:
         """The reading frontier: ("leaf", key, cid) and ("sub", cid, layer)."""
@@ -458,6 +459,9 @@ class SyncEvent:
         each op in order, ``(path, action, cid, record)`` for each record
         created or updated, and their blocks."""
 
+def sync_check_ops(count: int) -> None: ...
+def sync_check_record(at: str, size: int) -> None: ...
+def sync_check_blocks(size: int) -> None: ...
 def sync_open_commit(body: Mapping[str, Any]) -> SyncEvent:
     """Open a ``#commit`` body."""
 
@@ -508,6 +512,11 @@ class RecordProof:
     def record(self, path: str | None = None) -> tuple[str, CID, Any]:
         """The record the proof witnesses, as ``(path, cid, record)``.
         SignatureInvalid when there is no such record."""
+
+    def absent(self, path: str) -> None:
+        """That the proof's commit holds no record at ``path``.
+        SignatureInvalid when the proof shows a record there, or does not
+        bring every tree node down to where it would be."""
 
 def proof_open(data: bytes | bytearray | memoryview) -> RecordProof:
     """Open a record proof CAR. SignatureInvalid when it is not one."""
