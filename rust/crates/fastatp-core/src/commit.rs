@@ -18,6 +18,9 @@ use crate::tid;
 
 pub const COMMIT_VERSION: i64 = 3;
 
+/// Every field of a version 3 commit.
+const FIELDS: [&str; 6] = ["did", "rev", "data", "prev", "version", "sig"];
+
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CommitError {
@@ -30,6 +33,11 @@ pub enum CommitError {
     MissingField(&'static str),
     #[error("commit field has the wrong type")]
     BadFieldType,
+    /// The commit holds a field a version 3 commit does not have. The
+    /// signature is over every field but `sig`, so a commit read without
+    /// that field could never be checked, or named by its own CID.
+    #[error("commit has a field it does not define: '{0}'")]
+    UnknownField(String),
     #[error("invalid did: {0:?}")]
     BadDid(String),
     #[error("invalid rev: {0}")]
@@ -167,15 +175,31 @@ impl Commit {
         }
         let version = COMMIT_VERSION;
         let (did, data, rev, sig) = (field("did")?, field("data")?, field("rev")?, field("sig")?);
+        // `prev` must exist, null or a link (the repository spec): a commit
+        // signed without the key was signed over other bytes than one with
+        // it, and reading the two alike would check a signature against
+        // bytes the signer never saw
+        let prev = field("prev")?;
         let did = did.as_str().ok_or(CommitError::BadFieldType)?.to_owned();
         let data = data.as_link().ok_or(CommitError::BadFieldType)?.clone();
         let rev = rev.as_str().ok_or(CommitError::BadFieldType)?.to_owned();
         let sig = sig.as_bytes().ok_or(CommitError::BadFieldType)?.to_vec();
-        let prev = match value.get("prev") {
-            None | Some(Value::Null) => None,
-            Some(Value::Link(c)) => Some(c.clone()),
-            Some(_) => return Err(CommitError::BadFieldType),
+        let prev = match prev {
+            Value::Null => None,
+            Value::Link(c) => Some(c.clone()),
+            _ => return Err(CommitError::BadFieldType),
         };
+        // and nothing else may be there, for the same reason: what is
+        // verified, and what the commit's CID is taken over, is exactly
+        // what was read
+        if let Value::Map(entries) = value {
+            if let Some((unknown, _)) = entries
+                .iter()
+                .find(|(key, _)| !FIELDS.contains(&key.as_str()))
+            {
+                return Err(CommitError::UnknownField(unknown.clone()));
+            }
+        }
         Ok(Commit {
             did,
             data,
@@ -188,5 +212,52 @@ impl Commit {
 
     pub fn from_dag_cbor(data: &[u8]) -> Result<Commit, CommitError> {
         Self::from_value(&dagcbor::decode(data)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commit_map(extra: &[(&'static str, Value)], without: &str) -> Value {
+        let data = Cid::from_dag_cbor(b"tree");
+        let mut entries = vec![
+            ("did", Value::from("did:web:a.example")),
+            ("rev", Value::from("3jzfcijpj2z2a")),
+            ("data", Value::Link(data)),
+            ("prev", Value::Null),
+            ("version", Value::Integer(COMMIT_VERSION)),
+            ("sig", Value::Bytes(vec![7; 64])),
+        ];
+        entries.retain(|(key, _)| *key != without);
+        entries.extend(extra.iter().cloned());
+        Value::map(entries)
+    }
+
+    /// The signature is over every field but `sig`, and the CID over
+    /// every field: a commit is read only when what is read is all of it.
+    #[test]
+    fn a_commit_is_read_as_exactly_what_was_signed() {
+        let whole = commit_map(&[], "");
+        let block = dagcbor::encode(&whole).unwrap();
+        let commit = Commit::from_dag_cbor(&block).unwrap();
+        assert_eq!(commit.to_dag_cbor(), block);
+        assert_eq!(commit.cid(), Cid::from_dag_cbor(&block));
+
+        // no `prev` key is not `prev: null`: other bytes were signed
+        assert!(matches!(
+            Commit::from_value(&commit_map(&[], "prev")),
+            Err(CommitError::MissingField("prev"))
+        ));
+        // and a field a commit does not define cannot be left out of it
+        match Commit::from_value(&commit_map(&[("extra", Value::Integer(1))], "")) {
+            Err(CommitError::UnknownField(name)) => assert_eq!(name, "extra"),
+            other => panic!("read as {other:?}"),
+        }
+        // a missing field is named before an unknown one
+        assert!(matches!(
+            Commit::from_value(&commit_map(&[("extra", Value::Integer(1))], "rev")),
+            Err(CommitError::MissingField("rev"))
+        ));
     }
 }
