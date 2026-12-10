@@ -34,7 +34,7 @@ from fastatp.exceptions import (
 )
 from fastatp.lexicon import Lexicon, parse_record
 
-__all__ = ["AuthorizeHook", "Peer", "VerifiedRecord", "chain"]
+__all__ = ["AuthorizeHook", "Peer", "VerifiedAbsence", "VerifiedRecord", "chain"]
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,7 @@ Peer.verify_absent() checks it with nothing but a DID resolver."""
 import pytest
 
 from fastatp import (
+    FastATPError,
     Lexicon,
     Peer,
     Repo,
@@ -114,10 +115,10 @@ async def test_a_proof_of_absence_is_held_to_its_signer_and_its_bytes(keypair, v
     for index in range(len(gone)):
         bent = bytearray(gone)
         bent[index] ^= 0x01
-        with pytest.raises(Exception):  # noqa: B017 - any refusal; never an answer
+        with pytest.raises(FastATPError):
             await verifier.verify_absent(bytes(bent), path)
 
-    with pytest.raises(SignatureInvalid):
+    with pytest.raises(SignatureInvalid, match="'no-slash' is not a record path"):
         await verifier.verify_absent(gone, "no-slash")
 
 

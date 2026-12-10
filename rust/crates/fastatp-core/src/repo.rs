@@ -726,6 +726,10 @@ pub enum ProofError {
     /// there is never read as a record that is not there.
     #[error("proof does not reach where {0:?} would be")]
     AbsenceNotWitnessed(String),
+    /// Asked whether a path is absent, and it is not a path a tree could
+    /// hold. That is the question's fault, not the proof's.
+    #[error("{0:?} is not a record path a repo could hold")]
+    BadPath(String),
 }
 
 /// A path verified to hold no record, and whose word that is: the repo
@@ -843,7 +847,9 @@ impl Proof {
     /// block out must not be a way to say a record is gone.
     pub fn absent(&self, path: &str) -> Result<VerifiedAbsence, ProofError> {
         let commit = &self.commit;
-        mst::validate_mst_key(path).map_err(ProofError::MalformedTree)?;
+        if mst::validate_mst_key(path).is_err() {
+            return Err(ProofError::BadPath(path.to_owned()));
+        }
         match mst::get(&self.store, &commit.data, path) {
             Ok(None) => {}
             Ok(Some(_)) => return Err(ProofError::Present(path.to_owned())),
@@ -854,7 +860,7 @@ impl Proof {
         }
         let (collection, rkey) = path
             .split_once('/')
-            .ok_or_else(|| ProofError::AbsenceNotWitnessed(path.to_owned()))?;
+            .ok_or_else(|| ProofError::BadPath(path.to_owned()))?;
         Ok(VerifiedAbsence {
             did: commit.did.clone(),
             rev: commit.rev.clone(),

@@ -389,7 +389,7 @@ fn a_proof_of_absence_is_held_to_its_signer_and_its_bytes() {
             .unwrap_err();
         assert!(matches!(
             refused,
-            VerifyError::Proof(ProofError::MalformedTree(_))
+            VerifyError::Proof(ProofError::BadPath(path)) if path == "no-slash"
         ));
     });
 }

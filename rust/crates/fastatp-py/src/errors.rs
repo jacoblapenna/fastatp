@@ -482,6 +482,9 @@ fn proof_error(error: ProofError) -> PyErr {
         ProofError::NotWitnessed(path) => {
             format!("proof does not witness a record at {}", repr(&path))
         }
+        ProofError::BadPath(path) => {
+            format!("{} is not a record path a repo could hold", repr(&path))
+        }
         ProofError::Present(path) => format!("proof shows a record at {}", repr(&path)),
         ProofError::AbsenceNotWitnessed(path) => {
             format!("proof does not reach where {} would be", repr(&path))

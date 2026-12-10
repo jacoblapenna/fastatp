@@ -68,6 +68,7 @@ A repo can prove that it holds no record at a path.
   `Peer.verify_absent`, `fastatp.peer.VerifiedAbsence`; Rust
   `Repo::prove_absent`, `proof::verify_absent`, `VerifiedAbsence`,
   `ProofError::Present`, `ProofError::AbsenceNotWitnessed`,
+  `ProofError::BadPath`,
   `MstError::KeyPresent`.
 - Not done here: a server route that hands out proofs of absence, and a
   follower making one from the repo it mirrors. Both can be built from
