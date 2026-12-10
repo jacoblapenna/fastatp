@@ -44,7 +44,7 @@ from fastatp.crypto import accepted_algorithms, encode_did_key, generate_keypair
 from fastatp.exceptions import EnforcementError, FastATPError, RepoError
 from fastatp.lexicon import Lexicon, parse_record
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo
-from fastatp.repo.sync import RepoMirror, decode_frame
+from fastatp.repo.sync import FollowStatus, RepoMirror, decode_frame
 
 if TYPE_CHECKING:
     from fastatp.server.peer_server import RepoHandle
@@ -434,6 +434,8 @@ class PeerApp:
         self._attestation_waiters: dict[tuple[str, str], asyncio.Future[Attestation]] = {}
         self._registrations: dict[str, _Registration] = {}
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
+        # the mirror of each follow begun, read only while it is in _followed
+        self._mirrors: dict[str, RepoMirror] = {}
         # the attested peers being followed, by the DID followed: the key,
         # and whether this app added it to the interface
         self._attested: dict[str, tuple[str, bool]] = {}
@@ -1177,12 +1179,28 @@ class PeerApp:
         source: FrameSource | None = None,
         firehose_url: str | None = None,
         start_cursor: int | None = None,
+        newer_than: FollowStatus | None = None,
     ) -> None:
         """Subscribe to ``producer_did``'s firehose and dispatch its records.
 
         Returns once the subscription is established (subscribe-before-emit),
         so a caller can safely emit immediately after and not race the reply.
         Idempotent: following an already-followed producer is a no-op.
+
+        ``newer_than`` refuses any state of the producer's repo older than
+        it, from the first event on. A follow keeps what it holds in
+        memory, so one begun after a restart holds nothing and would take
+        the first state it is shown, however old: a signed commit stays
+        validly signed for ever. Save :meth:`follow_status` (its ``rev``
+        and ``data``) while following, and give it back here as
+        ``FollowStatus(rev, data)``. A state older than it is refused as
+        stale and reaches the refusal handler like any other refusal; the
+        very state it names is taken.
+
+        The repo is still fetched and its records are handed to the
+        handlers again: ``newer_than`` bounds how old a state can be, and
+        keeps nothing. An application that must not act twice on a record
+        keys what it did on the record's CID.
         """
         if producer_did in self._followed:
             return
@@ -1195,18 +1213,35 @@ class PeerApp:
             source = WebSocketFrameSource(firehose_url, start_cursor)
         await source.open()  # subscription live before we return
         mirror = RepoMirror(
-            producer_did, resolver=self.resolver, accept_algorithms=self.accept_algorithms
+            producer_did,
+            resolver=self.resolver,
+            accept_algorithms=self.accept_algorithms,
+            newer_than=newer_than,
         )
         # asked through the app at the time, so a handler registered after
         # the follow began still counts
         mirror._on_deprecated_key = self._ask_deprecated_key
         task = asyncio.create_task(self._ingest(producer_did, source, mirror))
+        self._mirrors[producer_did] = mirror
         self._followed[producer_did] = (task, source)
+
+    def follow_status(self, producer_did: str) -> FollowStatus | None:
+        """Where the follow of ``producer_did`` is: the commit its mirror
+        holds, the seq of the last event taken in, and how many records it
+        holds. None when the producer is not followed, or nothing of its
+        repo has been adopted yet.
+
+        Save ``rev`` and ``data`` to give a later follow as ``newer_than``.
+        """
+        if producer_did not in self._followed:
+            return None
+        return self._mirrors[producer_did].status
 
     async def unfollow(self, producer_did: str) -> None:
         entry = self._followed.pop(producer_did, None)
         if entry is None:
             return
+        self._mirrors.pop(producer_did, None)
         task, source = entry
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -1312,6 +1347,7 @@ class PeerApp:
     async def _let_go(self, producer_did: str, source: FrameSource) -> None:
         """Take a follow off the books from inside its own task."""
         if self._followed.pop(producer_did, None) is not None:
+            self._mirrors.pop(producer_did, None)
             await source.close()
             await self._let_go_attested(producer_did)
 
@@ -1322,6 +1358,7 @@ class PeerApp:
         if entry is None or entry[1] is not source:
             return  # the builder let go of it first; that is not news
         del self._followed[ended.did]
+        self._mirrors.pop(ended.did, None)
         with contextlib.suppress(Exception):
             await source.close()
         await self._let_go_attested(ended.did)

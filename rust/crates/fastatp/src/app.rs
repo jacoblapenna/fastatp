@@ -86,7 +86,7 @@ use crate::cid::Cid;
 use crate::crypto::{AcceptedAlgorithms, Signer, SIGNING_ALGORITHM};
 use crate::dagcbor::Value;
 use crate::lexicon::Lexicon;
-use crate::mirror::{MirrorError, RepoMirror};
+use crate::mirror::{FollowStatus, MirrorError, RepoMirror};
 use crate::policy::{
     DeprecatedKey, DeprecatedKeyHandler, DroppedHandler, Ended, FollowEnded, FollowEndedHandler,
     Next, Refusal, RefusalHandler, Refused, Seen,
@@ -1075,6 +1075,8 @@ struct Followed {
 
 struct Follow {
     id: u64,
+    /// where its mirror is, kept current by the task that owns the mirror
+    status: Arc<Mutex<Option<FollowStatus>>>,
     stop: Arc<Notify>,
     ingest: JoinHandle<()>,
     worker: AbortHandle,
@@ -1987,6 +1989,54 @@ impl PeerApp {
         producer_did: &str,
         source: impl FrameSource + 'static,
     ) -> Result<(), AppError> {
+        self.follow_from(producer_did, Box::new(source), None).await
+    }
+
+    /// Follow `producer_did` as [`follow`](Self::follow) does, refusing
+    /// any state of its repo older than `newer_than` from the first event
+    /// on ([`RepoMirror::newer_than`]).
+    ///
+    /// A follow keeps what it holds in memory, so one begun after a
+    /// restart holds nothing and would take the first state it is shown,
+    /// however old: a signed commit stays validly signed for ever. Save
+    /// [`follow_status`](Self::follow_status) (its `rev` and `data`)
+    /// while following, and give it back here. A state older than it is
+    /// refused as stale and reaches the refusal handler like any other
+    /// refusal; the very state it names is taken.
+    ///
+    /// The repo is still fetched and its records are handed to the
+    /// handlers again: this bounds how old a state can be, and keeps
+    /// nothing. An application that must not act twice on a record keys
+    /// what it did on the record's CID.
+    pub async fn follow_newer_than(
+        &self,
+        producer_did: &str,
+        source: impl FrameSource + 'static,
+        newer_than: &FollowStatus,
+    ) -> Result<(), AppError> {
+        self.follow_from(producer_did, Box::new(source), Some(newer_than))
+            .await
+    }
+
+    /// Where the follow of `producer_did` is: the commit its mirror
+    /// holds, the seq of the last event taken in, and how many records
+    /// it holds. None when the producer is not followed, or nothing of
+    /// its repo has been adopted yet.
+    ///
+    /// Save `rev` and `data` to give a later follow through
+    /// [`follow_newer_than`](Self::follow_newer_than).
+    pub fn follow_status(&self, producer_did: &str) -> Option<FollowStatus> {
+        let followed = lock(&self.inner.followed);
+        let status = lock(&followed.live.get(producer_did)?.status).clone();
+        status
+    }
+
+    async fn follow_from(
+        &self,
+        producer_did: &str,
+        mut source: Box<dyn FrameSource>,
+        newer_than: Option<&FollowStatus>,
+    ) -> Result<(), AppError> {
         {
             let followed = lock(&self.inner.followed);
             if followed.closed {
@@ -1996,14 +2046,17 @@ impl PeerApp {
                 return Ok(());
             }
         }
-        let mut source: Box<dyn FrameSource> = Box::new(source);
         source.open().await?;
 
-        let mirror = RepoMirror::new(producer_did, self.inner.resolver.clone())
+        let mut mirror = RepoMirror::new(producer_did, self.inner.resolver.clone())
             .accepting(self.inner.accepted.clone())
             // asked through the app at that moment, so a handler
             // registered after the follow began still counts
             .on_deprecated_key(AskApp(Arc::downgrade(&self.inner)));
+        if let Some(newer_than) = newer_than {
+            mirror = mirror.newer_than(newer_than);
+        }
+        let status = Arc::new(Mutex::new(None));
         let id = self.inner.next_follow.fetch_add(1, Ordering::Relaxed);
         let stop = Arc::new(Notify::new());
         let (queue, waiting) = mpsc::channel(self.inner.queue_size);
@@ -2014,6 +2067,7 @@ impl PeerApp {
             did: producer_did.to_owned(),
             source,
             mirror,
+            status: status.clone(),
             queue,
             stop: stop.clone(),
         };
@@ -2031,6 +2085,7 @@ impl PeerApp {
                     producer_did.to_owned(),
                     Follow {
                         id,
+                        status,
                         stop,
                         ingest,
                         worker,
@@ -2394,6 +2449,8 @@ struct Following {
     did: String,
     source: Box<dyn FrameSource>,
     mirror: RepoMirror,
+    /// where the mirror is, for the app to answer `follow_status` with
+    status: Arc<Mutex<Option<FollowStatus>>>,
     queue: mpsc::Sender<Envelope>,
     stop: Arc<Notify>,
 }
@@ -2410,7 +2467,9 @@ impl Following {
             };
             match frame {
                 Ok(Some(frame)) => {
-                    if !self.take(&frame).await {
+                    let carry_on = self.take(&frame).await;
+                    *lock(&self.status) = self.mirror.status();
+                    if !carry_on {
                         break;
                     }
                 }
@@ -2428,7 +2487,9 @@ impl Following {
                         did: self.did.clone(),
                         limit,
                     };
-                    if !self.refused(unread).await {
+                    let carry_on = self.refused(unread).await;
+                    *lock(&self.status) = self.mirror.status();
+                    if !carry_on {
                         break;
                     }
                 }
@@ -2543,6 +2604,9 @@ impl Following {
             self.source.advance(seq);
         }
 
+        // before the records go to their handlers, so a handler that
+        // saves the status saves the one its record came with
+        *lock(&self.status) = self.mirror.status();
         self.deliver(found).await;
         true
     }

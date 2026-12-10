@@ -40,6 +40,24 @@ To upgrade safely within one minor line, pin with `~=`, for example
   its records. A follower that means to go back
   to an older state starts a new mirror.
 
+### Added
+
+- A new follow can be told "nothing older than this", which completes the
+  follower fix above. That fix compares with the commit a follower holds,
+  and a follower holds it in memory: started again it held nothing, and
+  took the first state it was shown, however old. `follow_status(did)` on
+  a `PeerApp` (and `status` on a `RepoMirror`) is where a follow is, as a
+  `FollowStatus`: the rev and tree root of the commit held, with the last
+  seq and the record count. Save the rev and the root, and start the next
+  follow with them: Python `follow(did, ..., newer_than=FollowStatus(rev,
+  data))` and `RepoMirror(newer_than=)`, Rust `follow_newer_than` and
+  `RepoMirror::newer_than`. A checkpoint, a `#sync` or a `#commit` older
+  than that is refused as stale from the first event on, and the state it
+  names is taken. Nothing else is kept between runs: a restarted follower
+  still fetches each repo again and hands its records to the handlers
+  again, and a handler that must not act twice keys what it did on the
+  record's CID (`docs/PEERAPP.md`).
+
 ### Fixed
 
 - A commit block is read only as exactly what was signed. A commit's

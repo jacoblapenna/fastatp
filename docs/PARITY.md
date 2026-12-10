@@ -222,15 +222,22 @@ Python to Rust.
 | `WriteOp.path` | `repo::WriteOp::path` |  |
 | `WriteOp.record` | `repo::WriteOp::record` |  |
 | `WriteOp.rkey` | `repo::WriteOp::rkey` |  |
+| `FollowStatus` | `mirror::FollowStatus` | Built from a saved rev and tree root with `mirror::FollowStatus::new`. |
+| `FollowStatus.rev` | `mirror::FollowStatus::rev` |  |
+| `FollowStatus.data` | `mirror::FollowStatus::data` |  |
+| `FollowStatus.seq` | `mirror::FollowStatus::seq` |  |
+| `FollowStatus.records` | `mirror::FollowStatus::records` |  |
 | `RepoMirror` | `mirror::RepoMirror` |  |
 | `RepoMirror(resolver=)` | `mirror::RepoMirror::new` | Always given in Rust. |
 | `RepoMirror(accept_algorithms=)` | `mirror::RepoMirror::accepting` |  |
+| `RepoMirror(newer_than=)` | `mirror::RepoMirror::newer_than` |  |
 | `RepoMirror.apply_commit` | `mirror::RepoMirror::apply_commit` |  |
 | `RepoMirror.apply_sync` | `mirror::RepoMirror::apply_sync` |  |
 | `RepoMirror.get_record` | `mirror::RepoMirror::get_record` |  |
 | `RepoMirror.handle_frame` | `mirror::RepoMirror::handle_frame` |  |
 | `RepoMirror.load_checkpoint` | `mirror::RepoMirror::load_checkpoint` |  |
 | `RepoMirror.rev` | `mirror::RepoMirror::rev` |  |
+| `RepoMirror.status` | `mirror::RepoMirror::status` |  |
 | `RepoMirror.signing_keys` | `resolver::signing_key` | The key a resolved document signs with; the mirror resolves it at each verification. |
 | `Storage` | `storage::Storage` |  |
 | `Storage.blobs` | `storage::Storage::blobs` |  |
@@ -368,6 +375,8 @@ Python to Rust.
 | `PeerApp.follow(source=)` | `app::PeerApp::follow` |  |
 | `PeerApp.follow(firehose_url=)` | `app::PeerApp::follow_url` |  |
 | `PeerApp.follow(start_cursor=)` | `source::WebSocketSource::start_cursor` |  |
+| `PeerApp.follow(newer_than=)` | `app::PeerApp::follow_newer_than` |  |
+| `PeerApp.follow_status` | `app::PeerApp::follow_status` |  |
 | `PeerApp.follow_attested` | `app::PeerApp::follow_attested` |  |
 | `PeerApp.follow_attested(firehose_url=)` | `app::PeerApp::follow_attested_url` |  |
 | `PeerApp.follow_attested(source=)` | `app::PeerApp::follow_attested` |  |

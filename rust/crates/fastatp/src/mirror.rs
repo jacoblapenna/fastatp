@@ -164,6 +164,43 @@ impl MirrorError {
     }
 }
 
+/// Where a follower is with one producer's repo: the commit it holds.
+///
+/// It is what a follower can keep between runs. A mirror holds its state
+/// in memory, so one started again holds nothing, and a signed commit
+/// stays validly signed for ever: without something kept, the first
+/// state a new mirror is shown is adopted however old it is. Save `rev`
+/// and `data` (two short strings) wherever the application keeps its
+/// state, and give them to the next mirror with
+/// [`RepoMirror::newer_than`]: it then refuses anything older, from its
+/// first event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FollowStatus {
+    /// The rev of the commit held.
+    pub rev: String,
+    /// The root of the tree that commit signs (its `data`).
+    pub data: Cid,
+    /// The sequence number of the last event taken in, when there was
+    /// one.
+    pub seq: Option<i64>,
+    /// How many records are held.
+    pub records: usize,
+}
+
+impl FollowStatus {
+    /// The status to give [`RepoMirror::newer_than`], from a rev and a
+    /// tree root that were saved.
+    pub fn new(rev: impl Into<String>, data: Cid) -> Self {
+        FollowStatus {
+            rev: rev.into(),
+            data,
+            seq: None,
+            records: 0,
+        }
+    }
+}
+
 /// A verified follower of one producer's repo.
 pub struct RepoMirror {
     did: String,
@@ -173,6 +210,8 @@ pub struct RepoMirror {
     commit: Option<Commit>,
     seq: Option<i64>,
     resync_target: Option<Commit>,
+    /// the rev and tree root its builder said nothing may be older than
+    newer_than: Option<(String, Cid)>,
     on_deprecated_key: Option<Arc<dyn DeprecatedKeyHandler>>,
     accepted: AcceptedAlgorithms,
 }
@@ -201,9 +240,39 @@ impl RepoMirror {
             commit: None,
             seq: None,
             resync_target: None,
+            newer_than: None,
             on_deprecated_key: None,
             accepted: AcceptedAlgorithms::default(),
         }
+    }
+
+    /// Refuse any state older than `status`, from the first event on: a
+    /// checkpoint, a `#sync` or a `#commit` at an older rev, or at the
+    /// same rev over another tree, is refused as stale
+    /// ([`SyncError::Stale`]) exactly as one older than the commit held
+    /// is. The very state `status` names is taken.
+    ///
+    /// A new mirror holds nothing, so on its own it has nothing to
+    /// compare with. Give it the [`status`](Self::status) a mirror of the
+    /// same producer had when the application last saved it. Only `rev`
+    /// and `data` are read.
+    pub fn newer_than(mut self, status: &FollowStatus) -> Self {
+        self.newer_than = Some((status.rev.clone(), status.data.clone()));
+        self
+    }
+
+    /// Where this mirror is: the commit it holds, for an application to
+    /// save and give a later mirror through
+    /// [`newer_than`](Self::newer_than). None before the first commit is
+    /// adopted.
+    pub fn status(&self) -> Option<FollowStatus> {
+        let commit = self.commit.as_ref()?;
+        Some(FollowStatus {
+            rev: commit.rev.clone(),
+            data: commit.data.clone(),
+            seq: self.seq,
+            records: self.entries.len(),
+        })
     }
 
     /// The record-signing algorithms this mirror accepts, in place of the
@@ -327,8 +396,10 @@ impl RepoMirror {
         // while a state a #sync named is still to be fetched, a commit
         // from before it is an old one too, though it builds on what is
         // held: it could bring a record the named state no longer has
-        if let Some(target) = &self.resync_target {
-            event.advances("#commit", Some((target.rev.as_str(), &target.data)))?;
+        // and so is one from before the state the builder said nothing
+        // may be older than
+        if let Some(pending) = self.pending_floor() {
+            event.advances("#commit", Some(pending))?;
         }
         let applied = event.apply_commit(body, &self.entries, local)?;
 
@@ -411,20 +482,35 @@ impl RepoMirror {
         Some((commit.rev.as_str(), &commit.data))
     }
 
-    /// The state nothing adopted may be older than: the one held, or the
-    /// one a `#sync` named and the mirror has yet to fetch, whichever is
-    /// later. A state between the two is newer than what is held and
-    /// still an old one: adopting it would end the fetch short of where
-    /// the producer said it is.
-    fn floor(&self) -> Option<(&str, &Cid)> {
-        let held = self.held();
+    /// The later of the two states a mirror can be held to without
+    /// holding them: the one a `#sync` named and the mirror has yet to
+    /// fetch, and the one its builder said nothing may be older than.
+    fn pending_floor(&self) -> Option<(&str, &Cid)> {
         let target = self
             .resync_target
             .as_ref()
             .map(|target| (target.rev.as_str(), &target.data));
-        match (held, target) {
-            (Some(held), Some(target)) if target.0 > held.0 => Some(target),
-            (None, target) => target,
+        let given = self
+            .newer_than
+            .as_ref()
+            .map(|(rev, data)| (rev.as_str(), data));
+        match (target, given) {
+            (Some(target), Some(given)) if given.0 > target.0 => Some(given),
+            (None, given) => given,
+            (target, _) => target,
+        }
+    }
+
+    /// The state nothing adopted may be older than: the one held, the one
+    /// a `#sync` named and the mirror has yet to fetch, or the one its
+    /// builder gave, whichever is latest. A state between two of them is
+    /// newer than what is held and still an old one: adopting it would
+    /// end the fetch short of where the producer said it is, or go back
+    /// past where the builder last saw it.
+    fn floor(&self) -> Option<(&str, &Cid)> {
+        match (self.held(), self.pending_floor()) {
+            (Some(held), Some(pending)) if pending.0 > held.0 => Some(pending),
+            (None, pending) => pending,
             (held, _) => held,
         }
     }

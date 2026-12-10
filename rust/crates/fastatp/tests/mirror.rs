@@ -576,3 +576,107 @@ fn a_mirror_and_its_futures_cross_threads() {
     send(&mirror.load_checkpoint(b""));
     send(&mirror.handle_frame(b""));
 }
+
+/// A mirror holds what it holds in memory, so one started again holds
+/// nothing, and on its own would take the first state it is shown. Given
+/// the status the last one had, it refuses every older state from its
+/// first event, and takes the state the status names.
+#[test]
+fn a_new_mirror_given_where_the_last_one_was_refuses_every_older_state() {
+    use fastatp::mirror::FollowStatus;
+
+    run(async {
+        let (server, did) = served_key().await;
+        let primary = server.primary();
+        let mut feed = server.subscribe(&Request::get(FIREHOSE_PATH)).await;
+        let mut mirror = RepoMirror::new(&did, KeyResolver);
+        assert!(mirror.status().is_none());
+        mirror
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+
+        // the grant is written, and everything about that moment is kept
+        primary
+            .put_record(NOTE, "grant", note("yes"))
+            .await
+            .unwrap();
+        let granting = feed.next().await.unwrap();
+        mirror.handle_frame(&granting).await.unwrap();
+        let old_repo = checkpoint(&server).await;
+        let old_rev = primary.repo().await.rev().to_owned();
+        primary.emit_sync().await.unwrap();
+        let old_sync = feed.next().await.unwrap();
+        let old = mirror.status().unwrap();
+        assert_eq!((old.rev.as_str(), old.records), (old_rev.as_str(), 1));
+
+        // the grant is revoked; the follower saves where it is and stops
+        primary.delete_record(NOTE, "grant").await.unwrap();
+        mirror
+            .handle_frame(&feed.next().await.unwrap())
+            .await
+            .unwrap();
+        let saved = mirror.status().unwrap();
+        assert!(saved.rev > old.rev && saved.records == 0 && saved.seq.is_some());
+        let (rev, data) = (saved.rev.clone(), saved.data.to_string());
+        drop(mirror);
+
+        // with nothing saved, a new mirror takes the old repo
+        let mut naive = RepoMirror::new(&did, KeyResolver);
+        naive.load_checkpoint(&old_repo).await.unwrap();
+        assert!(naive.get_record(NOTE, "grant").unwrap().is_some());
+
+        // with the two strings it saved, it refuses every older state
+        let floor = FollowStatus::new(rev, fastatp::cid::Cid::parse(&data).unwrap());
+        let mut mirror = RepoMirror::new(&did, KeyResolver).newer_than(&floor);
+        let stale = |refused: MirrorError, what: &str| {
+            assert_eq!(refused.refusal(), Refusal::BadEvent);
+            match refused {
+                MirrorError::Event(SyncError::Stale { what: named, .. }) => assert_eq!(named, what),
+                other => panic!("refused as {other}"),
+            }
+        };
+        stale(
+            mirror.load_checkpoint(&old_repo).await.unwrap_err(),
+            "checkpoint",
+        );
+        stale(mirror.handle_frame(&old_sync).await.unwrap_err(), "#sync");
+        let whole = Value::map(vec![
+            ("blocks", Value::Bytes(old_repo.clone())),
+            ("rev", Value::from(old_rev.as_str())),
+        ]);
+        stale(mirror.apply_sync(&whole).await.unwrap_err(), "#sync");
+        // the old commit: stale, and not a gap, which would ask for a fetch
+        stale(mirror.handle_frame(&granting).await.unwrap_err(), "#commit");
+        assert!(mirror.status().is_none() && mirror.resync_target().is_none());
+        assert!(mirror.entries().is_empty());
+
+        // the same rev over another tree is older too
+        let elsewhere = FollowStatus::new(saved.rev.clone(), old.data.clone());
+        let mut other = RepoMirror::new(&did, KeyResolver).newer_than(&elsewhere);
+        stale(
+            other
+                .load_checkpoint(&checkpoint(&server).await)
+                .await
+                .unwrap_err(),
+            "checkpoint",
+        );
+
+        // the state the status names is taken, and so is what follows it
+        mirror
+            .load_checkpoint(&checkpoint(&server).await)
+            .await
+            .unwrap();
+        let held = mirror.status().unwrap();
+        assert_eq!((&held.rev, &held.data), (&saved.rev, &saved.data));
+        primary
+            .put_record(NOTE, "later", note("new"))
+            .await
+            .unwrap();
+        mirror
+            .handle_frame(&feed.next().await.unwrap())
+            .await
+            .unwrap();
+        assert_caught_up(&mirror, &server).await;
+    });
+}
