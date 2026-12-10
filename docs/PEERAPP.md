@@ -363,9 +363,14 @@ host. A peer resolves the DIDs it follows, and its builder chose those, so
 there is nothing to guard: a peer on a private network resolves its
 neighbours at private addresses, and that is the product working.
 
-An app that resolves DIDs strangers choose is different. A proof names its
-own signer, so an app that checks whatever proof it is handed makes a request
-wherever the stranger's DID points. FastATP does not decide that for the
+No stranger can make a peer fetch anything through the library alone: a
+peer resolves a DID because its app followed it, or because its app chose to
+check a proof. An app that takes proofs from strangers has made that choice
+for every DID a stranger can name. A proof names its own signer, so checking
+it makes a request wherever that DID points. The one such door FastATP
+ships is push intake (`enable_push_intake`), off unless the app turns it on:
+a pushed proof signed by a `did:web` is resolved before the push policy sees
+it (a `did:key` needs no fetch). FastATP does not decide the rest for the
 app. It is a public request that makes the app do work, and is guarded like
 any other:
 
