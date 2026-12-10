@@ -645,15 +645,23 @@ fn absence_proofs_from_the_reference_verify() {
     }
     assert_eq!(ran, 30);
 
-    // and a path that holds a record is not proved absent
+    // and a path that holds a record is not proved absent: the proof
+    // shows the record there
+    let mut present = 0;
     for case in &v.cases {
         if variant(&case.name) != "ok" || case.expect.is_none() {
             continue;
         }
         let path = format!("{}/{}", v.collection, case.rkey);
         let proof = Proof::open(&b64(&case.proof)).unwrap();
-        assert!(proof.absent(&path).is_err(), "{}", case.name);
+        assert!(
+            matches!(proof.absent(&path), Err(ProofError::Present(at)) if at == path),
+            "{}",
+            case.name
+        );
+        present += 1;
     }
+    assert_eq!(present, 20);
 }
 
 // --- firehose_commits/ -----------------------------------------------------------
