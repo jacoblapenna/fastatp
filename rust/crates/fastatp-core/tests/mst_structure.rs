@@ -208,6 +208,73 @@ fn a_subtree_two_layers_down_is_refused() {
     });
 }
 
+// --- the links between nodes -------------------------------------------------------
+
+/// CIDs that are well formed and are not the kind a tree is built from.
+/// The shapes are those of the CID fixtures in hyphacoop/dasl-testing
+/// (MIT), which the audit of other toolkits probed with: another codec,
+/// another hash, and SHA-256 with a digest of the wrong length.
+fn odd_links() -> Vec<(&'static str, Cid)> {
+    let cid = |head: &[u8], digest: usize| {
+        let mut raw = head.to_vec();
+        raw.extend(std::iter::repeat_n(7, digest));
+        Cid::from_bytes(&raw).unwrap()
+    };
+    vec![
+        ("raw codec", cid(&[1, 0x55, 0x12, 32], 32)),
+        ("dag-pb codec", cid(&[1, 0x70, 0x12, 32], 32)),
+        ("sha-1", cid(&[1, 0x71, 0x11, 20], 20)),
+        ("sha-512", cid(&[1, 0x71, 0x13, 64], 64)),
+        ("a short digest", cid(&[1, 0x71, 0x12, 31], 31)),
+        ("a long digest", cid(&[1, 0x71, 0x12, 33], 33)),
+        ("an empty digest", cid(&[1, 0x71, 0x12, 0], 0)),
+    ]
+}
+
+/// The repository spec: a link from one node to another that is not a
+/// DAG-CBOR, SHA-256 CID makes the tree invalid. Such a link is refused
+/// where it is read, in the node that holds it, by every reader, whether
+/// it is the link to the left or the link to the right of a key.
+#[test]
+fn a_link_to_a_node_that_is_not_a_dag_cbor_sha_256_cid_is_refused() {
+    let top = &keys_at(1, 1)[0];
+    for (_, odd) in odd_links() {
+        for left in [true, false] {
+            let mut store = MemoryBlockStore::new();
+            let root = if left {
+                put(&mut store, node(Some(&odd), &[(top, None)]))
+            } else {
+                put(&mut store, node(None, &[(top, Some(&odd))]))
+            };
+            assert_refused(&store, &root, top, |error| {
+                matches!(
+                    error,
+                    MstError::BadNodeLink { node, link } if *node == root && *link == odd
+                )
+            });
+        }
+    }
+}
+
+/// A link to a record is the record author's to choose, and the spec
+/// leaves reading it lenient: a tree whose keys point at such CIDs is read.
+#[test]
+fn a_link_to_a_record_of_any_kind_is_read() {
+    let key = &keys_at(0, 1)[0];
+    for (what, odd) in odd_links() {
+        let mut store = MemoryBlockStore::new();
+        let entry = Value::map(vec![
+            ("k", Value::Bytes(key.as_bytes().to_vec())),
+            ("p", Value::Integer(0)),
+            ("t", Value::Null),
+            ("v", Value::Link(odd.clone())),
+        ]);
+        let root = put(&mut store, raw_node(None, vec![entry]));
+        assert_accepted(&store, &root, key);
+        assert_eq!(mst::get(&store, &root, key).unwrap(), Some(odd), "{what}");
+    }
+}
+
 /// Nothing sits below layer 0, whatever the subtree holds.
 #[test]
 fn a_subtree_under_layer_zero_is_refused() {
