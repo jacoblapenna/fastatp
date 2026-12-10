@@ -1,6 +1,6 @@
 [package]
 name = "fastatp-docs"
-version = "0.5.1-dev.0"
+version = "0.5.1"
 description = "The Rust half of every code example the docs quote, run as tests so none can rot (never published)"
 publish = false
 edition.workspace = true
