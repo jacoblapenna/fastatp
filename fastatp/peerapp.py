@@ -1191,9 +1191,10 @@ class PeerApp:
         it, from the first event on. A follow keeps what it holds in
         memory, so one begun after a restart holds nothing and would take
         the first state it is shown, however old: a signed commit stays
-        validly signed for ever. Save :meth:`follow_status` (its ``rev``
-        and ``data``) while following, and give it back here as
-        ``FollowStatus(rev, data)``. A state older than it is refused as
+        validly signed for ever. Save :meth:`follow_status` while
+        following (its ``rev``, and its ``data`` as text with
+        ``data.encode()``), and give it back here as
+        ``FollowStatus(rev, CID.decode(text))``. A state older than it is refused as
         stale and reaches the refusal handler like any other refusal; the
         very state it names is taken.
 
@@ -1231,7 +1232,8 @@ class PeerApp:
         holds. None when the producer is not followed, or nothing of its
         repo has been adopted yet.
 
-        Save ``rev`` and ``data`` to give a later follow as ``newer_than``.
+        Save ``rev`` and ``data.encode()`` (the tree root as text) to give
+        a later follow as ``newer_than=FollowStatus(rev, CID.decode(text))``.
         """
         if producer_did not in self._followed:
             return None

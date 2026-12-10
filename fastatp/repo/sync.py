@@ -154,16 +154,22 @@ class FollowStatus:
     a new mirror is shown is adopted however old it is. Save ``rev`` and
     ``data`` (two short strings; ``data.encode()`` is the CID as text)
     wherever the application keeps its state, and give them to the next
-    mirror as ``newer_than=FollowStatus(rev, data)``: it then refuses
-    anything older, from its first event.
+    mirror as ``newer_than=FollowStatus(rev, CID.decode(text))``: it then
+    refuses anything older, from its first event.
     """
 
     #: The rev of the commit held.
     rev: str
-    #: The root of the tree that commit signs (its ``data``). A CID, or
-    #: its text form, which is read into one.
+    #: The root of the tree that commit signs (its ``data``). Always a
+    #: CID when read. Text given here is read into one, but a type checker
+    #: is told the truth about what the field holds, so typed code passes
+    #: ``CID.decode(text)``.
     data: CID
     #: The sequence number of the last event taken in, when there was one.
+    #: It is not the event that brought the commit above: after a ``#sync``
+    #: whose repo has not been fetched yet it is already that event's,
+    #: while ``rev`` and ``data`` still name the commit held. A floor is
+    #: ``rev`` and ``data`` only.
     seq: int | None = None
     #: How many records are held.
     records: int = 0

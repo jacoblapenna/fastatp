@@ -170,8 +170,8 @@ impl MirrorError {
 /// in memory, so one started again holds nothing, and a signed commit
 /// stays validly signed for ever: without something kept, the first
 /// state a new mirror is shown is adopted however old it is. Save `rev`
-/// and `data` (two short strings) wherever the application keeps its
-/// state, and give them to the next mirror with
+/// and `data` (two short strings, `data` through its `to_string`)
+/// wherever the application keeps its state, and give them to the next mirror with
 /// [`RepoMirror::newer_than`]: it then refuses anything older, from its
 /// first event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,7 +182,10 @@ pub struct FollowStatus {
     /// The root of the tree that commit signs (its `data`).
     pub data: Cid,
     /// The sequence number of the last event taken in, when there was
-    /// one.
+    /// one. It is not the event that brought the commit above: after a
+    /// `#sync` whose repo has not been fetched yet it is already that
+    /// event's, while `rev` and `data` still name the commit held. A
+    /// floor is `rev` and `data` only.
     pub seq: Option<i64>,
     /// How many records are held.
     pub records: usize,

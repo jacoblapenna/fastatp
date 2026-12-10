@@ -2604,9 +2604,6 @@ impl Following {
             self.source.advance(seq);
         }
 
-        // before the records go to their handlers, so a handler that
-        // saves the status saves the one its record came with
-        *lock(&self.status) = self.mirror.status();
         self.deliver(found).await;
         true
     }
@@ -2631,6 +2628,10 @@ impl Following {
 
     /// Queue verified records for their handlers.
     async fn deliver(&mut self, found: Vec<(String, Cid, Value)>) {
+        // before the records go to their handlers, whichever way they
+        // came (an event, a #sync, a checkpoint after a refusal), so a
+        // handler that saves the status saves the one its record came with
+        *lock(&self.status) = self.mirror.status();
         let received_at = now_iso();
         for (path, record_cid, record) in found {
             let Some((collection, rkey)) = path.split_once('/') else {

@@ -309,8 +309,9 @@ a convenience, labelled "not durable, not exactly-once" — never as a guarantee
 ### After a restart: the repo again, and nothing older than last time
 
 A follow keeps what it holds in memory. Started again, it holds nothing, so
-it fetches each followed repo whole and hands every record in it to the
-handlers again. That is bandwidth and repeated handler calls, and the dial
+it fetches each followed repo whole and queues every record in it for the
+handlers again (a full queue still sheds, as above). That is bandwidth and
+repeated handler calls, and the dial
 above is the answer to the second: a handler that must not act twice keys
 what it did on the record's CID. FastATP does not store a followed repo for
 you. A follower that wants one keeps it itself, from the records and CIDs its
@@ -324,14 +325,17 @@ record its owner has since deleted, and a deleted record is how a delegation
 or a capability is taken back.
 
 - `app.follow_status(did)` is where a follow is: the rev and the tree root
-  (`data`) of the commit held, with the last seq and the record count. Save
-  the rev and the root, two short strings, wherever the application keeps its
-  state.
-- `app.follow(did, ..., newer_than=FollowStatus(rev, data))` (Rust:
-  `follow_newer_than`) starts a follow that refuses any state older than that
-  from its first event: an older rev, or the same rev over another tree. The
-  refusal is a stale event like any other and reaches the `"bad-event"`
-  refusal handler; the state the status names is taken.
+  (`data`) of the commit held, with the last seq and the record count. It is
+  `None` until the follow has adopted a state of the repo, so check before
+  reading it. Save the rev and the root as two short strings wherever the
+  application keeps its state; the root is a CID, and its text is
+  `status.data.encode()` in Python and `status.data.to_string()` in Rust.
+- `app.follow(did, ..., newer_than=FollowStatus(rev, CID.decode(text)))`
+  (Rust: `follow_newer_than`) starts a follow that refuses any state older
+  than that from its first event: an older rev, or the same rev over another
+  tree. Such a state leaves the follow as it was; the refusal is a stale
+  event like any other and reaches the `"bad-event"` refusal handler. The
+  very state the status names is not older, and is taken.
 
 A status saved a while ago is still a floor: it bounds how far back a follow
 can be taken, to the moment of the save. Save it as often as that bound

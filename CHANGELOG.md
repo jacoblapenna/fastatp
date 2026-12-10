@@ -52,8 +52,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   follow with them: Python `follow(did, ..., newer_than=FollowStatus(rev,
   data))` and `RepoMirror(newer_than=)`, Rust `follow_newer_than` and
   `RepoMirror::newer_than`. A checkpoint, a `#sync` or a `#commit` older
-  than that is refused as stale from the first event on, and the state it
-  names is taken. Nothing else is kept between runs: a restarted follower
+  than that is refused as stale from the first event on, and leaves the
+  follower as it was. The very state the status names is not older, and
+  is taken. Nothing else is kept between runs: a restarted follower
   still fetches each repo again and hands its records to the handlers
   again, and a handler that must not act twice keys what it did on the
   record's CID (`docs/PEERAPP.md`).
