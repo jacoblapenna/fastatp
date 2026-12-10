@@ -41,7 +41,6 @@ http = [
     "tokio/time",
     "tokio/rt",
     "tokio/sync",
-    "tokio/net",
     "dep:tokio-tungstenite",
     "dep:futures-util",
 ]
