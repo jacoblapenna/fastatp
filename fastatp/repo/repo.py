@@ -842,6 +842,11 @@ class Repo:
             entries = MST(store).load(commit.data)
         except DataModelError as e:
             raise RepoError(f"CAR contains malformed MST blocks: {e}") from None
+        # a repo CAR is the whole repo: a record the signed tree names and
+        # the CAR does not bring is a CAR cut short, not a smaller repo
+        for record_cid in entries.values():
+            if record_cid not in blocks:
+                raise RepoError(f"block {record_cid} missing from store")
         return commit, entries, blocks
 
     async def import_car(
