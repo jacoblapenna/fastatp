@@ -29,6 +29,11 @@ pub enum CarError {
     UnsupportedCodec(u64),
     #[error("CAR block does not hash to its CID ({0})")]
     BlockHashMismatch(Cid),
+    /// The block is addressed by a hash this reader does not compute, so
+    /// whether it is the block its CID names cannot be checked. Only
+    /// SHA-256 is read.
+    #[error("CAR block is addressed by a hash other than SHA-256 ({0})")]
+    UnsupportedHash(Cid),
 }
 
 /// Encode a CARv1: header roots + blocks in the given order.
@@ -109,6 +114,9 @@ pub fn decode_car(data: &[u8]) -> Result<(Vec<Cid>, Vec<(Cid, Vec<u8>)>), CarErr
         let block = &section[cid_end..];
         // whatever the codec, the block must hash to its address: a CAR is
         // a container, and what a block means is the reader's business
+        if !cid.is_sha256() {
+            return Err(CarError::UnsupportedHash(cid));
+        }
         if Cid::create(cid.codec(), block) != cid {
             return Err(CarError::BlockHashMismatch(cid));
         }
@@ -120,6 +128,34 @@ pub fn decode_car(data: &[u8]) -> Result<(Vec<Cid>, Vec<(Cid, Vec<u8>)>), CarErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block under a SHA-512 or a short SHA-256 address is refused for
+    /// what it is, not as a block that fails its hash.
+    #[test]
+    fn a_block_addressed_by_another_hash_says_so() {
+        let block = b"block".to_vec();
+        for head in [
+            &[1u8, 0x71, 0x13, 64][..],
+            &[1, 0x71, 0x12, 31],
+            &[1, 0x55, 0x11, 20],
+        ] {
+            let mut raw = head.to_vec();
+            raw.extend(std::iter::repeat_n(7, usize::from(head[3])));
+            let odd = Cid::from_bytes(&raw).unwrap();
+            let car = encode_car(&[], &[(odd.clone(), block.clone())]);
+            assert!(matches!(
+                decode_car(&car),
+                Err(CarError::UnsupportedHash(cid)) if cid == odd
+            ));
+        }
+        // the right hash over other bytes is still a mismatch
+        let other = Cid::from_raw(b"other");
+        let car = encode_car(&[], &[(other.clone(), block)]);
+        assert!(matches!(
+            decode_car(&car),
+            Err(CarError::BlockHashMismatch(cid)) if cid == other
+        ));
+    }
 
     #[test]
     fn a_declared_length_past_the_input_is_truncated() {

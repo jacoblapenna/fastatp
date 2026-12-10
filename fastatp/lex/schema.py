@@ -152,16 +152,24 @@ class LexBlob(_LexModel):
     maxSize: int | None = None
 
 
+def _one_definition(reference: str) -> str:
+    """A ref names one definition: ``nsid``, ``nsid#name`` or ``#name``. The
+    reference refuses a second ``#`` when the document is loaded."""
+    if reference.count("#") > 1:
+        raise ValueError(f"ref {reference!r} has more than one '#'")
+    return reference
+
+
 class LexRef(_LexModel):
     type: Literal["ref"]
     description: str | None = None
-    ref: str
+    ref: Annotated[str, AfterValidator(_one_definition)]
 
 
 class LexUnion(_LexModel):
     type: Literal["union"]
     description: str | None = None
-    refs: list[str]
+    refs: list[Annotated[str, AfterValidator(_one_definition)]]
     closed: bool | None = None
 
 
@@ -391,7 +399,9 @@ def _mime_matches(pattern: str, mime: str) -> bool:
     if pattern == "*/*":
         return True
     if pattern.endswith("/*"):
-        return mime.split("/")[0] == pattern.split("/")[0]
+        # `image/*` is anything that starts `image/`, as the reference reads
+        # it: a bare `image`, with no subtype, is not one
+        return mime.startswith(pattern[:-1])
     return mime == pattern
 
 
