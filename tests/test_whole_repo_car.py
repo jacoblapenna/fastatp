@@ -68,4 +68,5 @@ async def test_a_sync_that_brings_the_tree_and_not_the_records_asks_for_the_repo
     mirror = RepoMirror(DID, resolver=_resolver)
     await mirror.apply_sync(sync_frame_body(DID, 1, rev, cut[0], "2026-12-10T00:00:00Z"))
     # nothing adopted; the state is one to fetch
+    assert mirror.commit is None and mirror.status is None
     assert mirror.entries == {} and mirror.resync_target is not None
