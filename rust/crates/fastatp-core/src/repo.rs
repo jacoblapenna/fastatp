@@ -13,7 +13,7 @@
 //! wall-clock `time` field (that stamp belongs to the serving firehose, which
 //! is not part of the core).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use thiserror::Error;
 
@@ -50,21 +50,36 @@ pub enum RepoError {
     Limit(#[from] LimitError),
 }
 
-/// Refuse writes that cannot be one commit: more paths than a commit
-/// announces operations, or a record whose block is too large. Checked
-/// before anything is stored. What the commit's blocks come to is known
-/// only once its tree is built, and is checked then.
-pub fn check_write_limits(writes: &[WriteOp]) -> Result<(), RepoError> {
-    let mut paths = HashSet::new();
+/// Refuse writes that cannot be one commit: more operations than a commit
+/// announces, or a record whose block is too large. `held` says whether a
+/// path holds a record now. Checked before anything is stored. What the
+/// commit's blocks come to is known only once its tree is built, and is
+/// checked then.
+///
+/// A batch is judged by what it leaves, as the commit that announces it
+/// is: one operation for each path it changes, however often the path is
+/// written, none for a path it creates and deletes again, and only the
+/// record a path ends with.
+pub fn check_write_limits(
+    writes: &[WriteOp],
+    held: impl Fn(&str) -> bool,
+) -> Result<(), RepoError> {
+    // the last write to each path is what the commit leaves there
+    let mut last: HashMap<String, &WriteOp> = HashMap::new();
     for write in writes {
-        let path = write.path();
-        if let (false, Some(record)) = (write.action == WriteAction::Delete, &write.record) {
-            sync::check_record(&path, dagcbor::encode(record)?.len())?;
-        }
-        paths.insert(path);
+        last.insert(write.path(), write);
     }
-    // one operation is announced for each path, however often it is written
-    Ok(sync::check_ops(paths.len())?)
+    let mut ops = 0;
+    for (path, write) in &last {
+        match (&write.action, &write.record) {
+            (WriteAction::Delete, _) | (_, None) => ops += usize::from(held(path)),
+            (_, Some(record)) => {
+                sync::check_record(path, dagcbor::encode(record)?.len())?;
+                ops += 1;
+            }
+        }
+    }
+    Ok(sync::check_ops(ops)?)
 }
 
 /// Where a repo's `rev` TIDs come from. Injectable so the wasm peer can stamp
@@ -427,7 +442,7 @@ impl<S: Signer> Repo<S> {
                 "apply_writes requires at least one write".into(),
             ));
         }
-        check_write_limits(&writes)?;
+        check_write_limits(&writes, |path| self.entries.contains_key(path))?;
         // validate against the ACCUMULATED batch state, not just the committed
         // state — two creates for one path in a batch is a protocol error
         let mut pending: HashSet<String> = self.entries.keys().cloned().collect();
@@ -514,7 +529,15 @@ impl<S: Signer> Repo<S> {
                 .ok_or_else(|| RepoError::MissingBlock(cid.clone()))?;
             event_blocks.push((cid.clone(), block));
         }
-        event_blocks.extend(new_record_blocks);
+        // the records the commit leaves in place, each once: one a later
+        // write of the same batch replaced or deleted is not part of it
+        let written: HashSet<&Cid> = ops.iter().filter_map(|op| op.cid.as_ref()).collect();
+        let mut announced = HashSet::new();
+        for (cid, data) in new_record_blocks {
+            if written.contains(&cid) && announced.insert(cid.clone()) {
+                event_blocks.push((cid, data));
+            }
+        }
         // a commit too large to announce does not land: the head has not
         // moved, so what was staged for it is unreachable and collected
         let size = car::encode_car(std::slice::from_ref(&commit_cid), &event_blocks).len();

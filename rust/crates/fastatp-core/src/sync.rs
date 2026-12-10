@@ -610,7 +610,6 @@ impl Event {
 
         let mut entries = entries.clone();
         let mut applied = Applied::default();
-        let mut paths = HashSet::new();
         for op in ops(body)? {
             let path = field(op, "path", "commit op")?;
             let action = field(op, "action", "commit op")?;
@@ -618,28 +617,15 @@ impl Event {
                 return Err(SyncError::Malformed("commit op path is not a string"));
             };
             mst::validate_mst_key(path).map_err(SyncError::InvalidPath)?;
-            // a commit changes a path once: its ops are inverted against
-            // the tree, where a path holds one record
-            if !paths.insert(path) {
-                return Err(SyncError::DuplicatePath(path.to_owned()));
-            }
             let action = match action.as_str() {
                 Some("delete") => {
-                    if optional(op, "cid").is_some() {
-                        return Err(SyncError::DeleteWithCid(path.to_owned()));
-                    }
                     if entries.remove(path).is_none() {
                         return Err(SyncError::UnknownDelete(path.to_owned()));
                     }
                     applied.changes.push((path.to_owned(), None));
                     continue;
                 }
-                Some("create") => {
-                    if optional(op, "prev").is_some() {
-                        return Err(SyncError::CreateWithPrev(path.to_owned()));
-                    }
-                    "create"
-                }
+                Some("create") => "create",
                 Some("update") => "update",
                 _ => return Err(SyncError::UnknownAction(action.clone())),
             };
@@ -682,6 +668,9 @@ impl Event {
     /// The inversion check on this event's blocks. See
     /// [`verify_commit_inversion`].
     fn invert(&self, body: &Value) -> Result<Option<Cid>, SyncError> {
+        // the ops are checked whether or not there is a tree to invert
+        // them against: a first commit has none
+        let ops = ops(body)?;
         let Some(prev_data) = optional(body, "prevData") else {
             if optional(body, "since").is_some() {
                 return Err(SyncError::SinceWithoutPrevData);
@@ -689,7 +678,7 @@ impl Event {
             return Ok(None);
         };
         let mut changes = Vec::new();
-        for op in ops(body)? {
+        for op in ops {
             let key = match op.get("path") {
                 Some(Value::String(key)) => key.clone(),
                 _ => return Err(SyncError::Malformed("commit op path is not a string")),
@@ -730,16 +719,38 @@ impl Event {
     }
 }
 
-/// The ops of a `#commit` body; none when the field is absent.
+/// The ops of a `#commit` body, none when the field is absent, checked
+/// for what any reader of them relies on: no more than a commit
+/// announces, each with a path, a path named once, a create that names no
+/// record before it and a delete that names none after it.
 fn ops(body: &Value) -> Result<&[Value], SyncError> {
-    match body.get("ops") {
-        None => Ok(&[]),
-        Some(Value::Array(ops)) => {
-            check_ops(ops.len())?;
-            Ok(ops)
+    let ops = match body.get("ops") {
+        None => return Ok(&[]),
+        Some(Value::Array(ops)) => ops,
+        Some(_) => return Err(SyncError::Malformed("ops is not a list")),
+    };
+    check_ops(ops.len())?;
+    let mut paths = HashSet::new();
+    for op in ops {
+        let Some(path) = field(op, "path", "commit op")?.as_str() else {
+            return Err(SyncError::Malformed("commit op path is not a string"));
+        };
+        // a commit changes a path once: its ops are inverted against the
+        // tree, where a path holds one record
+        if !paths.insert(path) {
+            return Err(SyncError::DuplicatePath(path.to_owned()));
         }
-        Some(_) => Err(SyncError::Malformed("ops is not a list")),
+        match field(op, "action", "commit op")?.as_str() {
+            Some("create") if optional(op, "prev").is_some() => {
+                return Err(SyncError::CreateWithPrev(path.to_owned()));
+            }
+            Some("delete") if optional(op, "cid").is_some() => {
+                return Err(SyncError::DeleteWithCid(path.to_owned()));
+            }
+            _ => {}
+        }
     }
+    Ok(ops)
 }
 
 /// What a verified `#sync` asks of a follower.

@@ -90,6 +90,35 @@ async def test_records_that_fit_alone_and_not_together_are_refused_whole():
     assert mirror.rev == srv.repo.rev
 
 
+async def test_a_batch_is_held_to_the_limits_by_what_it_leaves():
+    """The limits are on the commit: a path created and deleted again is no
+    operation, and a record a later write of the batch replaced is not in it."""
+    srv = await _server()
+    writes: list[WriteOp] = []
+    for n in range(201):
+        writes += [
+            WriteOp("create", NOTE, f"gone{n}", note("x")),
+            WriteOp("delete", NOTE, f"gone{n}"),
+        ]
+    writes.append(WriteOp("create", NOTE, "kept", note("x")))
+    event = await srv.repo.apply_writes(writes)
+    assert event is not None and len(event.ops) == 1
+
+    # a record too large on the way to one that fits
+    event = await srv.repo.apply_writes(
+        [
+            WriteOp("update", NOTE, "kept", note("x" * 1_000_000)),
+            WriteOp("update", NOTE, "kept", note("small")),
+        ]
+    )
+    assert event is not None and len(event.blocks_car()) < 10_000
+
+    # four large records written to one path are one block in the commit
+    writes = [WriteOp("update", NOTE, "kept", note(str(n) * 700_000)) for n in range(4)]
+    event = await srv.repo.apply_writes(writes)
+    assert event is not None and 700_000 < len(event.blocks_car()) <= 2_000_000
+
+
 # --- on the way in ------------------------------------------------------------
 
 

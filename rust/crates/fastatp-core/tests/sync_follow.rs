@@ -667,3 +667,98 @@ fn a_repo_does_not_make_a_commit_over_a_limit() {
         assert_eq!(event.ops.len(), MAX_COMMIT_OPS);
     });
 }
+
+/// The limits are on the commit, so a batch is judged by what it leaves:
+/// a path created and deleted again is no operation, and a record a later
+/// write of the batch replaced is not in the commit.
+#[test]
+fn a_batch_is_held_to_the_limits_by_what_it_leaves() {
+    pollster::block_on(async {
+        let key = PrivateKey::generate(Curve::K256);
+        let mut repo = Repo::new(DID, SoftwareSigner::new(key)).await.unwrap();
+
+        // far more writes than a commit has operations, and one operation
+        let mut writes = Vec::new();
+        for n in 0..=MAX_COMMIT_OPS {
+            let rkey = format!("gone{n}");
+            writes.push(WriteOp::create("com.example.note", &rkey, record("x")));
+            writes.push(WriteOp::delete("com.example.note", &rkey));
+        }
+        writes.push(WriteOp::create("com.example.note", "kept", record("x")));
+        let event = repo.apply_writes(writes).await.unwrap();
+        assert_eq!(event.ops.len(), 1);
+
+        // a record too large on the way to one that fits
+        let event = repo
+            .apply_writes(vec![
+                WriteOp::update("com.example.note", "kept", record_of(MAX_RECORD_BLOCK)),
+                WriteOp::update("com.example.note", "kept", record("small")),
+            ])
+            .await
+            .unwrap();
+        assert!(event.blocks_car().len() < 10_000);
+
+        // four large records written to one path are one block in the
+        // commit, which fits
+        let writes = (0..4)
+            .map(|n: u32| {
+                WriteOp::update(
+                    "com.example.note",
+                    "kept",
+                    record(&n.to_string().repeat(700_000)),
+                )
+            })
+            .collect();
+        let event = repo.apply_writes(writes).await.unwrap();
+        let size = event.blocks_car().len();
+        assert!(size > 700_000 && size <= MAX_COMMIT_BLOCKS, "{size}");
+        // and a follower takes it by inversion
+        verify_commit_inversion(&body(4, &event)).unwrap();
+    });
+}
+
+/// The inversion check alone reads the same ops, so it refuses the same
+/// ones, with or without a tree to invert them against.
+#[test]
+fn the_inversion_check_refuses_ops_a_follower_refuses() {
+    let story = story();
+    let ops = ops_of(&story.next);
+    let other = car_of(&story.next).1[1].0.clone();
+    // a first commit names no tree before it, and its ops are still read
+    let first = with(
+        &with(&story.next, "prevData", Value::Null),
+        "since",
+        Value::Null,
+    );
+    for body in [&story.next, &first] {
+        let many: Vec<Value> = ops
+            .iter()
+            .cycle()
+            .take(MAX_COMMIT_OPS + 1)
+            .cloned()
+            .collect();
+        assert!(matches!(
+            verify_commit_inversion(&with(body, "ops", Value::Array(many))),
+            Err(SyncError::Limit(LimitError::Ops(_)))
+        ));
+        let mut twice = ops.clone();
+        twice.push(ops[1].clone());
+        assert!(matches!(
+            verify_commit_inversion(&with(body, "ops", Value::Array(twice))),
+            Err(SyncError::DuplicatePath(_))
+        ));
+        let mut create = ops.clone();
+        create[0] = with(&create[0], "prev", Value::Link(other.clone()));
+        assert!(matches!(
+            verify_commit_inversion(&with(body, "ops", Value::Array(create))),
+            Err(SyncError::CreateWithPrev(_))
+        ));
+        let mut delete = ops.clone();
+        delete[2] = with(&delete[2], "cid", Value::Link(other.clone()));
+        assert!(matches!(
+            verify_commit_inversion(&with(body, "ops", Value::Array(delete))),
+            Err(SyncError::DeleteWithCid(_))
+        ));
+    }
+    verify_commit_inversion(&story.next).unwrap();
+}

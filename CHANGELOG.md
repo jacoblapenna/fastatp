@@ -69,21 +69,26 @@ To upgrade safely within one minor line, pin with `~=`, for example
   the constants `repo::MAX_COMMIT_OPS`, `MAX_RECORD_BLOCK` and
   `MAX_COMMIT_BLOCKS`. Nothing is split for you, because a commit is all
   or nothing and two commits are not: send the writes as several commits,
-  and put data too large for a record in a blob. If you wrote more than
-  200 paths, or a record of a megabyte, in one `apply_writes`, that call
-  now fails. A follower refuses a `#commit` over a limit as a bad event
-  (`SyncError::Limit`), the blocks before a byte of them is read. A
-  `#sync` and a checkpoint are not held to a commit's limits: they may
-  carry a whole repo.
+  and put data too large for a record in a blob. A batch is judged by
+  what it leaves, as the commit that announces it is: one operation for
+  each path it changes, and only the record a path ends with. If one
+  `apply_writes` of yours changed more than 200 paths, or left a record
+  over 1,000,000 bytes, that call now fails. A follower refuses a
+  `#commit` over a limit as a bad event (`SyncError::Limit`), and refuses
+  blocks that are too large before reading a byte of them. A `#sync` and
+  a checkpoint are not held to a commit's limits: they may carry a whole
+  repo.
 - A follower checks three more things about the shape of a `#commit`,
   each of which the sync spec states and none of which was checked: the
   CAR in `blocks` names the commit as its first root
   (`SyncError::RootNotCommit`); a path has one op
-  (`SyncError::DuplicatePath`, which was refused before only by the root
-  check failing); a create names no previous record and a delete no new
-  one (`SyncError::CreateWithPrev`, `SyncError::DeleteWithCid`). Python
-  raises `RepoError` for each. FastATP never sent an event shaped any of
-  these ways.
+  (`SyncError::DuplicatePath`; most such events already failed another
+  check, and one that repeated an op which changed nothing did not); a
+  create names no previous record and a delete no new one
+  (`SyncError::CreateWithPrev`, `SyncError::DeleteWithCid`). Python raises
+  `RepoError` for each. The check of an event's ops by inversion alone
+  (`verify_commit_inversion`) refuses the same ops. FastATP never sent an
+  event shaped any of these ways.
 - A Multikey, and so a `did:key`, is read only when it holds the
   compressed point (33 bytes), as atproto's cryptography spec and its
   reference implementation require. One holding the uncompressed point

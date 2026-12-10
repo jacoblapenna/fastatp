@@ -787,7 +787,7 @@ impl Repo {
     /// Validate against the accumulated batch state, not just the committed
     /// state: two creates for one path in a batch is a protocol error.
     fn check_writes(&self, writes: &[WriteOp]) -> Result<(), RepoError> {
-        check_write_limits(writes)?;
+        check_write_limits(writes, |path| self.entries.contains_key(path))?;
         let mut pending: HashSet<String> = self.entries.keys().cloned().collect();
         for write in writes {
             syntax::nsid(&write.collection)

@@ -511,12 +511,30 @@ class Repo:
             needed.append(WriteOp(action, final.collection, final.rkey, final.record))
         return needed
 
+    def _check_limits(self, writes: list[WriteOp]) -> None:
+        """Refuse writes that cannot be one commit, before anything is stored.
+
+        A batch is judged by what it leaves, as the commit that announces
+        it is: one operation for each path it changes, however often the
+        path is written, none for a path it creates and deletes again, and
+        only the record a path ends with.
+        """
+        # the last write to each path is what the commit leaves there
+        last = {write.path: write for write in writes}
+        ops = 0
+        for path, write in last.items():
+            if write.action == "delete" or write.record is None:
+                ops += path in self._entries
+            else:
+                _core.sync_check_record(path, len(_record_bytes(write.record)))
+                ops += 1
+        _core.sync_check_ops(ops)
+
     async def _apply_writes_locked(self, writes: list[WriteOp]) -> CommitEvent:
         # validate against the ACCUMULATED batch state, not just the committed
         # state — two creates for one path in a batch is a protocol error
         pending = set(self._entries)
-        # one operation is announced for each path, however often it is written
-        _core.sync_check_ops(len({write.path for write in writes}))
+        self._check_limits(writes)
         for write in writes:
             validate_nsid(write.collection)
             # a record is written only at a path the spec allows. A delete is
@@ -529,8 +547,6 @@ class Repo:
                 validate_record_path(write.path)
             if write.action in ("create", "update") and write.record is None:
                 raise RepoError(f"{write.action} requires a record")
-            if write.action in ("create", "update"):
-                _core.sync_check_record(write.path, len(_record_bytes(write.record)))  # type: ignore[arg-type]
             if write.action == "create":
                 if write.path in pending:
                     raise RepoError(f"record already exists at {write.path}")
