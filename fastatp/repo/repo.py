@@ -75,7 +75,7 @@ from fastatp.repo.blobs import BlobInfo, BlobStore
 from fastatp.repo.car import decode_car, encode_car
 from fastatp.repo.commit import Commit
 from fastatp.repo.head import Head, HeadStore, MemoryHeadStore
-from fastatp.repo.mst import MST, validate_mst_key
+from fastatp.repo.mst import MST, validate_mst_key, validate_record_path
 from fastatp.repo.storage import Storage
 from fastatp.repo.store import BlockStore, MemoryBlockStore
 from fastatp.tid import TidClock, decode_tid
@@ -519,7 +519,14 @@ class Repo:
         _core.sync_check_ops(len({write.path for write in writes}))
         for write in writes:
             validate_nsid(write.collection)
-            validate_mst_key(write.path)
+            # a record is written only at a path the spec allows. A delete is
+            # held to the looser rule a tree is read by, so a path from
+            # before the strict rule, or one another implementation wrote,
+            # can still be removed
+            if write.action == "delete":
+                validate_mst_key(write.path)
+            else:
+                validate_record_path(write.path)
             if write.action in ("create", "update") and write.record is None:
                 raise RepoError(f"{write.action} requires a record")
             if write.action in ("create", "update"):

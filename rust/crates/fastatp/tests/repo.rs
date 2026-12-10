@@ -176,6 +176,13 @@ fn a_write_the_repo_cannot_make_is_refused_and_leaves_nothing_behind() {
             refused(repo.put_record(NOTE, "bad key!", note("x")).await),
             RepoError::Mst(_)
         ));
+        // record keys the spec forbids: `.`, `..`, and over 512 characters
+        for rkey in [".", "..", "x".repeat(513).as_str()] {
+            assert!(matches!(
+                refused(repo.put_record(NOTE, rkey, note("x")).await),
+                RepoError::Mst(_)
+            ));
+        }
         assert!(matches!(
             refused(repo.apply_writes(vec![]).await),
             RepoError::Invalid(_)

@@ -235,6 +235,20 @@ fn mst_error(error: MstError) -> PyErr {
             "diff blocks are insufficient to invert the delete of {}",
             repr(key)
         ),
+        // a key read out of somebody else's tree is a malformed tree, not a
+        // bad argument: a RepoError, like every other tree that is not one
+        MstError::InvalidKeyInNode { cid, key } => {
+            format!("invalid key {} in MST node {cid}", repr(key))
+        }
+        MstError::MixedLayers {
+            cid,
+            key,
+            key_layer,
+            node_layer,
+        } => format!(
+            "MST node {cid} holds key {} of layer {key_layer} beside keys of layer {node_layer}",
+            repr(key)
+        ),
         other => other.to_string(),
     };
     RepoError::new_err(message)
