@@ -365,10 +365,12 @@ type HostPolicy = Box<dyn Fn(&str) -> bool + Send + Sync>;
 ///   (`localhost`, `127.0.0.1`, `::1`) is fetched over plain HTTP, so from
 ///   a stranger it is a GET to a port on this machine: refuse those names
 ///   with a [`host_policy`]. Every other name is fetched over HTTPS with
-///   the certificate checked against the name, so a name pointed at a
-///   private address gets a connection and a failed handshake there, never
-///   a request. A [`host_policy`] does not see the address a name points
-///   at; stop that at the network if it matters.
+///   the certificate checked against the name. A name's owner can point
+///   it at a private address, and what is there is sent a request only if
+///   it holds a certificate for that name; anything else gets a connection
+///   and a failed handshake. (A [`Fetch`] of your own checks certificates
+///   by its own rules.) A [`host_policy`] does not see the address a name
+///   points at; stop the connection at the network if it matters.
 /// - **How many.** Many peers handed one DID all GET the same host, and
 ///   one stranger can hand an app many DIDs. Limit how much a stranger can
 ///   make the app resolve. The cache here answers repeats of a DID it
