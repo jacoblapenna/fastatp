@@ -156,8 +156,8 @@ version only while nothing has changed since that release; after that it
 carries the next version as a dev release, so a git install never claims to
 be a release it isn't:
 
-1. **Release: one PR.** It sets the exact version (for example `0.2.0`, in
-   `pyproject.toml` and the Rust crates, then the locks), turns *Unreleased*
+1. **Release: one PR.** It sets the exact version
+   (`python3 scripts/set_version.py 0.2.0`), turns *Unreleased*
    into that version's section, and does nothing else. After it merges, the
    maintainer tags the merge commit `v0.2.0rc1`, which CI builds as
    `0.2.0rc1` for TestPyPI, and packages the crates as `0.2.0-rc.1` in a dry
@@ -175,10 +175,10 @@ be a release it isn't:
    under `fastatp/`, the dependencies and metadata in `pyproject.toml`,
    `README.md` (the package's page on PyPI), and the published crates
    (`rust/crates/fastatp`, `rust/crates/fastatp-core` and
-   `rust/crates/fastatp-macros`). If the version in
-   `pyproject.toml` has already been released (its `vX.Y.Z` tag exists),
-   that PR's first commit bumps it to the next patch's dev release,
-   `0.2.1.dev0` (crates and locks too), and nothing else. A PR that only
+   `rust/crates/fastatp-macros`). If the version has already been released
+   (its `vX.Y.Z` tag exists), that PR's first commit bumps it to the next
+   patch's dev release (`python3 scripts/set_version.py 0.2.1.dev0`), and
+   nothing else. A PR that only
    touches docs, tests, CI, `tutorials/`, `brand/` or `website/` leaves the
    version alone, and neither is there a PR whose only change is the dev
    bump: until something a user installs changes, `main` really is the
@@ -191,11 +191,21 @@ be a release it isn't:
 Dev versions never publish: `release.yml` refuses any tag that isn't
 `vX.Y.Z` or `vX.Y.ZrcN` on a commit whose version is exactly `X.Y.Z`.
 
-The version lives in `pyproject.toml`; the Rust crates in `rust/crates/*`
-carry the same number (Cargo spells a dev version `0.2.1-dev.0` and an rc
-`0.2.1-rc.1`), and `fastatp` pins `fastatp-core` and `fastatp-macros` at
-exactly that number.
-`tests/test_release_tag_version.py` fails when they drift.
+The version is written in one place: `version` under `[workspace.package]`
+in `rust/Cargo.toml`, in Cargo's spelling (a dev version is `0.2.1-dev.0`
+and an rc `0.2.1-rc.1`). Every crate takes it from there. So does the
+Python package: maturin reads it from the crate and spells it for Python
+(`0.2.1.dev0`, `0.2.1rc1`), so `pyproject.toml` and `uv.lock` name no
+version. `python3 scripts/set_version.py --show` prints it.
+
+Never edit it by hand. Three things repeat it and cannot draw from it: the
+two exact pins beside it, which `fastatp` puts on `fastatp-core` and
+`fastatp-macros`, and the two Cargo locks (`rust/Cargo.lock` and the
+property tests' `rust/props/Cargo.lock`). `scripts/set_version.py` writes
+all of them in one go, taking either spelling, and a version change is
+those three files and nothing else. `tests/test_release_tag_version.py`
+fails when any of them is left behind, and when a new lock starts recording
+one of the crates without the script knowing it.
 
 ### The crates
 

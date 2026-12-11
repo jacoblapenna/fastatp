@@ -35,7 +35,7 @@ for part in fastatp_wasm_bg.wasm fastatp_wasm.js VERSION; do
         exit 1
     fi
 done
-PACKAGE_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/pyproject.toml" | head -n 1)"
+PACKAGE_VERSION="$(python3 "$ROOT/scripts/set_version.py" --show)"
 BUNDLE_VERSION="$(tr -d '[:space:]' < "$STATIC/VERSION")"
 if [ "$BUNDLE_VERSION" != "$PACKAGE_VERSION" ]; then
     echo "build-wheel: the browser bundle was built for $BUNDLE_VERSION, the package is $PACKAGE_VERSION; run scripts/build-wasm.sh again" >&2
