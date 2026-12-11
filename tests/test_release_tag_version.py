@@ -12,6 +12,7 @@ release.
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
@@ -129,7 +130,8 @@ def test_a_tree_the_command_cannot_finish_is_left_as_it_was(tree: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "version", ["9.9", "v9.9.0", "9.9.0.post1", "9.9.0a1", "9.9.0-dev", "9.9.0.dev01", "9.09.0", ""]
+    "version",
+    ["9.9", "v9.9.0", "9.9.0.post1", "9.9.0a1", "9.9.0-dev", "9.9.0.dev01", "9.09.0", "1٢.2.3", ""],
 )
 def test_a_version_this_project_does_not_use_is_refused(tree: Path, version: str) -> None:
     with pytest.raises(SystemExit, match=r"is not X\.Y\.Z"):
@@ -233,11 +235,13 @@ def test_a_copy_left_behind_is_found(tree: Path, name: str, old: str, new: str, 
 def test_every_lock_that_names_a_crate_is_known() -> None:
     """A new Cargo.lock that records one of our crates must join ``LOCKS``."""
     # walked, not asked of git: the suite also runs from a tree with no .git
-    locks = [
-        str(path.relative_to(REPO))
-        for path in (REPO / "rust").rglob("Cargo.lock")
-        if "target" not in path.parts
-    ]
+    # and past what is built, installed or vendored, which is not this tree
+    skipped = {"target", "node_modules", "reference", ".venv", ".git"}
+    locks = []
+    for folder, folders, files in os.walk(REPO):
+        folders[:] = [name for name in folders if name not in skipped]
+        if "Cargo.lock" in files:
+            locks.append(str((Path(folder) / "Cargo.lock").relative_to(REPO)))
     naming = {
         lock
         for lock in locks

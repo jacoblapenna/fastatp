@@ -43,6 +43,10 @@ require wasm-pack "wasm-pack $WASM_PACK_VERSION"
 require wasm-bindgen "wasm-bindgen $WASM_BINDGEN_VERSION"
 require wasm-opt "wasm-opt version $BINARYEN_VERSION (version_$BINARYEN_VERSION)"
 
+# before anything is deleted or built: refuse a tree where a crate writes
+# its own version, or a pin or a lock was left behind
+python3 "$ROOT/scripts/set_version.py" --check
+
 rm -rf "$OUT"
 # everything after -- goes to cargo: build exactly what rust/Cargo.lock says
 wasm-pack build "$CRATE" --mode no-install --target web --release \
@@ -54,9 +58,7 @@ rm -f "$OUT/.gitignore" "$OUT/package.json" "$OUT/README.md" "$OUT"/LICENSE*
 # stamp the bundle with the package version, as Python spells it (lockstep
 # is enforced at mount). bundle_version() is the crate version, compiled
 # in, and both come from the one line in rust/Cargo.toml, so they are the
-# same release; the check refuses a tree where a crate writes its own.
-# The script runs on any system python3.
-python3 "$ROOT/scripts/set_version.py" --check
+# same release (checked above). The script runs on any system python3.
 VERSION="$(python3 "$ROOT/scripts/set_version.py" --show)"
 printf '%s\n' "$VERSION" > "$OUT/VERSION"
 echo "build-wasm: built $OUT (version $VERSION)"

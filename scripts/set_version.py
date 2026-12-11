@@ -38,8 +38,8 @@ LOCKS = ("rust/Cargo.lock", "rust/props/Cargo.lock")
 #: the crates ``fastatp`` is published with, pinned at exactly its version
 PINNED = ("fastatp-core", "fastatp-macros")
 
-# no leading zeros: Cargo refuses 0.5.01 and 0.5.1-dev.01
-NUMBER = r"(?:0|[1-9]\d*)"
+# ASCII digits and no leading zeros: Cargo refuses 0.5.01 and 0.5.1-dev.01
+NUMBER = r"(?:0|[1-9][0-9]*)"
 CARGO = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-(?:dev|rc)\.{NUMBER})?")
 OWN_VERSION = re.compile(r'^version = "([^"]*)"$', re.M)
 CRATE_NAME = re.compile(r'^name = "([^"]+)"$', re.M)
