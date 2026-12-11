@@ -59,8 +59,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   Nobody else can do this: a follower takes events only from the source
   its app chose. Records the producer had since deleted came back, and
   the follower's handlers were given them again. This is about what a
-  follower believes a repo holds, and not about access: a capability is
-  read by the doorman of the repo it sits in, never by a follower. A
+  follower believes a repo holds, and not about access: who gets in is
+  decided by the doorman of the repo a capability sits in, and a follower
+  shown a capability record decides nothing with it. A
   `#sync` or a checkpoint at a rev older than the commit held,
   or at the same rev over another tree, is now refused and nothing
   changes; so is one older than a state an earlier `#sync` named and the

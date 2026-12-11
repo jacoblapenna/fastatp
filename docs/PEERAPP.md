@@ -334,9 +334,11 @@ FastATP keeps nothing about a follow between runs, on purpose: it cannot
 know the scale. An app may follow one repo or a hundred million, and what to
 keep about each, and where, is not the library's to decide. So keep it
 yourself, and most apps should: the two short strings below for each follow,
-the CIDs of the records your handlers have acted on, and a copy of a
-followed repo if you want one, built from the records and CIDs the handlers
-are given, as a host does for the repos it hosts. The fetch after a restart
+and the CIDs of the records your handlers have acted on. What the handlers
+were given is a record of what the app saw, and not a whole copy of the
+repo: a delete is not handed to a handler, and a full queue sheds. An app
+that needs the whole present state of a repo follows it with a `RepoMirror`
+of its own, which holds every record and applies every delete. The fetch after a restart
 still comes from the host of a repo your app chose to follow; how far to
 trust that choice is the app's call, and what it saves is how it holds the
 host to what it has already seen.
