@@ -336,8 +336,8 @@ One thing a builder cannot do from the records alone, so the library gives a
 primitive for it. A signed commit stays validly signed for ever, and a
 follower that holds nothing has nothing to compare a state with: the first
 one it is shown is adopted, however old. An old copy of a repo can hold a
-record its owner has since deleted, and a deleted record is how a delegation
-or a capability is taken back.
+record its owner has since deleted, and the handlers would be given it as
+if it were still there.
 
 - `app.follow_status(did)` is where a follow is: the rev and the tree root
   (`data`) of the commit held, with the last seq and the record count. It is
