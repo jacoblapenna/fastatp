@@ -68,7 +68,7 @@ axum = { version = "0.8", default-features = false, features = ["ws"], optional 
 tokio = { version = "1", default-features = false, features = ["macros"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
 # the version axum's own WebSocket is built on, so one copy is compiled
-tokio-tungstenite = { version = "0.29", default-features = false, features = [
+tokio-tungstenite = { version = "0.30", default-features = false, features = [
     "connect",
     "handshake",
     "rustls-tls-native-roots",
