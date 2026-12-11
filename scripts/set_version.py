@@ -38,7 +38,9 @@ LOCKS = ("rust/Cargo.lock", "rust/props/Cargo.lock")
 #: the crates ``fastatp`` is published with, pinned at exactly its version
 PINNED = ("fastatp-core", "fastatp-macros")
 
-CARGO = re.compile(r"\d+\.\d+\.\d+(?:-(?:dev|rc)\.\d+)?")
+# no leading zeros: Cargo refuses 0.5.01 and 0.5.1-dev.01
+NUMBER = r"(?:0|[1-9]\d*)"
+CARGO = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-(?:dev|rc)\.{NUMBER})?")
 OWN_VERSION = re.compile(r'^version = "([^"]*)"$', re.M)
 CRATE_NAME = re.compile(r'^name = "([^"]+)"$', re.M)
 
@@ -82,7 +84,11 @@ def _pin(name: str) -> re.Pattern[str]:
 
 
 def _locked(name: str) -> re.Pattern[str]:
-    return re.compile(rf'(\[\[package\]\]\nname = "{re.escape(name)}"\nversion = )"([^"]*)"')
+    # a crate of this tree has no `source` line; one of the same name from a
+    # registry has, and is somebody else's
+    return re.compile(
+        rf'(\[\[package\]\]\nname = "{re.escape(name)}"\nversion = )"([^"]*)"(?!\nsource = )'
+    )
 
 
 def problems(root: Path) -> list[str]:
@@ -134,27 +140,27 @@ def write(root: Path, version: str) -> str:
             f"version: {version!r} is not X.Y.Z, X.Y.Z.devN or X.Y.ZrcN, in either spelling"
         )
     read(root)  # the one line is there to replace
-    path = root / MANIFEST
-    text = OWN_VERSION.sub(f'version = "{new}"', path.read_text())
+    was = {name: (root / name).read_text() for name in (MANIFEST, *LOCKS)}
+    now = dict(was)
+    now[MANIFEST] = OWN_VERSION.sub(f'version = "{new}"', now[MANIFEST])
     for name in PINNED:
-        text, count = _pin(name).subn(rf'\1"={new}"', text)
+        now[MANIFEST], count = _pin(name).subn(rf'\1"={new}"', now[MANIFEST])
         if count != 1:
             raise SystemExit(f"version: expected one pin on {name} in {MANIFEST}, found {count}")
-    path.write_text(text)
-
-    own = crates(root)
     for lock in LOCKS:
-        path = root / lock
-        text = path.read_text()
-        for name in own:
+        for name in crates(root):
             # only our own entries move: a dependency can sit at the very
             # version this tree is at, and it must stay there
-            text = _locked(name).sub(rf'\1"{new}"', text)
-        path.write_text(text)
+            now[lock] = _locked(name).sub(rf'\1"{new}"', now[lock])
 
+    for name, text in now.items():
+        (root / name).write_text(text)
     left = problems(root)
     if left:
-        raise SystemExit("version: " + "\nversion: ".join(left))
+        # all or nothing: a tree this script cannot finish is left as it was
+        for name, text in was.items():
+            (root / name).write_text(text)
+        raise SystemExit("version: nothing changed: " + "\nversion: ".join(left))
     return new
 
 

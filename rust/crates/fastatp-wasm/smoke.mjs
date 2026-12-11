@@ -310,11 +310,12 @@ assert.throws(() => verify_proof(afterProof, penDid, null), /refused/, "old pen 
 // --- export + version -------------------------------------------------------------
 const car = peer.export_car();
 assert.ok(car.length > genesisCar.length, "repo grew past genesis");
-// bundle_version() is this crate's CARGO_PKG_VERSION, so compare it against
-// the crate's own Cargo.toml rather than a literal that every release breaks
-const cargoToml = await readFile(path.join(here, "Cargo.toml"), "utf8");
+// bundle_version() is this crate's CARGO_PKG_VERSION, which it takes from
+// the workspace manifest, so compare it against that rather than a literal
+// that every release breaks
+const cargoToml = await readFile(path.join(here, "..", "..", "Cargo.toml"), "utf8");
 const crateVersion = cargoToml.match(/^version = "([^"]+)"$/m)?.[1];
-assert.ok(crateVersion, "version not found in fastatp-wasm/Cargo.toml");
+assert.ok(crateVersion, "version not found in rust/Cargo.toml");
 assert.equal(bundle_version(), crateVersion);
 
 console.log("smoke: ALL PASS");

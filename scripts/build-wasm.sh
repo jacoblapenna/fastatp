@@ -54,7 +54,9 @@ rm -f "$OUT/.gitignore" "$OUT/package.json" "$OUT/README.md" "$OUT"/LICENSE*
 # stamp the bundle with the package version, as Python spells it (lockstep
 # is enforced at mount). bundle_version() is the crate version, compiled
 # in, and both come from the one line in rust/Cargo.toml, so they are the
-# same release. The script runs on any system python3.
+# same release; the check refuses a tree where a crate writes its own.
+# The script runs on any system python3.
+python3 "$ROOT/scripts/set_version.py" --check
 VERSION="$(python3 "$ROOT/scripts/set_version.py" --show)"
 printf '%s\n' "$VERSION" > "$OUT/VERSION"
 echo "build-wasm: built $OUT (version $VERSION)"

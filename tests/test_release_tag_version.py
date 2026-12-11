@@ -110,12 +110,27 @@ def test_only_three_files_change_with_the_version(tree: Path) -> None:
 def test_a_dependency_at_our_version_stays_there(tree: Path) -> None:
     lock = tree / "rust/Cargo.lock"
     theirs = '[[package]]\nname = "getrandom"\nversion = "9.8.7"\n'
-    lock.write_text(lock.read_text() + "\n" + theirs)
+    # nor does a crate of our name that came from somewhere else
+    other = (
+        '[[package]]\nname = "fastatp-core"\nversion = "9.8.7"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+    )
+    lock.write_text(lock.read_text() + "\n" + theirs + "\n" + other)
     set_version.write(tree, "9.9.0")
-    assert theirs in lock.read_text()
+    assert theirs in lock.read_text() and other in lock.read_text()
 
 
-@pytest.mark.parametrize("version", ["9.9", "v9.9.0", "9.9.0.post1", "9.9.0a1", "9.9.0-dev", ""])
+def test_a_tree_the_command_cannot_finish_is_left_as_it_was(tree: Path) -> None:
+    _replace(tree / "pyproject.toml", 'dynamic = ["version"]', 'version = "9.8.7"')
+    before = {p: p.read_bytes() for p in tree.rglob("*") if p.is_file()}
+    with pytest.raises(SystemExit, match="nothing changed"):
+        set_version.write(tree, "9.9.0")
+    assert {p: p.read_bytes() for p in before} == before
+
+
+@pytest.mark.parametrize(
+    "version", ["9.9", "v9.9.0", "9.9.0.post1", "9.9.0a1", "9.9.0-dev", "9.9.0.dev01", "9.09.0", ""]
+)
 def test_a_version_this_project_does_not_use_is_refused(tree: Path, version: str) -> None:
     with pytest.raises(SystemExit, match=r"is not X\.Y\.Z"):
         set_version.write(tree, version)
@@ -217,12 +232,15 @@ def test_a_copy_left_behind_is_found(tree: Path, name: str, old: str, new: str, 
 
 def test_every_lock_that_names_a_crate_is_known() -> None:
     """A new Cargo.lock that records one of our crates must join ``LOCKS``."""
-    tracked = subprocess.run(
-        ["git", "ls-files", "*Cargo.lock"], cwd=REPO, capture_output=True, text=True, check=True
-    ).stdout.split()
+    # walked, not asked of git: the suite also runs from a tree with no .git
+    locks = [
+        str(path.relative_to(REPO))
+        for path in (REPO / "rust").rglob("Cargo.lock")
+        if "target" not in path.parts
+    ]
     naming = {
         lock
-        for lock in tracked
+        for lock in locks
         if any(
             re.search(rf'name = "{re.escape(crate)}"\nversion', (REPO / lock).read_text())
             for crate in set_version.crates(REPO)
