@@ -7,7 +7,9 @@ build-backend = "maturin"
 
 [project]
 name = "fastatp"
-version = "0.5.1.dev0"
+# the version is written once, in rust/Cargo.toml; maturin reads it from
+# the fastatp-py crate and spells it for Python (0.5.1-dev.0 -> 0.5.1.dev0)
+dynamic = ["version"]
 description = "Composable atproto (AT Protocol) signed records, authentication and authorization without OAuth or tokens, for agents, workloads, IoT, and people. Public or private via WireGuard-gated peers. An alternative to MCP and A2A."
 readme = "README.md"
 license = { text = "MIT" }

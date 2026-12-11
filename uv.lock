@@ -613,7 +613,6 @@ wheels = [
 
 [[package]]
 name = "fastatp"
-version = "0.5.1.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
@@ -669,7 +668,7 @@ requires-dist = [
     { name = "websockets", specifier = ">=12" },
     { name = "ziglang", marker = "extra == 'dev'", specifier = ">=0.13" },
 ]
-provides-extras = ["fastapi", "dev", "interop"]
+provides-extras = ["dev", "fastapi", "interop"]
 
 [[package]]
 name = "griffe"

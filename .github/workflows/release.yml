@@ -11,8 +11,8 @@
 #   v0.2.0     -> PyPI (environment: pypi), then crates.io (environment:
 #                 crates-io)
 #
-# Both tags go on the same release commit, whose pyproject.toml and crates
-# say 0.2.0; see scripts/release_tag_version.py and CONTRIBUTING.md.
+# Both tags go on the same release commit, whose rust/Cargo.toml says
+# 0.2.0; see scripts/release_tag_version.py and CONTRIBUTING.md.
 #
 # Publishing uses trusted publishing (OpenID Connect) on PyPI and crates.io
 # alike: the publish job proves its identity with a short-lived token minted
@@ -46,9 +46,9 @@ jobs:
 
       - name: Tag must match the package version (an rc tag builds as its rc)
         # vX.Y.Z publishes X.Y.Z; vX.Y.ZrcN builds the same commit as X.Y.ZrcN
-        # for TestPyPI (stamped into pyproject.toml, uv.lock, the crates and
-        # rust/Cargo.lock, this build only); anything else, including a dev
-        # version or a crate at another version, is refused
+        # for TestPyPI (stamped into rust/Cargo.toml and the Cargo locks, this
+        # build only); anything else, including a dev version or a lock left
+        # at another version, is refused
         run: python3 scripts/release_tag_version.py "$GITHUB_REF_NAME"
 
       # the browser peer bundle is built first so it ships inside every
@@ -95,8 +95,8 @@ jobs:
       - name: Verify artifact contents
         run: |
           python3 - <<'PY'
-          import glob, re, tarfile, zipfile, pathlib
-          version = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("pyproject.toml").read_text(), re.M).group(1)
+          import glob, re, subprocess, tarfile, zipfile, pathlib
+          version = subprocess.run(["python3", "scripts/set_version.py", "--show"], capture_output=True, text=True, check=True).stdout.strip()
           bundled = pathlib.Path("fastatp/browser/static/VERSION").read_text().strip()
           assert bundled == version, f"bundle version {bundled} != package {version}"
 

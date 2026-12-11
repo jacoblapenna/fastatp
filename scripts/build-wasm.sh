@@ -51,33 +51,10 @@ wasm-pack build "$CRATE" --mode no-install --target web --release \
 # wasm-pack scaffolding that must not ship inside the wheel
 rm -f "$OUT/.gitignore" "$OUT/package.json" "$OUT/README.md" "$OUT"/LICENSE*
 
-# stamp the bundle with the package version (lockstep is enforced at mount);
-# this runs on the system python3, which can predate tomllib (3.11), so
-# fall back to a regex
-VERSION="$(ROOT="$ROOT" python3 -c '
-import os, pathlib, re
-pyproject = pathlib.Path(os.environ["ROOT"]) / "pyproject.toml"
-try:
-    import tomllib
-    version = tomllib.load(pyproject.open("rb"))["project"]["version"]
-except ModuleNotFoundError:  # system python3 older than 3.11
-    match = re.search(r"^version\s*=\s*\"([^\"]+)\"", pyproject.read_text(), re.M)
-    if match is None:
-        raise SystemExit("build-wasm: no project.version in pyproject.toml")
-    version = match.group(1)
-# bundle_version() is the crate version, compiled in. It must be the same
-# release as the VERSION file written below, in Cargo spelling
-# (0.4.1rc1 -> 0.4.1-rc.1, 0.4.1.dev0 -> 0.4.1-dev.0), or the bundle would
-# say it is a different build from the package it ships in.
-cargo_spelling = re.sub(r"(?:\.(dev)|(rc))(\d+)$", lambda m: f"-{m.group(1) or m.group(2)}.{m.group(3)}", version)
-manifest = pathlib.Path(os.environ["ROOT"]) / "rust" / "crates" / "fastatp-wasm" / "Cargo.toml"
-crate = re.search(r"^version\s*=\s*\"([^\"]+)\"", manifest.read_text(), re.M)
-if crate is None or crate.group(1) != cargo_spelling:
-    raise SystemExit(
-        f"build-wasm: fastatp-wasm is at {crate and crate.group(1)}, but pyproject.toml "
-        f"says {version} ({cargo_spelling} in Cargo spelling)"
-    )
-print(version)
-')"
+# stamp the bundle with the package version, as Python spells it (lockstep
+# is enforced at mount). bundle_version() is the crate version, compiled
+# in, and both come from the one line in rust/Cargo.toml, so they are the
+# same release. The script runs on any system python3.
+VERSION="$(python3 "$ROOT/scripts/set_version.py" --show)"
 printf '%s\n' "$VERSION" > "$OUT/VERSION"
 echo "build-wasm: built $OUT (version $VERSION)"

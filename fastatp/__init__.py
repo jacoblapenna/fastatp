@@ -42,7 +42,7 @@ from fastatp.server.did_server import DIDServer
 from fastatp.server.peer_server import PeerServer, RepoHandle, TunnelIdentityResolver
 
 try:
-    __version__ = _metadata.version("fastatp")  # pyproject.toml is the single source
+    __version__ = _metadata.version("fastatp")  # written once, in rust/Cargo.toml
 except _metadata.PackageNotFoundError:  # pragma: no cover - source tree without an install
     __version__ = "0.0.0"
 
