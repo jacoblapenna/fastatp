@@ -15,6 +15,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-10
+
 ### Added
 
 - A repo can prove that it holds no record at a path, to anyone, as it
@@ -1717,7 +1719,8 @@ First release.
 - A WebAssembly build of the wire-format core (Rust) ships pre-built inside
   the package. Installing never needs a Rust toolchain.
 
-[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/jacoblapenna/fastatp/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/jacoblapenna/fastatp/compare/v0.4.6...v0.5.0
 [0.4.6]: https://github.com/jacoblapenna/fastatp/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/jacoblapenna/fastatp/compare/v0.4.4...v0.4.5

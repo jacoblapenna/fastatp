@@ -17,7 +17,7 @@ members = [
 # spells it for Python (0.5.1.dev0, 0.5.1rc1, 0.5.1). Change it with
 # `python3 scripts/set_version.py`, which also moves the two pins below and
 # refreshes the locks.
-version = "0.5.1-dev.0"
+version = "0.5.1"
 edition = "2021"
 license = "MIT"
 authors = ["Jacob Lapenna"]
@@ -31,5 +31,5 @@ homepage = "https://fastatp.com"
 [workspace.dependencies]
 # `fastatp` pins the two crates it is published with to exactly its own
 # version: the same version as above, always.
-fastatp-core = { path = "crates/fastatp-core", version = "=0.5.1-dev.0" }
-fastatp-macros = { path = "crates/fastatp-macros", version = "=0.5.1-dev.0" }
+fastatp-core = { path = "crates/fastatp-core", version = "=0.5.1" }
+fastatp-macros = { path = "crates/fastatp-macros", version = "=0.5.1" }
