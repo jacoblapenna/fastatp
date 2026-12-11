@@ -328,16 +328,27 @@ it fetches each followed repo whole and queues every record in it for the
 handlers again (a full queue still sheds, as above). That is bandwidth and
 repeated handler calls, and the dial
 above is the answer to the second: a handler that must not act twice keys
-what it did on the record's CID. FastATP does not store a followed repo for
-you. A follower that wants one keeps it itself, from the records and CIDs its
-handlers are given, as a host does for the repos it hosts.
+what it did on the record's CID.
+
+FastATP keeps nothing about a follow between runs, on purpose: it cannot
+know the scale. An app may follow one repo or a hundred million, and what to
+keep about each, and where, is not the library's to decide. So keep it
+yourself, and most apps should: the two short strings below for each follow,
+and the CIDs of the records your handlers have acted on. What the handlers
+were given is a record of what the app saw, and not a whole copy of the
+repo: a delete is not handed to a handler, and a full queue sheds. An app
+that needs the whole present state of a repo follows it with a `RepoMirror`
+of its own, which holds every record and applies every delete. The fetch after a restart
+still comes from the host of a repo your app chose to follow; how far to
+trust that choice is the app's call, and what it saves is how it holds the
+host to what it has already seen.
 
 One thing a builder cannot do from the records alone, so the library gives a
 primitive for it. A signed commit stays validly signed for ever, and a
 follower that holds nothing has nothing to compare a state with: the first
 one it is shown is adopted, however old. An old copy of a repo can hold a
-record its owner has since deleted, and a deleted record is how a delegation
-or a capability is taken back.
+record its owner has since deleted, and the handlers would be given it as
+if it were still there.
 
 - `app.follow_status(did)` is where a follow is: the rev and the tree root
   (`data`) of the commit held, with the last seq and the record count. It is
