@@ -17,32 +17,6 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [0.5.1] - 2026-12-10
 
-### Security
-
-- A follower no longer goes back to an older state of a repo it follows.
-  A signed commit stays validly signed for ever, so the host or relay a
-  follower reads a repo from could send it an old `#sync` event, or an
-  old copy of the repo, again, and the follower (`RepoMirror`, and so
-  `PeerApp`) adopted it: the signature was checked and the rev was not.
-  Nobody else can do this: a follower takes events only from the source
-  its app chose. Records the producer had since deleted came back, and a
-  deleted record is how a capability is revoked, so to that follower a
-  grant that had been taken back was there again. A `#sync` or a checkpoint at a rev older than the commit held,
-  or at the same rev over another tree, is now refused and nothing
-  changes; so is one older than a state an earlier `#sync` named and the
-  follower has yet to fetch. A `#commit` at the rev held or before it is
-  refused as stale too, where it used to be taken for a gap and answered
-  by fetching the repo: a replay can no longer ask for a fetch. Python
-  raises the new `StaleEvent` for an event and `StaleCheckpoint` for a
-  checkpoint; Rust refuses with `SyncError::Stale`. To a refusal handler a
-  stale event is an ordinary bad event, dropped by default; a stale
-  checkpoint is a recovery that failed, as any checkpoint that does not
-  verify is. While a state a `#sync` named is still to be fetched, a
-  `#commit` from before it is stale as well. The very state a follower
-  holds, sent again as a `#sync` or a checkpoint, still changes none of
-  its records. A follower that means to go back
-  to an older state starts a new mirror.
-
 ### Added
 
 - A repo can prove that it holds no record at a path, to anyone, as it
@@ -61,7 +35,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `com.atproto.sync.getRecord` returns for a record that does not exist.
   Design: `docs/decisions/0013-a-proof-that-a-record-is-not-there.md`.
 - A new follow can be told "nothing older than this", which completes the
-  follower fix above. That fix compares with the commit a follower holds,
+  follower fix below. That fix compares with the commit a follower holds,
   and a follower holds it in memory: started again it held nothing, and
   took the first state it was shown, however old. `follow_status(did)` on
   a `PeerApp` (and `status` on a `RepoMirror`) is where a follow is, as a
@@ -79,6 +53,31 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A follower no longer goes back to an older state of a repo it follows.
+  A signed commit stays validly signed for ever, so the host or relay a
+  follower reads a repo from could send it an old `#sync` event, or an
+  old copy of the repo, again, and the follower (`RepoMirror`, and so
+  `PeerApp`) adopted it: the signature was checked and the rev was not.
+  Nobody else can do this: a follower takes events only from the source
+  its app chose. Records the producer had since deleted came back, and
+  the follower's handlers were given them again. This is about what a
+  follower believes a repo holds, and not about access: a capability is
+  read by the doorman of the repo it sits in, never by a follower. A
+  `#sync` or a checkpoint at a rev older than the commit held,
+  or at the same rev over another tree, is now refused and nothing
+  changes; so is one older than a state an earlier `#sync` named and the
+  follower has yet to fetch. A `#commit` at the rev held or before it is
+  refused as stale too, where it used to be taken for a gap and answered
+  by fetching the repo: a replay can no longer ask for a fetch. Python
+  raises the new `StaleEvent` for an event and `StaleCheckpoint` for a
+  checkpoint; Rust refuses with `SyncError::Stale`. To a refusal handler a
+  stale event is an ordinary bad event, dropped by default; a stale
+  checkpoint is a recovery that failed, as any checkpoint that does not
+  verify is. While a state a `#sync` named is still to be fetched, a
+  `#commit` from before it is stale as well. The very state a follower
+  holds, sent again as a `#sync` or a checkpoint, still changes none of
+  its records. A follower that means to go back
+  to an older state starts a new mirror.
 - A repo CAR that lacks a record's block is refused, where it was read as
   the whole repo. Everything that reads a whole repo walked the signed
   tree and never asked whether the records it names came along: a CAR cut
