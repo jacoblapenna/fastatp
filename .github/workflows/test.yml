@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python }}
@@ -127,7 +127,7 @@ jobs:
           scripts/install-wasm-tools.sh "$RUNNER_TEMP/wasm-tools"
           echo "$RUNNER_TEMP/wasm-tools" >> "$GITHUB_PATH"
       - run: scripts/build-wasm.sh
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.11"
@@ -167,7 +167,7 @@ jobs:
           scripts/install-wasm-tools.sh "$RUNNER_TEMP/wasm-tools"
           echo "$RUNNER_TEMP/wasm-tools" >> "$GITHUB_PATH"
       - run: scripts/build-wasm.sh
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -196,7 +196,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -267,12 +267,12 @@ jobs:
           scripts/install-wasm-tools.sh "$RUNNER_TEMP/wasm-tools"
           echo "$RUNNER_TEMP/wasm-tools" >> "$GITHUB_PATH"
       - run: scripts/build-wasm.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # bumped by hand (Dependabot can't update it)
           node-version: "22.23.4"
       - run: node rust/crates/fastatp-wasm/smoke.mjs
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -309,7 +309,7 @@ jobs:
         run: |
           scripts/install-goat.sh "$RUNNER_TEMP/goat"
           echo "$RUNNER_TEMP/goat" >> "$GITHUB_PATH"
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -388,7 +388,7 @@ jobs:
         run: |
           unshare --user --net --map-root-user bash -c \
             'ip link add wgci type wireguard && wg show wgci && ip link del wgci'
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -508,7 +508,7 @@ jobs:
           rm -rf "$LAB_CACHE"
           mv "$LAB_CACHE-new" "$LAB_CACHE"
           echo "the lab's image: built in ${SECONDS}s"
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -583,7 +583,7 @@ jobs:
           pattern: junit-*
           merge-multiple: true
           path: ${{ runner.temp }}/junit/
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
