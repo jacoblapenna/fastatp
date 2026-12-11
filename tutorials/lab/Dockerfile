@@ -15,7 +15,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY rust-toolchain.toml pyproject.toml ./
-COPY scripts/wasm-tools.env scripts/install-wasm-tools.sh scripts/build-wasm.sh ./scripts/
+COPY scripts/wasm-tools.env scripts/install-wasm-tools.sh scripts/build-wasm.sh scripts/set_version.py ./scripts/
 COPY rust/Cargo.lock ./rust/
 RUN scripts/install-wasm-tools.sh /opt/wasm-tools   # checks wasm-bindgen against Cargo.lock
 COPY rust ./rust

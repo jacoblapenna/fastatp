@@ -328,16 +328,27 @@ it fetches each followed repo whole and queues every record in it for the
 handlers again (a full queue still sheds, as above). That is bandwidth and
 repeated handler calls, and the dial
 above is the answer to the second: a handler that must not act twice keys
-what it did on the record's CID. FastATP does not store a followed repo for
-you. A follower that wants one keeps it itself, from the records and CIDs its
-handlers are given, as a host does for the repos it hosts.
+what it did on the record's CID.
+
+FastATP keeps nothing about a follow between runs, on purpose: it cannot
+know the scale. An app may follow one repo or a hundred million, and what to
+keep about each, and where, is not the library's to decide. So keep it
+yourself, and most apps should: the two short strings below for each follow,
+and the CIDs of the records your handlers have acted on. What the handlers
+were given is a record of what the app saw, and not a whole copy of the
+repo: a delete is not handed to a handler, and a full queue sheds. An app
+that needs the whole present state of a repo follows it with a `RepoMirror`
+of its own, which holds every record and applies every delete. The fetch after a restart
+still comes from the host of a repo your app chose to follow; how far to
+trust that choice is the app's call, and what it saves is how it holds the
+host to what it has already seen.
 
 One thing a builder cannot do from the records alone, so the library gives a
 primitive for it. A signed commit stays validly signed for ever, and a
 follower that holds nothing has nothing to compare a state with: the first
 one it is shown is adopted, however old. An old copy of a repo can hold a
-record its owner has since deleted, and a deleted record is how a delegation
-or a capability is taken back.
+record its owner has since deleted, and that record can reach a handler as
+if it were still there.
 
 - `app.follow_status(did)` is where a follow is: the rev and the tree root
   (`data`) of the commit held, with the last seq and the record count. It is
@@ -355,6 +366,53 @@ or a capability is taken back.
 A status saved a while ago is still a floor: it bounds how far back a follow
 can be taken, to the moment of the save. Save it as often as that bound
 matters to the application.
+
+### Resolving a DID somebody else chose
+
+A `did:web` names a host its author chose, and resolving it is a GET to that
+host. A peer resolves the DIDs it follows, and its builder chose those, so
+there is nothing to guard: a peer on a private network resolves its
+neighbours at private addresses, and that is the product working.
+
+No stranger can make a peer fetch anything through the library alone: a
+peer resolves a DID because its app followed it, or because its app chose to
+check a proof. An app that takes proofs from strangers has made that choice
+for every DID a stranger can name. A proof names its own signer, so checking
+it makes a request wherever that DID points. The one such door FastATP
+ships is push intake (`enable_push_intake`), off unless the app turns it on:
+a pushed proof signed by a `did:web` is resolved before the push policy sees
+it (a `did:key` needs no fetch). FastATP does not decide the rest for the
+app. It is a public request that makes the app do work, and is guarded like
+any other:
+
+- **Where the request goes.** There are two cases, and they differ.
+  - A DID that names loopback itself (`did:web:localhost%3A8080`, or
+    `127.0.0.1`, or `::1`) is fetched over plain HTTP, because that is how a
+    peer is developed on one machine. Handed over by a stranger, it is a GET
+    to a port on the app's own machine. A `host_policy` that refuses those
+    names stops it, and an app that takes DIDs from strangers sets one.
+  - Every other name is fetched over HTTPS, and the name's owner chooses
+    where it points, a private address beside the app included. The
+    certificate is checked against the name, so a service at that address
+    which holds no certificate for the name gets a connection and a failed
+    handshake, and never a request. What the stranger can learn is whether
+    something answered there. `host_policy` judges the name and does not see
+    the address it points at; an app that minds even the connection stops it
+    at the network, where a rule on outbound traffic covers every request the
+    app makes and not only this one.
+
+  What comes back is used only if it is that DID's own document (its `id`
+  must be the DID asked for), so a stranger gains no say over anybody else's
+  keys. A `ContinuityResolver` makes a second request, for the chain of a
+  DID that names a twin, and it is guarded apart from the first: Python's
+  `chain_fetch=`, and in Rust the `Fetch` the `ContinuityResolver` is built
+  with.
+- **How many.** If many peers can each be handed the same DID, they all GET
+  the same host at once, and whoever handed it out has borrowed them to
+  flood it. One stranger can also hand one app many DIDs. Limit how much a
+  stranger can make the app resolve, as it limits anything else a stranger
+  can ask of it. The resolver's cache answers repeats of a DID it already
+  holds, and nothing else.
 
 ## Conveniences & composition patterns
 

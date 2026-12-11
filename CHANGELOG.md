@@ -15,57 +15,6 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
-### Security
-
-- A resolver can be told to fetch only from public addresses. A
-  `did:web` names a host its author chose, and where that name points is
-  the author's choice too, so a peer that resolves DIDs for strangers
-  could be made to send a request to its own loopback, to a private
-  address beside it, or to a cloud metadata address. `host_policy` could
-  not stop that: it sees the name, and a public name can point anywhere.
-  Python: `WebResolver(public_addresses_only=True)`, and the same argument
-  on `ContinuityResolver` for the chain it fetches and for its default
-  base (a base you pass is configured by itself). Rust:
-  `HttpFetch::public_addresses_only()`, which fails a fetch with
-  `FetchError::NotPublic`, and `resolver::is_public_address` for a `Fetch`
-  of your own. A host that is, or whose name resolves to, a loopback,
-  private, link-local, carrier-NAT, documentation or multicast address
-  does not resolve; an IPv6 address that carries an IPv4 one is judged by
-  that one; a name with any such address is refused whole. The request
-  then goes to the address that was checked, with the certificate still
-  checked against the name, so a second lookup cannot answer differently.
-  Only addresses handed out for the internet count as public, so the
-  reserved and single-protocol IPv6 ranges are refused too. No redirect is
-  followed with it on. A refused host does not resolve, which a chain of
-  resolvers reads as a miss, as it does a host `host_policy` refuses: every
-  resolver in a chain that fetches needs the setting.
-  It is off unless asked for: peers on one private network resolve each
-  other at private addresses, and that keeps working unchanged. Turn it on
-  where strangers choose the DIDs. In Rust, proxies from the environment
-  are not used with it.
-- A follower no longer goes back to an older state of a repo it follows.
-  A signed commit stays validly signed for ever, so anyone who once saw an
-  old `#sync` event, or an old copy of the repo, could send it to a
-  follower again, and the follower (`RepoMirror`, and so `PeerApp`)
-  adopted it: the signature was checked and the rev was not. Records the
-  producer had since deleted came back, and a deleted record is how a
-  capability is revoked, so a revoked grant could be granted again to that
-  follower. A `#sync` or a checkpoint at a rev older than the commit held,
-  or at the same rev over another tree, is now refused and nothing
-  changes; so is one older than a state an earlier `#sync` named and the
-  follower has yet to fetch. A `#commit` at the rev held or before it is
-  refused as stale too, where it used to be taken for a gap and answered
-  by fetching the repo: a replay can no longer ask for a fetch. Python
-  raises the new `StaleEvent` for an event and `StaleCheckpoint` for a
-  checkpoint; Rust refuses with `SyncError::Stale`. To a refusal handler a
-  stale event is an ordinary bad event, dropped by default; a stale
-  checkpoint is a recovery that failed, as any checkpoint that does not
-  verify is. While a state a `#sync` named is still to be fetched, a
-  `#commit` from before it is stale as well. The very state a follower
-  holds, sent again as a `#sync` or a checkpoint, still changes none of
-  its records. A follower that means to go back
-  to an older state starts a new mirror.
-
 ### Added
 
 - A repo can prove that it holds no record at a path, to anyone, as it
@@ -84,7 +33,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `com.atproto.sync.getRecord` returns for a record that does not exist.
   Design: `docs/decisions/0013-a-proof-that-a-record-is-not-there.md`.
 - A new follow can be told "nothing older than this", which completes the
-  follower fix above. That fix compares with the commit a follower holds,
+  follower fix below. That fix compares with the commit a follower holds,
   and a follower holds it in memory: started again it held nothing, and
   took the first state it was shown, however old. `follow_status(did)` on
   a `PeerApp` (and `status` on a `RepoMirror`) is where a follow is, as a
@@ -102,19 +51,49 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A follower no longer goes back to an older state of a repo it follows.
+  A signed commit stays validly signed for ever, so the host or relay a
+  follower reads a repo from could send it an old `#sync` event, or an
+  old copy of the repo, again, and the follower (`RepoMirror`, and so
+  `PeerApp`) adopted it: the signature was checked and the rev was not.
+  Nobody else can do this: a follower takes events only from the source
+  its app chose. Records the producer had since deleted came back, and
+  the follower's handlers were given them again. This is about what a
+  follower believes a repo holds, and not about access: who gets in is
+  decided by the doorman of the repo a capability sits in, and a follower
+  shown a capability record decides nothing with it. A
+  `#sync` or a checkpoint at a rev older than the commit held,
+  or at the same rev over another tree, is now refused and nothing
+  changes; so is one older than a state an earlier `#sync` named and the
+  follower has yet to fetch. A `#commit` at the rev held or before it is
+  refused as stale too, where it used to be taken for a gap and answered
+  by fetching the repo: a replay can no longer ask for a fetch. Python
+  raises the new `StaleEvent` for an event and `StaleCheckpoint` for a
+  checkpoint; Rust refuses with `SyncError::Stale`. To a refusal handler a
+  stale event is an ordinary bad event, dropped by default; a stale
+  checkpoint is a recovery that failed, as any checkpoint that does not
+  verify is. While a state a `#sync` named is still to be fetched, a
+  `#commit` from before it is stale as well. The very state a follower
+  holds, sent again as a `#sync` or a checkpoint, still changes none of
+  its records. A follower that means to go back
+  to an older state starts a new mirror.
 - A repo CAR that lacks a record's block is refused, where it was read as
   the whole repo. Everything that reads a whole repo walked the signed
   tree and never asked whether the records it names came along: a CAR cut
   off after its tree nodes was taken as the repo, with paths whose records
   could not be read. A follower that loaded such a checkpoint held those
   paths, and `PeerApp` passed over the records it could not read without a
-  word, so a host could keep records from ever reaching their handlers by
-  serving a short `getRepo`. Now `Repo.read_car`, `import_car` and a
+  word. A host can always keep records back by serving nothing; what was
+  wrong is that a short `getRepo` passed for the whole repo, so the
+  follower had no reason to think anything was missing. Now `Repo.read_car`, `import_car` and a
   follower's checkpoint load refuse it (Python `RepoError`; Rust
   `RepoError::MissingBlock` and `MstError::MissingBlock`), and a `#sync`
   that brings the tree without the records is a state to fetch, as one
   that brings no tree is. A `#commit` was already held to the records its
   ops name. Found by the property tests.
+- A base resolver passed to Python's `ContinuityResolver` is the one used,
+  whatever its truth value. An object that counts as false (one with a
+  length of zero, say) was passed over for the default resolver.
 - The links a repo is built from are read only as the repository spec
   writes them. A commit's `data` and `prev`, and a tree node's links to
   the nodes under it, are CIDv1 with the DAG-CBOR codec and a SHA-256
@@ -128,6 +107,15 @@ To upgrade safely within one minor line, pin with `~=`, for example
   link to a record is left as it was, since the spec keeps reading those
   lenient, and so is the `ref` of a blob. FastATP has only ever written
   the one kind, so nothing it wrote is affected.
+- Three small readings now match the atproto reference. A blob `accept`
+  pattern such as `image/*` matched a `mimeType` with no subtype (`image`);
+  it now matches only what starts `image/`. A lexicon document whose `ref`
+  holds two `#` (`com.example.thing#a#b`) was accepted and is now refused
+  when the document is checked, in a `ref` and in a union's `refs`, by
+  the Rust core and by Python's `LexiconDoc`. And a
+  CAR block addressed by a hash other than SHA-256 was refused as a block
+  that "does not hash to its CID", which is not what was wrong with it; it
+  is refused as an unsupported hash (Rust `CarError::UnsupportedHash`).
 - A commit block is read only as exactly what was signed. A commit's
   signature is over every field but `sig`, and FastATP checked it over a
   fixed set of fields it rebuilt, so two changes to a signed block went

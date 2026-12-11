@@ -1,6 +1,6 @@
 [package]
 name = "fastatp"
-version = "0.5.1-dev.0"
+version.workspace = true
 description = "Signed records between sovereign peers on atproto (AT Protocol): the Rust front end of FastATP"
 documentation = "https://docs.rs/fastatp"
 readme = "README.md"
@@ -41,7 +41,6 @@ http = [
     "tokio/time",
     "tokio/rt",
     "tokio/sync",
-    "tokio/net",
     "dep:tokio-tungstenite",
     "dep:futures-util",
 ]
@@ -53,10 +52,11 @@ http = [
 axum = ["dep:axum", "dep:tokio"]
 
 [dependencies]
-# Exact pin: the two crates are released together under one version, and
+# Pinned exactly to this crate's own version, in the workspace manifest
+# beside it: the crates are released together under one version, and
 # `fastatp` is the crate to depend on (see README.md).
-fastatp-core = { path = "../fastatp-core", version = "=0.5.1-dev.0" }
-fastatp-macros = { path = "../fastatp-macros", version = "=0.5.1-dev.0", optional = true }
+fastatp-core = { workspace = true }
+fastatp-macros = { workspace = true, optional = true }
 thiserror = "2"
 serde_json = "1"
 data-encoding = "2"

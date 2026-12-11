@@ -163,6 +163,12 @@ impl Cid {
         &self.raw[off..]
     }
 
+    /// Whether the CID's hash is SHA-256 with its 32 bytes: the one hash
+    /// this crate computes, so the one it can check a block against.
+    pub fn is_sha256(&self) -> bool {
+        self.multihash().len() == 34 && self.multihash()[..2] == [SHA2_256 as u8, 32]
+    }
+
     /// The binary CIDv1 form.
     pub fn to_bytes(&self) -> Vec<u8> {
         self.raw.clone()

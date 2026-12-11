@@ -507,11 +507,11 @@ impl Event {
     /// rev and tree root of the commit it holds (None when it holds
     /// nothing yet), and `what` names the thing checked in the error.
     ///
-    /// A signed commit stays validly signed for ever, so anyone who once
-    /// saw an old `#sync` or an old copy of the repo can send it again.
-    /// The signature says who wrote the state, never that it is the
-    /// latest: the rev says that. A deleted record is how a capability is
-    /// revoked, so a follower that went back would grant it again.
+    /// A signed commit stays validly signed for ever, so the host or relay
+    /// a follower reads from can send an old `#sync`, or an old copy of the
+    /// repo, again. The signature says who wrote the state, never that it
+    /// is the latest: the rev says that. A follower that went back would
+    /// hold records their owner has since deleted.
     ///
     /// The same rev over the same tree is let through: a stream that
     /// reconnects may send an event twice, and that changes nothing.
