@@ -32,6 +32,9 @@ from markdown_it.token import Token
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import site_api  # beside this file, not an installed package
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import set_version  # the repo's own script, which knows where the version is
+
 ROOT = Path(__file__).resolve().parent.parent
 HERE = Path(__file__).resolve().parent
 SITE = "https://fastatp.com"
@@ -42,6 +45,8 @@ BRAND_SRC = ROOT / "tutorials/conductor/src/brand"
 BRAND_FILES = ("favicon.svg", "lockup-dark.svg", "lockup-light.svg")
 
 PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+# the version is written once, in rust/Cargo.toml, not in pyproject.toml
+VERSION = set_version.python_spelling(set_version.read(ROOT))
 
 # Top-level files and where they live on the site. docs/ and its ADRs are
 # found by globbing, so a new doc becomes a page without touching this.
@@ -756,7 +761,7 @@ def json_ld() -> str:
         "codeRepository": GITHUB,
         "programmingLanguage": ["Rust", "Python"],
         "license": "https://spdx.org/licenses/MIT.html",
-        "version": PROJECT["version"],
+        "version": VERSION,
     }
     return f'<script type="application/ld+json">{json.dumps(data)}</script>'
 
