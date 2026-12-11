@@ -43,6 +43,15 @@ uv run python website/build.py --serve   # and serves it on :8000
   and LinkedIn ignore SVG), and every page names its card in `og:image`.
   With no Chrome installed the pages are built without cards;
   `--require-cards`, which the deploy passes, fails the build instead.
+- The landing page's video is drawn by `video/crud_flipped.py`, which
+  writes `video/crud-flipped.svg`: one SVG that animates itself, so the
+  README shows it as an image. `video/render.py` steps that SVG frame by
+  frame in a headless Chrome and encodes `crud-flipped.mp4` with `ffmpeg`,
+  keeping one frame as `crud-flipped.png`, the still the page shows first
+  and when motion is reduced. To change the video: edit the script, write
+  the SVG, render, and commit all three. A test fails when the SVG is not
+  what the script draws; nothing checks the MP4, so render before you
+  commit.
 - An explainer is a markdown page in `explainers/` with live parts: a
   `<!-- @live name -->` line marks where one goes, and `build.py` writes a
   spot there that reads "This part is live and needs JavaScript" until the

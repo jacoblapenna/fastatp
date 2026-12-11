@@ -299,7 +299,7 @@ class Linker:
 
 
 DEMO_CUE = re.compile(r"<!--\s*@demo\b.*?-->\n?", re.S)
-ATTR = re.compile(r'\b(href|src|srcset)="([^"]*)"')
+ATTR = re.compile(r'\b(href|src|srcset|poster)="([^"]*)"')
 HTML_ID = re.compile(r'\bid="([^"]*)"')
 
 
