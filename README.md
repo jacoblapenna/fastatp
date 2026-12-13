@@ -7,7 +7,7 @@
 </h1>
 
 <p align="center">
-  <strong>A private and public composable atproto PDS, and an alternative to MCP and A2A where work travels as signed records, not calls.</strong>
+  <strong>A framework for building apps and data pipelines on symmetric atproto peers: a public and private composable PDS, and an alternative to MCP and A2A where work travels as signed records, not calls.</strong>
 </p>
 
 <p align="center">
@@ -20,6 +20,10 @@
 
 <p align="center">
   <a href="https://fastatp.com">fastatp.com</a>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/jacoblapenna/fastatp/main/website/video/crud-flipped.svg" alt="Two ways to share data, side by side. Traditional CRUD: a user sends a secret to a server to log in, gets a token back, and sends that token with every create, read, update and delete. FastATP symmetric peers: each peer keeps create, update and delete inside, signs every change with a key that never leaves it, and lets only signed records cross, both ways, which the other peer checks." width="100%">
 </p>
 
 <!-- markdownlint-enable MD033 -->

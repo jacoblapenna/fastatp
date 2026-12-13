@@ -5,8 +5,15 @@
   </picture>
 </h1>
 
-FastATP is a composable atproto personal data server, run as a Rust or
-Python library, that owns its private key and never shares it.
+FastATP is a framework for building apps and data pipelines on symmetric
+atproto peers. A composable personal data server, run as a Rust or Python
+library, that owns its private key and never shares it.
+
+<figure class="film">
+  <video poster="../video/crud-flipped.png" width="1280" height="720" autoplay muted loop playsinline controls aria-label="Two ways to share data, side by side. Traditional CRUD: a user sends a secret to a server to log in, gets a token back, and sends that token with every create, read, update and delete. FastATP symmetric peers: each peer keeps create, update and delete inside, signs every change with a key that never leaves it, and lets only signed records cross, both ways, which the other peer checks."><source src="../video/crud-flipped.mp4" type="video/mp4" media="(prefers-reduced-motion: no-preference)"></video>
+  <img class="still" src="../video/crud-flipped.png" width="1280" height="720" alt="Two ways to share data, side by side. Traditional CRUD: a user sends a secret to a server to log in, gets a token back, and sends that token with every create, read, update and delete. FastATP symmetric peers: each peer keeps create, update and delete inside, signs every change with a key that never leaves it, and lets only signed records cross, both ways, which the other peer checks.">
+  <figcaption>Traditional CRUD sends a secret with every request. FastATP peers keep create, update and delete local, and only signed records cross. <a href="../essays/local-cud-not-remote-crud.md">Read the essay that walks through it.</a></figcaption>
+</figure>
 
 ---
 

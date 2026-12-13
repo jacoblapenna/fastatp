@@ -299,7 +299,7 @@ class Linker:
 
 
 DEMO_CUE = re.compile(r"<!--\s*@demo\b.*?-->\n?", re.S)
-ATTR = re.compile(r'\b(href|src|srcset)="([^"]*)"')
+ATTR = re.compile(r'\b(href|src|srcset|poster)="([^"]*)"')
 HTML_ID = re.compile(r'\bid="([^"]*)"')
 
 
@@ -931,6 +931,10 @@ DESCRIPTIONS = {
     "/resources/no-labels/": (
         "How to read a Lean theorem, and what the proofs behind The switch with no labels "
         "say about any number of switches and any number of wells."
+    ),
+    "/essays/local-cud-not-remote-crud/": (
+        "FastATP flips CRUD: create, update and delete stay local and signed by a key that "
+        "never moves, and only reads cross the wire. What the landing page video has no room for."
     ),
     "/essays/the-switch-with-no-labels/": (
         "A light on two switches, a crystal and a well field: why some answers live only "
