@@ -51,7 +51,8 @@ uv run python website/build.py --serve   # and serves it on :8000
   and when motion is reduced. To change the video: edit the script, write
   the SVG, render, and commit all three. A test fails when the SVG is not
   what the script draws; nothing checks the MP4, so render before you
-  commit.
+  commit. `render.py --slides` writes `video/slides/`, the half
+  frames the essay on the video stops on (`SLIDES` names the seconds).
 - An explainer is a markdown page in `explainers/` with live parts: a
   `<!-- @live name -->` line marks where one goes, and `build.py` writes a
   spot there that reads "This part is live and needs JavaScript" until the

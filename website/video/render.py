@@ -2,12 +2,15 @@
 
     python website/video/render.py           writes crud-flipped.mp4 and crud-flipped.png
     python website/video/render.py --still 51 OUT.png     one frame, at that second
+    python website/video/render.py --slides  writes slides/*.png, the frames in `SLIDES`
 
 `crud_flipped.py` draws the SVG, which plays by itself. This opens it in a
 headless Chrome, holds its animations still, and steps them one frame at a
 time, so the video is the same picture, frame for frame, on any machine. The
 frames go straight to `ffmpeg`, and the frame at `POSTER` seconds is kept as
-the still the page shows before the video plays.
+the still the page shows before the video plays. A slide is one half of one
+frame, the half the essay is talking about, at a second when nothing is in
+flight.
 
 Needs a Chrome or Chromium and `ffmpeg` on the path, and the `websockets`
 package, which fastatp already depends on. Every render adds the whole video
@@ -33,6 +36,16 @@ HERE = Path(__file__).parent
 FPS = 30
 WIDTH, HEIGHT = 1280, 720
 POSTER = crud_flipped.LENGTH - 2  # seconds: the closing frame, with both captions up
+# name, second, and which half of the frame: the stills the essay stops on
+SLIDES = [
+    ("token", 11.5, "left"),
+    ("sign", 31.0, "right"),
+    ("cross", 39.0, "right"),
+    ("tunnel", 46.0, "right"),
+    ("host", 63.4, "right"),
+    ("conversation", 72.4, "right"),
+    ("workloads", 81.2, "right"),
+]
 HOLD = (
     "<style>html,body{margin:0;background:#0a0c0e}svg{display:block;width:100vw;height:100vh}"
     "g[class]{animation-play-state:paused!important;"
@@ -57,20 +70,22 @@ class Tab:
                     raise RuntimeError(f"{method}: {answer['error']}")
                 return answer["result"]
 
-    async def frame(self, second: float) -> bytes:
+    async def frame(self, second: float, side: str | None = None) -> bytes:
         await self.call(
             "Runtime.evaluate",
             expression=f"document.documentElement.style.setProperty('--t', '{second:.4f}')",
         )
-        shot = await self.call("Page.captureScreenshot", format="png")
+        half = {"y": 24, "width": WIDTH // 2, "height": HEIGHT - 60, "scale": 1}
+        clip = {"clip": {"x": 0 if side == "left" else WIDTH // 2, **half}} if side else {}
+        shot = await self.call("Page.captureScreenshot", format="png", **clip)
         return base64.b64decode(shot["data"])
 
 
-async def render(still: tuple[float, Path] | None) -> int:
+async def render(still: tuple[float, Path] | None, slides: bool = False) -> int:
     chrome = next(
         (c for c in ("google-chrome", "chromium", "chromium-browser") if shutil.which(c)), None
     )
-    if chrome is None or (still is None and not shutil.which("ffmpeg")):
+    if chrome is None or (still is None and not slides and not shutil.which("ffmpeg")):
         print("needs a Chrome or Chromium, and ffmpeg, on the path; nothing rendered")
         return 1
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
@@ -116,6 +131,13 @@ async def render(still: tuple[float, Path] | None) -> int:
                     still[1].write_bytes(await tab.frame(still[0]))
                     print(still[1])
                     return 0
+                if slides:
+                    (HERE / "slides").mkdir(exist_ok=True)
+                    for name, second, side in SLIDES:
+                        out = HERE / "slides" / f"{name}.png"
+                        out.write_bytes(await tab.frame(second, side))
+                        print(out)
+                    return 0
                 (HERE / "crud-flipped.png").write_bytes(await tab.frame(POSTER))
                 video = HERE / "crud-flipped.mp4"
                 encoder = subprocess.Popen(
@@ -149,7 +171,7 @@ def main(argv: list[str]) -> int:
     still = None
     if argv[:1] == ["--still"]:
         still = (float(argv[1]), Path(argv[2]))
-    return asyncio.run(render(still))
+    return asyncio.run(render(still, slides=argv[:1] == ["--slides"]))
 
 
 if __name__ == "__main__":
