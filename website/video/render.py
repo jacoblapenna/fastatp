@@ -159,11 +159,17 @@ async def render(still: tuple[float, Path] | None, slides: bool = False) -> int:
                 )  # fmt: skip
                 assert encoder.stdin is not None
                 frames = int(crud_flipped.LENGTH * FPS)
-                for n in range(frames):
-                    encoder.stdin.write(await tab.frame(n / FPS))
-                    if n % 150 == 0:
-                        print(f"frame {n} of {frames}", flush=True)
-                encoder.stdin.close()
+                try:
+                    for n in range(frames):
+                        encoder.stdin.write(await tab.frame(n / FPS))
+                        if n % 150 == 0:
+                            print(f"frame {n} of {frames}", flush=True)
+                    encoder.stdin.close()
+                except BaseException:  # a frame or the pipe failed, or the run was interrupted
+                    encoder.kill()
+                    encoder.wait()
+                    draft.unlink(missing_ok=True)
+                    raise
                 if encoder.wait() != 0:
                     draft.unlink(missing_ok=True)
                     print("ffmpeg failed; the video and its still are as they were")
