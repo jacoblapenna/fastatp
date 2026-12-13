@@ -94,3 +94,23 @@ body { font-size: 17px; line-height: 1.65; }
   --pagefind-ui-font: var(--font-sans);
 }
 #search mark { background: none; color: var(--color-accent-text); font-weight: 600; }
+
+/* The landing page's video. With motion reduced, its last frame stands in. */
+.film { margin: 1.5rem 0; }
+.film video, .film .still {
+  display: block; width: 100%; height: auto;
+  border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+}
+.film .still { display: none; }
+.film figcaption { margin-top: 0.5rem; color: var(--color-text-muted); font-size: 0.9em; text-align: center; }
+.slide { margin: 1.5rem auto; max-width: 32rem; }
+.slide.wide { max-width: none; }
+.slide figcaption { margin-top: 0.5rem; color: var(--color-text-muted); font-size: 0.9em; text-align: center; }
+.slide img {
+  display: block; width: 100%; height: auto;
+  border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .film video { display: none; }
+  .film .still { display: block; }
+}

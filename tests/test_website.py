@@ -439,3 +439,17 @@ def test_the_rust_reference_is_carried_when_cargo_has_built_it(tmp_path: Path) -
             site.build(tmp_path / "needed", require_rust_reference=True)
     finally:
         site.RUST_DOC = real
+
+
+def test_the_landing_page_video_is_the_picture_its_script_draws(built: tuple[Path, list]) -> None:
+    out, _ = built
+    sys.path.insert(0, str(BUILD.parent / "video"))
+    import crud_flipped
+
+    assert crud_flipped.main(["--check"]) == 0, "website/video/crud-flipped.svg is out of date"
+    home = (out / "index.html").read_text()
+    for name in ("crud-flipped.mp4", "crud-flipped.png"):
+        assert f"/website/video/{name}" in home
+        assert (out / "website" / "video" / name).stat().st_size > 0
+    # the README shows the same picture, playing as an image
+    assert "/website/video/crud-flipped.svg" in (out / "readme" / "index.html").read_text()
