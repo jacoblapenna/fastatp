@@ -26,6 +26,7 @@ import sys
 import tempfile
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 import websockets
 
@@ -56,7 +57,7 @@ HOLD = (
 class Tab:
     """One Chrome tab, driven over the DevTools protocol."""
 
-    def __init__(self, socket: websockets.ClientConnection) -> None:
+    def __init__(self, socket: Any) -> None:  # websockets 12 and 15 name its class differently
         self.socket = socket
         self.sent = 0
 
@@ -112,6 +113,9 @@ async def render(still: tuple[float, Path] | None, slides: bool = False) -> int:
                 if port_file.exists() and port_file.read_text().strip():
                     break
                 await asyncio.sleep(0.1)
+            else:
+                print("Chrome did not start within a minute; nothing rendered")
+                return 1
             port = port_file.read_text().split()[0]
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=10) as response:
                 target = next(t for t in json.load(response) if t["type"] == "page")
@@ -138,15 +142,18 @@ async def render(still: tuple[float, Path] | None, slides: bool = False) -> int:
                         out.write_bytes(await tab.frame(second, side))
                         print(out)
                     return 0
-                (HERE / "crud-flipped.png").write_bytes(await tab.frame(POSTER))
+                poster = await tab.frame(POSTER)
                 video = HERE / "crud-flipped.mp4"
+                draft = video.with_suffix(
+                    ".part.mp4"
+                )  # the old video stays until this one is whole
                 encoder = subprocess.Popen(
                     [
                         "ffmpeg", "-y", "-loglevel", "error",
                         "-f", "image2pipe", "-framerate", str(FPS), "-c:v", "png", "-i", "-",
                         "-c:v", "libx264", "-preset", "slow", "-crf", "24",
                         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                        str(video),
+                        str(draft),
                     ],
                     stdin=subprocess.PIPE,
                 )  # fmt: skip
@@ -158,8 +165,11 @@ async def render(still: tuple[float, Path] | None, slides: bool = False) -> int:
                         print(f"frame {n} of {frames}", flush=True)
                 encoder.stdin.close()
                 if encoder.wait() != 0:
-                    print("ffmpeg failed; no video written")
+                    draft.unlink(missing_ok=True)
+                    print("ffmpeg failed; the video and its still are as they were")
                     return 1
+                draft.replace(video)
+                (HERE / "crud-flipped.png").write_bytes(poster)
                 print(video, f"{video.stat().st_size / 1e6:.1f} MB")
                 return 0
         finally:

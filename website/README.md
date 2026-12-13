@@ -45,14 +45,21 @@ uv run python website/build.py --serve   # and serves it on :8000
   `--require-cards`, which the deploy passes, fails the build instead.
 - The landing page's video is drawn by `video/crud_flipped.py`, which
   writes `video/crud-flipped.svg`: one SVG that animates itself, so the
-  README shows it as an image. `video/render.py` steps that SVG frame by
-  frame in a headless Chrome and encodes `crud-flipped.mp4` with `ffmpeg`,
-  keeping one frame as `crud-flipped.png`, the still the page shows first
-  and when motion is reduced. To change the video: edit the script, write
-  the SVG, render, and commit all three. A test fails when the SVG is not
-  what the script draws; nothing checks the MP4, so render before you
-  commit. `render.py --slides` writes `video/slides/`, the half
-  frames the essay on the video stops on (`SLIDES` names the seconds).
+  README shows it as an image. `video/render.py` draws the same picture
+  from the script again (it does not read the SVG file, so an edit made
+  to that file by hand changes nothing), steps it frame by frame in a
+  headless Chrome and encodes `crud-flipped.mp4` with `ffmpeg`, keeping
+  one frame as `crud-flipped.png`, the still the page shows first and
+  when motion is reduced. `render.py --slides` writes `video/slides/`,
+  the half frames the essay on the video stops on (`SLIDES` names the
+  seconds). To change the video: edit the script, write the SVG, render
+  the video, render the slides, and commit all of them. A test fails
+  when the SVG is not what the script draws; nothing checks the MP4 or
+  the slides, so render both before you commit. The video's
+  `<source>` carries `media="(prefers-reduced-motion: no-preference)"`,
+  so a browser that honors it fetches and plays nothing for a reader who
+  asked for less motion; one that ignores it plays the video hidden
+  behind the still, as before. No page script is involved.
 - An explainer is a markdown page in `explainers/` with live parts: a
   `<!-- @live name -->` line marks where one goes, and `build.py` writes a
   spot there that reads "This part is live and needs JavaScript" until the
