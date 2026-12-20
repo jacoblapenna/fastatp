@@ -30,7 +30,16 @@ import random
 import socket
 import ssl
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    ItemsView,
+    Iterable,
+    Iterator,
+    Mapping,
+    ValuesView,
+)
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -404,6 +413,79 @@ class WebSocketFrameSource(FrameSource):
                 if len(body) > self.max_checkpoint:
                     raise RepoError(f"the repo is longer than {self.max_checkpoint} bytes")
             return bytes(body)
+
+
+class _LiveEntries(Mapping[str, CID]):
+    """The records a mirror holds, read from it at each use: the mirror
+    puts a new dict in place with each frame it applies, so a mapping kept
+    from before would go on showing the old one."""
+
+    __slots__ = ("_mirror",)
+
+    def __init__(self, mirror: RepoMirror) -> None:
+        self._mirror = mirror
+
+    def __getitem__(self, path: str) -> CID:
+        return self._mirror.entries[path]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(dict(self._mirror.entries))
+
+    def __len__(self) -> int:
+        return len(self._mirror.entries)
+
+    def __contains__(self, path: object) -> bool:
+        return path in self._mirror.entries
+
+    # one dict throughout, so a frame applied while a loop awaits cannot
+    # take a record out from under it
+    def items(self) -> ItemsView[str, CID]:
+        return dict(self._mirror.entries).items()
+
+    def values(self) -> ValuesView[CID]:
+        return dict(self._mirror.entries).values()
+
+
+class MirrorView:
+    """A read-only view of the verified copy of a followed repo, from
+    :meth:`PeerApp.mirror`: what :class:`RepoMirror` offers to read, and
+    nothing that changes it."""
+
+    __slots__ = ("_mirror",)
+
+    def __init__(self, mirror: RepoMirror) -> None:
+        self._mirror = mirror
+
+    @property
+    def did(self) -> str:
+        return self._mirror.did
+
+    @property
+    def entries(self) -> Mapping[str, CID]:
+        """Every record held, ``collection/rkey`` to its CID. Read-only and
+        live: a mapping kept from this shows each frame once it is applied.
+        ``dict(view.entries)`` is a snapshot to compare against later."""
+        return _LiveEntries(self._mirror)
+
+    def get_record(self, collection: str, rkey: str) -> dict[str, Any] | None:
+        """The record at ``collection/rkey``; None when the producer has no
+        such record."""
+        return self._mirror.get_record(collection, rkey)
+
+    @property
+    def rev(self) -> str | None:
+        return self._mirror.rev
+
+    @property
+    def seq(self) -> int | None:
+        return self._mirror.seq
+
+    @property
+    def status(self) -> FollowStatus | None:
+        return self._mirror.status
+
+    def __repr__(self) -> str:
+        return f"MirrorView({self.did!r}, rev={self.rev!r}, records={len(self._mirror.entries)})"
 
 
 def _host_port(url: str) -> tuple[str, int, bool]:
@@ -1333,6 +1415,28 @@ class PeerApp:
         if producer_did not in self._followed:
             return None
         return self._mirrors[producer_did].status
+
+    def mirror(self, producer_did: str) -> MirrorView | None:
+        """The verified copy of ``producer_did``'s repo this app keeps while
+        it follows it: every record it holds (``entries``), each one
+        (``get_record``), and where it is. None when the producer is not
+        followed.
+
+        It is the latest state the follow has verified, which is not always
+        the producer's present one: a new follow may begin from an older
+        valid copy, and ``follow(newer_than=)`` refuses one older than a
+        state already held. Handlers are told of records created or
+        updated, except those shed to ``on_dropped`` when the queue is full
+        and a CID already seen; the copy is how a builder sees the rest,
+        such as a record its owner deleted: keep ``dict(view.entries)``
+        and compare it with ``entries`` later. It is a live, read-only view:
+        it shows each frame as soon as the follow has applied it, until the
+        follow ends; a later follow of the same producer has a copy of its
+        own, so ask ``mirror()`` again.
+        """
+        if producer_did not in self._followed:
+            return None
+        return MirrorView(self._mirrors[producer_did])
 
     async def unfollow(self, producer_did: str) -> None:
         entry = self._followed.pop(producer_did, None)
