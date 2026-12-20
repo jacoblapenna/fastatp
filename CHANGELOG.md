@@ -59,7 +59,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 - A follower cuts proofs from what it verified: `RepoMirror::prove` and
   `prove_absent` (Rust), `RepoMirror.prove` and `prove_absent` (Python)
-  answer the same CAR the producer's `Repo::prove` would, byte for byte,
+  answer the same CAR the producer's `Repo::prove` and `prove_absent`
+  would, byte for byte,
   checkable with the producer's key alone. A follower can keep the mail
   it was shown without a second repo or a second verification. The tree
   is built once per commit held, when first asked.

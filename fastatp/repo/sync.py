@@ -221,8 +221,9 @@ class RepoMirror:
         # asked about a deprecated key that signed a commit; PeerApp sets it
         self._on_deprecated_key: hooks.DeprecatedKeyHandler | None = None
         # the tree under the commit held, built from the records when a
-        # proof or an export first asks, and kept while that commit is held
-        self._tree: tuple[CID, MemoryBlockStore] | None = None
+        # proof or an export first asks, and kept while that commit and the
+        # very dict of entries it was built from are held
+        self._tree: tuple[CID, dict[str, CID], MemoryBlockStore] | None = None
 
     @property
     def rev(self) -> str | None:
@@ -530,8 +531,15 @@ class RepoMirror:
         """The tree under the commit held, built from the records held the
         first time it is asked for at this commit."""
         assert self.commit is not None
-        if self._tree is not None and self._tree[0] == self.commit.data:
-            return self._tree[1]
+        # every change the mirror takes puts a new dict in place, so the one
+        # the tree came from tells a tree that still fits from a stale one,
+        # whoever replaced it
+        if (
+            self._tree is not None
+            and self._tree[0] == self.commit.data
+            and self._tree[1] is self.entries
+        ):
+            return self._tree[2]
         root, nodes = _core.mst_build(self.entries)
         if root != self.commit.data:
             # only a bug could bring it about: every change held was checked
@@ -540,7 +548,7 @@ class RepoMirror:
         tree = MemoryBlockStore()
         for cid, node in nodes:
             tree.put(cid, node)
-        self._tree = (root, tree)
+        self._tree = (root, self.entries, tree)
         return tree
 
     def get_record(self, collection: str, rkey: str) -> dict[str, Any] | None:
