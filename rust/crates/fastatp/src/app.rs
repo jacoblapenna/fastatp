@@ -99,7 +99,7 @@ use crate::server::{
     Response, FIREHOSE_PATH,
 };
 use crate::signer::BoxFuture;
-use crate::source::{FrameSource, SourceError, WebSocketSource};
+use crate::source::{FrameSource, Health, HealthWatch, SourceError, WebSocketSource};
 use crate::storage::Storage;
 
 /// A verified record, as a handler receives it.
@@ -1079,6 +1079,8 @@ struct Follow {
     status: Arc<Mutex<Option<FollowStatus>>>,
     /// the mirror itself, written only by that task
     mirror: Arc<async_lock::RwLock<RepoMirror>>,
+    /// what the source says of its connection, when it says
+    health: Option<HealthWatch>,
     stop: Arc<Notify>,
     ingest: JoinHandle<()>,
     worker: AbortHandle,
@@ -2033,6 +2035,27 @@ impl PeerApp {
         status
     }
 
+    /// What the source of the follow of `producer_did` says of its
+    /// connection: connected since when, or lost since when, how many
+    /// tries have failed and why the last one did. None when the
+    /// producer is not followed, or its source keeps no
+    /// [`HealthWatch`] ([`WebSocketSource`] keeps one).
+    ///
+    /// [`follow_status`](Self::follow_status) says what is held, which is
+    /// as true of a producer that has written nothing as of one that
+    /// cannot be reached; this tells them apart. The source still keeps
+    /// trying: what to do about a producer lost for long is the
+    /// builder's.
+    pub fn follow_health(&self, producer_did: &str) -> Option<Health> {
+        let followed = lock(&self.inner.followed);
+        followed
+            .live
+            .get(producer_did)?
+            .health
+            .as_ref()
+            .map(HealthWatch::get)
+    }
+
     /// The verified copy of `producer_did`'s repo this app keeps while
     /// it follows it: every record it holds
     /// ([`entries`](RepoMirror::entries)), each one
@@ -2078,6 +2101,7 @@ impl PeerApp {
             }
         }
         source.open().await?;
+        let health = source.health();
 
         let mut mirror = RepoMirror::new(producer_did, self.inner.resolver.clone())
             .accepting(self.inner.accepted.clone())
@@ -2119,6 +2143,7 @@ impl PeerApp {
                         id,
                         status,
                         mirror,
+                        health,
                         stop,
                         ingest,
                         worker,

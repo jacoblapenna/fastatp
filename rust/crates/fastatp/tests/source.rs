@@ -113,3 +113,95 @@ async fn a_source_reads_a_repo_over_connections_it_is_handed() {
     feed.close().await;
     serving.abort();
 }
+
+#[tokio::test]
+async fn a_source_says_when_it_lost_the_producer_and_why() {
+    use fastatp::app::PeerApp;
+    use fastatp::source::Health;
+    use std::sync::atomic::AtomicBool;
+
+    let pen = Signer::generate(SIGNING_ALGORITHM);
+    let repo = Repo::create(pen.did_key(), pen, Storage::memory())
+        .await
+        .unwrap();
+    let did = repo.did().to_owned();
+    let server = PeerServer::builder(repo).build();
+    let (pipes, accepted) = mpsc::unbounded_channel();
+    let router = server.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(Pipes(accepted), router).await });
+
+    let refuse = Arc::new(AtomicBool::new(false));
+    let refusing = refuse.clone();
+    let dial = move |_host: String, _port: u16| {
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let refused = refusing.load(Ordering::SeqCst);
+        let handed = (!refused).then(|| pipes.send(theirs));
+        async move {
+            match handed {
+                Some(Ok(())) => Ok(ours),
+                _ => Err(std::io::Error::other("refused by the test")),
+            }
+        }
+    };
+    let url = format!("ws://[fd5a::1]:2583{FIREHOSE_PATH}");
+    let mut feed = WebSocketSource::new(url.clone())
+        .connector(dial.clone())
+        // a producer that writes nothing for this long is taken for lost
+        .recv_timeout(Some(Duration::from_millis(300)))
+        .max_backoff(Duration::from_millis(100));
+    let watch = feed.health().unwrap();
+    assert_eq!(watch.get(), Health::Idle);
+    feed.open().await.unwrap();
+    assert!(matches!(watch.get(), Health::Connected { .. }));
+
+    // the producer goes quiet, and then every try is refused: the source
+    // keeps trying, and says so
+    refuse.store(true, Ordering::SeqCst);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1_500), feed.next())
+            .await
+            .is_err()
+    );
+    match watch.get() {
+        Health::Lost {
+            attempts, reason, ..
+        } => {
+            assert!(attempts >= 2, "{attempts}");
+            assert!(reason.contains("refused by the test"), "{reason}");
+        }
+        other => panic!("not lost: {other:?}"),
+    }
+    feed.close().await;
+    assert_eq!(watch.get(), Health::Closed);
+
+    // a connection that never opens fails at the time limit
+    let mut stuck = WebSocketSource::new(url.clone())
+        .connector(|_host: String, _port: u16| {
+            std::future::pending::<std::io::Result<DuplexStream>>()
+        })
+        .connect_timeout(Duration::from_millis(200));
+    let refused = stuck.open().await.unwrap_err();
+    assert!(refused.to_string().contains("not open in"), "{refused}");
+    assert!(matches!(
+        stuck.health().unwrap().get(),
+        Health::Lost { attempts: 1, .. }
+    ));
+
+    // a PeerApp hands on what its follow's source says
+    refuse.store(false, Ordering::SeqCst);
+    let pen = Signer::generate(SIGNING_ALGORITHM);
+    let own = Repo::create(pen.did_key(), pen, Storage::memory())
+        .await
+        .unwrap();
+    let app = PeerApp::new(PeerServer::new(own), KeyResolver);
+    assert!(app.follow_health(&did).is_none());
+    app.follow(&did, WebSocketSource::new(url).connector(dial))
+        .await
+        .unwrap();
+    assert!(matches!(
+        app.follow_health(&did),
+        Some(Health::Connected { .. })
+    ));
+    app.close().await;
+    serving.abort();
+}

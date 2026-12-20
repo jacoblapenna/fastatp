@@ -184,6 +184,31 @@ class _Registration:
     lexicon_cls: type[Lexicon]
 
 
+@dataclass(frozen=True)
+class SourceHealth:
+    """What a source knows about its connection to the producer. A source
+    that keeps going for ever, as :class:`WebSocketFrameSource` does, still
+    knows whether it is getting anywhere: this is how it says so.
+
+    ``state`` is ``"idle"`` (not opened yet), ``"connected"`` (since
+    ``since``), ``"lost"`` (not connected and trying: since ``since``,
+    ``attempts`` tries have failed, the last for ``reason``) or
+    ``"closed"``.
+    """
+
+    state: str
+    since: datetime | None = None
+    attempts: int = 0
+    reason: str | None = None
+
+    def failed(self, reason: str) -> SourceHealth:
+        """The health after a try that failed, or a connection lost: the
+        first one starts the count, the rest add to it."""
+        if self.state == "lost":
+            return SourceHealth("lost", self.since, self.attempts + 1, reason)
+        return SourceHealth("lost", datetime.now(UTC), 1, reason)
+
+
 class FrameSource:
     """A source of firehose frame bytes for one producer.
 
@@ -201,6 +226,13 @@ class FrameSource:
 
     async def close(self) -> None:  # pragma: no cover - interface
         ...
+
+    @property
+    def health(self) -> SourceHealth | None:
+        """What the source knows of its connection, read while iteration
+        waits for a frame. None unless the source keeps track;
+        :meth:`PeerApp.follow_health` hands it on."""
+        return None
 
     async def checkpoint(self, did: str) -> bytes | None:
         """Fetch a full current-state CAR for ``did`` (the ``getRepo`` body).
@@ -273,8 +305,14 @@ class WebSocketFrameSource(FrameSource):
         max_backoff: float = 64.0,
         max_checkpoint: int = 64 * 1024 * 1024,
         connector: Callable[[str, int], Awaitable[socket.socket]] | None = None,
+        connect_timeout: float = 10.0,
     ) -> None:
         self.url = url
+        #: how long opening a connection may take, the connector's part and
+        #: the WebSocket handshake together; a try that takes longer fails,
+        #: and the source tries again as after any failure
+        self.connect_timeout = connect_timeout
+        self._health = SourceHealth("idle")
         self.max_checkpoint = max_checkpoint
         self.connector = connector
         self.cursor = start_cursor
@@ -293,7 +331,22 @@ class WebSocketFrameSource(FrameSource):
     def advance(self, cursor: int) -> None:
         self.cursor = cursor
 
+    @property
+    def health(self) -> SourceHealth:
+        return self._health
+
     async def _connect(self) -> None:
+        try:
+            await asyncio.wait_for(self._open_socket(), self.connect_timeout)
+        except TimeoutError:
+            self._health = self._health.failed(f"not open in {self.connect_timeout:g}s")
+            raise
+        except Exception as e:
+            self._health = self._health.failed(str(e) or type(e).__name__)
+            raise
+        self._health = SourceHealth("connected", datetime.now(UTC))
+
+    async def _open_socket(self) -> None:
         import websockets
 
         url = self._full_url()
@@ -332,11 +385,12 @@ class WebSocketFrameSource(FrameSource):
         attempt = 0
         while not self._closed:
             try:
-                while not self._closed:
+                while not self._closed and self._ws is not None:
+                    ws = self._ws
                     message = await (
-                        asyncio.wait_for(self._ws.recv(), self.recv_timeout)
+                        asyncio.wait_for(ws.recv(), self.recv_timeout)
                         if self.recv_timeout is not None
-                        else self._ws.recv()
+                        else ws.recv()
                     )
                     attempt = 0  # a delivered frame proves the link is live
                     if isinstance(message, bytes):
@@ -348,13 +402,16 @@ class WebSocketFrameSource(FrameSource):
                 # be there when it does. The websockets library calls all
                 # three "OK"; they are told apart here
                 if self._closed or (e.rcvd is not None and e.rcvd.code == 1000):
+                    self._health = SourceHealth("closed")
                     return
+                self._health = self._health.failed(f"closed without saying it is done ({e})")
                 log.warning(
                     "peerapp: %s closed its firehose without saying it is done (%s); reconnecting",
                     self.url,
                     e,
                 )
             except TimeoutError:
+                self._health = self._health.failed(f"no frame in {self.recv_timeout:g}s")
                 log.warning(
                     "peerapp: no frame from %s in %.0fs; reconnecting (alive-but-"
                     "silent servers are invisible to WS pings)",
@@ -366,21 +423,37 @@ class WebSocketFrameSource(FrameSource):
                     return
                 if not self._reconnectable(e):
                     raise
+                self._health = self._health.failed(str(e) or type(e).__name__)
                 log.warning("peerapp: firehose transport error (%s); reconnecting", e)
             if self._closed:
                 return
-            # capped exponential backoff with jitter; resumes at self.cursor,
-            # which advance() has been keeping fresh
-            delay = min(2.0**attempt, self.max_backoff) + random.uniform(0, 0.5)
-            attempt += 1
-            await asyncio.sleep(delay)
-            try:
-                await self._connect()
-            except Exception as e:  # connect failures loop back into backoff
-                log.warning("peerapp: firehose reconnect failed (%s); backing off", e)
+            # the lost connection is let go, never read again: a silent one
+            # may still be open, and a failed reconnect must not fall back
+            # to waiting on it
+            self._drop()
+            while not self._closed:
+                # capped exponential backoff with jitter; resumes at
+                # self.cursor, which advance() has been keeping fresh
+                delay = min(2.0**attempt, self.max_backoff) + random.uniform(0, 0.5)
+                attempt += 1
+                await asyncio.sleep(delay)
+                try:
+                    await self._connect()
+                    break
+                except Exception as e:  # connect failures loop back into backoff
+                    log.warning("peerapp: firehose reconnect failed (%s); backing off", e)
+
+    def _drop(self) -> None:
+        """Let the open connection go at once, without a closing handshake a
+        producer that went silent would never answer."""
+        ws, self._ws = self._ws, None
+        transport = getattr(ws, "transport", None)
+        if transport is not None:
+            transport.abort()
 
     async def close(self) -> None:
         self._closed = True  # wins over any pending backoff/reconnect
+        self._health = SourceHealth("closed")
         if self._ws is not None:
             await self._ws.close()
             self._ws = None
@@ -1415,6 +1488,21 @@ class PeerApp:
         if producer_did not in self._followed:
             return None
         return self._mirrors[producer_did].status
+
+    def follow_health(self, producer_did: str) -> SourceHealth | None:
+        """What the source of the follow of ``producer_did`` says of its
+        connection: connected since when, or lost since when, how many tries
+        have failed and why the last one did. None when the producer is not
+        followed, or its source keeps no health
+        (:class:`WebSocketFrameSource` keeps one).
+
+        :meth:`follow_status` says what is held, which is as true of a
+        producer that has written nothing as of one that cannot be reached;
+        this tells them apart. The source still keeps trying: what to do
+        about a producer lost for long is the builder's.
+        """
+        entry = self._followed.get(producer_did)
+        return entry[1].health if entry is not None else None
 
     def mirror(self, producer_did: str) -> MirrorView | None:
         """The verified copy of ``producer_did``'s repo this app keeps while
