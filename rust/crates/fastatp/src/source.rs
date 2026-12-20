@@ -121,18 +121,23 @@ pub trait FrameSource: Send {
 }
 
 #[cfg(feature = "http")]
-pub use websocket::WebSocketSource;
+pub use websocket::{Connection, WebSocketSource};
 
 #[cfg(feature = "http")]
 mod websocket {
+    use std::future::Future;
+    use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use futures_util::StreamExt;
+    use http_body_util::BodyExt;
+    use tokio::io::{AsyncRead, AsyncWrite};
     use tokio::net::TcpStream;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
     use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
     use tokio_tungstenite::tungstenite::Message;
-    use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStream};
+    use tokio_tungstenite::{client_async_tls_with_config, MaybeTlsStream, WebSocketStream};
 
     use fastatp_core::serve::SEQ_HEADER;
     use tokio::time::Instant;
@@ -146,7 +151,44 @@ mod websocket {
     /// The most a checkpoint may weigh unless the builder says otherwise.
     const MAX_CHECKPOINT: usize = 64 * 1024 * 1024;
 
-    type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+    /// A connection a source reads through: any byte stream that is
+    /// `AsyncRead + AsyncWrite`, such as a TCP stream through a WireGuard
+    /// device that lives inside the program. What
+    /// [`WebSocketSource::connector`] hands over.
+    pub trait Connection: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
+
+    impl<T> Connection for T where T: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
+
+    /// Opens a connection to a host and port.
+    type Dial = Arc<
+        dyn Fn(String, u16) -> BoxFuture<'static, std::io::Result<Box<dyn Connection>>>
+            + Send
+            + Sync,
+    >;
+
+    type Socket = WebSocketStream<MaybeTlsStream<Box<dyn Connection>>>;
+
+    /// A connection through the operating system's network.
+    async fn kernel(host: String, port: u16) -> std::io::Result<Box<dyn Connection>> {
+        let stream = TcpStream::connect((host.as_str(), port)).await?;
+        Ok(Box::new(stream))
+    }
+
+    /// The host (an IPv6 address without its brackets) and port an
+    /// address reaches, the port from its scheme when it names none.
+    fn host_port(uri: &hyper::Uri) -> Option<(String, u16)> {
+        let host = uri.host()?;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host);
+        let port = uri.port_u16().or(match uri.scheme_str()? {
+            "ws" | "http" => Some(80),
+            "wss" | "https" => Some(443),
+            _ => None,
+        })?;
+        Some((host.to_owned(), port))
+    }
 
     /// A firehose read over a WebSocket.
     ///
@@ -173,7 +215,10 @@ mod websocket {
     /// ends it: [`next`](FrameSource::next) answers with none. One that
     /// says it is going away or restarting is reconnected to.
     ///
-    /// It runs on tokio, as the `http` feature does.
+    /// It reaches the producer through the operating system's network
+    /// unless it is given a [`connector`](Self::connector): then every
+    /// connection, the stream's and the checkpoint's, is one the builder
+    /// opens. It runs on tokio, as the `http` feature does.
     pub struct WebSocketSource {
         url: String,
         cursor: Option<i64>,
@@ -182,6 +227,7 @@ mod websocket {
         recv_timeout: Option<Duration>,
         max_backoff: Duration,
         client: Option<crate::http_client::Client>,
+        dial: Option<Dial>,
         socket: Option<Socket>,
         closed: bool,
         attempt: u32,
@@ -213,6 +259,7 @@ mod websocket {
                 recv_timeout: Some(Duration::from_secs(300)),
                 max_backoff: Duration::from_secs(64),
                 client: None,
+                dial: None,
                 socket: None,
                 closed: false,
                 attempt: 0,
@@ -254,6 +301,35 @@ mod websocket {
             self
         }
 
+        /// Open every connection with `dial`, given the host (an IPv6
+        /// address without brackets) and the port, instead of through the
+        /// operating system: the stream's, each reconnect's and the
+        /// checkpoint's. A program whose tunnel lives inside it, as on a
+        /// phone, hands its connections over here. For a `wss` address
+        /// the source still speaks TLS over what `dial` opens, and
+        /// checks the certificate against the machine's store.
+        ///
+        /// ```no_run
+        /// # use fastatp::source::WebSocketSource;
+        /// let source = WebSocketSource::new("ws://[fd5a::1]:2583/xrpc/com.atproto.sync.subscribeRepos")
+        ///     .connector(|host: String, port: u16| async move {
+        ///         // a stream through the program's own tunnel goes here
+        ///         tokio::net::TcpStream::connect((host.as_str(), port)).await
+        ///     });
+        /// ```
+        pub fn connector<F, Fut, S>(mut self, dial: F) -> Self
+        where
+            F: Fn(String, u16) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = std::io::Result<S>> + Send + 'static,
+            S: Connection,
+        {
+            self.dial = Some(Arc::new(move |host, port| {
+                let opening = dial(host, port);
+                Box::pin(async move { Ok(Box::new(opening.await?) as Box<dyn Connection>) })
+            }));
+            self
+        }
+
         /// The cursor a reconnect would resume from.
         pub fn cursor(&self) -> Option<i64> {
             self.cursor
@@ -273,12 +349,27 @@ mod websocket {
             let config = WebSocketConfig::default()
                 .max_message_size(Some(self.max_frame))
                 .max_frame_size(Some(self.max_frame));
-            let (socket, _answer) = connect_async_with_config(self.full_url(), Some(config), false)
-                .await
-                .map_err(|error| SourceError::Connect {
-                    url: self.url.clone(),
-                    reason: error.to_string(),
-                })?;
+            let failed = |reason: String| SourceError::Connect {
+                url: self.url.clone(),
+                reason,
+            };
+            let request = self
+                .full_url()
+                .into_client_request()
+                .map_err(|error| failed(error.to_string()))?;
+            let (host, port) = host_port(request.uri())
+                .ok_or_else(|| failed("the address names no host or port".to_owned()))?;
+            // the dial is taken out first: a borrow of the source, which
+            // holds a socket that is not Sync, cannot cross an await
+            let opening = match self.dial.clone() {
+                Some(dial) => dial(host, port),
+                None => Box::pin(kernel(host, port)),
+            };
+            let connection = opening.await.map_err(|error| failed(error.to_string()))?;
+            let (socket, _answer) =
+                client_async_tls_with_config(request, connection, Some(config), None)
+                    .await
+                    .map_err(|error| failed(error.to_string()))?;
             self.socket = Some(socket);
             self.heard = Instant::now();
             Ok(())
@@ -475,6 +566,18 @@ mod websocket {
                     url: url.clone(),
                     reason,
                 };
+                if let Some(dial) = &self.dial {
+                    let fetching = fetch_dialed(dial, &url, self.max_checkpoint);
+                    let (status, seq, car) =
+                        tokio::time::timeout(Duration::from_secs(60), fetching)
+                            .await
+                            .map_err(|_| failed("no answer in 60s".to_owned()))?
+                            .map_err(failed)?;
+                    if status != 200 {
+                        return Err(failed(format!("status {status}")));
+                    }
+                    return Ok(Some(Checkpoint { car, seq }));
+                }
                 let client = match &self.client {
                     Some(client) => client.clone(),
                     None => {
@@ -512,10 +615,7 @@ mod websocket {
                     .map_err(|error| failed(error.to_string()))?
                 {
                     if car.len() + chunk.len() > self.max_checkpoint {
-                        return Err(failed(format!(
-                            "the repo is longer than {} bytes",
-                            self.max_checkpoint
-                        )));
+                        return Err(failed(too_long(self.max_checkpoint)));
                     }
                     car.extend_from_slice(&chunk);
                 }
@@ -532,6 +632,93 @@ mod websocket {
                 }
             })
         }
+    }
+
+    fn too_long(max: usize) -> String {
+        format!("the repo is longer than {max} bytes")
+    }
+
+    /// GET `url` over a connection `dial` opens, speaking TLS over it for
+    /// `https`: the status, the seq header, and the body when the status
+    /// is 200.
+    async fn fetch_dialed(
+        dial: &Dial,
+        url: &str,
+        max: usize,
+    ) -> Result<(u16, Option<i64>, Vec<u8>), String> {
+        let uri: hyper::Uri = url
+            .parse()
+            .map_err(|error: hyper::http::uri::InvalidUri| error.to_string())?;
+        let (host, port) = host_port(&uri).ok_or("the address names no host or port")?;
+        let mut connection = dial(host.clone(), port)
+            .await
+            .map_err(|error| error.to_string())?;
+        if uri.scheme_str() == Some("https") {
+            connection = Box::new(tls(connection, &host).await?);
+        }
+        let (mut sender, driver) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(connection))
+                .await
+                .map_err(|error| error.to_string())?;
+        let driving = tokio::spawn(driver);
+        let target = uri.path_and_query().map_or("/", |path| path.as_str());
+        let authority = uri.authority().map_or("", |authority| authority.as_str());
+        let request = hyper::Request::get(target)
+            .header(hyper::header::HOST, authority)
+            .body(http_body_util::Empty::<hyper::body::Bytes>::new())
+            .map_err(|error| error.to_string())?;
+        let answer = sender
+            .send_request(request)
+            .await
+            .map_err(|error| error.to_string());
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                driving.abort();
+                return Err(error);
+            }
+        };
+        let status = answer.status().as_u16();
+        let seq = answer
+            .headers()
+            .get(SEQ_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok());
+        let mut car = Vec::new();
+        if status == 200 {
+            let mut body = answer.into_body();
+            while let Some(frame) = body.frame().await {
+                let frame = frame.map_err(|error| error.to_string())?;
+                if let Ok(chunk) = frame.into_data() {
+                    if car.len() + chunk.len() > max {
+                        driving.abort();
+                        return Err(too_long(max));
+                    }
+                    car.extend_from_slice(&chunk);
+                }
+            }
+        }
+        driving.abort();
+        Ok((status, seq, car))
+    }
+
+    /// TLS over `connection` to `host`, its certificate checked against
+    /// the machine's store.
+    async fn tls(connection: Box<dyn Connection>, host: &str) -> Result<impl Connection, String> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        if roots.is_empty() {
+            return Err(crate::http_client::NO_STORE.to_owned());
+        }
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = rustls::pki_types::ServerName::try_from(host.to_owned())
+            .map_err(|error| error.to_string())?;
+        tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(name, connection)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     #[cfg(test)]

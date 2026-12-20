@@ -3,6 +3,7 @@ verified consumption (RepoMirror), disconnect + cursor resume, and the
 checkpoint fallback for cursors beyond the backfill window."""
 
 import asyncio
+import socket
 from collections.abc import Awaitable
 from typing import cast
 
@@ -184,3 +185,55 @@ async def test_mirror_rejects_forged_commit(server):
     body = commit_frame_body(DID, srv.seq, event)
     with pytest.raises(RepoError, match="signature"):
         await honest_key_doc_resolver_mirror.apply_commit(body)
+
+
+async def test_a_source_reads_over_connections_it_is_handed(tmp_path):
+    """Stream and checkpoint both ride sockets the builder opens: here a
+    Unix socket, the address in the URL never looked up."""
+    from fastatp.peerapp import WebSocketFrameSource
+
+    key = crypto.generate_keypair("k256")
+    srv = await PeerServer.create(Peer(did=DID, signing_key=key))
+    await srv.put_record(Reading.nsid, "first", _reading(0))
+    path = str(tmp_path / "peer.sock")
+    uv_server = uvicorn.Server(uvicorn.Config(srv.app, uds=path, log_level="error"))
+    task = asyncio.create_task(uv_server.serve())
+    while not uv_server.started:
+        await asyncio.sleep(0.01)
+    doc = build_did_document(did=DID, signing_key=key.public_key())
+
+    async def resolver(did):
+        return doc if did == DID else None
+
+    dialed: list[tuple[str, int]] = []
+
+    async def connector(host: str, port: int) -> socket.socket:
+        dialed.append((host, port))
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(sock, path)
+        return sock
+
+    source = WebSocketFrameSource(f"ws://[fd5a::1]:2583{FIREHOSE_PATH}", connector=connector)
+    try:
+        car = await source.checkpoint(DID)
+        assert car is not None
+        mirror = RepoMirror(DID, resolver=resolver)
+        await mirror.load_checkpoint(car)
+        assert mirror.get_record(Reading.nsid, "first") is not None
+
+        await source.open()
+        await asyncio.sleep(0.05)  # subscription registered before the write
+        await srv.put_record(Reading.nsid, "second", _reading(1))
+        frames = aiter(source)
+        while True:
+            header, body = decode_frame(await asyncio.wait_for(anext(frames), 5.0))
+            if header["t"] == "#commit":
+                break
+        await mirror.apply_commit(body)
+        assert mirror.get_record(Reading.nsid, "second") is not None
+        assert dialed == [("fd5a::1", 2583), ("fd5a::1", 2583)]
+    finally:
+        await source.close()
+        uv_server.should_exit = True
+        await task

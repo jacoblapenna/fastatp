@@ -27,11 +27,14 @@ import asyncio
 import contextlib
 import logging
 import random
+import socket
+import ssl
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from fastatp import crypto as _crypto
 from fastatp import hooks
@@ -232,6 +235,15 @@ class WebSocketFrameSource(FrameSource):
     - ``max_size`` defaults to the sync spec's frame ceiling, not the
       websockets library's 1 MiB default (which drops legitimate commits and
       masquerades as decode errors).
+
+    It reaches the producer through the operating system's network unless
+    it is given a ``connector``: an async callable that takes the host (an
+    IPv6 address without brackets) and the port and returns a connected
+    ``socket.socket``. Then every connection, the stream's, each
+    reconnect's and the checkpoint's, is one the builder opens, such as one
+    end of a ``socket.socketpair()`` bridged into a tunnel that lives
+    inside the program. For ``wss`` the source still speaks TLS over it and
+    checks the certificate against the machine's store.
     """
 
     #: transport-shaped failures that warrant a backoff + reconnect; anything
@@ -250,8 +262,12 @@ class WebSocketFrameSource(FrameSource):
         max_size: int = 5 * 1024 * 1024,  # the sync spec's 5 MB frame ceiling
         recv_timeout: float | None = 300.0,
         max_backoff: float = 64.0,
+        max_checkpoint: int = 64 * 1024 * 1024,
+        connector: Callable[[str, int], Awaitable[socket.socket]] | None = None,
     ) -> None:
         self.url = url
+        self.max_checkpoint = max_checkpoint
+        self.connector = connector
         self.cursor = start_cursor
         self.max_size = max_size
         self.recv_timeout = recv_timeout
@@ -271,7 +287,13 @@ class WebSocketFrameSource(FrameSource):
     async def _connect(self) -> None:
         import websockets
 
-        self._ws = await websockets.connect(self._full_url(), max_size=self.max_size)
+        url = self._full_url()
+        if self.connector is None:
+            self._ws = await websockets.connect(url, max_size=self.max_size)
+            return
+        host, port, _secure = _host_port(url)
+        sock = await self.connector(host, port)
+        self._ws = await websockets.connect(url, sock=sock, max_size=self.max_size)
 
     async def open(self) -> None:
         self._closed = False
@@ -367,10 +389,83 @@ class WebSocketFrameSource(FrameSource):
         if "subscribeRepos" not in url:
             return None
         url = url.replace("subscribeRepos", "getRepo")
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(url, params={"did": did})
+        if self.connector is not None:
+            return await asyncio.wait_for(
+                _fetch_dialed(self.connector, url, {"did": did}, self.max_checkpoint), 60.0
+            )
+        async with (
+            httpx.AsyncClient() as client,
+            client.stream("GET", url, params={"did": did}) as resp,
+        ):
             resp.raise_for_status()
-            return resp.content
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) > self.max_checkpoint:
+                    raise RepoError(f"the repo is longer than {self.max_checkpoint} bytes")
+            return bytes(body)
+
+
+def _host_port(url: str) -> tuple[str, int, bool]:
+    """The host (an IPv6 address without brackets), the port (from the
+    scheme when the address names none) and whether it is TLS."""
+    parts = urlsplit(url)
+    secure = parts.scheme in ("wss", "https")
+    if parts.hostname is None:
+        raise ValueError(f"{url} names no host")
+    return parts.hostname, parts.port or (443 if secure else 80), secure
+
+
+async def _fetch_dialed(
+    connector: Callable[[str, int], Awaitable[socket.socket]],
+    url: str,
+    params: dict[str, str],
+    max_body: int,
+) -> bytes:
+    """GET ``url`` over a socket ``connector`` opens, speaking TLS over it
+    for ``https``; the body of a 200, or ``httpx.HTTPStatusError``."""
+    import h11
+    import httpx
+
+    request_url = httpx.URL(url, params=params)
+    host, port, secure = _host_port(str(request_url))
+    sock = await connector(host, port)
+    reader, writer = await asyncio.open_connection(
+        sock=sock,
+        ssl=ssl.create_default_context() if secure else None,
+        server_hostname=host if secure else None,
+    )
+    try:
+        conn = h11.Connection(our_role=h11.CLIENT)
+        target = request_url.raw_path.decode("ascii")
+        authority = request_url.netloc.decode("ascii")
+        writer.write(
+            conn.send(h11.Request(method="GET", target=target, headers=[("Host", authority)]))
+            or b""
+        )
+        writer.write(conn.send(h11.EndOfMessage()) or b"")
+        await writer.drain()
+        status = 0
+        body = bytearray()
+        while True:
+            event = conn.next_event()
+            if event is h11.NEED_DATA:
+                conn.receive_data(await reader.read(65536))
+            elif isinstance(event, h11.Response):
+                status = event.status_code
+            elif isinstance(event, h11.Data):
+                body += event.data
+                if len(body) > max_body:
+                    raise RepoError(f"the repo is longer than {max_body} bytes")
+            elif isinstance(event, (h11.EndOfMessage, h11.ConnectionClosed)):
+                break
+        if status != 200:
+            httpx.Response(status, request=httpx.Request("GET", request_url)).raise_for_status()
+        return bytes(body)
+    finally:
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
 
 
 class PeerApp:

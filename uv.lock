@@ -616,6 +616,7 @@ name = "fastatp"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
+    { name = "h11" },
     { name = "httpx" },
     { name = "pydantic" },
     { name = "starlette" },
@@ -651,6 +652,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=50" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.100" },
     { name = "griffe", marker = "extra == 'dev'", specifier = ">=1" },
+    { name = "h11", specifier = ">=0.16" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "libipld", marker = "extra == 'dev'", specifier = ">=3.4" },
     { name = "markdown-it-py", marker = "extra == 'dev'", specifier = ">=3" },
