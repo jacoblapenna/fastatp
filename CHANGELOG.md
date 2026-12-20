@@ -53,8 +53,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   commit, its tree and every record held, as the CAR a `getRepo` route
   serves. Save it where you choose; after a restart a new mirror's
   `load_checkpoint` or a frozen repo's `import_car` takes it up and
-  checks the signature again, and the producer is asked only for what
-  was missed.
+  checks the signature again. With the mirror's `status` saved beside it
+  (for `newer_than` and the resume cursor), the producer is asked only
+  for what was missed.
 
 ### Fixed
 
