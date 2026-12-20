@@ -20,6 +20,7 @@ from fastatp.authz import (
 )
 from fastatp.exceptions import AuthzError, EnforcementError
 from fastatp.lex.schema import LexiconDoc
+from fastatp.repo.repo import Repo
 from fastatp.tid import generate_tid
 
 GRANTOR = "did:web:grantor.example"
@@ -562,3 +563,43 @@ async def test_revoking_a_keyless_record_asks_no_document_which_key_to_cut(grant
 
     await reconciler.revoke(BOB)
     assert set(interface.peers()) == {BOB_KEY}
+
+
+async def test_gated_repos_on_one_interface_keep_a_reader_the_others_still_admit(grantor):
+    """A server's repos share its interface. Revoking a reader in one repo
+    leaves its key while another repo admits it, with nothing pinned, and one
+    reconcile, from any of them, settles the interface for all."""
+    server, interface, _primary = grantor
+    alice, carol = (
+        crypto.encode_did_key(crypto.generate_keypair("k256").public_key()) for _ in range(2)
+    )
+    reconcilers = []
+    for _ in range(2):
+        key = crypto.generate_keypair("k256")
+        repo = await Repo.create(crypto.encode_did_key(key.public_key()), key)
+        handle = await server.register(repo)  # gated by default
+        reconciler = WireGuardReconciler(handle, interface, resolver)
+        await reconciler.grant(alice, wg_public_key=ALICE_KEY)
+        reconcilers.append(reconciler)
+    first, second = reconcilers
+    await second.grant(carol, wg_public_key=CAROL_KEY)
+
+    await first.revoke(alice)
+    assert ALICE_KEY in interface.peers()
+
+    report = await first.reconcile()
+    assert report.removed == []
+    assert set(interface.peers()) == {ALICE_KEY, CAROL_KEY}
+
+    interface.remove_peer(CAROL_KEY)
+    report = await first.reconcile()
+    assert report.added == [carol]
+    assert CAROL_KEY in interface.peers()
+
+    stray = _wg_key(9)
+    interface.add_peer(stray, "fd5a::9/128")
+    report = await second.reconcile()
+    assert report.removed == [stray]
+
+    await second.revoke(alice)
+    assert set(interface.peers()) == {CAROL_KEY}

@@ -17,6 +17,15 @@ The reconciler assumes it OWNS its interface (run it on a dedicated one,
 e.g. ``wg-fastatp``): any peer on the interface that no live capability
 explains is removed. ``pinned_pubkeys`` exempts keys the reconciler must
 never touch.
+
+The repos a server hosts share its interface: the doorman names a tunnel
+caller from the capabilities of any of them. So a reconciler writing through
+a ``PeerServer``, or a ``RepoHandle`` it gave, writes records only to its
+own repo, and reads the others before it takes a peer off: a key that a live
+capability in any repo the server hosts names stays, and a reconcile puts
+every such peer on. Revoking a reader in one repo leaves it reading the
+others, with nothing pinned, and one reconcile settles the interface for all
+of them. How many repos to keep, and who reads which, is the builder's.
 """
 
 from __future__ import annotations
@@ -24,7 +33,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from fastatp.authz.capability import (
     ACTION_SUBSCRIBE,
@@ -64,6 +73,21 @@ class RepoWriter(Protocol):
 
 def _repo_of(writer: RepoWriter) -> object:
     return getattr(writer, "repo", writer)  # PeerServer wraps; Repo is itself
+
+
+def _repos_beside(writer: RepoWriter) -> list[object]:
+    """Every other repo the writer's server hosts now: the repos that share
+    its interface. None for a bare ``Repo``, which no server hosts."""
+    server: Any = writer if hasattr(writer, "hosted_repo") else getattr(writer, "_server", None)
+    if server is None:
+        return []
+    own = _repo_of(writer)
+    beside: list[object] = []
+    for did in server.hosts():
+        repo = server.hosted_repo(did)
+        if repo is not None and repo is not own:
+            beside.append(repo)
+    return beside
 
 
 def _ips_key(allowed_ips: str | None) -> frozenset[str]:
@@ -122,6 +146,20 @@ class WireGuardReconciler:
         if cap.wg_public_key:
             return WireGuardPeerInfo(public_key=cap.wg_public_key)
         return None
+
+    def _named_beside(self, now: datetime | None = None) -> dict[str, tuple[str, str]]:
+        """The peers the live capabilities of every other repo the server
+        hosts name: ``{public key: (allowed ips, subject)}``. Those repos share
+        this one's interface, so a key one of them names belongs on it
+        whatever this repo says. A record there that names no key is not this
+        reconciler's to settle, and holds nothing back."""
+        named: dict[str, tuple[str, str]] = {}
+        for repo in _repos_beside(self.writer):
+            for subject, (_rkey, cap) in live_capabilities(repo, now).items():
+                info = self._peer_info_from_cap(cap)
+                if info is not None:
+                    named.setdefault(info.public_key, (info.allowed_ips, subject))
+        return named
 
     @staticmethod
     def _has_document(did: str) -> bool:
@@ -233,7 +271,9 @@ class WireGuardReconciler:
     async def revoke(self, did: str, *, reason: str = "revoked") -> Revocation | None:
         """Withdraw authorization: kill the record, then the tunnel.
 
-        Returns the revocation record, or None if no live grant existed.
+        Returns the revocation record, or None if no live grant existed. The
+        peer stays on the interface when another live grant names its key, in
+        this repo or another the server hosts, or the key is pinned.
         Record deletion happens before peer removal so a crash in between
         can only leave a peer that the next reconcile() removes — never a
         revoked peer that could be resurrected.
@@ -281,9 +321,12 @@ class WireGuardReconciler:
         """Take ``public_key`` off the interface if nothing explains it."""
         # while a live record names no key, any peer may be the one it
         # opened, so none is removed: the same rule a reconcile keeps
-        explained = any(
-            live.wg_public_key is None or live.wg_public_key == public_key
-            for _rkey, live in live_capabilities(_repo_of(self.writer)).values()
+        explained = (
+            any(
+                live.wg_public_key is None or live.wg_public_key == public_key
+                for _rkey, live in live_capabilities(_repo_of(self.writer)).values()
+            )
+            or public_key in self._named_beside()
         )
         if not explained and public_key not in self.pinned_pubkeys:
             self.interface.remove_peer(public_key)
@@ -293,16 +336,17 @@ class WireGuardReconciler:
     async def reconcile(self, now: datetime | None = None) -> ReconcileReport:
         """Make the interface peer set equal the live capability set.
 
-        1. Expiry sweep: expired capabilities become lifecycle revocations
-           (record delete + revocation reason="expired").
-        2. Diff the interface against the keys the live capabilities carry:
-           add missing peers, remove peers no capability explains (except
-           pinned). No DID document is consulted: the record is what the
-           grantor signed, so a grantee whose document changed its key is
-           not followed, and a DNS blip cannot touch connectivity. A record
-           that carries no key (written before 0.3) is reported in
-           ``failed`` and its peer, if any, is left alone until the grantor
-           grants again.
+        1. Expiry sweep: expired capabilities in this repo become lifecycle
+           revocations (record delete + revocation reason="expired").
+        2. Diff the interface against the keys the live capabilities carry,
+           in this repo and every other the server hosts: add missing peers,
+           remove peers no capability explains (except pinned). The report
+           names the subjects of every repo it settled. No DID document is
+           consulted: the record is what the grantor signed, so a grantee
+           whose document changed its key is not followed, and a DNS blip
+           cannot touch connectivity. A record in this repo that carries no
+           key (written before 0.3) is reported in ``failed`` and its peer,
+           if any, is left alone until the grantor grants again.
         """
         report = ReconcileReport()
         await self._sweep_expired(report, now or datetime.now(UTC))
@@ -361,6 +405,10 @@ class WireGuardReconciler:
                 continue
             desired[info.public_key] = info.allowed_ips
             pubkey_to_did[info.public_key] = subject
+        for pubkey, (allowed_ips, subject) in self._named_beside(moment).items():
+            if pubkey not in desired:
+                desired[pubkey] = allowed_ips
+                pubkey_to_did[pubkey] = subject
 
         current = self.interface.peers()
         for pubkey, allowed_ips in desired.items():

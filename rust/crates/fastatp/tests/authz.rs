@@ -481,6 +481,69 @@ fn one_key_granted_in_two_repos_names_whoever_the_repo_asked_for_says() {
 }
 
 #[test]
+fn gated_repos_on_one_interface_keep_a_reader_the_others_still_admit() {
+    run(async {
+        let server = PeerServer::builder(repo().await).tunnel_callers().build();
+        let interface = Arc::new(MemoryWireGuard::new());
+        let (alice, carol) = (did_key(), did_key());
+        let mut gated = Vec::new();
+        for _ in 0..2 {
+            let private = repo().await;
+            let did = private.did().to_owned();
+            let handle = server.register(private, Hosting::gated()).await.unwrap();
+            let reconciler = Reconciler::new(handle, interface.clone(), KeyResolver);
+            reconciler
+                .grant(&alice, Grant::by_key(KEY_A))
+                .await
+                .unwrap();
+            gated.push((did, reconciler));
+        }
+        // carol only in the second
+        gated[1]
+            .1
+            .grant(&carol, Grant::by_key(KEY_B))
+            .await
+            .unwrap();
+        let address = IpAddr::V6(overlay_address(KEY_A).unwrap());
+        let read = |did: &str| {
+            Request::get(GET_REPO_PATH)
+                .with_query("did", did)
+                .with_remote(address)
+        };
+
+        // revoked in the first, with nothing pinned: the key stays, and
+        // alice reads the second and not the first
+        gated[0].1.revoke(&alice, "revoked").await.unwrap();
+        assert!(interface.peers().unwrap().contains_key(KEY_A));
+        assert_eq!(server.handle(read(&gated[0].0)).await.status, 404);
+        assert_eq!(server.handle(read(&gated[1].0)).await.status, 200);
+
+        // a reconcile of the first keeps every peer the second admits
+        let report = gated[0].1.reconcile().await.unwrap();
+        assert!(report.removed.is_empty(), "{report:?}");
+        let keys: Vec<String> = interface.peers().unwrap().into_keys().collect();
+        assert_eq!(keys.len(), 2);
+
+        // a peer that went missing is put back by one reconcile, whichever
+        // repo it runs from
+        interface.remove_peer(KEY_B).unwrap();
+        let report = gated[0].1.reconcile().await.unwrap();
+        assert_eq!(report.added, [carol]);
+        assert!(interface.peers().unwrap().contains_key(KEY_B));
+
+        // and a stray nobody names still goes
+        interface.add_peer(KEY_C, "fd5a::c/128").unwrap();
+        let report = gated[1].1.reconcile().await.unwrap();
+        assert_eq!(report.removed, [KEY_C.to_owned()]);
+
+        // revoked in the second too: now nothing names the key
+        gated[1].1.revoke(&alice, "revoked").await.unwrap();
+        assert!(!interface.peers().unwrap().contains_key(KEY_A));
+        assert!(interface.peers().unwrap().contains_key(KEY_B));
+    });
+}
+
+#[test]
 fn a_tunnel_stream_ends_when_its_capability_goes_though_the_tunnel_stays() {
     run(async {
         let server = PeerServer::builder(repo().await).tunnel_callers().build();
