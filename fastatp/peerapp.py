@@ -30,9 +30,10 @@ import random
 import socket
 import ssl
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -404,6 +405,46 @@ class WebSocketFrameSource(FrameSource):
                 if len(body) > self.max_checkpoint:
                     raise RepoError(f"the repo is longer than {self.max_checkpoint} bytes")
             return bytes(body)
+
+
+class MirrorView:
+    """A read-only view of the verified copy of a followed repo, from
+    :meth:`PeerApp.mirror`: what :class:`RepoMirror` offers to read, and
+    nothing that changes it."""
+
+    __slots__ = ("_mirror",)
+
+    def __init__(self, mirror: RepoMirror) -> None:
+        self._mirror = mirror
+
+    @property
+    def did(self) -> str:
+        return self._mirror.did
+
+    @property
+    def entries(self) -> Mapping[str, CID]:
+        """Every record held, ``collection/rkey`` to its CID."""
+        return MappingProxyType(self._mirror.entries)
+
+    def get_record(self, collection: str, rkey: str) -> dict[str, Any] | None:
+        """The record at ``collection/rkey``; None when the producer has no
+        such record."""
+        return self._mirror.get_record(collection, rkey)
+
+    @property
+    def rev(self) -> str | None:
+        return self._mirror.rev
+
+    @property
+    def seq(self) -> int | None:
+        return self._mirror.seq
+
+    @property
+    def status(self) -> FollowStatus | None:
+        return self._mirror.status
+
+    def __repr__(self) -> str:
+        return f"MirrorView({self.did!r}, rev={self.rev!r}, records={len(self._mirror.entries)})"
 
 
 def _host_port(url: str) -> tuple[str, int, bool]:
@@ -1333,6 +1374,21 @@ class PeerApp:
         if producer_did not in self._followed:
             return None
         return self._mirrors[producer_did].status
+
+    def mirror(self, producer_did: str) -> MirrorView | None:
+        """The verified copy of ``producer_did``'s repo this app keeps while
+        it follows it: every record it holds (``entries``), each one
+        (``get_record``), and where it is. None when the producer is not
+        followed.
+
+        Handlers are told what was created or updated; the copy is how a
+        builder sees the rest, such as a record its owner deleted: compare
+        ``entries`` before and after. It is a live, read-only view: it shows
+        each frame as soon as the follow has applied it.
+        """
+        if producer_did not in self._followed:
+            return None
+        return MirrorView(self._mirrors[producer_did])
 
     async def unfollow(self, producer_did: str) -> None:
         entry = self._followed.pop(producer_did, None)

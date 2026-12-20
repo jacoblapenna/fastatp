@@ -1077,6 +1077,8 @@ struct Follow {
     id: u64,
     /// where its mirror is, kept current by the task that owns the mirror
     status: Arc<Mutex<Option<FollowStatus>>>,
+    /// the mirror itself, written only by that task
+    mirror: Arc<async_lock::RwLock<RepoMirror>>,
     stop: Arc<Notify>,
     ingest: JoinHandle<()>,
     worker: AbortHandle,
@@ -2031,6 +2033,26 @@ impl PeerApp {
         status
     }
 
+    /// The verified copy of `producer_did`'s repo this app keeps while
+    /// it follows it: every record it holds
+    /// ([`entries`](RepoMirror::entries)), each one
+    /// ([`get_record`](RepoMirror::get_record)), and where it is. None
+    /// when the producer is not followed.
+    ///
+    /// Handlers are told what was created or updated; the copy is how a
+    /// builder sees the rest, such as a record its owner deleted: compare
+    /// `entries` before and after. The follow waits to apply its next
+    /// frame while a read is held, so take what you need and let it go,
+    /// and never hold one inside a deprecated-key handler, which the
+    /// follow calls while it applies a frame.
+    pub async fn mirror(&self, producer_did: &str) -> Option<MirrorRead> {
+        let mirror = {
+            let followed = lock(&self.inner.followed);
+            followed.live.get(producer_did)?.mirror.clone()
+        };
+        Some(MirrorRead(mirror.read_arc().await))
+    }
+
     async fn follow_from(
         &self,
         producer_did: &str,
@@ -2056,6 +2078,7 @@ impl PeerApp {
         if let Some(newer_than) = newer_than {
             mirror = mirror.newer_than(newer_than);
         }
+        let mirror = Arc::new(async_lock::RwLock::new(mirror));
         let status = Arc::new(Mutex::new(None));
         let id = self.inner.next_follow.fetch_add(1, Ordering::Relaxed);
         let stop = Arc::new(Notify::new());
@@ -2066,7 +2089,7 @@ impl PeerApp {
             id,
             did: producer_did.to_owned(),
             source,
-            mirror,
+            mirror: mirror.clone(),
             status: status.clone(),
             queue,
             stop: stop.clone(),
@@ -2086,6 +2109,7 @@ impl PeerApp {
                     Follow {
                         id,
                         status,
+                        mirror,
                         stop,
                         ingest,
                         worker,
@@ -2444,6 +2468,26 @@ impl DeprecatedKeyHandler for AskApp {
     }
 }
 
+/// A read of the verified copy of a followed repo, from
+/// [`PeerApp::mirror`]. It derefs to the [`RepoMirror`], so everything
+/// it offers to read is here; nothing can change it. The follow applies
+/// no frame while one is held.
+pub struct MirrorRead(async_lock::RwLockReadGuardArc<RepoMirror>);
+
+impl std::ops::Deref for MirrorRead {
+    type Target = RepoMirror;
+
+    fn deref(&self) -> &RepoMirror {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for MirrorRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("MirrorRead").field(&**self).finish()
+    }
+}
+
 /// One follow: a source, the mirror it feeds, and the queue its verified
 /// records leave by.
 struct Following {
@@ -2451,7 +2495,9 @@ struct Following {
     id: u64,
     did: String,
     source: Box<dyn FrameSource>,
-    mirror: RepoMirror,
+    /// written only here, each time for no longer than a frame or a
+    /// checkpoint takes to apply; read by [`PeerApp::mirror`]
+    mirror: Arc<async_lock::RwLock<RepoMirror>>,
     /// where the mirror is, for the app to answer `follow_status` with
     status: Arc<Mutex<Option<FollowStatus>>>,
     queue: mpsc::Sender<Envelope>,
@@ -2471,7 +2517,7 @@ impl Following {
             match frame {
                 Ok(Some(frame)) => {
                     let carry_on = self.take(&frame).await;
-                    *lock(&self.status) = self.mirror.status();
+                    *lock(&self.status) = self.mirror.read().await.status();
                     if !carry_on {
                         break;
                     }
@@ -2491,7 +2537,7 @@ impl Following {
                         limit,
                     };
                     let carry_on = self.refused(unread).await;
-                    *lock(&self.status) = self.mirror.status();
+                    *lock(&self.status) = self.mirror.read().await.status();
                     if !carry_on {
                         break;
                     }
@@ -2578,9 +2624,13 @@ impl Following {
         // is compared before and after
         let is_sync = decode_frame(frame)
             .is_ok_and(|(header, _)| header.get("t").and_then(Value::as_str) == Some("#sync"));
-        let before: Option<BTreeMap<String, Cid>> = is_sync.then(|| self.mirror.entries().clone());
+        let before: Option<BTreeMap<String, Cid>> = match is_sync {
+            true => Some(self.mirror.read().await.entries().clone()),
+            false => None,
+        };
 
-        let mut found: Vec<(String, Cid, Value)> = match self.mirror.handle_frame(frame).await {
+        let handled = self.mirror.write().await.handle_frame(frame).await;
+        let mut found: Vec<(String, Cid, Value)> = match handled {
             Ok(records) => records
                 .into_iter()
                 .map(|new| (new.path, new.cid, new.record))
@@ -2591,7 +2641,8 @@ impl Following {
             Err(error) => return self.refused(error).await,
         };
 
-        if self.mirror.resync_target().is_some() {
+        let resync = self.mirror.read().await.resync_target().is_some();
+        if resync {
             // what this brings is counted below, against what was held
             // before the #sync
             if self.recover().await.is_none() {
@@ -2599,11 +2650,12 @@ impl Following {
             }
         }
         if let Some(before) = before {
-            found.extend(self.learned_since(&before));
+            found.extend(learned_since(&self.mirror, &before).await);
         }
         // the resume point follows verification: a reconnect replays
         // from the last event applied
-        if let Some(seq) = self.mirror.seq() {
+        let seq = self.mirror.read().await.seq();
+        if let Some(seq) = seq {
             self.source.advance(seq);
         }
 
@@ -2611,30 +2663,12 @@ impl Following {
         true
     }
 
-    /// The records held now that were not held in `before`, or were
-    /// another version there.
-    fn learned_since(&self, before: &BTreeMap<String, Cid>) -> Vec<(String, Cid, Value)> {
-        let mut learned = Vec::new();
-        for (path, cid) in self.mirror.entries() {
-            if before.get(path) == Some(cid) {
-                continue;
-            }
-            let Some((collection, rkey)) = path.split_once('/') else {
-                continue;
-            };
-            if let Ok(Some(record)) = self.mirror.get_record(collection, rkey) {
-                learned.push((path.clone(), cid.clone(), record));
-            }
-        }
-        learned
-    }
-
     /// Queue verified records for their handlers.
     async fn deliver(&mut self, found: Vec<(String, Cid, Value)>) {
         // before the records go to their handlers, whichever way they
         // came (an event, a #sync, a checkpoint after a refusal), so a
         // handler that saves the status saves the one its record came with
-        *lock(&self.status) = self.mirror.status();
+        *lock(&self.status) = self.mirror.read().await.status();
         let received_at = now_iso();
         for (path, record_cid, record) in found {
             let Some((collection, rkey)) = path.split_once('/') else {
@@ -2811,14 +2845,42 @@ impl Following {
             }
             Err(error) => return Err(not_fetched(&self.did, error.to_string())),
         };
-        let before = self.mirror.entries().clone();
-        self.mirror.load_checkpoint(&fetched.car).await?;
+        let before = {
+            let mut mirror = self.mirror.write().await;
+            let before = mirror.entries().clone();
+            mirror.load_checkpoint(&fetched.car).await?;
+            if let Some(seq) = fetched.seq {
+                mirror.resume_from(seq);
+            }
+            before
+        };
         if let Some(seq) = fetched.seq {
-            self.mirror.resume_from(seq);
             self.source.advance(seq);
         }
-        Ok(self.learned_since(&before))
+        Ok(learned_since(&self.mirror, &before).await)
     }
+}
+
+/// The records held now that were not held in `before`, or were
+/// another version there.
+async fn learned_since(
+    mirror: &async_lock::RwLock<RepoMirror>,
+    before: &BTreeMap<String, Cid>,
+) -> Vec<(String, Cid, Value)> {
+    let mirror = mirror.read().await;
+    let mut learned = Vec::new();
+    for (path, cid) in mirror.entries() {
+        if before.get(path) == Some(cid) {
+            continue;
+        }
+        let Some((collection, rkey)) = path.split_once('/') else {
+            continue;
+        };
+        if let Ok(Some(record)) = mirror.get_record(collection, rkey) {
+            learned.push((path.clone(), cid.clone(), record));
+        }
+    }
+    learned
 }
 
 /// Hand one producer's verified records to their handlers, in the order

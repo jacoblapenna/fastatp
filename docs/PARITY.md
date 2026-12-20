@@ -381,6 +381,7 @@ Python to Rust.
 | `PeerApp.follow(start_cursor=)` | `source::WebSocketSource::start_cursor` |  |
 | `PeerApp.follow(newer_than=)` | `app::PeerApp::follow_newer_than` |  |
 | `PeerApp.follow_status` | `app::PeerApp::follow_status` |  |
+| `PeerApp.mirror` | `app::PeerApp::mirror` | Python answers a read-only `MirrorView` at once; Rust awaits a `MirrorRead` that holds the next frame back while it is kept. |
 | `PeerApp.follow_attested` | `app::PeerApp::follow_attested` |  |
 | `PeerApp.follow_attested(firehose_url=)` | `app::PeerApp::follow_attested_url` |  |
 | `PeerApp.follow_attested(source=)` | `app::PeerApp::follow_attested` |  |

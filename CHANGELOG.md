@@ -39,6 +39,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   still check the certificate. Python's source also takes
   `max_checkpoint` (64 MB unless set), as Rust's does.
 
+- `PeerApp` hands over the verified copy of a repo it follows: Rust
+  `PeerApp::mirror` (a read guard that derefs to `RepoMirror`), Python
+  `PeerApp.mirror` (a read-only `MirrorView`). Its `entries` and
+  `get_record` are the producer's present state, so a builder sees what
+  handlers are never told, such as a record its owner deleted, by
+  comparing `entries` before and after. None when the producer is not
+  followed.
+
 ### Fixed
 
 - The Rust HTTP clients (`WebSocketSource`'s checkpoint, `HttpFetch` and
