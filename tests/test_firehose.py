@@ -268,7 +268,7 @@ async def test_what_a_mirror_verified_is_kept_and_taken_up_again(server):
     assert again.entries == mirror.entries
     assert again.get_record(Reading.nsid, "b") == mirror.get_record(Reading.nsid, "b")
 
-    held = await Repo.create(DID, crypto.generate_keypair("k256"))
+    held = Repo(DID, None)  # frozen: this host has no pen for it
     from fastatp.did.document import signing_key_candidates
 
     doc = await resolver(DID)

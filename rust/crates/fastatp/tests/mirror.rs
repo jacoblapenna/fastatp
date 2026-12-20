@@ -691,7 +691,7 @@ fn what_a_mirror_verified_is_kept_and_taken_up_again_without_the_producer() {
             .unwrap();
         let server = PeerServer::new(repo);
         let mut mirror = RepoMirror::new(&did, KeyResolver);
-        assert!(mirror.export_car().is_none());
+        assert!(mirror.export_car().unwrap().is_none());
 
         let primary = server.primary();
         primary.put_record(NOTE, "a", note("a")).await.unwrap();
@@ -708,7 +708,7 @@ fn what_a_mirror_verified_is_kept_and_taken_up_again_without_the_producer() {
         }
         assert_caught_up(&mirror, &server).await;
 
-        let kept = mirror.export_car().unwrap();
+        let kept = mirror.export_car().unwrap().unwrap();
         // the producer's own signed commit comes back
         let (roots, _blocks) = fastatp_core::car::decode_car(&kept).unwrap();
         assert_eq!(roots, [primary.repo().await.commit_cid().clone()]);

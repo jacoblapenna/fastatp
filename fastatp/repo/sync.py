@@ -449,6 +449,15 @@ class RepoMirror:
         ``import_car``. Either checks the signature again. The tree is built
         anew from the records held, which gives the very tree the commit
         signed.
+
+        The CAR holds the repo, not the follow. Save :attr:`status` (rev,
+        data and seq) beside it: give it to the new mirror's ``newer_than=``,
+        so nothing older than what was kept is adopted, and set its ``seq``,
+        so the stream picks up where it was.
+
+        A mirror whose records do not build the tree its commit signed, or
+        that lacks a record's block, raises :class:`RepoError` rather than
+        writing a CAR no one would take.
         """
         from fastatp.repo.car import encode_car
 
@@ -463,8 +472,9 @@ class RepoMirror:
         blocks.update(nodes)
         for cid in set(self.entries.values()):
             block = self.store.get(cid)
-            if block is not None:
-                blocks[cid] = block
+            if block is None:
+                raise RepoError(f"the block of a record {self.did} holds is missing: {cid}")
+            blocks[cid] = block
         return encode_car([self.commit.cid()], blocks)
 
     def get_record(self, collection: str, rkey: str) -> dict[str, Any] | None:
