@@ -208,11 +208,20 @@ class BrowserGate:
             return ResolvedCaller(pen, proof="signature")
         if self._repo_source is None:
             return None
-        chain = await walk_delegation_chain(pen, issuer, self._repo_source)
+        source = self._repo_source
+        chain = await walk_delegation_chain(pen, issuer, source)
         if chain is None:
             return None
+
+        async def renew() -> tuple[bool, bool]:
+            # the pen speaks for the issuer while the chain is there now
+            again = await walk_delegation_chain(pen, issuer, source)
+            if again is None:
+                return False, False
+            return True, any(link.delegation.expires_at is not None for link in again)
+
         # the chain is rooted in the issuer's own repo: that repo's word
-        return ResolvedCaller(issuer, proof=f"repo:{issuer}")
+        return ResolvedCaller(issuer, proof=f"repo:{issuer}", _renew=renew)
 
     # --- wiring -------------------------------------------------------------------
 

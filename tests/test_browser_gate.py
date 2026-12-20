@@ -136,6 +136,37 @@ async def test_admitted_pen_subscribes_and_severed_pen_is_refused(serve_app):
             await _subscribe_first_frame(port, ROOT, _params(pen_did, nonce, _sign(pen_key, nonce)))
 
 
+async def test_a_stream_open_when_its_pen_is_severed_gets_no_frame_after_it(serve_app):
+    """The capability still names ROOT, but the pen that opened the stream
+    no longer speaks for ROOT, so the stream ends with the refusal."""
+    srv, _gate = await _server_with_gate()
+    handle = await _user_repo(srv)
+    pen_key, pen_did = _pen()
+    rkey = await _delegate(handle, pen_did)
+
+    async with serve_app(srv.app) as port:
+        nonce = await _nonce(port)
+        query = urlencode({"did": ROOT, **_params(pen_did, nonce, _sign(pen_key, nonce))})
+        async with websockets.connect(f"ws://127.0.0.1:{port}{FIREHOSE_PATH}?{query}") as ws:
+
+            async def next_event() -> dict:
+                for _ in range(8):
+                    header, _body = decode_frame(
+                        await asyncio.wait_for(cast("Awaitable[bytes]", ws.recv()), 5.0)
+                    )
+                    if header.get("t") not in ("#identity", "#account"):
+                        return header
+                raise AssertionError("no event within 8 frames")
+
+            await handle.put_record(
+                "com.example.note", "n", {"$type": "com.example.note", "text": "hi"}
+            )
+            assert (await next_event())["t"] == "#commit"
+            await handle.delete_record(Delegation.nsid, rkey)
+            with pytest.raises(RepoError, match="RepoNotFound"):
+                await next_event()
+
+
 async def test_replayed_nonce_is_refused(serve_app):
     srv, _gate = await _server_with_gate()
     handle = await _user_repo(srv)

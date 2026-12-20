@@ -7,7 +7,7 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
@@ -689,6 +689,124 @@ fn a_gated_repo_is_read_only_by_a_caller_its_own_records_admit() {
         let before = door.asked.load(Ordering::SeqCst);
         assert_eq!(server.handle(Request::get(GET_REPO_PATH)).await.status, 200);
         assert_eq!(door.asked.load(Ordering::SeqCst), before);
+    });
+}
+
+/// `ahead` from now, to the second, as atproto writes a time.
+fn iso_in(ahead: Duration) -> String {
+    let at = (SystemTime::now() + ahead)
+        .duration_since(UNIX_EPOCH)
+        .unwrap();
+    let seconds = at.as_secs() as i64;
+    let (days, second) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // days since 1970-01-01 to a civil date (Howard Hinnant's algorithm)
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        second / 3_600,
+        second % 3_600 / 60,
+        second % 60
+    )
+}
+
+#[test]
+fn a_stream_open_when_its_capability_goes_gets_no_frame_after_it() {
+    run(async {
+        let (primary, _pen, _storage) = repo().await;
+        let door = Door::default();
+        let server = PeerServer::builder(primary)
+            .caller_resolver(door.clone())
+            .build();
+        let (private, _pen, _storage) = repo().await;
+        let private_did = private.did().to_owned();
+        let handle = server.register(private, Hosting::gated()).await.unwrap();
+        let bob = "did:web:bob.example";
+        let subscribe = || firehose().with_query("did", &private_did);
+        handle
+            .put_record(
+                CAPABILITY_COLLECTION,
+                "3kbbbbbbbbb22",
+                capability(bob, &["subscribe"], None),
+            )
+            .await
+            .unwrap();
+        door.is(Some(ResolvedCaller::unscoped(bob)));
+        let mut feed = server.subscribe(&subscribe()).await;
+        // the stream keeps who it admitted: the door is not asked again
+        let asked = door.asked.load(Ordering::SeqCst);
+        door.is(None);
+
+        handle.put_record(NOTE, "a", note("first")).await.unwrap();
+        assert_eq!(event(&feed.next().await.unwrap()).0, "#commit");
+        // a grant to someone else changes nothing for bob
+        handle
+            .put_record(
+                CAPABILITY_COLLECTION,
+                "3kccccccccc22",
+                capability("did:web:carol.example", &["subscribe"], None),
+            )
+            .await
+            .unwrap();
+        assert_eq!(event(&feed.next().await.unwrap()).0, "#commit");
+        // absence is revocation: not even the commit that deletes the
+        // capability reaches bob, only the refusal a stranger gets
+        handle
+            .delete_record(CAPABILITY_COLLECTION, "3kbbbbbbbbb22")
+            .await
+            .unwrap();
+        assert_eq!(
+            error(&feed.next().await.unwrap()),
+            (
+                "RepoNotFound".to_owned(),
+                format!("no repo '{private_did}' is served to this caller")
+            )
+        );
+        assert_eq!(feed.next().await, None);
+        assert_eq!(door.asked.load(Ordering::SeqCst), asked);
+
+        // a capability that runs out ends the stream when it does, with
+        // no write to its record
+        handle
+            .put_record(
+                CAPABILITY_COLLECTION,
+                "3kddddddddd22",
+                capability(bob, &["subscribe"], Some(&iso_in(Duration::from_secs(2)))),
+            )
+            .await
+            .unwrap();
+        door.is(Some(ResolvedCaller::unscoped(bob)));
+        let mut feed = server.subscribe(&subscribe()).await;
+        handle.put_record(NOTE, "b", note("in time")).await.unwrap();
+        assert_eq!(event(&feed.next().await.unwrap()).0, "#commit");
+        std::thread::sleep(Duration::from_millis(2_100));
+        handle
+            .put_record(NOTE, "c", note("too late"))
+            .await
+            .unwrap();
+        assert_eq!(error(&feed.next().await.unwrap()).0, "RepoNotFound");
+        assert_eq!(feed.next().await, None);
+
+        // a public repo's subscribers are never asked about
+        let mut open = server.subscribe(&firehose()).await;
+        server
+            .primary()
+            .put_record(NOTE, "d", note("public"))
+            .await
+            .unwrap();
+        assert_eq!(event(&open.next().await.unwrap()).0, "#commit");
     });
 }
 

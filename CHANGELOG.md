@@ -15,6 +15,24 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Fixed
+
+- A firehose stream that was already open when its reader's capability
+  went now ends. The server asked the doorman once, when the stream
+  opened, so a reader revoked afterwards kept receiving every commit
+  wherever nothing else cut it off: when its key stayed on a shared
+  interface because another hosted repo still admitted it, and for
+  callers that never came through a tunnel (a builder's resolver, the
+  browser gate). Now a gated repo's stream checks again before a frame,
+  whenever a capability or a delegation has changed in a repo the server
+  hosts, and on every frame while the capability or a delegation it rests
+  on can expire. A reader no longer admitted gets `RepoNotFound`, the
+  frame a refused subscriber gets, and the stream ends; the commit that
+  revoked it is not sent. The check also asks again who the caller is: a
+  tunnel address is looked up again and a browser pen's delegation chain
+  walked again, so severing a pen ends the stream it opened. A name the
+  builder's own resolver gave is kept. Both SDKs.
+
 ## [0.5.1] - 2026-12-10
 
 ### Added
