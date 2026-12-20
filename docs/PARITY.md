@@ -236,6 +236,7 @@ Python to Rust.
 | `RepoMirror(newer_than=)` | `mirror::RepoMirror::newer_than` |  |
 | `RepoMirror.apply_commit` | `mirror::RepoMirror::apply_commit` |  |
 | `RepoMirror.apply_sync` | `mirror::RepoMirror::apply_sync` |  |
+| `RepoMirror.export_car` | `mirror::RepoMirror::export_car` |  |
 | `RepoMirror.get_record` | `mirror::RepoMirror::get_record` |  |
 | `RepoMirror.handle_frame` | `mirror::RepoMirror::handle_frame` |  |
 | `RepoMirror.load_checkpoint` | `mirror::RepoMirror::load_checkpoint` |  |

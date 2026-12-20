@@ -237,3 +237,41 @@ async def test_a_source_reads_over_connections_it_is_handed(tmp_path):
         await source.close()
         uv_server.should_exit = True
         await task
+
+
+async def test_what_a_mirror_verified_is_kept_and_taken_up_again(server):
+    """Followed commit by commit, exported, and taken up by a new mirror and
+    by a repo without the producer being asked again."""
+    from fastatp.repo.car import decode_car
+    from fastatp.repo.repo import Repo
+
+    srv, ws_url, _http, resolver = server
+    mirror = RepoMirror(DID, resolver=resolver)
+    assert mirror.export_car() is None
+    async with websockets.connect(ws_url + "?cursor=0") as ws:
+        await asyncio.sleep(0.05)
+        await srv.put_record(Reading.nsid, "a", _reading(0))
+        await srv.put_record(Reading.nsid, "b", _reading(1))
+        await srv.delete_record(Reading.nsid, "a")
+        while mirror.rev != srv.repo.rev:
+            header, body = await _recv_frame(ws)
+            if header["t"] == "#commit":
+                await mirror.apply_commit(body)
+
+    kept = mirror.export_car()
+    assert kept is not None
+    roots, _blocks = decode_car(kept)
+    assert roots == [srv.repo.commit_cid]
+
+    again = RepoMirror(DID, resolver=resolver)
+    await again.load_checkpoint(kept)
+    assert again.entries == mirror.entries
+    assert again.get_record(Reading.nsid, "b") == mirror.get_record(Reading.nsid, "b")
+
+    held = await Repo.create(DID, crypto.generate_keypair("k256"))
+    from fastatp.did.document import signing_key_candidates
+
+    doc = await resolver(DID)
+    await held.import_car(kept, verify_key=signing_key_candidates(doc)[0])
+    assert held.get_record(Reading.nsid, "b") is not None
+    assert held.get_record(Reading.nsid, "a") is None

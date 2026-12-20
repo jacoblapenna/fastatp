@@ -680,3 +680,55 @@ fn a_new_mirror_given_where_the_last_one_was_refuses_every_older_state() {
         assert_caught_up(&mirror, &server).await;
     });
 }
+
+#[test]
+fn what_a_mirror_verified_is_kept_and_taken_up_again_without_the_producer() {
+    run(async {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let did = pen.did_key();
+        let repo = Repo::create(&did, pen.clone(), Storage::memory_with_blobs())
+            .await
+            .unwrap();
+        let server = PeerServer::new(repo);
+        let mut mirror = RepoMirror::new(&did, KeyResolver);
+        assert!(mirror.export_car().is_none());
+
+        let primary = server.primary();
+        primary.put_record(NOTE, "a", note("a")).await.unwrap();
+        primary.put_record(NOTE, "b", note("b")).await.unwrap();
+        primary.delete_record(NOTE, "a").await.unwrap();
+        primary.put_record(NOTE, "c", note("c")).await.unwrap();
+        // followed commit by commit: the tree's nodes were never kept
+        let mut feed = from_the_start(&server).await;
+        for _ in 0..6 {
+            mirror
+                .handle_frame(&feed.next().await.unwrap())
+                .await
+                .unwrap();
+        }
+        assert_caught_up(&mirror, &server).await;
+
+        let kept = mirror.export_car().unwrap();
+        // the producer's own signed commit comes back
+        let (roots, _blocks) = fastatp_core::car::decode_car(&kept).unwrap();
+        assert_eq!(roots, [primary.repo().await.commit_cid().clone()]);
+
+        // a new mirror takes it up, checking it again, and goes on
+        let mut again = RepoMirror::new(&did, KeyResolver);
+        again.load_checkpoint(&kept).await.unwrap();
+        assert_caught_up(&again, &server).await;
+        primary.put_record(NOTE, "d", note("d")).await.unwrap();
+        again
+            .handle_frame(&feed.next().await.unwrap())
+            .await
+            .unwrap();
+        assert_caught_up(&again, &server).await;
+
+        // and so does a frozen repo, on a disk of the builder's choosing
+        let frozen = Repo::from_car(&did, &kept, &pen.public_key(), Storage::memory())
+            .await
+            .unwrap();
+        assert_eq!(frozen.get_record(NOTE, "b").unwrap(), Some(note("b")));
+        assert_eq!(frozen.get_record(NOTE, "a").unwrap(), None);
+    });
+}

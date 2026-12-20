@@ -48,6 +48,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   older valid copy; `newer_than` refuses one older than a state already
   held. None when the producer is not followed.
 
+- A mirror gives back what it verified: `RepoMirror::export_car` (Rust)
+  and `RepoMirror.export_car` (Python) answer the producer's signed
+  commit, its tree and every record held, as the CAR a `getRepo` route
+  serves. Save it where you choose; after a restart a new mirror's
+  `load_checkpoint` or a frozen repo's `import_car` takes it up and
+  checks the signature again, and the producer is asked only for what
+  was missed.
+
 ### Fixed
 
 - The Rust HTTP clients (`WebSocketSource`'s checkpoint, `HttpFetch` and

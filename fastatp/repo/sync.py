@@ -438,6 +438,35 @@ class RepoMirror:
             self.seq = body["seq"]
         return new_records
 
+    def export_car(self) -> bytes | None:
+        """What this mirror holds, as a CAR: the producer's signed commit,
+        the tree under it and every record, the shape a ``getRepo`` route
+        answers with. None before a commit is held.
+
+        It is how a follower keeps what it verified without asking the
+        producer again: save it where you choose, and after a restart hand
+        it to :meth:`load_checkpoint` of a new mirror, or to a frozen repo's
+        ``import_car``. Either checks the signature again. The tree is built
+        anew from the records held, which gives the very tree the commit
+        signed.
+        """
+        from fastatp.repo.car import encode_car
+
+        if self.commit is None:
+            return None
+        root, nodes = _core.mst_build(self.entries)
+        if root != self.commit.data:
+            # only a bug could bring it about: every change held was checked
+            # against the commit that came with it
+            raise RepoError(f"the records held for {self.did} are not the tree its commit signed")
+        blocks: dict[CID, bytes] = {self.commit.cid(): self.commit.to_dag_cbor()}
+        blocks.update(nodes)
+        for cid in set(self.entries.values()):
+            block = self.store.get(cid)
+            if block is not None:
+                blocks[cid] = block
+        return encode_car([self.commit.cid()], blocks)
+
     def get_record(self, collection: str, rkey: str) -> dict[str, Any] | None:
         cid = self.entries.get(f"{collection}/{rkey}")
         if cid is None:

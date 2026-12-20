@@ -36,6 +36,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use fastatp_core::car;
+use fastatp_core::mst;
 use fastatp_core::sync::{decode_frame, Event, FrameError, SyncError, Synced};
 use thiserror::Error;
 
@@ -348,6 +350,50 @@ impl RepoMirror {
             .get(&format!("{collection}/{rkey}"))
             .and_then(|cid| self.blocks.get(cid));
         block.map(|block| dagcbor::decode(block)).transpose()
+    }
+
+    /// What this mirror holds, as a CAR: the producer's signed commit,
+    /// the tree under it and every record, the shape a `getRepo` route
+    /// answers with. None before a commit is held.
+    ///
+    /// It is how a follower keeps what it verified without asking the
+    /// producer again: save it where you choose, and after a restart
+    /// hand it to [`load_checkpoint`](Self::load_checkpoint) of a new
+    /// mirror, or to a frozen repo's
+    /// [`import_car`](crate::repo::Repo::import_car). Either checks the
+    /// signature again. The tree is built anew from the records held,
+    /// which gives the very tree the commit signed.
+    pub fn export_car(&self) -> Option<Vec<u8>> {
+        let commit = self.commit.as_ref()?;
+        let mut tree = mst::MemoryBlockStore::new();
+        let root = match mst::build(&mut tree, &self.entries) {
+            Ok(root) => root,
+            Err(error) => {
+                log::error!("the records of {} build no tree: {error}", self.did);
+                return None;
+            }
+        };
+        if root != commit.data {
+            // only a bug here could bring it about: every change held was
+            // checked against the commit that came with it
+            log::error!(
+                "the records held for {} are not the tree its commit signed",
+                self.did
+            );
+            return None;
+        }
+        let mut blocks = vec![(commit.cid(), commit.to_dag_cbor())];
+        blocks.extend(
+            tree.blocks()
+                .iter()
+                .map(|(cid, block)| (cid.clone(), block.clone())),
+        );
+        for cid in self.entries.values().collect::<HashSet<_>>() {
+            if let Some(block) = self.blocks.get(cid) {
+                blocks.push((cid.clone(), block.clone()));
+            }
+        }
+        Some(car::encode_car(&[commit.cid()], &blocks))
     }
 
     /// Take in one frame off the producer's firehose. Answers with the
