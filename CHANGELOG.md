@@ -17,6 +17,18 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- Revoking a reader in one gated repo no longer cuts it off from the other
+  repos the same server hosts. The repos a server hosts share its
+  WireGuard interface, and a reconciler knew only its own repo: `revoke`
+  took the key off the interface when that repo no longer named it, and
+  `reconcile` removed every peer only another repo explained. A
+  reconciler (Python `WireGuardReconciler`, Rust `Reconciler`) now reads
+  the live capabilities of every repo its server hosts before it takes a
+  peer off, and a reconcile puts on every peer any of them names, so one
+  reconcile settles the interface for all of them with nothing pinned.
+  Records are still written only to the reconciler's own repo, and a
+  record there that names no key still holds every removal back; one
+  that names no key in another repo does not.
 - Deleting or expiring a reader's capability now ends a firehose stream
   the reader already had open. The server asked the doorman once, when the stream
   opened, so a reader revoked afterwards kept receiving every commit

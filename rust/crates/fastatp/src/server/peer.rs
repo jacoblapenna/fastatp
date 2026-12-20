@@ -1773,6 +1773,30 @@ impl RepoHandle {
         self.host.authz.lock().await
     }
 
+    /// Handles to every other repo the server hosts now, whose hosting has
+    /// not run out: the repos that share this one's interface. In order of
+    /// DID, so what is read from them comes out the same each time.
+    pub(crate) fn hosted_beside(&self) -> Vec<RepoHandle> {
+        let now = SystemTime::now();
+        let hosts = self
+            .inner
+            .hosts
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut beside: Vec<(&String, &Arc<Host>)> = hosts
+            .iter()
+            .filter(|(_, host)| !Arc::ptr_eq(host, &self.host) && !host.is_expired(now))
+            .collect();
+        beside.sort_by(|a, b| a.0.cmp(b.0));
+        beside
+            .into_iter()
+            .map(|(_, host)| RepoHandle {
+                inner: self.inner.clone(),
+                host: host.clone(),
+            })
+            .collect()
+    }
+
     /// The repo, to read. Writers wait while this is held.
     pub async fn repo(&self) -> RepoRead<'_> {
         RepoRead(self.host.repo.read().await)
