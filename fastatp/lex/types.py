@@ -285,7 +285,7 @@ class _StringConstraint:
 
     limit: int
 
-    def _check(self, v: str) -> str:
+    def _check(self, v: Any) -> Any:
         raise NotImplementedError
 
     def __get_pydantic_core_schema__(
@@ -294,23 +294,40 @@ class _StringConstraint:
         return core_schema.no_info_after_validator_function(self._check, handler(source_type))
 
 
+def _lexicon_length(v: Any) -> tuple[int, str, str]:
+    """What Lexicon's maxLength and minLength count: (count, what, unit).
+
+    A string counts UTF-8 bytes, not Python len(); bytes count bytes; an
+    array counts its items.
+    """
+    if isinstance(v, str):
+        return len(v.encode("utf-8")), "string", "UTF-8 bytes"
+    if isinstance(v, Bytes):
+        return len(v.data), "bytes", "bytes"
+    if isinstance(v, list):
+        return len(v), "list", "items"
+    raise ValueError("maxLength and minLength apply to a string, a list or Bytes")
+
+
 @dataclass(frozen=True)
 class MaxLength(_StringConstraint):
-    """Lexicon maxLength: UTF-8 byte count, not Python len()."""
+    """Lexicon maxLength: UTF-8 bytes of a string, bytes of bytes, items of a list."""
 
-    def _check(self, v: str) -> str:
-        if len(v.encode("utf-8")) > self.limit:
-            raise ValueError(f"string exceeds {self.limit} UTF-8 bytes")
+    def _check(self, v: Any) -> Any:
+        count, what, unit = _lexicon_length(v)
+        if count > self.limit:
+            raise ValueError(f"{what} exceeds {self.limit} {unit}")
         return v
 
 
 @dataclass(frozen=True)
 class MinLength(_StringConstraint):
-    """Lexicon minLength: UTF-8 byte count, not Python len()."""
+    """Lexicon minLength: UTF-8 bytes of a string, bytes of bytes, items of a list."""
 
-    def _check(self, v: str) -> str:
-        if len(v.encode("utf-8")) < self.limit:
-            raise ValueError(f"string is shorter than {self.limit} UTF-8 bytes")
+    def _check(self, v: Any) -> Any:
+        count, what, unit = _lexicon_length(v)
+        if count < self.limit:
+            raise ValueError(f"{what} is shorter than {self.limit} {unit}")
         return v
 
 
