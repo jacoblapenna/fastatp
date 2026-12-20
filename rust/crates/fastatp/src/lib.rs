@@ -83,6 +83,11 @@
 //! # }).unwrap();
 //! ```
 
+/// The Lexicon string formats (did, handle, at-identifier, nsid, tid,
+/// record-key, uri, datetime, language, cid, at-uri) and the grapheme
+/// count behind `maxGraphemes`: the checks a lexicon runs, for a builder
+/// to run wherever else they need one.
+pub use fastatp_core::syntax;
 pub use fastatp_core::{car, cid, dagcbor, tid};
 
 #[cfg(feature = "http")]

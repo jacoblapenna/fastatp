@@ -70,6 +70,7 @@ class Reading(Lexicon):
     source: Sensor | None = None
     samples: list[int] | None = None
     about: Sensor | None = None  # see test_the_union_is_written_differently
+    watchers: Annotated[list[Did], annotated_types.MaxLen(8)] | None = None
 
 
 @pytest.fixture(scope="session")
@@ -145,6 +146,10 @@ RECORDS: list[tuple[str, dict[str, Any], bool]] = [
             "source": {"$type": "com.example.telemetry.sensor", "owner": "did:web:a.example.com"},
             "samples": [1, 2, 3],
             "about": {"$type": "com.example.telemetry.sensor", "owner": "did:web:a.example.com"},
+            "watchers": [
+                "did:web:a.example.com",
+                "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme",
+            ],
         },
         True,
     ),
@@ -172,6 +177,8 @@ RECORDS: list[tuple[str, dict[str, Any], bool]] = [
         False,
     ),
     ("samples holding a string", {"samples": [1, "2"]}, False),
+    ("a watcher that is not a did", {"watchers": ["did:web:a.example.com", "alice"]}, False),
+    ("nine watchers", {"watchers": ["did:web:a.example.com"] * 9}, False),
     (
         "a source of the wrong type",
         {"source": {"$type": "com.example.other", "owner": "did:web:a.example.com"}},

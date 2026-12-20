@@ -280,3 +280,55 @@ fn one_object_type_in_several_fields_is_defined_once() {
         8
     );
 }
+
+/// Who may read.
+#[derive(Lexicon, Debug, PartialEq, Clone)]
+#[lexicon(nsid = "com.example.readers")]
+struct Readers {
+    #[lexicon(max_length = 2, items(format = "did", max_length = 64))]
+    dids: Vec<String>,
+    #[lexicon(items(known_values("read", "write")))]
+    actions: Option<Vec<String>>,
+}
+
+#[test]
+fn the_items_of_a_list_have_limits_of_their_own() {
+    let properties = &Readers::lexicon_json()["defs"]["main"]["record"]["properties"];
+    assert_eq!(
+        properties["dids"],
+        json!({"type": "array", "maxLength": 2,
+               "items": {"type": "string", "format": "did", "maxLength": 64}})
+    );
+    assert_eq!(
+        properties["actions"]["items"],
+        json!({"type": "string", "knownValues": ["read", "write"]})
+    );
+
+    let readers = |dids: &[&str]| Readers {
+        dids: dids.iter().map(|did| (*did).to_owned()).collect(),
+        actions: None,
+    };
+    let fine = readers(&["did:web:a.example", "did:key:zQ3s"]);
+    let record = fine.to_value().unwrap();
+    assert_eq!(Readers::from_value(&record).unwrap(), fine);
+
+    // an item that is no DID is refused going out and coming in
+    let error = readers(&["did:web:a.example", "alice"])
+        .to_value()
+        .unwrap_err();
+    assert!(
+        error.path.starts_with("com.example.readers.dids"),
+        "{}",
+        error.path
+    );
+    let bad = value(json!({"$type": "com.example.readers", "dids": ["alice"]}));
+    assert!(Readers::from_value(&bad).is_err());
+    // and the list's own length is still the list's
+    assert!(readers(&["did:web:a", "did:web:b", "did:web:c"])
+        .to_value()
+        .is_err());
+
+    // the same checks, for a builder to run anywhere
+    assert!(fastatp::syntax::did("did:web:a.example").is_ok());
+    assert!(fastatp::syntax::did("alice").is_err());
+}
