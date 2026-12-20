@@ -259,6 +259,28 @@ async def test_admitted_to_a_is_refused_b(serve_app):
         assert header["t"] == "#commit" and body["repo"] == a.did
 
 
+async def test_a_gated_primary_is_read_only_by_whom_its_own_records_admit(serve_app):
+    """``public=False``: a caller admitted only to another hosted repo does
+    not read the primary; one its own records admit does."""
+    caller = {"did": BOB}
+    srv = await PeerServer.create(
+        _peer(), identity_resolver=lambda conn: caller["did"], public=False
+    )
+    other = await srv.register(await _channel_repo())
+    await _admit(other, BOB)
+    await srv.put_record(
+        Capability.nsid, generate_tid(), Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE])
+    )
+
+    async with serve_app(srv.app) as port:
+        assert (await _get(port, other.did)).status_code == 200
+        assert (await _get(port, PRIMARY_DID)).status_code == 404
+        assert (await _get(port)).status_code == 404
+        caller["did"] = ALICE
+        assert (await _get(port, PRIMARY_DID)).status_code == 200
+        assert (await _get(port)).status_code == 200
+
+
 async def test_fail_closed_when_no_tunnel_identity(serve_app):
     """A caller the resolver cannot place (None) is refused every gated repo,
     but the public primary firehose stays open."""

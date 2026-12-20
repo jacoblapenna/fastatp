@@ -15,6 +15,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Added
+
+- A server's primary repo can be gated: Python
+  `PeerServer(..., public=False)` (and `PeerServer.create`), Rust
+  `PeerServerBuilder::gated()`. It was always public, which is right for
+  a server hosting one repo, where reaching the server is the admission;
+  with several, anyone admitted to any of them read the primary too. A
+  gated primary is read only by callers its own records admit, like any
+  repo `register` hosts. The default is unchanged.
+
 ### Fixed
 
 - Revoking a reader in one gated repo no longer cuts it off from the other

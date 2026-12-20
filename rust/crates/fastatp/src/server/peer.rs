@@ -523,6 +523,7 @@ impl Inner {
 /// Builds a [`PeerServer`].
 pub struct PeerServerBuilder {
     repo: Repo,
+    primary: Hosting,
     backfill_window: usize,
     resolver: Callers,
     tunnel_lookup: Option<Arc<dyn AddressLookup>>,
@@ -574,6 +575,17 @@ impl PeerServerBuilder {
         self
     }
 
+    /// Host the primary repo gated: readable only by callers the doorman
+    /// admits, by a live `subscribe` capability in its own records, as any
+    /// other gated repo. Without this it is public, which is right for a
+    /// server hosting one repo, where reaching the server is the
+    /// admission. With several, a public primary is read by anyone
+    /// admitted to any of them.
+    pub fn gated(mut self) -> Self {
+        self.primary = Hosting::gated();
+        self
+    }
+
     /// Let browsers read gated repos here: the server answers
     /// [`CHALLENGE_PATH`](super::CHALLENGE_PATH) with a nonce, and a
     /// request that carries a pen's signed answer is named by `gate`
@@ -590,7 +602,7 @@ impl PeerServerBuilder {
         let grants = Arc::new(AtomicU64::new(0));
         let primary = Arc::new(Host::new(
             self.repo,
-            Hosting::public(),
+            self.primary,
             self.backfill_window,
             grants.clone(),
         ));
@@ -667,6 +679,7 @@ impl PeerServer {
     pub fn builder(repo: Repo) -> PeerServerBuilder {
         PeerServerBuilder {
             repo,
+            primary: Hosting::public(),
             backfill_window: DEFAULT_BACKFILL,
             resolver: Callers::Nobody,
             tunnel_lookup: None,

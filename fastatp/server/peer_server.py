@@ -580,9 +580,17 @@ class PeerServer:
         identity_resolver: CallerResolver | None = None,
         warn_on_proxy: bool = True,
         proxy_warn_threshold: int = 8,
+        public: bool = True,
     ) -> None:
-        """Host ``repo`` as ``peer``'s public firehose. For a fresh repo use
-        ``await PeerServer.create(peer)``, which signs the genesis commit."""
+        """Host ``repo`` as ``peer``'s firehose. For a fresh repo use
+        ``await PeerServer.create(peer)``, which signs the genesis commit.
+
+        The primary repo is public unless ``public=False``. Public is right
+        for a server hosting one repo, where reaching the server is the
+        admission. With several, a public primary is read by anyone admitted
+        to any of them; ``public=False`` gates it like any repo
+        ``register`` hosts: readable only by callers the doorman admits.
+        """
         if peer.did is None:
             raise ValueError("PeerServer requires a Peer with a did")
         if repo.did != peer.did:
@@ -593,7 +601,7 @@ class PeerServer:
         primary = _HostedRepo(
             repo,
             backfill_window,
-            public=True,  # the peer's own repo is its public firehose
+            public=public,
             grants=self._grants,
         )
         self._primary = primary
