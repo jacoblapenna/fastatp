@@ -181,7 +181,7 @@ mod websocket {
         max_checkpoint: usize,
         recv_timeout: Option<Duration>,
         max_backoff: Duration,
-        client: Option<reqwest::Client>,
+        client: Option<crate::http_client::Client>,
         socket: Option<Socket>,
         closed: bool,
         attempt: u32,
@@ -480,16 +480,19 @@ mod websocket {
                     None => {
                         // no redirects: the checkpoint comes from the
                         // host the builder named, or not at all
-                        let built = reqwest::Client::builder()
-                            .redirect(reqwest::redirect::Policy::none())
-                            .timeout(Duration::from_secs(60))
-                            .build()
-                            .map_err(|error| failed(error.to_string()))?;
+                        let built = crate::http_client::Client::build(|builder| {
+                            builder
+                                .redirect(reqwest::redirect::Policy::none())
+                                .timeout(Duration::from_secs(60))
+                        })
+                        .map_err(failed)?;
                         self.client = Some(built.clone());
                         built
                     }
                 };
                 let mut answer = client
+                    .to(&url)
+                    .map_err(failed)?
                     .get(&url)
                     .send()
                     .await

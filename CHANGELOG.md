@@ -29,6 +29,15 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- The Rust HTTP clients (`WebSocketSource`'s checkpoint, `HttpFetch` and
+  `push_proof`) start on a machine with no certificate store, such as a
+  slim container image without `ca-certificates`. They failed there with
+  `builder error` even for plain `http` inside a tunnel, where no
+  certificate is checked. Now plain `http` works, and an `https` address
+  is refused with an error that says the store is missing and how to add
+  one. The Python SDK was never affected: httpx checks against certifi's
+  bundle, installed with it.
+
 - Revoking a reader in one gated repo no longer cuts it off from the other
   repos the same server hosts. The repos a server hosts share its
   WireGuard interface, and a reconciler knew only its own repo: `revoke`

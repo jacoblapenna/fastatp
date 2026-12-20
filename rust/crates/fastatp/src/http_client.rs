@@ -1,0 +1,64 @@
+//! The one way this crate builds an HTTP client.
+//!
+//! `reqwest` checks `https` certificates against the machine's certificate
+//! store, and refuses to build a client at all when that store is missing
+//! or empty (a slim container image without `ca-certificates`). Peers that
+//! read each other over plain `http`, inside a tunnel, never check a
+//! certificate, so a missing store is no reason for them to fail. A client
+//! built here falls back to one with no certificates to trust: it reaches
+//! `http` addresses as before, and refuses an `https` one with an error
+//! that names what is missing and how to add it.
+
+use reqwest::ClientBuilder;
+
+/// What an `https` address is refused with when the machine has no
+/// certificate store.
+const NO_STORE: &str = "this machine has no certificate store, so an https \
+     certificate cannot be checked: install one (the ca-certificates package \
+     on Debian or Ubuntu, or point SSL_CERT_FILE at a PEM bundle), or reach \
+     the peer over plain http inside a tunnel";
+
+/// A `reqwest` client that knows whether it can check certificates.
+#[derive(Debug, Clone)]
+pub(crate) struct Client {
+    inner: reqwest::Client,
+    /// Whether the machine's certificate store was loaded.
+    store: bool,
+}
+
+impl Client {
+    /// Build a client from what `configure` sets on a fresh builder. When
+    /// the machine's certificate store cannot be loaded, the client trusts
+    /// no certificates and reaches only `http` addresses.
+    pub(crate) fn build(
+        configure: impl Fn(ClientBuilder) -> ClientBuilder,
+    ) -> Result<Self, String> {
+        match configure(reqwest::Client::builder()).build() {
+            Ok(inner) => Ok(Client { inner, store: true }),
+            Err(with_store) => {
+                let inner = configure(reqwest::Client::builder())
+                    .tls_certs_only(Vec::new())
+                    .build()
+                    // the store was not the reason: report the first error
+                    .map_err(|_| with_store.to_string())?;
+                log::debug!("no certificate store ({with_store}); only http addresses work");
+                Ok(Client {
+                    inner,
+                    store: false,
+                })
+            }
+        }
+    }
+
+    /// The client to reach `url` with, or why it cannot be reached: an
+    /// `https` address on a machine with no certificate store.
+    pub(crate) fn to(&self, url: &str) -> Result<&reqwest::Client, String> {
+        let https = url
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+        if https && !self.store {
+            return Err(NO_STORE.to_owned());
+        }
+        Ok(&self.inner)
+    }
+}
