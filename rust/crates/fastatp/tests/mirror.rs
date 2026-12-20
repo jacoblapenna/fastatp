@@ -732,3 +732,58 @@ fn what_a_mirror_verified_is_kept_and_taken_up_again_without_the_producer() {
         assert_eq!(frozen.get_record(NOTE, "a").unwrap(), None);
     });
 }
+
+#[test]
+fn a_follower_cuts_the_proofs_its_producer_would() {
+    run(async {
+        use fastatp::mirror::decode_frame;
+        use fastatp::proof::{self, Expect};
+        use fastatp::repo::RepoError;
+
+        let (server, did) = served_key().await;
+        let mut mirror = RepoMirror::new(&did, KeyResolver);
+        assert!(matches!(
+            mirror.prove_absent(NOTE, "a"),
+            Err(RepoError::Invalid(_))
+        ));
+        let primary = server.primary();
+        for rkey in ["a", "b", "c"] {
+            primary.put_record(NOTE, rkey, note(rkey)).await.unwrap();
+        }
+        primary.delete_record(NOTE, "b").await.unwrap();
+        let mut feed = from_the_start(&server).await;
+        let mut commits = 0;
+        while commits < 4 {
+            let frame = feed.next().await.unwrap();
+            // a builder can look at a frame without decoding it by hand
+            let (header, _body) = decode_frame(&frame).unwrap();
+            commits += usize::from(header.get("t").and_then(Value::as_str) == Some("#commit"));
+            mirror.handle_frame(&frame).await.unwrap();
+        }
+
+        let repo = primary.repo().await;
+        for rkey in ["a", "c"] {
+            let cut = mirror.prove(NOTE, rkey).unwrap();
+            // the very proof the producer would cut, from what was verified
+            assert_eq!(cut, repo.prove(NOTE, rkey).unwrap());
+            let path = format!("{NOTE}/{rkey}");
+            let read = proof::verify(&cut, &KeyResolver, Expect::any().signer(&did).path(&path))
+                .await
+                .unwrap();
+            assert_eq!(read.record, note(rkey));
+        }
+        let gone = mirror.prove_absent(NOTE, "b").unwrap();
+        assert_eq!(gone, repo.prove_absent(NOTE, "b").unwrap());
+        proof::verify_absent(&gone, &format!("{NOTE}/b"), &KeyResolver, Expect::any())
+            .await
+            .unwrap();
+        assert!(matches!(
+            mirror.prove(NOTE, "b"),
+            Err(RepoError::NoRecord(_))
+        ));
+        assert!(matches!(
+            mirror.prove_absent(NOTE, "a"),
+            Err(RepoError::RecordExists(_))
+        ));
+    });
+}

@@ -33,7 +33,9 @@ from fastatp.exceptions import (
     DIDNotFound,
     RepoError,
 )
+from fastatp.repo.car import encode_car as _encode_car
 from fastatp.repo.commit import Commit
+from fastatp.repo.mst import MST
 from fastatp.repo.repo import CommitEvent
 from fastatp.repo.store import MemoryBlockStore
 
@@ -218,6 +220,10 @@ class RepoMirror:
         self.resync_target: Commit | None = None
         # asked about a deprecated key that signed a commit; PeerApp sets it
         self._on_deprecated_key: hooks.DeprecatedKeyHandler | None = None
+        # the tree under the commit held, built from the records when a
+        # proof or an export first asks, and kept while that commit and the
+        # very dict of entries it was built from are held
+        self._tree: tuple[CID, dict[str, CID], MemoryBlockStore] | None = None
 
     @property
     def rev(self) -> str | None:
@@ -459,23 +465,91 @@ class RepoMirror:
         that lacks a record's block, raises :class:`RepoError` rather than
         writing a CAR no one would take.
         """
-        from fastatp.repo.car import encode_car
-
         if self.commit is None:
             return None
-        root, nodes = _core.mst_build(self.entries)
-        if root != self.commit.data:
-            # only a bug could bring it about: every change held was checked
-            # against the commit that came with it
-            raise RepoError(f"the records held for {self.did} are not the tree its commit signed")
+        tree = self._tree_store()
         blocks: dict[CID, bytes] = {self.commit.cid(): self.commit.to_dag_cbor()}
-        blocks.update(nodes)
+        for cid in tree.cids():
+            node = tree.get(cid)
+            if node is not None:
+                blocks[cid] = node
         for cid in set(self.entries.values()):
             block = self.store.get(cid)
             if block is None:
                 raise RepoError(f"the block of a record {self.did} holds is missing: {cid}")
             blocks[cid] = block
-        return encode_car([self.commit.cid()], blocks)
+        return _encode_car([self.commit.cid()], blocks)
+
+    def prove(self, collection: str, rkey: str) -> bytes:
+        """A standalone proof of the record at ``collection/rkey`` as this
+        mirror holds it: the same CAR ``Repo.prove`` cuts, the producer's
+        signed commit, the tree path down to the record and the record.
+        Anyone holding it can check it with the producer's public key and
+        nothing else (``Peer.verify()``).
+
+        It is how a follower keeps the mail it was shown: what it verified
+        once, cut into a piece that outlives the record's deletion at the
+        source. RepoError when no record is at the path.
+        """
+        key = f"{collection}/{rkey}"
+        record_cid = self.entries.get(key)
+        record = self.store.get(record_cid) if record_cid is not None else None
+        if self.commit is None or record_cid is None or record is None:
+            raise RepoError(f"no record at {key}")
+        tree = self._tree_store()
+        return self._proof(tree, MST(tree).prove_path(self.commit.data, key), (record_cid, record))
+
+    def prove_absent(self, collection: str, rkey: str) -> bytes:
+        """A standalone proof that the producer's repo, at the commit this
+        mirror holds, has no record at ``collection/rkey``: the same CAR
+        ``Repo.prove_absent`` cuts (``Peer.verify_absent()``). RepoError
+        when a record is at the path, or when no commit is held yet.
+        """
+        key = f"{collection}/{rkey}"
+        if key in self.entries:
+            raise RepoError(f"record already exists at {key}")
+        if self.commit is None:
+            raise RepoError(f"nothing of {self.did} is held yet")
+        tree = self._tree_store()
+        return self._proof(tree, MST(tree).prove_absent(self.commit.data, key), None)
+
+    def _proof(
+        self, tree: MemoryBlockStore, path: list[CID], record: tuple[CID, bytes] | None
+    ) -> bytes:
+        assert self.commit is not None
+        blocks: dict[CID, bytes] = {self.commit.cid(): self.commit.to_dag_cbor()}
+        for cid in path:
+            node = tree.get(cid)
+            if node is None:
+                raise RepoError(f"block {cid} missing from the tree")
+            blocks[cid] = node
+        if record is not None:
+            blocks[record[0]] = record[1]
+        return _encode_car([self.commit.cid()], blocks)
+
+    def _tree_store(self) -> MemoryBlockStore:
+        """The tree under the commit held, built from the records held the
+        first time it is asked for at this commit."""
+        assert self.commit is not None
+        # every change the mirror takes puts a new dict in place, so the one
+        # the tree came from tells a tree that still fits from a stale one,
+        # whoever replaced it
+        if (
+            self._tree is not None
+            and self._tree[0] == self.commit.data
+            and self._tree[1] is self.entries
+        ):
+            return self._tree[2]
+        root, nodes = _core.mst_build(self.entries)
+        if root != self.commit.data:
+            # only a bug could bring it about: every change held was checked
+            # against the commit that came with it
+            raise RepoError(f"the records held for {self.did} are not the tree its commit signed")
+        tree = MemoryBlockStore()
+        for cid, node in nodes:
+            tree.put(cid, node)
+        self._tree = (root, self.entries, tree)
+        return tree
 
     def get_record(self, collection: str, rkey: str) -> dict[str, Any] | None:
         cid = self.entries.get(f"{collection}/{rkey}")
