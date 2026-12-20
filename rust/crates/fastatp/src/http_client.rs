@@ -13,7 +13,7 @@ use reqwest::ClientBuilder;
 
 /// What an `https` address is refused with when the machine has no
 /// certificate store.
-const NO_STORE: &str = "this machine has no certificate store, so an https \
+pub(crate) const NO_STORE: &str = "this machine has no certificate store, so an https \
      certificate cannot be checked: install one (the ca-certificates package \
      on Debian or Ubuntu, or point SSL_CERT_FILE at a PEM bundle), or reach \
      the peer over plain http inside a tunnel";
