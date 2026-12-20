@@ -275,3 +275,27 @@ async def test_what_a_mirror_verified_is_kept_and_taken_up_again(server):
     await held.import_car(kept, verify_key=signing_key_candidates(doc)[0])
     assert held.get_record(Reading.nsid, "b") is not None
     assert held.get_record(Reading.nsid, "a") is None
+
+
+async def test_a_follower_cuts_the_proofs_its_producer_would(server):
+    srv, ws_url, _http, resolver = server
+    mirror = RepoMirror(DID, resolver=resolver)
+    with pytest.raises(RepoError):
+        mirror.prove_absent(Reading.nsid, "a")
+    async with websockets.connect(ws_url + "?cursor=0") as ws:
+        await asyncio.sleep(0.05)
+        for i, rkey in enumerate(("a", "b", "c")):
+            await srv.put_record(Reading.nsid, rkey, _reading(i))
+        await srv.delete_record(Reading.nsid, "b")
+        while mirror.rev != srv.repo.rev:
+            header, body = await _recv_frame(ws)
+            if header["t"] == "#commit":
+                await mirror.apply_commit(body)
+
+    for rkey in ("a", "c"):
+        assert mirror.prove(Reading.nsid, rkey) == srv.repo.prove(Reading.nsid, rkey)
+    assert mirror.prove_absent(Reading.nsid, "b") == srv.repo.prove_absent(Reading.nsid, "b")
+    with pytest.raises(RepoError):
+        mirror.prove(Reading.nsid, "b")
+    with pytest.raises(RepoError):
+        mirror.prove_absent(Reading.nsid, "a")

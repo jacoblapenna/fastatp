@@ -240,6 +240,8 @@ Python to Rust.
 | `RepoMirror.get_record` | `mirror::RepoMirror::get_record` |  |
 | `RepoMirror.handle_frame` | `mirror::RepoMirror::handle_frame` |  |
 | `RepoMirror.load_checkpoint` | `mirror::RepoMirror::load_checkpoint` |  |
+| `RepoMirror.prove` | `mirror::RepoMirror::prove` |  |
+| `RepoMirror.prove_absent` | `mirror::RepoMirror::prove_absent` |  |
 | `RepoMirror.rev` | `mirror::RepoMirror::rev` |  |
 | `RepoMirror.status` | `mirror::RepoMirror::status` |  |
 | `RepoMirror.signing_keys` | `resolver::signing_key` | The key a resolved document signs with; the mirror resolves it at each verification. |

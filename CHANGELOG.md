@@ -57,6 +57,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
   (for `newer_than` and the resume cursor), the producer is asked only
   for what was missed.
 
+- A follower cuts proofs from what it verified: `RepoMirror::prove` and
+  `prove_absent` (Rust), `RepoMirror.prove` and `prove_absent` (Python)
+  answer the same CAR the producer's `Repo::prove` would, byte for byte,
+  checkable with the producer's key alone. A follower can keep the mail
+  it was shown without a second repo or a second verification. The tree
+  is built once per commit held, when first asked.
+- Rust: `fastatp::mirror` re-exports the firehose's pieces,
+  `decode_frame`, `Event` (with `Kind` and `Blocks`), `FrameError` and
+  `SyncError`, for a builder who looks at a frame before handing it on.
+  Python has had `decode_frame` in `fastatp.repo.sync`.
+
 ### Fixed
 
 - The Rust HTTP clients (`WebSocketSource`'s checkpoint, `HttpFetch` and
