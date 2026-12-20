@@ -672,7 +672,7 @@ mod http {
     /// awaited on a tokio runtime.
     #[derive(Debug, Clone)]
     pub struct HttpFetch {
-        client: reqwest::Client,
+        client: crate::http_client::Client,
         max_body: usize,
     }
 
@@ -685,11 +685,12 @@ mod http {
 
         /// A client that gives each request `timeout`.
         pub fn with_timeout(timeout: Duration) -> Result<Self, FetchError> {
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(timeout)
-                .build()
-                .map_err(|error| FetchError::Failed(error.to_string()))?;
+            let client = crate::http_client::Client::build(|builder| {
+                builder
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(timeout)
+            })
+            .map_err(FetchError::Failed)?;
             Ok(HttpFetch {
                 client,
                 max_body: 8 << 20,
@@ -714,7 +715,14 @@ mod http {
     impl Fetch for HttpFetch {
         fn get<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<Response, FetchError>> {
             Box::pin(async move {
-                let mut response = self.client.get(url).send().await.map_err(failed)?;
+                let mut response = self
+                    .client
+                    .to(url)
+                    .map_err(FetchError::Failed)?
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(failed)?;
                 let status = response.status().as_u16();
                 let cache_control = response
                     .headers()

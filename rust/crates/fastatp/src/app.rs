@@ -2406,12 +2406,15 @@ impl PeerApp {
 /// followed.
 pub async fn push_proof(url: &str, proof: &[u8]) -> Result<(), AppError> {
     let failed = |error: reqwest::Error| AppError::PushFailed(error.without_url().to_string());
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(failed)?;
+    let client = crate::http_client::Client::build(|builder| {
+        builder
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+    })
+    .map_err(AppError::PushFailed)?;
     let answer = client
+        .to(url)
+        .map_err(AppError::PushFailed)?
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/vnd.ipld.car")
         .body(proof.to_vec())
