@@ -152,7 +152,8 @@ mod websocket {
     const MAX_CHECKPOINT: usize = 64 * 1024 * 1024;
 
     /// A connection a source reads through: any byte stream that is
-    /// `AsyncRead + AsyncWrite`, such as a TCP stream through a WireGuard
+    /// `AsyncRead + AsyncWrite + Send + Unpin + 'static`, such as a TCP
+    /// stream through a WireGuard
     /// device that lives inside the program. What
     /// [`WebSocketSource::connector`] hands over.
     pub trait Connection: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
@@ -660,7 +661,10 @@ mod websocket {
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(connection))
                 .await
                 .map_err(|error| error.to_string())?;
-        let driving = tokio::spawn(driver);
+        // the connection is driven by its own task, which ends with this
+        // fetch however it ends: an error, the size cap, or the caller's
+        // timeout dropping it mid-body
+        let _driving = AbortOnDrop(tokio::spawn(driver));
         let target = uri.path_and_query().map_or("/", |path| path.as_str());
         let authority = uri.authority().map_or("", |authority| authority.as_str());
         let request = hyper::Request::get(target)
@@ -670,14 +674,7 @@ mod websocket {
         let answer = sender
             .send_request(request)
             .await
-            .map_err(|error| error.to_string());
-        let answer = match answer {
-            Ok(answer) => answer,
-            Err(error) => {
-                driving.abort();
-                return Err(error);
-            }
-        };
+            .map_err(|error| error.to_string())?;
         let status = answer.status().as_u16();
         let seq = answer
             .headers()
@@ -691,15 +688,22 @@ mod websocket {
                 let frame = frame.map_err(|error| error.to_string())?;
                 if let Ok(chunk) = frame.into_data() {
                     if car.len() + chunk.len() > max {
-                        driving.abort();
                         return Err(too_long(max));
                     }
                     car.extend_from_slice(&chunk);
                 }
             }
         }
-        driving.abort();
         Ok((status, seq, car))
+    }
+
+    /// A task that is stopped when this is dropped.
+    struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+    impl<T> Drop for AbortOnDrop<T> {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
     }
 
     /// TLS over `connection` to `host`, its certificate checked against

@@ -30,7 +30,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - A firehose source can be handed its connections: Rust
   `WebSocketSource::connector`, Python `WebSocketFrameSource(connector=)`.
   The connector opens a connection to a host and port (Rust: any
-  `AsyncRead + AsyncWrite` stream; Python: a connected socket), and the
+  `AsyncRead + AsyncWrite + Send + Unpin + 'static` stream; Python: a
+  connected socket), and the
   source uses it for the stream, each reconnect and the checkpoint. A
   program whose WireGuard lives inside it, as on a phone, reads through
   its own tunnel with no kernel interface and no loopback port. The

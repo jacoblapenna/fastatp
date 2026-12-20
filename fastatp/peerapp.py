@@ -445,22 +445,22 @@ async def _fetch_dialed(
         )
         writer.write(conn.send(h11.EndOfMessage()) or b"")
         await writer.drain()
-        status = 0
         body = bytearray()
         while True:
             event = conn.next_event()
             if event is h11.NEED_DATA:
                 conn.receive_data(await reader.read(65536))
             elif isinstance(event, h11.Response):
-                status = event.status_code
+                if event.status_code != 200:
+                    # refused: the body is not the repo, so none is read
+                    request = httpx.Request("GET", request_url)
+                    httpx.Response(event.status_code, request=request).raise_for_status()
             elif isinstance(event, h11.Data):
                 body += event.data
                 if len(body) > max_body:
                     raise RepoError(f"the repo is longer than {max_body} bytes")
             elif isinstance(event, (h11.EndOfMessage, h11.ConnectionClosed)):
                 break
-        if status != 200:
-            httpx.Response(status, request=httpx.Request("GET", request_url)).raise_for_status()
         return bytes(body)
     finally:
         writer.close()
