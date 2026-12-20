@@ -821,7 +821,8 @@ impl PeerServer {
             Naming::Kept => (true, false),
             Naming::Tunnel(request) => {
                 let again = self.tunnel_caller(request).await;
-                (again.as_ref() == Some(caller), false)
+                let holds = again.as_ref() == Some(caller);
+                (holds, holds && self.binding_expires(caller).await)
             }
             Naming::Chain { pen, issuer } => {
                 let chain =
@@ -834,6 +835,23 @@ impl PeerServer {
                 (chain.is_some(), expires)
             }
         }
+    }
+
+    /// Can the capability that names a tunnel caller expire? It sits in
+    /// the repo the caller's proof names.
+    async fn binding_expires(&self, caller: &ResolvedCaller) -> bool {
+        let Some(repo_did) = caller
+            .proof
+            .as_deref()
+            .and_then(|proof| proof.strip_prefix("repo:"))
+        else {
+            return false;
+        };
+        let Some(host) = self.inner.host(repo_did) else {
+            return false;
+        };
+        let repo = host.repo.read().await;
+        granted_actions(&repo, &caller.did).is_some_and(|(_, expires)| expires)
     }
 
     /// Who `request` comes from, going by the signed challenge it
@@ -1080,16 +1098,17 @@ impl PeerServer {
         if verdict.admits() {
             let mut reader = None;
             if let Some((caller, naming)) = named {
-                let chain_expires = match &naming {
+                let naming_expires = match &naming {
                     Naming::Chain { .. } => self.still_named(&caller, &naming).await.1,
-                    _ => false,
+                    Naming::Tunnel(_) => self.binding_expires(&caller).await,
+                    Naming::Kept => false,
                 };
                 reader = Some(Reader {
                     server: self.clone(),
                     caller,
                     naming,
                     generation,
-                    expires: granted_expires || chain_expires,
+                    expires: granted_expires || naming_expires,
                 });
             }
             return Some(Admitted { host, reader });

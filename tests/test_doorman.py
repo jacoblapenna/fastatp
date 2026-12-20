@@ -128,7 +128,8 @@ async def test_a_stream_open_when_its_capability_goes_gets_no_frame_after_it(ser
 async def test_a_stream_ends_when_its_capability_runs_out(serve_app):
     srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
     a = await srv.register(await _channel_repo())
-    soon = (datetime.now(UTC) + timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # to the second, so at least two seconds from now and at most three
+    soon = (datetime.now(UTC) + timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
     await a.put_record(
         Capability.nsid,
         generate_tid(),
@@ -140,8 +141,36 @@ async def test_a_stream_ends_when_its_capability_runs_out(serve_app):
         async with websockets.connect(url) as ws:
             await _note(a, "in-time")
             assert (await _next_event(ws))["t"] == "#commit"
-            await asyncio.sleep(2.1)
+            await asyncio.sleep(3.2)
             await _note(a, "too-late")  # nothing touched the capability
+            with pytest.raises(RepoError, match="RepoNotFound"):
+                await _next_event(ws)
+
+
+async def test_a_tunnel_stream_ends_when_the_capability_naming_its_address_runs_out(serve_app):
+    """The stream's repo admits alice with no end, but the address is hers
+    only by a capability in another repo, which runs out. Then the address
+    names nobody, and the stream ends with no write to either record."""
+    srv = await PeerServer.create(
+        _peer(), identity_resolver=TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
+    )
+    a = await srv.register(await _channel_repo())
+    b = await srv.register(await _channel_repo())
+    await _admit(a, ALICE)  # no key: a admits alice, and names no address
+    # to the second, so at least two seconds from now and at most three
+    soon = (datetime.now(UTC) + timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    binding = Capability(
+        subject=ALICE, actions=[ACTION_SUBSCRIBE], wg_public_key=WG_KEY, expires_at=soon
+    )
+    await b.put_record(Capability.nsid, generate_tid(), binding)
+
+    async with serve_app(srv.app) as port:
+        url = f"ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={a.did}"
+        async with websockets.connect(url) as ws:
+            await _note(a, "in-time")
+            assert (await _next_event(ws))["t"] == "#commit"
+            await asyncio.sleep(3.2)
+            await _note(a, "too-late")
             with pytest.raises(RepoError, match="RepoNotFound"):
                 await _next_event(ws)
 

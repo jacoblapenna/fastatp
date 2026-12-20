@@ -100,6 +100,9 @@ class BrowserGate:
 
     def __init__(self, repo_source: RepoSource | None = None, *, ttl: float = _DEFAULT_TTL):
         self._repo_source = repo_source
+        # whether the repos the chain is read from are the server's own: a
+        # change to those moves the server's count, and one elsewhere does not
+        self._reads_server = False
         self._ttl = ttl
         self._pending: OrderedDict[str, float] = OrderedDict()  # nonce -> deadline
         self._installed = False
@@ -209,16 +212,20 @@ class BrowserGate:
         if self._repo_source is None:
             return None
         source = self._repo_source
+        watched = self._reads_server
         chain = await walk_delegation_chain(pen, issuer, source)
         if chain is None:
             return None
 
         async def renew() -> tuple[bool, bool]:
-            # the pen speaks for the issuer while the chain is there now
+            # the pen speaks for the issuer while the chain is there now. A
+            # chain read from repos the server does not host can change with
+            # no word to the server, so it is walked again before every frame
             again = await walk_delegation_chain(pen, issuer, source)
             if again is None:
                 return False, False
-            return True, any(link.delegation.expires_at is not None for link in again)
+            expires = any(link.delegation.expires_at is not None for link in again)
+            return True, expires or not watched
 
         # the chain is rooted in the issuer's own repo: that repo's word
         return ResolvedCaller(issuer, proof=f"repo:{issuer}", _renew=renew)
@@ -236,5 +243,6 @@ class BrowserGate:
         self._installed = True
         if self._repo_source is None:
             self._repo_source = server.hosted_repo
+            self._reads_server = True
         server.app.router.routes.append(self.route())
         server.identity_resolver = compose_caller_resolvers(server.identity_resolver, self.resolve)

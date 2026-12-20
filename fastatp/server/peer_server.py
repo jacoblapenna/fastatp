@@ -461,10 +461,17 @@ class TunnelIdentityResolver:
         did, repo_did = bound
 
         async def renew() -> tuple[bool, bool]:
-            # the address names whoever the repos say it names now
-            return await self._bound(ip) == bound, False
+            # the address names whoever the repos say it names now, and a
+            # binding whose capability can run out is asked about each frame
+            holds = await self._bound(ip) == bound
+            return holds, holds and self._binding_expires(did, repo_did)
 
         return ResolvedCaller(did, proof=f"repo:{repo_did}", _renew=renew)
+
+    def _binding_expires(self, did: str, repo_did: str) -> bool:
+        repo = self._server.hosted_repo(repo_did) if self._server is not None else None
+        entry = live_capabilities(repo).get(did) if repo is not None else None
+        return entry is not None and entry[1].expires_at is not None
 
     async def _bound(self, ip: str) -> AddressBinding | None:
         if self._server is None:
@@ -793,6 +800,7 @@ class PeerServer:
         reaped = [h for h in self._hosts.values() if h.is_expired(moment)]
         for host in reaped:
             self._hosts.pop(host.did, None)
+            self._grants.changed()  # its delegations vouch for nobody now
             await self._retire(host)
         return [h.did for h in reaped]
 

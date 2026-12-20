@@ -516,8 +516,9 @@ fn a_tunnel_stream_ends_when_its_capability_goes_though_the_tunnel_stays() {
         let (header, _) = decode_frame(&feed.next().await.unwrap()).unwrap();
         assert_eq!(header.get("t").unwrap().as_str(), Some("#commit"));
 
-        // revoked in one repo; the other still admits alice, so the key
-        // stays on the interface and the packets keep coming
+        // revoked in one repo. The other still admits alice, so its key must
+        // stay on the interface: pinned here, as an app had to pin it, and
+        // alice still reads the other repo through the same tunnel
         reconciler
             .clone()
             .pinned([KEY_A])
@@ -525,6 +526,10 @@ fn a_tunnel_stream_ends_when_its_capability_goes_though_the_tunnel_stays() {
             .await
             .unwrap();
         assert!(interface.peers().unwrap().contains_key(KEY_A));
+        let other = Request::get(GET_REPO_PATH)
+            .with_query("did", &gated[1].0)
+            .with_remote(address);
+        assert_eq!(server.handle(other).await.status, 200);
         handle
             .put_record(
                 "com.example.note",

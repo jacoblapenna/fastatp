@@ -17,8 +17,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
-- A firehose stream that was already open when its reader's capability
-  went now ends. The server asked the doorman once, when the stream
+- Deleting or expiring a reader's capability now ends a firehose stream
+  the reader already had open. The server asked the doorman once, when the stream
   opened, so a reader revoked afterwards kept receiving every commit
   wherever nothing else cut it off: when its key stayed on a shared
   interface because another hosted repo still admitted it, and for
@@ -31,7 +31,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   revoked it is not sent. The check also asks again who the caller is: a
   tunnel address is looked up again and a browser pen's delegation chain
   walked again, so severing a pen ends the stream it opened. A name the
-  builder's own resolver gave is kept. Both SDKs.
+  builder's own resolver gave is not asked for again, since it may have
+  rested on a proof good once, but its capability is still checked. Both
+  SDKs.
 
 ## [0.5.1] - 2026-12-10
 
