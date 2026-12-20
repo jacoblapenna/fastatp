@@ -299,3 +299,75 @@ async def test_a_follower_cuts_the_proofs_its_producer_would(server):
         mirror.prove(Reading.nsid, "b")
     with pytest.raises(RepoError):
         mirror.prove_absent(Reading.nsid, "a")
+
+
+async def test_a_source_says_when_it_lost_the_producer_and_why(tmp_path):
+    from fastatp.peerapp import PeerApp, SourceHealth, WebSocketFrameSource
+
+    key = crypto.generate_keypair("k256")
+    srv = await PeerServer.create(Peer(did=DID, signing_key=key))
+    path = str(tmp_path / "peer.sock")
+    uv_server = uvicorn.Server(uvicorn.Config(srv.app, uds=path, log_level="error"))
+    task = asyncio.create_task(uv_server.serve())
+    while not uv_server.started:
+        await asyncio.sleep(0.01)
+    refuse = False
+
+    async def connector(host: str, port: int) -> socket.socket:
+        if refuse:
+            raise ConnectionRefusedError("refused by the test")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(sock, path)
+        return sock
+
+    url = f"ws://[fd5a::1]:2583{FIREHOSE_PATH}"
+    # a producer that writes nothing for this long is taken for lost
+    source = WebSocketFrameSource(url, connector=connector, recv_timeout=0.3, max_backoff=0.1)
+    try:
+        assert source.health == SourceHealth("idle")
+        await source.open()
+        assert source.health.state == "connected"
+
+        # the producer goes quiet, and then every try is refused: the
+        # source keeps trying, and says so
+        refuse = True
+        frames = aiter(source)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(frames), 2.5)
+        health = source.health
+        assert health.state == "lost" and health.attempts >= 2, health
+        assert health.reason is not None and "refused by the test" in health.reason
+        await source.close()
+        assert source.health.state == "closed"
+
+        # a connection that never opens fails at the time limit
+        async def stuck(host: str, port: int) -> socket.socket:
+            await asyncio.Event().wait()
+            raise AssertionError("never")
+
+        slow = WebSocketFrameSource(url, connector=stuck, connect_timeout=0.2)
+        with pytest.raises(TimeoutError):
+            await slow.open()
+        assert slow.health.state == "lost" and slow.health.attempts == 1
+        assert slow.health.reason == "not open in 0.2s"
+
+        # a PeerApp hands on what its follow's source says
+        refuse = False
+        own = crypto.generate_keypair("k256")
+        app = PeerApp(
+            await PeerServer.create(
+                Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own)
+            )
+        )
+        try:
+            assert app.follow_health(DID) is None
+            await app.follow(DID, source=WebSocketFrameSource(url, connector=connector))
+            health = app.follow_health(DID)
+            assert health is not None and health.state == "connected"
+        finally:
+            await app.aclose()
+    finally:
+        await source.close()
+        uv_server.should_exit = True
+        await task

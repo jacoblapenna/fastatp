@@ -69,7 +69,26 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `SyncError`, for a builder who looks at a frame before handing it on.
   Python has had `decode_frame` in `fastatp.repo.sync`.
 
+- A follow can tell a quiet producer from one it cannot reach: Rust
+  `PeerApp::follow_health` (from `FrameSource::health`, a `HealthWatch`
+  a source keeps), Python `PeerApp.follow_health` (from
+  `FrameSource.health`). It answers connected since when, or lost since
+  when, how many tries have failed and why the last one did.
+  `WebSocketSource` and `WebSocketFrameSource` keep one; a source of the
+  builder's may. The source still keeps trying for ever: what to do about
+  a producer lost for long is the builder's.
+- Opening a firehose connection has a time limit the builder can set:
+  `WebSocketSource::connect_timeout` (Rust, which had none) and
+  `WebSocketFrameSource(connect_timeout=)` (Python, which now also covers
+  a connector), ten seconds unless set.
+
 ### Fixed
+
+- Python's `WebSocketFrameSource` lets a lost connection go before it
+  reconnects. When a producer went silent past `recv_timeout`, the
+  source left that connection open; if the reconnect then failed, it
+  went back to waiting on the dead socket, so each wait took another
+  full `recv_timeout`. Rust's source already dropped it.
 
 - The Rust HTTP clients (`WebSocketSource`'s checkpoint, `HttpFetch` and
   `push_proof`) start on a machine with no certificate store, such as a

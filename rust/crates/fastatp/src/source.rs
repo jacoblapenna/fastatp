@@ -14,9 +14,96 @@
 //! The crate ships no hostname: the firehose to read is the builder's to
 //! name.
 
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
+
 use thiserror::Error;
 
 use crate::signer::BoxFuture;
+
+/// What a source knows about its connection to the producer. A source
+/// that keeps going for ever, as [`WebSocketSource`] does, still knows
+/// whether it is getting anywhere: this is how it says so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Health {
+    /// Not opened yet.
+    Idle,
+    /// Connected since `since`.
+    Connected {
+        /// When the connection opened.
+        since: SystemTime,
+    },
+    /// Not connected, and trying: since `since`, `attempts` times, the
+    /// last one failing for `reason`. A producer that is unreachable, or
+    /// that refuses this reader at every try, shows here.
+    Lost {
+        /// When the connection was lost, or the first try failed.
+        since: SystemTime,
+        /// How many tries have failed since then.
+        attempts: u32,
+        /// Why the last one failed.
+        reason: String,
+    },
+    /// Closed by whoever drives it, or ended by the producer.
+    Closed,
+}
+
+/// A source's [`Health`], readable while the source is busy waiting for
+/// a frame: what [`FrameSource::health`] hands out. Clones read the same
+/// state.
+#[derive(Debug, Clone)]
+pub struct HealthWatch(Arc<Mutex<Health>>);
+
+impl Default for HealthWatch {
+    fn default() -> Self {
+        HealthWatch(Arc::new(Mutex::new(Health::Idle)))
+    }
+}
+
+impl HealthWatch {
+    /// A watch that reads [`Health::Idle`] until it is told otherwise.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The source's health now.
+    pub fn get(&self) -> Health {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Record the source's health: for a source of the builder's own.
+    pub fn set(&self, health: Health) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = health;
+    }
+
+    /// Record a connection that opened.
+    pub fn connected(&self) {
+        self.set(Health::Connected {
+            since: SystemTime::now(),
+        });
+    }
+
+    /// Record a try that failed, or a connection that was lost, for
+    /// `reason`: the first one starts the count, the rest add to it.
+    pub fn failed(&self, reason: impl Into<String>) {
+        let mut health = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (since, attempts) = match &*health {
+            Health::Lost {
+                since, attempts, ..
+            } => (*since, attempts.saturating_add(1)),
+            _ => (SystemTime::now(), 1),
+        };
+        *health = Health::Lost {
+            since,
+            attempts,
+            reason: reason.into(),
+        };
+    }
+}
 
 /// Why a source could not do what was asked.
 #[derive(Debug, Error)]
@@ -118,6 +205,14 @@ pub trait FrameSource: Send {
     /// End the subscription. [`next`](Self::next) answers with none from
     /// here on.
     fn close(&mut self) -> BoxFuture<'_, ()>;
+
+    /// Where the source can say what it knows of its connection: a watch
+    /// its driver reads while [`next`](Self::next) waits. None, unless the
+    /// source keeps one. A `PeerApp` hands it on
+    /// (`PeerApp::follow_health`).
+    fn health(&self) -> Option<HealthWatch> {
+        None
+    }
 }
 
 #[cfg(feature = "http")]
@@ -143,7 +238,7 @@ mod websocket {
     use tokio::time::Instant;
     use tokio_tungstenite::tungstenite::error::{CapacityError, Error as SocketError};
 
-    use super::{Checkpoint, FrameSource, SourceError};
+    use super::{Checkpoint, FrameSource, HealthWatch, SourceError};
     use crate::signer::BoxFuture;
 
     /// The sync spec's ceiling on one frame.
@@ -229,6 +324,8 @@ mod websocket {
         max_backoff: Duration,
         client: Option<crate::http_client::Client>,
         dial: Option<Dial>,
+        connect_timeout: Duration,
+        health: HealthWatch,
         socket: Option<Socket>,
         closed: bool,
         attempt: u32,
@@ -261,6 +358,8 @@ mod websocket {
                 max_backoff: Duration::from_secs(64),
                 client: None,
                 dial: None,
+                connect_timeout: Duration::from_secs(10),
+                health: HealthWatch::new(),
                 socket: None,
                 closed: false,
                 attempt: 0,
@@ -293,6 +392,15 @@ mod websocket {
         /// `None` to wait for ever.
         pub fn recv_timeout(mut self, timeout: Option<Duration>) -> Self {
             self.recv_timeout = timeout;
+            self
+        }
+
+        /// How long opening a connection may take, from the first byte to
+        /// the end of the WebSocket handshake; ten seconds unless set. A
+        /// try that takes longer fails, and the source tries again as it
+        /// does after any failure.
+        pub fn connect_timeout(mut self, limit: Duration) -> Self {
+            self.connect_timeout = limit;
             self
         }
 
@@ -347,6 +455,23 @@ mod websocket {
         }
 
         async fn connect(&mut self) -> Result<(), SourceError> {
+            let limit = self.connect_timeout;
+            let opened = match tokio::time::timeout(limit, self.open_socket()).await {
+                Ok(opened) => opened,
+                Err(_) => Err(SourceError::Connect {
+                    url: self.url.clone(),
+                    reason: format!("not open in {}s", limit.as_secs_f32()),
+                }),
+            };
+            match &opened {
+                Ok(()) => self.health.connected(),
+                Err(SourceError::Connect { reason, .. }) => self.health.failed(reason.clone()),
+                Err(other) => self.health.failed(other.to_string()),
+            }
+            opened
+        }
+
+        async fn open_socket(&mut self) -> Result<(), SourceError> {
             let config = WebSocketConfig::default()
                 .max_message_size(Some(self.max_frame))
                 .max_frame_size(Some(self.max_frame));
@@ -531,6 +656,8 @@ mod websocket {
                         Read::TooLarge => {
                             // the connection is spent; the next call
                             // reconnects from wherever the cursor is then
+                            self.health
+                                .failed(format!("a frame over the {}-byte limit", self.max_frame));
                             self.socket = None;
                             return Err(SourceError::FrameTooLarge {
                                 limit: self.max_frame,
@@ -540,10 +667,12 @@ mod websocket {
                         Read::Ended => {
                             self.socket = None;
                             self.closed = true;
+                            self.health.set(super::Health::Closed);
                             return Ok(None);
                         }
                         Read::Lost(reason) => {
                             log::warn!("firehose {}: {reason}; reconnecting", self.url);
+                            self.health.failed(reason);
                             self.socket = None;
                         }
                     }
@@ -624,9 +753,14 @@ mod websocket {
             })
         }
 
+        fn health(&self) -> Option<HealthWatch> {
+            Some(self.health.clone())
+        }
+
         fn close(&mut self) -> BoxFuture<'_, ()> {
             Box::pin(async move {
                 self.closed = true;
+                self.health.set(super::Health::Closed);
                 if let Some(mut socket) = self.socket.take() {
                     // the producer may be gone already: nothing to do then
                     let _ = socket.close(None).await;
