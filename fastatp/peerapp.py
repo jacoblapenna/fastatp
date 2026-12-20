@@ -30,7 +30,16 @@ import random
 import socket
 import ssl
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    ItemsView,
+    Iterable,
+    Iterator,
+    Mapping,
+    ValuesView,
+)
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -428,6 +437,14 @@ class _LiveEntries(Mapping[str, CID]):
     def __contains__(self, path: object) -> bool:
         return path in self._mirror.entries
 
+    # one dict throughout, so a frame applied while a loop awaits cannot
+    # take a record out from under it
+    def items(self) -> ItemsView[str, CID]:
+        return dict(self._mirror.entries).items()
+
+    def values(self) -> ValuesView[CID]:
+        return dict(self._mirror.entries).values()
+
 
 class MirrorView:
     """A read-only view of the verified copy of a followed repo, from
@@ -446,7 +463,8 @@ class MirrorView:
     @property
     def entries(self) -> Mapping[str, CID]:
         """Every record held, ``collection/rkey`` to its CID. Read-only and
-        live: a mapping kept from this shows each frame once it is applied."""
+        live: a mapping kept from this shows each frame once it is applied.
+        ``dict(view.entries)`` is a snapshot to compare against later."""
         return _LiveEntries(self._mirror)
 
     def get_record(self, collection: str, rkey: str) -> dict[str, Any] | None:
@@ -1410,9 +1428,11 @@ class PeerApp:
         state already held. Handlers are told of records created or
         updated, except those shed to ``on_dropped`` when the queue is full
         and a CID already seen; the copy is how a builder sees the rest,
-        such as a record its owner deleted: compare ``entries`` before and
-        after. It is a live, read-only view: it shows each frame as soon as
-        the follow has applied it.
+        such as a record its owner deleted: keep ``dict(view.entries)``
+        and compare it with ``entries`` later. It is a live, read-only view:
+        it shows each frame as soon as the follow has applied it, until the
+        follow ends; a later follow of the same producer has a copy of its
+        own, so ask ``mirror()`` again.
         """
         if producer_did not in self._followed:
             return None

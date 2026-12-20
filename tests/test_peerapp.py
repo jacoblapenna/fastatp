@@ -265,11 +265,13 @@ async def test_the_copy_of_a_followed_repo_shows_what_its_owner_deleted(two_apps
     paths = {f"{QuoteRequest.nsid}/{rkey}" for rkey in ("kept", "gone")}
     await until(lambda: len(heard) == 2 and paths <= set(entries))
     before = dict(entries)
+    walking = iter(entries.items())  # a loop that awaits mid-way
     assert sorted(heard) == ["gone", "kept"]
 
     # a handler hears of no deletion; the copy shows it
     await agent.server.delete_record(QuoteRequest.nsid, "gone")
     await until(lambda: f"{QuoteRequest.nsid}/gone" not in entries)
+    assert dict(walking) == before  # walked to the end, nothing missing
     assert [path for path in before if path not in entries] == [f"{QuoteRequest.nsid}/gone"]
     assert copy.get_record(QuoteRequest.nsid, "gone") is None
     kept = copy.get_record(QuoteRequest.nsid, "kept")

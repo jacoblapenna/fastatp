@@ -2045,8 +2045,8 @@ impl PeerApp {
     /// refuses one older than a state already held. Handlers are told of
     /// records created or updated, except those shed to `on_dropped` when
     /// the queue is full and a CID already seen; the copy is how a builder
-    /// sees the rest, such as a record its owner deleted: compare
-    /// `entries` before and after.
+    /// sees the rest, such as a record its owner deleted: keep a clone of
+    /// `entries` and compare it with a later read.
     ///
     /// The follow waits to apply its next frame while a read is held, so
     /// take what you need and let it go. Drop it before
