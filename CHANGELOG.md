@@ -19,9 +19,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 - A server's primary repo can be gated: Python
   `PeerServer(..., public=False)` (and `PeerServer.create`), Rust
-  `PeerServerBuilder::gated()`. It was always public, which is right for
-  a server hosting one repo, where reaching the server is the admission;
-  with several, anyone admitted to any of them read the primary too. A
+  `PeerServerBuilder::gated()`. It was always public, served to any
+  caller that reaches the server. That is right for a server hosting one
+  repo behind a tunnel, where reaching the server is the admission; with
+  several, a caller admitted only to another repo, or to none, read
+  the primary too. A
   gated primary is read only by callers its own records admit, like any
   repo `register` hosts. The default is unchanged.
 

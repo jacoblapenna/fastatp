@@ -970,7 +970,7 @@ fn a_gated_primary_is_read_only_by_whom_its_own_records_admit() {
             None => Request::get(GET_REPO_PATH),
         };
 
-        // bob is admitted to the other repo only: the primary refuses him,
+        // bob is admitted to the other repo only: the primary refuses bob,
         // named or not
         door.is(Some(ResolvedCaller::unscoped(bob)));
         assert_eq!(server.handle(read(Some(&other_did))).await.status, 200);
@@ -978,10 +978,13 @@ fn a_gated_primary_is_read_only_by_whom_its_own_records_admit() {
         assert_eq!(server.handle(read(None)).await.status, 404);
         let mut refused = server.subscribe(&firehose()).await;
         assert_eq!(error(&refused.next().await.unwrap()).0, "RepoNotFound");
-        // carol holds a capability in the primary itself
+        assert_eq!(refused.next().await, None);
+        // carol holds a capability in the primary itself, and none in the
+        // other repo
         door.is(Some(ResolvedCaller::unscoped(carol)));
         assert_eq!(server.handle(read(Some(&primary_did))).await.status, 200);
         assert_eq!(server.handle(read(None)).await.status, 200);
+        assert_eq!(server.handle(read(Some(&other_did))).await.status, 404);
         // nobody at the door
         door.is(None);
         assert_eq!(server.handle(read(None)).await.status, 404);

@@ -585,11 +585,12 @@ class PeerServer:
         """Host ``repo`` as ``peer``'s firehose. For a fresh repo use
         ``await PeerServer.create(peer)``, which signs the genesis commit.
 
-        The primary repo is public unless ``public=False``. Public is right
-        for a server hosting one repo, where reaching the server is the
-        admission. With several, a public primary is read by anyone admitted
-        to any of them; ``public=False`` gates it like any repo
-        ``register`` hosts: readable only by callers the doorman admits.
+        The primary repo is public unless ``public=False``: anyone who
+        reaches the server reads it, admitted to a hosted repo or not. That
+        is right for a server hosting one repo behind a tunnel, where
+        reaching the server is the admission. ``public=False`` gates it like
+        any repo ``register`` hosts: readable only by callers the doorman
+        admits.
         """
         if peer.did is None:
             raise ValueError("PeerServer requires a Peer with a did")

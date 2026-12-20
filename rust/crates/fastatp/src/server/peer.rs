@@ -577,10 +577,10 @@ impl PeerServerBuilder {
 
     /// Host the primary repo gated: readable only by callers the doorman
     /// admits, by a live `subscribe` capability in its own records, as any
-    /// other gated repo. Without this it is public, which is right for a
-    /// server hosting one repo, where reaching the server is the
-    /// admission. With several, a public primary is read by anyone
-    /// admitted to any of them.
+    /// other gated repo. Without this it is public: anyone who reaches the
+    /// server reads it, admitted to a hosted repo or not. That is right for
+    /// a server hosting one repo behind a tunnel, where reaching the server
+    /// is the admission.
     pub fn gated(mut self) -> Self {
         self.primary = Hosting::gated();
         self

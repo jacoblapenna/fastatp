@@ -279,6 +279,7 @@ async def test_a_gated_primary_is_read_only_by_whom_its_own_records_admit(serve_
         caller["did"] = ALICE
         assert (await _get(port, PRIMARY_DID)).status_code == 200
         assert (await _get(port)).status_code == 200
+        assert (await _get(port, other.did)).status_code == 404
 
 
 async def test_fail_closed_when_no_tunnel_identity(serve_app):
