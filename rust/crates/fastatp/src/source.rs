@@ -656,6 +656,8 @@ mod websocket {
                         Read::TooLarge => {
                             // the connection is spent; the next call
                             // reconnects from wherever the cursor is then
+                            self.health
+                                .failed(format!("a frame over the {}-byte limit", self.max_frame));
                             self.socket = None;
                             return Err(SourceError::FrameTooLarge {
                                 limit: self.max_frame,

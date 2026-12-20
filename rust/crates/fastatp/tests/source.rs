@@ -195,13 +195,33 @@ async fn a_source_says_when_it_lost_the_producer_and_why() {
         .unwrap();
     let app = PeerApp::new(PeerServer::new(own), KeyResolver);
     assert!(app.follow_health(&did).is_none());
-    app.follow(&did, WebSocketSource::new(url).connector(dial))
-        .await
-        .unwrap();
+    let source = WebSocketSource::new(url)
+        .connector(dial)
+        .recv_timeout(Some(Duration::from_millis(300)))
+        .max_backoff(Duration::from_millis(100));
+    app.follow(&did, source).await.unwrap();
     assert!(matches!(
         app.follow_health(&did),
         Some(Health::Connected { .. })
     ));
+    // and what it says once the producer is lost and every try refused
+    refuse.store(true, Ordering::SeqCst);
+    let lost = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(Health::Lost {
+                attempts, reason, ..
+            }) = app.follow_health(&did)
+            {
+                if reason.contains("refused by the test") {
+                    return attempts;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the follow never said it lost the producer");
+    assert!(lost >= 1, "{lost}");
     app.close().await;
     serving.abort();
 }

@@ -360,11 +360,13 @@ async def test_a_source_says_when_it_lost_the_producer_and_why(tmp_path):
                 Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own)
             )
         )
-        assert app.follow_health(DID) is None
-        await app.follow(DID, source=WebSocketFrameSource(url, connector=connector))
-        health = app.follow_health(DID)
-        assert health is not None and health.state == "connected"
-        await app.aclose()
+        try:
+            assert app.follow_health(DID) is None
+            await app.follow(DID, source=WebSocketFrameSource(url, connector=connector))
+            health = app.follow_health(DID)
+            assert health is not None and health.state == "connected"
+        finally:
+            await app.aclose()
     finally:
         await source.close()
         uv_server.should_exit = True

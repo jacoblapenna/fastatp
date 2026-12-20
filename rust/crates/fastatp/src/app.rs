@@ -2046,6 +2046,11 @@ impl PeerApp {
     /// cannot be reached; this tells them apart. The source still keeps
     /// trying: what to do about a producer lost for long is the
     /// builder's.
+    ///
+    /// A follow that has ended, its source closed by the producer or by
+    /// an error it could not get past, is no longer followed, so this
+    /// answers None for it as for a producer never followed;
+    /// [`on_follow_ended`](Self::on_follow_ended) is where its end is told.
     pub fn follow_health(&self, producer_did: &str) -> Option<Health> {
         let followed = lock(&self.inner.followed);
         followed

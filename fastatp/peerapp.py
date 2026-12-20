@@ -344,6 +344,12 @@ class WebSocketFrameSource(FrameSource):
         except Exception as e:
             self._health = self._health.failed(str(e) or type(e).__name__)
             raise
+        if self._closed:
+            # closed while this was connecting: the close wins, and the
+            # connection it did not see is let go
+            self._drop()
+            self._health = SourceHealth("closed")
+            return
         self._health = SourceHealth("connected", datetime.now(UTC))
 
     async def _open_socket(self) -> None:
@@ -1500,6 +1506,11 @@ class PeerApp:
         producer that has written nothing as of one that cannot be reached;
         this tells them apart. The source still keeps trying: what to do
         about a producer lost for long is the builder's.
+
+        A follow that has ended, its source closed by the producer or by an
+        error it could not get past, is no longer followed, so this answers
+        None for it as for a producer never followed; :meth:`on_follow_ended`
+        is where its end is told.
         """
         entry = self._followed.get(producer_did)
         return entry[1].health if entry is not None else None

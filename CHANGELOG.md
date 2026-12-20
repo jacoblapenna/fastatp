@@ -85,10 +85,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 ### Fixed
 
 - Python's `WebSocketFrameSource` lets a lost connection go before it
-  reconnects. After a producer went silent past `recv_timeout` it left
-  that connection open, and when the reconnect failed it went back to
-  waiting on it, so each silent producer cost a socket and every other
-  wait was another `recv_timeout`. Rust's source already dropped it.
+  reconnects. When a producer went silent past `recv_timeout`, the
+  source left that connection open; if the reconnect then failed, it
+  went back to waiting on the dead socket, so each wait took another
+  full `recv_timeout`. Rust's source already dropped it.
 
 - The Rust HTTP clients (`WebSocketSource`'s checkpoint, `HttpFetch` and
   `push_proof`) start on a machine with no certificate store, such as a
