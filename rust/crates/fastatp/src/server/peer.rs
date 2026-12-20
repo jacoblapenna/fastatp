@@ -523,6 +523,7 @@ impl Inner {
 /// Builds a [`PeerServer`].
 pub struct PeerServerBuilder {
     repo: Repo,
+    primary: Hosting,
     backfill_window: usize,
     resolver: Callers,
     tunnel_lookup: Option<Arc<dyn AddressLookup>>,
@@ -574,6 +575,17 @@ impl PeerServerBuilder {
         self
     }
 
+    /// Host the primary repo gated: readable only by callers the doorman
+    /// admits, by a live `subscribe` capability in its own records, as any
+    /// other gated repo. Without this it is public: anyone who reaches the
+    /// server reads it, admitted to a hosted repo or not. That is right for
+    /// a server hosting one repo behind a tunnel, where reaching the server
+    /// is the admission.
+    pub fn gated(mut self) -> Self {
+        self.primary = Hosting::gated();
+        self
+    }
+
     /// Let browsers read gated repos here: the server answers
     /// [`CHALLENGE_PATH`](super::CHALLENGE_PATH) with a nonce, and a
     /// request that carries a pen's signed answer is named by `gate`
@@ -590,7 +602,7 @@ impl PeerServerBuilder {
         let grants = Arc::new(AtomicU64::new(0));
         let primary = Arc::new(Host::new(
             self.repo,
-            Hosting::public(),
+            self.primary,
             self.backfill_window,
             grants.clone(),
         ));
@@ -667,6 +679,7 @@ impl PeerServer {
     pub fn builder(repo: Repo) -> PeerServerBuilder {
         PeerServerBuilder {
             repo,
+            primary: Hosting::public(),
             backfill_window: DEFAULT_BACKFILL,
             resolver: Callers::Nobody,
             tunnel_lookup: None,
@@ -1771,6 +1784,30 @@ impl RepoHandle {
     /// Held across one grant or revocation in this repo.
     pub(crate) async fn authz_lock(&self) -> async_lock::MutexGuard<'_, ()> {
         self.host.authz.lock().await
+    }
+
+    /// Handles to every other repo the server hosts now, whose hosting has
+    /// not run out: the repos that share this one's interface. In order of
+    /// DID, so what is read from them comes out the same each time.
+    pub(crate) fn hosted_beside(&self) -> Vec<RepoHandle> {
+        let now = SystemTime::now();
+        let hosts = self
+            .inner
+            .hosts
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut beside: Vec<(&String, &Arc<Host>)> = hosts
+            .iter()
+            .filter(|(_, host)| !Arc::ptr_eq(host, &self.host) && !host.is_expired(now))
+            .collect();
+        beside.sort_by(|a, b| a.0.cmp(b.0));
+        beside
+            .into_iter()
+            .map(|(_, host)| RepoHandle {
+                inner: self.inner.clone(),
+                host: host.clone(),
+            })
+            .collect()
     }
 
     /// The repo, to read. Writers wait while this is held.

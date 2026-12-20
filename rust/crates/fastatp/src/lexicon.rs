@@ -47,7 +47,12 @@
 //! `max_length` (UTF-8 bytes for a string, items for an array, bytes for
 //! [`Bytes`]), `min_graphemes` and `max_graphemes`, `known_values(...)`,
 //! `minimum` and `maximum`, `max_size` and `accept(...)` for a blob, and
-//! `rename = "..."` for its name on the wire. A doc comment on a field is
+//! `rename = "..."` for its name on the wire. The items of a `Vec` take
+//! the limits of their own kind inside `items(...)`, written under the
+//! array's `items`: `#[lexicon(items(format = "did"))]` on a `Vec<String>`
+//! is a list of DIDs, and a `max_length` beside it still counts the list.
+//! The format checks themselves are [`crate::syntax`], to run anywhere
+//! else. A doc comment on a field is
 //! its description, and one on a record type is the record's. A limit on a
 //! field it does not apply to (a `maximum` on a `String`) does not compile.
 //!
@@ -446,6 +451,29 @@ pub mod __private {
         Int(&'static str, i64),
         Str(&'static str, &'static str),
         Strs(&'static str, &'static [&'static str]),
+        /// Limits on the items of an array, set on its `items` schema.
+        Items(&'static [Limit]),
+    }
+
+    fn apply(schema: &mut Value, limits: &[Limit]) {
+        for limit in limits {
+            match limit {
+                Limit::Int(key, n) => set(schema, key, Value::Integer(*n)),
+                Limit::Str(key, s) => set(schema, key, (*s).into()),
+                Limit::Strs(key, list) => set(
+                    schema,
+                    key,
+                    Value::Array(list.iter().map(|s| (*s).into()).collect()),
+                ),
+                Limit::Items(limits) => {
+                    if let Value::Map(entries) = schema {
+                        if let Some((_, items)) = entries.iter_mut().find(|(k, _)| k == "items") {
+                            apply(items, limits);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// One field of a struct, as the derive saw it.
@@ -470,17 +498,7 @@ pub mod __private {
         let mut required = Vec::new();
         for field in fields {
             let mut schema = (field.schema)(doc);
-            for limit in field.limits {
-                match limit {
-                    Limit::Int(key, n) => set(&mut schema, key, Value::Integer(*n)),
-                    Limit::Str(key, s) => set(&mut schema, key, (*s).into()),
-                    Limit::Strs(key, list) => set(
-                        &mut schema,
-                        key,
-                        Value::Array(list.iter().map(|s| (*s).into()).collect()),
-                    ),
-                }
-            }
+            apply(&mut schema, field.limits);
             if !field.description.is_empty() {
                 set(&mut schema, "description", field.description.into());
             }
@@ -638,6 +656,31 @@ pub mod __private {
 /// struct Note {
 ///     #[lexicon(maximum = 10)]
 ///     text: String,
+/// }
+/// ```
+///
+/// A limit on the items of a list that does not apply to them, and
+/// `items(...)` on a field that is not a list:
+///
+/// ```compile_fail
+/// use fastatp::lexicon::Lexicon;
+///
+/// #[derive(Lexicon)]
+/// #[lexicon(nsid = "com.example.readers")]
+/// struct Readers {
+///     #[lexicon(items(minimum = 1))]
+///     dids: Vec<String>,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use fastatp::lexicon::Lexicon;
+///
+/// #[derive(Lexicon)]
+/// #[lexicon(nsid = "com.example.readers")]
+/// struct Readers {
+///     #[lexicon(items(format = "did"))]
+///     did: String,
 /// }
 /// ```
 ///

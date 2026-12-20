@@ -935,6 +935,63 @@ fn a_stream_open_when_its_capability_goes_gets_no_frame_after_it() {
 }
 
 #[test]
+fn a_gated_primary_is_read_only_by_whom_its_own_records_admit() {
+    run(async {
+        let (primary, _pen, _storage) = repo().await;
+        let primary_did = primary.did().to_owned();
+        let door = Door::default();
+        let server = PeerServer::builder(primary)
+            .caller_resolver(door.clone())
+            .gated()
+            .build();
+        let (other, _pen, _storage) = repo().await;
+        let other_did = other.did().to_owned();
+        let handle = server.register(other, Hosting::gated()).await.unwrap();
+        let (bob, carol) = ("did:web:bob.example", "did:web:carol.example");
+        handle
+            .put_record(
+                CAPABILITY_COLLECTION,
+                "3kbbbbbbbbb22",
+                capability(bob, &["subscribe"], None),
+            )
+            .await
+            .unwrap();
+        server
+            .primary()
+            .put_record(
+                CAPABILITY_COLLECTION,
+                "3kccccccccc22",
+                capability(carol, &["subscribe"], None),
+            )
+            .await
+            .unwrap();
+        let read = |did: Option<&str>| match did {
+            Some(did) => Request::get(GET_REPO_PATH).with_query("did", did),
+            None => Request::get(GET_REPO_PATH),
+        };
+
+        // bob is admitted to the other repo only: the primary refuses bob,
+        // named or not
+        door.is(Some(ResolvedCaller::unscoped(bob)));
+        assert_eq!(server.handle(read(Some(&other_did))).await.status, 200);
+        assert_eq!(server.handle(read(Some(&primary_did))).await.status, 404);
+        assert_eq!(server.handle(read(None)).await.status, 404);
+        let mut refused = server.subscribe(&firehose()).await;
+        assert_eq!(error(&refused.next().await.unwrap()).0, "RepoNotFound");
+        assert_eq!(refused.next().await, None);
+        // carol holds a capability in the primary itself, and none in the
+        // other repo
+        door.is(Some(ResolvedCaller::unscoped(carol)));
+        assert_eq!(server.handle(read(Some(&primary_did))).await.status, 200);
+        assert_eq!(server.handle(read(None)).await.status, 200);
+        assert_eq!(server.handle(read(Some(&other_did))).await.status, 404);
+        // nobody at the door
+        door.is(None);
+        assert_eq!(server.handle(read(None)).await.status, 404);
+    });
+}
+
+#[test]
 fn owner_pull_serves_a_frozen_repo_to_its_own_pen() {
     run(async {
         let (primary, _pen, _storage) = repo().await;

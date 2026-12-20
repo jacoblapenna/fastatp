@@ -3,6 +3,7 @@ verified consumption (RepoMirror), disconnect + cursor resume, and the
 checkpoint fallback for cursors beyond the backfill window."""
 
 import asyncio
+import socket
 from collections.abc import Awaitable
 from typing import cast
 
@@ -184,3 +185,189 @@ async def test_mirror_rejects_forged_commit(server):
     body = commit_frame_body(DID, srv.seq, event)
     with pytest.raises(RepoError, match="signature"):
         await honest_key_doc_resolver_mirror.apply_commit(body)
+
+
+async def test_a_source_reads_over_connections_it_is_handed(tmp_path):
+    """Stream and checkpoint both ride sockets the builder opens: here a
+    Unix socket, the address in the URL never looked up."""
+    from fastatp.peerapp import WebSocketFrameSource
+
+    key = crypto.generate_keypair("k256")
+    srv = await PeerServer.create(Peer(did=DID, signing_key=key))
+    await srv.put_record(Reading.nsid, "first", _reading(0))
+    path = str(tmp_path / "peer.sock")
+    uv_server = uvicorn.Server(uvicorn.Config(srv.app, uds=path, log_level="error"))
+    task = asyncio.create_task(uv_server.serve())
+    while not uv_server.started:
+        await asyncio.sleep(0.01)
+    doc = build_did_document(did=DID, signing_key=key.public_key())
+
+    async def resolver(did):
+        return doc if did == DID else None
+
+    dialed: list[tuple[str, int]] = []
+
+    async def connector(host: str, port: int) -> socket.socket:
+        dialed.append((host, port))
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(sock, path)
+        return sock
+
+    source = WebSocketFrameSource(f"ws://[fd5a::1]:2583{FIREHOSE_PATH}", connector=connector)
+    try:
+        car = await source.checkpoint(DID)
+        assert car is not None
+        mirror = RepoMirror(DID, resolver=resolver)
+        await mirror.load_checkpoint(car)
+        assert mirror.get_record(Reading.nsid, "first") is not None
+
+        await source.open()
+        await asyncio.sleep(0.05)  # subscription registered before the write
+        await srv.put_record(Reading.nsid, "second", _reading(1))
+        frames = aiter(source)
+        while True:
+            header, body = decode_frame(await asyncio.wait_for(anext(frames), 5.0))
+            if header["t"] == "#commit":
+                break
+        await mirror.apply_commit(body)
+        assert mirror.get_record(Reading.nsid, "second") is not None
+        assert dialed == [("fd5a::1", 2583), ("fd5a::1", 2583)]
+    finally:
+        await source.close()
+        uv_server.should_exit = True
+        await task
+
+
+async def test_what_a_mirror_verified_is_kept_and_taken_up_again(server):
+    """Followed commit by commit, exported, and taken up by a new mirror and
+    by a repo without the producer being asked again."""
+    from fastatp.repo.car import decode_car
+    from fastatp.repo.repo import Repo
+
+    srv, ws_url, _http, resolver = server
+    mirror = RepoMirror(DID, resolver=resolver)
+    assert mirror.export_car() is None
+    async with websockets.connect(ws_url + "?cursor=0") as ws:
+        await asyncio.sleep(0.05)
+        await srv.put_record(Reading.nsid, "a", _reading(0))
+        await srv.put_record(Reading.nsid, "b", _reading(1))
+        await srv.delete_record(Reading.nsid, "a")
+        while mirror.rev != srv.repo.rev:
+            header, body = await _recv_frame(ws)
+            if header["t"] == "#commit":
+                await mirror.apply_commit(body)
+
+    kept = mirror.export_car()
+    assert kept is not None
+    roots, _blocks = decode_car(kept)
+    assert roots == [srv.repo.commit_cid]
+
+    again = RepoMirror(DID, resolver=resolver)
+    await again.load_checkpoint(kept)
+    assert again.entries == mirror.entries
+    assert again.get_record(Reading.nsid, "b") == mirror.get_record(Reading.nsid, "b")
+
+    held = Repo(DID, None)  # frozen: this host has no pen for it
+    from fastatp.did.document import signing_key_candidates
+
+    doc = await resolver(DID)
+    await held.import_car(kept, verify_key=signing_key_candidates(doc)[0])
+    assert held.get_record(Reading.nsid, "b") is not None
+    assert held.get_record(Reading.nsid, "a") is None
+
+
+async def test_a_follower_cuts_the_proofs_its_producer_would(server):
+    srv, ws_url, _http, resolver = server
+    mirror = RepoMirror(DID, resolver=resolver)
+    with pytest.raises(RepoError):
+        mirror.prove_absent(Reading.nsid, "a")
+    async with websockets.connect(ws_url + "?cursor=0") as ws:
+        await asyncio.sleep(0.05)
+        for i, rkey in enumerate(("a", "b", "c")):
+            await srv.put_record(Reading.nsid, rkey, _reading(i))
+        await srv.delete_record(Reading.nsid, "b")
+        while mirror.rev != srv.repo.rev:
+            header, body = await _recv_frame(ws)
+            if header["t"] == "#commit":
+                await mirror.apply_commit(body)
+
+    for rkey in ("a", "c"):
+        assert mirror.prove(Reading.nsid, rkey) == srv.repo.prove(Reading.nsid, rkey)
+    assert mirror.prove_absent(Reading.nsid, "b") == srv.repo.prove_absent(Reading.nsid, "b")
+    with pytest.raises(RepoError):
+        mirror.prove(Reading.nsid, "b")
+    with pytest.raises(RepoError):
+        mirror.prove_absent(Reading.nsid, "a")
+
+
+async def test_a_source_says_when_it_lost_the_producer_and_why(tmp_path):
+    from fastatp.peerapp import PeerApp, SourceHealth, WebSocketFrameSource
+
+    key = crypto.generate_keypair("k256")
+    srv = await PeerServer.create(Peer(did=DID, signing_key=key))
+    path = str(tmp_path / "peer.sock")
+    uv_server = uvicorn.Server(uvicorn.Config(srv.app, uds=path, log_level="error"))
+    task = asyncio.create_task(uv_server.serve())
+    while not uv_server.started:
+        await asyncio.sleep(0.01)
+    refuse = False
+
+    async def connector(host: str, port: int) -> socket.socket:
+        if refuse:
+            raise ConnectionRefusedError("refused by the test")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(sock, path)
+        return sock
+
+    url = f"ws://[fd5a::1]:2583{FIREHOSE_PATH}"
+    # a producer that writes nothing for this long is taken for lost
+    source = WebSocketFrameSource(url, connector=connector, recv_timeout=0.3, max_backoff=0.1)
+    try:
+        assert source.health == SourceHealth("idle")
+        await source.open()
+        assert source.health.state == "connected"
+
+        # the producer goes quiet, and then every try is refused: the
+        # source keeps trying, and says so
+        refuse = True
+        frames = aiter(source)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(frames), 2.5)
+        health = source.health
+        assert health.state == "lost" and health.attempts >= 2, health
+        assert health.reason is not None and "refused by the test" in health.reason
+        await source.close()
+        assert source.health.state == "closed"
+
+        # a connection that never opens fails at the time limit
+        async def stuck(host: str, port: int) -> socket.socket:
+            await asyncio.Event().wait()
+            raise AssertionError("never")
+
+        slow = WebSocketFrameSource(url, connector=stuck, connect_timeout=0.2)
+        with pytest.raises(TimeoutError):
+            await slow.open()
+        assert slow.health.state == "lost" and slow.health.attempts == 1
+        assert slow.health.reason == "not open in 0.2s"
+
+        # a PeerApp hands on what its follow's source says
+        refuse = False
+        own = crypto.generate_keypair("k256")
+        app = PeerApp(
+            await PeerServer.create(
+                Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own)
+            )
+        )
+        try:
+            assert app.follow_health(DID) is None
+            await app.follow(DID, source=WebSocketFrameSource(url, connector=connector))
+            health = app.follow_health(DID)
+            assert health is not None and health.state == "connected"
+        finally:
+            await app.aclose()
+    finally:
+        await source.close()
+        uv_server.should_exit = True
+        await task

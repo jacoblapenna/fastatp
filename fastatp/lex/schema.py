@@ -384,17 +384,6 @@ class LexObjectModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 
 
-def _bytes_length_check(min_length: int | None, max_length: int | None) -> Any:
-    def check(v: Bytes) -> Bytes:
-        if min_length is not None and len(v.data) < min_length:
-            raise ValueError(f"bytes shorter than minLength {min_length}")
-        if max_length is not None and len(v.data) > max_length:
-            raise ValueError(f"bytes longer than maxLength {max_length}")
-        return v
-
-    return check
-
-
 def _mime_matches(pattern: str, mime: str) -> bool:
     if pattern == "*/*":
         return True
@@ -642,10 +631,13 @@ class LexiconCatalog:
             default = prop.default
         elif isinstance(prop, LexBytes):
             annotation = Bytes
-            if prop.minLength is not None or prop.maxLength is not None:
-                annotation = Annotated[
-                    Bytes, AfterValidator(_bytes_length_check(prop.minLength, prop.maxLength))
-                ]
+            limits: list[Any] = []
+            if prop.minLength is not None:
+                limits.append(MinLength(prop.minLength))
+            if prop.maxLength is not None:
+                limits.append(MaxLength(prop.maxLength))
+            if limits:
+                annotation = Annotated[tuple([Bytes, *limits])]
         elif isinstance(prop, LexCidLink):
             annotation = CidLink
         elif isinstance(prop, LexBlob):
@@ -800,7 +792,13 @@ def _export_field(
     if annotation is datetime:
         return {"type": "string", "format": "datetime"}
     if annotation is Bytes:
-        return {"type": "bytes"}
+        schema = {"type": "bytes"}
+        for marker in metadata:
+            if isinstance(marker, MinLength):
+                schema["minLength"] = marker.limit
+            elif isinstance(marker, MaxLength):
+                schema["maxLength"] = marker.limit
+        return schema
     if annotation is CidLink:
         return {"type": "cid-link"}
     if annotation is Blob:
@@ -817,6 +815,10 @@ def _export_field(
                 schema["minLength"] = marker.min_length
             elif isinstance(marker, annotated_types.MaxLen):
                 schema["maxLength"] = marker.max_length
+            elif isinstance(marker, MinLength):
+                schema["minLength"] = marker.limit
+            elif isinstance(marker, MaxLength):
+                schema["maxLength"] = marker.limit
         return schema
     if origin is Literal:
         values = get_args(annotation)

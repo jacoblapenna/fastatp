@@ -216,6 +216,58 @@ async fn two_apps_follow_each_other_and_exchange_signed_records() {
 }
 
 #[tokio::test]
+async fn the_copy_of_a_followed_repo_shows_what_its_owner_deleted() {
+    let (alice, bob) = (app().await, app().await);
+    assert!(bob.mirror(&alice.did()).await.is_none());
+    let mut heard = collect(&bob, NOTE);
+    bob.follow(&alice.did(), Local::of(&alice)).await.unwrap();
+
+    alice.emit(NOTE, "kept", note("kept")).await.unwrap();
+    alice.emit(NOTE, "gone", note("withdrawn")).await.unwrap();
+    next(&mut heard).await;
+    next(&mut heard).await;
+    let before = bob.mirror(&alice.did()).await.unwrap().entries().clone();
+    assert_eq!(before.len(), 2);
+
+    // a handler hears of no deletion; the copy shows it
+    alice
+        .server()
+        .primary()
+        .delete_record(NOTE, "gone")
+        .await
+        .unwrap();
+    for _ in 0..500 {
+        if bob.mirror(&alice.did()).await.unwrap().entries().len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let copy = bob.mirror(&alice.did()).await.unwrap();
+    let removed: Vec<&String> = before
+        .keys()
+        .filter(|path| !copy.entries().contains_key(*path))
+        .collect();
+    assert_eq!(removed, [&format!("{NOTE}/gone")]);
+    assert!(copy.get_record(NOTE, "gone").unwrap().is_none());
+    assert_eq!(
+        copy.get_record(NOTE, "kept")
+            .unwrap()
+            .and_then(|record| record
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_owned)),
+        Some("kept".to_owned())
+    );
+    assert!(quiet(&mut heard).await);
+    drop(copy);
+
+    bob.unfollow(&alice.did()).await;
+    assert!(bob.mirror(&alice.did()).await.is_none());
+    alice.close().await;
+    bob.close().await;
+}
+
+#[tokio::test]
 async fn ordered_handlers_keep_a_producers_order() {
     let (alice, bob) = (app().await, app().await);
     let seen = Arc::new(Mutex::new(Vec::new()));

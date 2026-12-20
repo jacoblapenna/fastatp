@@ -16,6 +16,7 @@ from fastatp.lex.types import (
     Did,
     MaxGraphemes,
     MaxLength,
+    MinLength,
     Tid,
 )
 from fastatp.lexicon import Lexicon, lookup_lexicon, parse_record
@@ -149,6 +150,40 @@ def test_grapheme_and_byte_constraints():
         Reading(pressure_psi=1, timestamp="2026-07-02T12:00:00Z", note="x" * 201)
     with pytest.raises(ValidationError):  # 801 bytes but only 267 graphemes
         Reading(pressure_psi=1, timestamp="2026-07-02T12:00:00Z", note="é" * 401)
+
+
+def test_length_limits_count_the_items_of_a_list_and_the_bytes_of_bytes():
+    # Lexicon's maxLength and minLength count items on an array and bytes
+    # on bytes; the palette's markers say so in the document and refuse
+    # the same values the document does
+    class Tagged(Lexicon):
+        nsid = "com.example.test.tagged"
+        tags: Annotated[list[str], MinLength(1), MaxLength(2)]
+        digest: Annotated[Bytes, MinLength(1), MaxLength(3)] | None = None
+
+    props = Tagged.to_lexicon_json()["defs"]["main"]["record"]["properties"]
+    assert props["tags"] == {
+        "type": "array",
+        "items": {"type": "string"},
+        "minLength": 1,
+        "maxLength": 2,
+    }
+    assert props["digest"] == {"type": "bytes", "minLength": 1, "maxLength": 3}
+
+    # items are counted, not their bytes: two long strings fit
+    Tagged(tags=["é" * 50, "é" * 50], digest=Bytes(b"abc"))
+    regenerated = from_lexicon_json(Tagged.to_lexicon_json())
+    # the regenerated model writes the same document back
+    assert regenerated.to_lexicon_json() == Tagged.to_lexicon_json()
+    for model in (Tagged, regenerated):
+        with pytest.raises(ValidationError, match="2 items"):
+            model.model_validate({"tags": ["a", "b", "c"]})
+        with pytest.raises(ValidationError):
+            model.model_validate({"tags": []})
+        with pytest.raises(ValidationError):
+            model.model_validate({"tags": ["a"], "digest": Bytes(b"abcd")})
+        with pytest.raises(ValidationError):
+            model.model_validate({"tags": ["a"], "digest": Bytes(b"")})
 
 
 def test_datetime_coercion():

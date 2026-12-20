@@ -119,6 +119,59 @@ struct Field {
     limits: Vec<Tokens>,
     /// The lexicon's word for each limit, to check it applies to `ty`.
     limit_keys: Vec<&'static str>,
+    /// The lexicon's word for each limit on the items of a `Vec`, to
+    /// check it applies to the item type.
+    item_keys: Vec<&'static str>,
+}
+
+/// `T` when the type is written `Vec<T>`.
+fn inside_vec(ty: &Type) -> Option<&Type> {
+    let Type::Path(path) = ty else { return None };
+    let last = path.path.segments.last()?;
+    if last.ident != "Vec" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    match args.args.first()? {
+        GenericArgument::Type(inner) if args.args.len() == 1 => Some(inner),
+        _ => None,
+    }
+}
+
+/// Read one limit (`format = ..`, `max_length = ..`, `known_values(..)`
+/// ...) into its tokens and its lexicon word. None when `word` names no
+/// limit.
+fn limit(
+    word: &str,
+    meta: &syn::meta::ParseNestedMeta,
+) -> syn::Result<Option<(Tokens, &'static str)>> {
+    if word == "format" {
+        let format: LitStr = meta.value()?.parse()?;
+        return Ok(Some((
+            quote!(::fastatp::lexicon::__private::Limit::Str("format", #format)),
+            "format",
+        )));
+    }
+    if let Some((_, key)) = INTEGER_LIMITS.iter().find(|(w, _)| *w == word) {
+        let n: syn::Expr = meta.value()?.parse()?;
+        return Ok(Some((
+            quote!(::fastatp::lexicon::__private::Limit::Int(#key, #n)),
+            *key,
+        )));
+    }
+    if let Some((_, key)) = LIST_LIMITS.iter().find(|(w, _)| *w == word) {
+        let list;
+        syn::parenthesized!(list in meta.input);
+        let values = list.parse_terminated(|item| item.parse::<LitStr>(), syn::Token![,])?;
+        let values = values.iter();
+        return Ok(Some((
+            quote!(::fastatp::lexicon::__private::Limit::Strs(#key, &[#(#values),*])),
+            *key,
+        )));
+    }
+    Ok(None)
 }
 
 /// `T` when the type is written `Option<T>`.
@@ -156,39 +209,50 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
         let mut name = ident.to_string().trim_start_matches("r#").to_owned();
         let mut limits = Vec::new();
         let mut limit_keys = Vec::new();
+        let mut item_limits = Vec::new();
+        let mut item_keys = Vec::new();
         for attr in field.attrs.iter().filter(|a| a.path().is_ident("lexicon")) {
             attr.parse_nested_meta(|meta| {
                 let word = meta.path.get_ident().map(ToString::to_string);
                 let word = word.unwrap_or_default();
                 if word == "rename" {
                     name = meta.value()?.parse::<LitStr>()?.value();
-                } else if word == "format" {
-                    let format: LitStr = meta.value()?.parse()?;
-                    limit_keys.push("format");
-                    limits
-                        .push(quote!(::fastatp::lexicon::__private::Limit::Str("format", #format)));
-                } else if let Some((_, key)) = INTEGER_LIMITS.iter().find(|(w, _)| *w == word) {
-                    let n: syn::Expr = meta.value()?.parse()?;
-                    limit_keys.push(*key);
-                    limits.push(quote!(::fastatp::lexicon::__private::Limit::Int(#key, #n)));
-                } else if let Some((_, key)) = LIST_LIMITS.iter().find(|(w, _)| *w == word) {
-                    let list;
-                    syn::parenthesized!(list in meta.input);
-                    let values =
-                        list.parse_terminated(|item| item.parse::<LitStr>(), syn::Token![,])?;
-                    let values = values.iter();
-                    limit_keys.push(*key);
-                    limits.push(
-                        quote!(::fastatp::lexicon::__private::Limit::Strs(#key, &[#(#values),*])),
-                    );
+                } else if word == "items" {
+                    if inside_vec(inside_option(&field.ty).unwrap_or(&field.ty)).is_none() {
+                        return Err(meta.error("items(..) is for the items of a Vec"));
+                    }
+                    meta.parse_nested_meta(|inner| {
+                        let word = inner.path.get_ident().map(ToString::to_string);
+                        match limit(&word.unwrap_or_default(), &inner)? {
+                            Some((tokens, key)) => {
+                                item_limits.push(tokens);
+                                item_keys.push(key);
+                                Ok(())
+                            }
+                            None => Err(inner.error(
+                                "expected format, min_length, max_length, min_graphemes, \
+                                 max_graphemes, known_values(..), minimum, maximum, max_size \
+                                 or accept(..)",
+                            )),
+                        }
+                    })?;
+                } else if let Some((tokens, key)) = limit(&word, &meta)? {
+                    limits.push(tokens);
+                    limit_keys.push(key);
                 } else {
                     return Err(meta.error(
                         "expected rename, format, min_length, max_length, min_graphemes, \
-                         max_graphemes, known_values(..), minimum, maximum, max_size or accept(..)",
+                         max_graphemes, known_values(..), minimum, maximum, max_size, \
+                         accept(..) or items(..)",
                     ));
                 }
                 Ok(())
             })?;
+        }
+        if !item_limits.is_empty() {
+            limits.push(quote!(::fastatp::lexicon::__private::Limit::Items(
+                &[#(#item_limits),*]
+            )));
         }
         let (ty, optional) = match inside_option(&field.ty) {
             Some(inner) => (inner.clone(), true),
@@ -208,6 +272,7 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
             description: description(&field.attrs),
             limits,
             limit_keys,
+            item_keys,
         });
     }
     Ok(found)
@@ -246,7 +311,21 @@ fn limit_checks(fields: &[Field]) -> Tokens {
             }
         })
     });
-    quote!(#(#checks)*)
+    // the items' limits against the item type: `items(..)` was refused
+    // already on a field that is not a Vec
+    let item_checks = fields.iter().flat_map(|field| {
+        let item = inside_vec(&field.ty).cloned();
+        field.item_keys.iter().filter_map(move |key| {
+            let item = item.as_ref()?;
+            Some(quote! {
+                const _: () = ::fastatp::lexicon::__private::limit_applies(
+                    #key,
+                    <#item as ::fastatp::lexicon::LexiconField>::TYPE,
+                );
+            })
+        })
+    });
+    quote!(#(#checks)* #(#item_checks)*)
 }
 
 /// A struct into and out of an object value.
