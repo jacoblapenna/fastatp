@@ -159,7 +159,7 @@ def test_length_limits_count_the_items_of_a_list_and_the_bytes_of_bytes():
     class Tagged(Lexicon):
         nsid = "com.example.test.tagged"
         tags: Annotated[list[str], MinLength(1), MaxLength(2)]
-        digest: Annotated[Bytes, MaxLength(3)] | None = None
+        digest: Annotated[Bytes, MinLength(1), MaxLength(3)] | None = None
 
     props = Tagged.to_lexicon_json()["defs"]["main"]["record"]["properties"]
     assert props["tags"] == {
@@ -168,11 +168,13 @@ def test_length_limits_count_the_items_of_a_list_and_the_bytes_of_bytes():
         "minLength": 1,
         "maxLength": 2,
     }
-    assert props["digest"] == {"type": "bytes", "maxLength": 3}
+    assert props["digest"] == {"type": "bytes", "minLength": 1, "maxLength": 3}
 
     # items are counted, not their bytes: two long strings fit
     Tagged(tags=["é" * 50, "é" * 50], digest=Bytes(b"abc"))
     regenerated = from_lexicon_json(Tagged.to_lexicon_json())
+    # the regenerated model writes the same document back
+    assert regenerated.to_lexicon_json() == Tagged.to_lexicon_json()
     for model in (Tagged, regenerated):
         with pytest.raises(ValidationError, match="2 items"):
             model.model_validate({"tags": ["a", "b", "c"]})
@@ -180,6 +182,8 @@ def test_length_limits_count_the_items_of_a_list_and_the_bytes_of_bytes():
             model.model_validate({"tags": []})
         with pytest.raises(ValidationError):
             model.model_validate({"tags": ["a"], "digest": Bytes(b"abcd")})
+        with pytest.raises(ValidationError):
+            model.model_validate({"tags": ["a"], "digest": Bytes(b"")})
 
 
 def test_datetime_coercion():

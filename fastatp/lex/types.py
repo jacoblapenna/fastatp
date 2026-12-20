@@ -306,7 +306,7 @@ def _lexicon_length(v: Any) -> tuple[int, str, str]:
         return len(v.data), "bytes", "bytes"
     if isinstance(v, list):
         return len(v), "list", "items"
-    raise ValueError("maxLength and minLength apply to a string, a list or bytes")
+    raise ValueError("maxLength and minLength apply to a string, a list or Bytes")
 
 
 @dataclass(frozen=True)
