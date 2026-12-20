@@ -73,6 +73,8 @@ struct Reading {
     source: Option<Sensor>,
     samples: Option<Vec<i64>>,
     about: Option<About>,
+    #[lexicon(max_length = 8, items(format = "did"))]
+    watchers: Option<Vec<String>>,
 }
 
 const SCHEMA: &str = "com.atproto.lexicon.schema";
