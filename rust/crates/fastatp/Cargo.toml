@@ -43,6 +43,12 @@ http = [
     "tokio/sync",
     "dep:tokio-tungstenite",
     "dep:futures-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:http-body-util",
+    "dep:rustls",
+    "dep:rustls-native-certs",
+    "dep:tokio-rustls",
 ]
 # `axum` turns a server into an `axum::Router` (`DidServer::router`,
 # `PeerServer::router`), the firehose included, as a WebSocket. A server
@@ -74,6 +80,15 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = [
     "rustls-tls-native-roots",
 ], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
+# what reqwest and tokio-tungstenite are built on, named here so a source
+# can fetch its checkpoint over a connection the builder hands it: no
+# crate is compiled that the two did not already bring
+hyper = { version = "1", default-features = false, features = ["client", "http1"], optional = true }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
+http-body-util = { version = "0.1", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+tokio-rustls = { version = "0.26", default-features = false, optional = true }
 
 [[example]]
 name = "two_peers"
@@ -89,5 +104,5 @@ pollster = "1.0"
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "ws"] }
 # already in the tree under the HTTP client: the example host reads a query with it
 form_urlencoded = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
 tempfile = "3"

@@ -14,9 +14,96 @@
 //! The crate ships no hostname: the firehose to read is the builder's to
 //! name.
 
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
+
 use thiserror::Error;
 
 use crate::signer::BoxFuture;
+
+/// What a source knows about its connection to the producer. A source
+/// that keeps going for ever, as [`WebSocketSource`] does, still knows
+/// whether it is getting anywhere: this is how it says so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Health {
+    /// Not opened yet.
+    Idle,
+    /// Connected since `since`.
+    Connected {
+        /// When the connection opened.
+        since: SystemTime,
+    },
+    /// Not connected, and trying: since `since`, `attempts` times, the
+    /// last one failing for `reason`. A producer that is unreachable, or
+    /// that refuses this reader at every try, shows here.
+    Lost {
+        /// When the connection was lost, or the first try failed.
+        since: SystemTime,
+        /// How many tries have failed since then.
+        attempts: u32,
+        /// Why the last one failed.
+        reason: String,
+    },
+    /// Closed by whoever drives it, or ended by the producer.
+    Closed,
+}
+
+/// A source's [`Health`], readable while the source is busy waiting for
+/// a frame: what [`FrameSource::health`] hands out. Clones read the same
+/// state.
+#[derive(Debug, Clone)]
+pub struct HealthWatch(Arc<Mutex<Health>>);
+
+impl Default for HealthWatch {
+    fn default() -> Self {
+        HealthWatch(Arc::new(Mutex::new(Health::Idle)))
+    }
+}
+
+impl HealthWatch {
+    /// A watch that reads [`Health::Idle`] until it is told otherwise.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The source's health now.
+    pub fn get(&self) -> Health {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Record the source's health: for a source of the builder's own.
+    pub fn set(&self, health: Health) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = health;
+    }
+
+    /// Record a connection that opened.
+    pub fn connected(&self) {
+        self.set(Health::Connected {
+            since: SystemTime::now(),
+        });
+    }
+
+    /// Record a try that failed, or a connection that was lost, for
+    /// `reason`: the first one starts the count, the rest add to it.
+    pub fn failed(&self, reason: impl Into<String>) {
+        let mut health = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (since, attempts) = match &*health {
+            Health::Lost {
+                since, attempts, ..
+            } => (*since, attempts.saturating_add(1)),
+            _ => (SystemTime::now(), 1),
+        };
+        *health = Health::Lost {
+            since,
+            attempts,
+            reason: reason.into(),
+        };
+    }
+}
 
 /// Why a source could not do what was asked.
 #[derive(Debug, Error)]
@@ -118,27 +205,40 @@ pub trait FrameSource: Send {
     /// End the subscription. [`next`](Self::next) answers with none from
     /// here on.
     fn close(&mut self) -> BoxFuture<'_, ()>;
+
+    /// Where the source can say what it knows of its connection: a watch
+    /// its driver reads while [`next`](Self::next) waits. None, unless the
+    /// source keeps one. A `PeerApp` hands it on
+    /// (`PeerApp::follow_health`).
+    fn health(&self) -> Option<HealthWatch> {
+        None
+    }
 }
 
 #[cfg(feature = "http")]
-pub use websocket::WebSocketSource;
+pub use websocket::{Connection, WebSocketSource};
 
 #[cfg(feature = "http")]
 mod websocket {
+    use std::future::Future;
+    use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use futures_util::StreamExt;
+    use http_body_util::BodyExt;
+    use tokio::io::{AsyncRead, AsyncWrite};
     use tokio::net::TcpStream;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
     use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
     use tokio_tungstenite::tungstenite::Message;
-    use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStream};
+    use tokio_tungstenite::{client_async_tls_with_config, MaybeTlsStream, WebSocketStream};
 
     use fastatp_core::serve::SEQ_HEADER;
     use tokio::time::Instant;
     use tokio_tungstenite::tungstenite::error::{CapacityError, Error as SocketError};
 
-    use super::{Checkpoint, FrameSource, SourceError};
+    use super::{Checkpoint, FrameSource, HealthWatch, SourceError};
     use crate::signer::BoxFuture;
 
     /// The sync spec's ceiling on one frame.
@@ -146,7 +246,45 @@ mod websocket {
     /// The most a checkpoint may weigh unless the builder says otherwise.
     const MAX_CHECKPOINT: usize = 64 * 1024 * 1024;
 
-    type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+    /// A connection a source reads through: any byte stream that is
+    /// `AsyncRead + AsyncWrite + Send + Unpin + 'static`, such as a TCP
+    /// stream through a WireGuard
+    /// device that lives inside the program. What
+    /// [`WebSocketSource::connector`] hands over.
+    pub trait Connection: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
+
+    impl<T> Connection for T where T: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
+
+    /// Opens a connection to a host and port.
+    type Dial = Arc<
+        dyn Fn(String, u16) -> BoxFuture<'static, std::io::Result<Box<dyn Connection>>>
+            + Send
+            + Sync,
+    >;
+
+    type Socket = WebSocketStream<MaybeTlsStream<Box<dyn Connection>>>;
+
+    /// A connection through the operating system's network.
+    async fn kernel(host: String, port: u16) -> std::io::Result<Box<dyn Connection>> {
+        let stream = TcpStream::connect((host.as_str(), port)).await?;
+        Ok(Box::new(stream))
+    }
+
+    /// The host (an IPv6 address without its brackets) and port an
+    /// address reaches, the port from its scheme when it names none.
+    fn host_port(uri: &hyper::Uri) -> Option<(String, u16)> {
+        let host = uri.host()?;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host);
+        let port = uri.port_u16().or(match uri.scheme_str()? {
+            "ws" | "http" => Some(80),
+            "wss" | "https" => Some(443),
+            _ => None,
+        })?;
+        Some((host.to_owned(), port))
+    }
 
     /// A firehose read over a WebSocket.
     ///
@@ -173,7 +311,10 @@ mod websocket {
     /// ends it: [`next`](FrameSource::next) answers with none. One that
     /// says it is going away or restarting is reconnected to.
     ///
-    /// It runs on tokio, as the `http` feature does.
+    /// It reaches the producer through the operating system's network
+    /// unless it is given a [`connector`](Self::connector): then every
+    /// connection, the stream's and the checkpoint's, is one the builder
+    /// opens. It runs on tokio, as the `http` feature does.
     pub struct WebSocketSource {
         url: String,
         cursor: Option<i64>,
@@ -181,7 +322,10 @@ mod websocket {
         max_checkpoint: usize,
         recv_timeout: Option<Duration>,
         max_backoff: Duration,
-        client: Option<reqwest::Client>,
+        client: Option<crate::http_client::Client>,
+        dial: Option<Dial>,
+        connect_timeout: Duration,
+        health: HealthWatch,
         socket: Option<Socket>,
         closed: bool,
         attempt: u32,
@@ -213,6 +357,9 @@ mod websocket {
                 recv_timeout: Some(Duration::from_secs(300)),
                 max_backoff: Duration::from_secs(64),
                 client: None,
+                dial: None,
+                connect_timeout: Duration::from_secs(10),
+                health: HealthWatch::new(),
                 socket: None,
                 closed: false,
                 attempt: 0,
@@ -248,9 +395,47 @@ mod websocket {
             self
         }
 
+        /// How long opening a connection may take, from the first byte to
+        /// the end of the WebSocket handshake; ten seconds unless set. A
+        /// try that takes longer fails, and the source tries again as it
+        /// does after any failure.
+        pub fn connect_timeout(mut self, limit: Duration) -> Self {
+            self.connect_timeout = limit;
+            self
+        }
+
         /// The longest wait between two attempts to reconnect.
         pub fn max_backoff(mut self, wait: Duration) -> Self {
             self.max_backoff = wait;
+            self
+        }
+
+        /// Open every connection with `dial`, given the host (an IPv6
+        /// address without brackets) and the port, instead of through the
+        /// operating system: the stream's, each reconnect's and the
+        /// checkpoint's. A program whose tunnel lives inside it, as on a
+        /// phone, hands its connections over here. For a `wss` address
+        /// the source still speaks TLS over what `dial` opens, and
+        /// checks the certificate against the machine's store.
+        ///
+        /// ```no_run
+        /// # use fastatp::source::WebSocketSource;
+        /// let source = WebSocketSource::new("ws://[fd5a::1]:2583/xrpc/com.atproto.sync.subscribeRepos")
+        ///     .connector(|host: String, port: u16| async move {
+        ///         // a stream through the program's own tunnel goes here
+        ///         tokio::net::TcpStream::connect((host.as_str(), port)).await
+        ///     });
+        /// ```
+        pub fn connector<F, Fut, S>(mut self, dial: F) -> Self
+        where
+            F: Fn(String, u16) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = std::io::Result<S>> + Send + 'static,
+            S: Connection,
+        {
+            self.dial = Some(Arc::new(move |host, port| {
+                let opening = dial(host, port);
+                Box::pin(async move { Ok(Box::new(opening.await?) as Box<dyn Connection>) })
+            }));
             self
         }
 
@@ -270,15 +455,47 @@ mod websocket {
         }
 
         async fn connect(&mut self) -> Result<(), SourceError> {
+            let limit = self.connect_timeout;
+            let opened = match tokio::time::timeout(limit, self.open_socket()).await {
+                Ok(opened) => opened,
+                Err(_) => Err(SourceError::Connect {
+                    url: self.url.clone(),
+                    reason: format!("not open in {}s", limit.as_secs_f32()),
+                }),
+            };
+            match &opened {
+                Ok(()) => self.health.connected(),
+                Err(SourceError::Connect { reason, .. }) => self.health.failed(reason.clone()),
+                Err(other) => self.health.failed(other.to_string()),
+            }
+            opened
+        }
+
+        async fn open_socket(&mut self) -> Result<(), SourceError> {
             let config = WebSocketConfig::default()
                 .max_message_size(Some(self.max_frame))
                 .max_frame_size(Some(self.max_frame));
-            let (socket, _answer) = connect_async_with_config(self.full_url(), Some(config), false)
-                .await
-                .map_err(|error| SourceError::Connect {
-                    url: self.url.clone(),
-                    reason: error.to_string(),
-                })?;
+            let failed = |reason: String| SourceError::Connect {
+                url: self.url.clone(),
+                reason,
+            };
+            let request = self
+                .full_url()
+                .into_client_request()
+                .map_err(|error| failed(error.to_string()))?;
+            let (host, port) = host_port(request.uri())
+                .ok_or_else(|| failed("the address names no host or port".to_owned()))?;
+            // the dial is taken out first: a borrow of the source, which
+            // holds a socket that is not Sync, cannot cross an await
+            let opening = match self.dial.clone() {
+                Some(dial) => dial(host, port),
+                None => Box::pin(kernel(host, port)),
+            };
+            let connection = opening.await.map_err(|error| failed(error.to_string()))?;
+            let (socket, _answer) =
+                client_async_tls_with_config(request, connection, Some(config), None)
+                    .await
+                    .map_err(|error| failed(error.to_string()))?;
             self.socket = Some(socket);
             self.heard = Instant::now();
             Ok(())
@@ -439,6 +656,8 @@ mod websocket {
                         Read::TooLarge => {
                             // the connection is spent; the next call
                             // reconnects from wherever the cursor is then
+                            self.health
+                                .failed(format!("a frame over the {}-byte limit", self.max_frame));
                             self.socket = None;
                             return Err(SourceError::FrameTooLarge {
                                 limit: self.max_frame,
@@ -448,10 +667,12 @@ mod websocket {
                         Read::Ended => {
                             self.socket = None;
                             self.closed = true;
+                            self.health.set(super::Health::Closed);
                             return Ok(None);
                         }
                         Read::Lost(reason) => {
                             log::warn!("firehose {}: {reason}; reconnecting", self.url);
+                            self.health.failed(reason);
                             self.socket = None;
                         }
                     }
@@ -475,21 +696,36 @@ mod websocket {
                     url: url.clone(),
                     reason,
                 };
+                if let Some(dial) = &self.dial {
+                    let fetching = fetch_dialed(dial, &url, self.max_checkpoint);
+                    let (status, seq, car) =
+                        tokio::time::timeout(Duration::from_secs(60), fetching)
+                            .await
+                            .map_err(|_| failed("no answer in 60s".to_owned()))?
+                            .map_err(failed)?;
+                    if status != 200 {
+                        return Err(failed(format!("status {status}")));
+                    }
+                    return Ok(Some(Checkpoint { car, seq }));
+                }
                 let client = match &self.client {
                     Some(client) => client.clone(),
                     None => {
                         // no redirects: the checkpoint comes from the
                         // host the builder named, or not at all
-                        let built = reqwest::Client::builder()
-                            .redirect(reqwest::redirect::Policy::none())
-                            .timeout(Duration::from_secs(60))
-                            .build()
-                            .map_err(|error| failed(error.to_string()))?;
+                        let built = crate::http_client::Client::build(|builder| {
+                            builder
+                                .redirect(reqwest::redirect::Policy::none())
+                                .timeout(Duration::from_secs(60))
+                        })
+                        .map_err(failed)?;
                         self.client = Some(built.clone());
                         built
                     }
                 };
                 let mut answer = client
+                    .to(&url)
+                    .map_err(failed)?
                     .get(&url)
                     .send()
                     .await
@@ -509,10 +745,7 @@ mod websocket {
                     .map_err(|error| failed(error.to_string()))?
                 {
                     if car.len() + chunk.len() > self.max_checkpoint {
-                        return Err(failed(format!(
-                            "the repo is longer than {} bytes",
-                            self.max_checkpoint
-                        )));
+                        return Err(failed(too_long(self.max_checkpoint)));
                     }
                     car.extend_from_slice(&chunk);
                 }
@@ -520,15 +753,110 @@ mod websocket {
             })
         }
 
+        fn health(&self) -> Option<HealthWatch> {
+            Some(self.health.clone())
+        }
+
         fn close(&mut self) -> BoxFuture<'_, ()> {
             Box::pin(async move {
                 self.closed = true;
+                self.health.set(super::Health::Closed);
                 if let Some(mut socket) = self.socket.take() {
                     // the producer may be gone already: nothing to do then
                     let _ = socket.close(None).await;
                 }
             })
         }
+    }
+
+    fn too_long(max: usize) -> String {
+        format!("the repo is longer than {max} bytes")
+    }
+
+    /// GET `url` over a connection `dial` opens, speaking TLS over it for
+    /// `https`: the status, the seq header, and the body when the status
+    /// is 200.
+    async fn fetch_dialed(
+        dial: &Dial,
+        url: &str,
+        max: usize,
+    ) -> Result<(u16, Option<i64>, Vec<u8>), String> {
+        let uri: hyper::Uri = url
+            .parse()
+            .map_err(|error: hyper::http::uri::InvalidUri| error.to_string())?;
+        let (host, port) = host_port(&uri).ok_or("the address names no host or port")?;
+        let mut connection = dial(host.clone(), port)
+            .await
+            .map_err(|error| error.to_string())?;
+        if uri.scheme_str() == Some("https") {
+            connection = Box::new(tls(connection, &host).await?);
+        }
+        let (mut sender, driver) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(connection))
+                .await
+                .map_err(|error| error.to_string())?;
+        // the connection is driven by its own task, which ends with this
+        // fetch however it ends: an error, the size cap, or the caller's
+        // timeout dropping it mid-body
+        let _driving = AbortOnDrop(tokio::spawn(driver));
+        let target = uri.path_and_query().map_or("/", |path| path.as_str());
+        let authority = uri.authority().map_or("", |authority| authority.as_str());
+        let request = hyper::Request::get(target)
+            .header(hyper::header::HOST, authority)
+            .body(http_body_util::Empty::<hyper::body::Bytes>::new())
+            .map_err(|error| error.to_string())?;
+        let answer = sender
+            .send_request(request)
+            .await
+            .map_err(|error| error.to_string())?;
+        let status = answer.status().as_u16();
+        let seq = answer
+            .headers()
+            .get(SEQ_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok());
+        let mut car = Vec::new();
+        if status == 200 {
+            let mut body = answer.into_body();
+            while let Some(frame) = body.frame().await {
+                let frame = frame.map_err(|error| error.to_string())?;
+                if let Ok(chunk) = frame.into_data() {
+                    if car.len() + chunk.len() > max {
+                        return Err(too_long(max));
+                    }
+                    car.extend_from_slice(&chunk);
+                }
+            }
+        }
+        Ok((status, seq, car))
+    }
+
+    /// A task that is stopped when this is dropped.
+    struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+    impl<T> Drop for AbortOnDrop<T> {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    /// TLS over `connection` to `host`, its certificate checked against
+    /// the machine's store.
+    async fn tls(connection: Box<dyn Connection>, host: &str) -> Result<impl Connection, String> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        if roots.is_empty() {
+            return Err(crate::http_client::NO_STORE.to_owned());
+        }
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = rustls::pki_types::ServerName::try_from(host.to_owned())
+            .map_err(|error| error.to_string())?;
+        tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(name, connection)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     #[cfg(test)]

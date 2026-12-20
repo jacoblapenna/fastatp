@@ -27,11 +27,23 @@ import asyncio
 import contextlib
 import logging
 import random
+import socket
+import ssl
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    ItemsView,
+    Iterable,
+    Iterator,
+    Mapping,
+    ValuesView,
+)
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from fastatp import crypto as _crypto
 from fastatp import hooks
@@ -172,6 +184,31 @@ class _Registration:
     lexicon_cls: type[Lexicon]
 
 
+@dataclass(frozen=True)
+class SourceHealth:
+    """What a source knows about its connection to the producer. A source
+    that keeps going for ever, as :class:`WebSocketFrameSource` does, still
+    knows whether it is getting anywhere: this is how it says so.
+
+    ``state`` is ``"idle"`` (not opened yet), ``"connected"`` (since
+    ``since``), ``"lost"`` (not connected and trying: since ``since``,
+    ``attempts`` tries have failed, the last for ``reason``) or
+    ``"closed"``.
+    """
+
+    state: str
+    since: datetime | None = None
+    attempts: int = 0
+    reason: str | None = None
+
+    def failed(self, reason: str) -> SourceHealth:
+        """The health after a try that failed, or a connection lost: the
+        first one starts the count, the rest add to it."""
+        if self.state == "lost":
+            return SourceHealth("lost", self.since, self.attempts + 1, reason)
+        return SourceHealth("lost", datetime.now(UTC), 1, reason)
+
+
 class FrameSource:
     """A source of firehose frame bytes for one producer.
 
@@ -189,6 +226,13 @@ class FrameSource:
 
     async def close(self) -> None:  # pragma: no cover - interface
         ...
+
+    @property
+    def health(self) -> SourceHealth | None:
+        """What the source knows of its connection, read while iteration
+        waits for a frame. None unless the source keeps track;
+        :meth:`PeerApp.follow_health` hands it on."""
+        return None
 
     async def checkpoint(self, did: str) -> bytes | None:
         """Fetch a full current-state CAR for ``did`` (the ``getRepo`` body).
@@ -232,6 +276,15 @@ class WebSocketFrameSource(FrameSource):
     - ``max_size`` defaults to the sync spec's frame ceiling, not the
       websockets library's 1 MiB default (which drops legitimate commits and
       masquerades as decode errors).
+
+    It reaches the producer through the operating system's network unless
+    it is given a ``connector``: an async callable that takes the host (an
+    IPv6 address without brackets) and the port and returns a connected
+    ``socket.socket``. Then every connection, the stream's, each
+    reconnect's and the checkpoint's, is one the builder opens, such as one
+    end of a ``socket.socketpair()`` bridged into a tunnel that lives
+    inside the program. For ``wss`` the source still speaks TLS over it and
+    checks the certificate against the machine's store.
     """
 
     #: transport-shaped failures that warrant a backoff + reconnect; anything
@@ -250,8 +303,18 @@ class WebSocketFrameSource(FrameSource):
         max_size: int = 5 * 1024 * 1024,  # the sync spec's 5 MB frame ceiling
         recv_timeout: float | None = 300.0,
         max_backoff: float = 64.0,
+        max_checkpoint: int = 64 * 1024 * 1024,
+        connector: Callable[[str, int], Awaitable[socket.socket]] | None = None,
+        connect_timeout: float = 10.0,
     ) -> None:
         self.url = url
+        #: how long opening a connection may take, the connector's part and
+        #: the WebSocket handshake together; a try that takes longer fails,
+        #: and the source tries again as after any failure
+        self.connect_timeout = connect_timeout
+        self._health = SourceHealth("idle")
+        self.max_checkpoint = max_checkpoint
+        self.connector = connector
         self.cursor = start_cursor
         self.max_size = max_size
         self.recv_timeout = recv_timeout
@@ -268,10 +331,37 @@ class WebSocketFrameSource(FrameSource):
     def advance(self, cursor: int) -> None:
         self.cursor = cursor
 
+    @property
+    def health(self) -> SourceHealth:
+        return self._health
+
     async def _connect(self) -> None:
+        try:
+            await asyncio.wait_for(self._open_socket(), self.connect_timeout)
+        except TimeoutError:
+            self._health = self._health.failed(f"not open in {self.connect_timeout:g}s")
+            raise
+        except Exception as e:
+            self._health = self._health.failed(str(e) or type(e).__name__)
+            raise
+        if self._closed:
+            # closed while this was connecting: the close wins, and the
+            # connection it did not see is let go
+            self._drop()
+            self._health = SourceHealth("closed")
+            return
+        self._health = SourceHealth("connected", datetime.now(UTC))
+
+    async def _open_socket(self) -> None:
         import websockets
 
-        self._ws = await websockets.connect(self._full_url(), max_size=self.max_size)
+        url = self._full_url()
+        if self.connector is None:
+            self._ws = await websockets.connect(url, max_size=self.max_size)
+            return
+        host, port, _secure = _host_port(url)
+        sock = await self.connector(host, port)
+        self._ws = await websockets.connect(url, sock=sock, max_size=self.max_size)
 
     async def open(self) -> None:
         self._closed = False
@@ -301,11 +391,12 @@ class WebSocketFrameSource(FrameSource):
         attempt = 0
         while not self._closed:
             try:
-                while not self._closed:
+                while not self._closed and self._ws is not None:
+                    ws = self._ws
                     message = await (
-                        asyncio.wait_for(self._ws.recv(), self.recv_timeout)
+                        asyncio.wait_for(ws.recv(), self.recv_timeout)
                         if self.recv_timeout is not None
-                        else self._ws.recv()
+                        else ws.recv()
                     )
                     attempt = 0  # a delivered frame proves the link is live
                     if isinstance(message, bytes):
@@ -317,13 +408,16 @@ class WebSocketFrameSource(FrameSource):
                 # be there when it does. The websockets library calls all
                 # three "OK"; they are told apart here
                 if self._closed or (e.rcvd is not None and e.rcvd.code == 1000):
+                    self._health = SourceHealth("closed")
                     return
+                self._health = self._health.failed(f"closed without saying it is done ({e})")
                 log.warning(
                     "peerapp: %s closed its firehose without saying it is done (%s); reconnecting",
                     self.url,
                     e,
                 )
             except TimeoutError:
+                self._health = self._health.failed(f"no frame in {self.recv_timeout:g}s")
                 log.warning(
                     "peerapp: no frame from %s in %.0fs; reconnecting (alive-but-"
                     "silent servers are invisible to WS pings)",
@@ -335,21 +429,37 @@ class WebSocketFrameSource(FrameSource):
                     return
                 if not self._reconnectable(e):
                     raise
+                self._health = self._health.failed(str(e) or type(e).__name__)
                 log.warning("peerapp: firehose transport error (%s); reconnecting", e)
             if self._closed:
                 return
-            # capped exponential backoff with jitter; resumes at self.cursor,
-            # which advance() has been keeping fresh
-            delay = min(2.0**attempt, self.max_backoff) + random.uniform(0, 0.5)
-            attempt += 1
-            await asyncio.sleep(delay)
-            try:
-                await self._connect()
-            except Exception as e:  # connect failures loop back into backoff
-                log.warning("peerapp: firehose reconnect failed (%s); backing off", e)
+            # the lost connection is let go, never read again: a silent one
+            # may still be open, and a failed reconnect must not fall back
+            # to waiting on it
+            self._drop()
+            while not self._closed:
+                # capped exponential backoff with jitter; resumes at
+                # self.cursor, which advance() has been keeping fresh
+                delay = min(2.0**attempt, self.max_backoff) + random.uniform(0, 0.5)
+                attempt += 1
+                await asyncio.sleep(delay)
+                try:
+                    await self._connect()
+                    break
+                except Exception as e:  # connect failures loop back into backoff
+                    log.warning("peerapp: firehose reconnect failed (%s); backing off", e)
+
+    def _drop(self) -> None:
+        """Let the open connection go at once, without a closing handshake a
+        producer that went silent would never answer."""
+        ws, self._ws = self._ws, None
+        transport = getattr(ws, "transport", None)
+        if transport is not None:
+            transport.abort()
 
     async def close(self) -> None:
         self._closed = True  # wins over any pending backoff/reconnect
+        self._health = SourceHealth("closed")
         if self._ws is not None:
             await self._ws.close()
             self._ws = None
@@ -367,10 +477,156 @@ class WebSocketFrameSource(FrameSource):
         if "subscribeRepos" not in url:
             return None
         url = url.replace("subscribeRepos", "getRepo")
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(url, params={"did": did})
+        if self.connector is not None:
+            return await asyncio.wait_for(
+                _fetch_dialed(self.connector, url, {"did": did}, self.max_checkpoint), 60.0
+            )
+        async with (
+            httpx.AsyncClient() as client,
+            client.stream("GET", url, params={"did": did}) as resp,
+        ):
             resp.raise_for_status()
-            return resp.content
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) > self.max_checkpoint:
+                    raise RepoError(f"the repo is longer than {self.max_checkpoint} bytes")
+            return bytes(body)
+
+
+class _LiveEntries(Mapping[str, CID]):
+    """The records a mirror holds, read from it at each use: the mirror
+    puts a new dict in place with each frame it applies, so a mapping kept
+    from before would go on showing the old one."""
+
+    __slots__ = ("_mirror",)
+
+    def __init__(self, mirror: RepoMirror) -> None:
+        self._mirror = mirror
+
+    def __getitem__(self, path: str) -> CID:
+        return self._mirror.entries[path]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(dict(self._mirror.entries))
+
+    def __len__(self) -> int:
+        return len(self._mirror.entries)
+
+    def __contains__(self, path: object) -> bool:
+        return path in self._mirror.entries
+
+    # one dict throughout, so a frame applied while a loop awaits cannot
+    # take a record out from under it
+    def items(self) -> ItemsView[str, CID]:
+        return dict(self._mirror.entries).items()
+
+    def values(self) -> ValuesView[CID]:
+        return dict(self._mirror.entries).values()
+
+
+class MirrorView:
+    """A read-only view of the verified copy of a followed repo, from
+    :meth:`PeerApp.mirror`: what :class:`RepoMirror` offers to read, and
+    nothing that changes it."""
+
+    __slots__ = ("_mirror",)
+
+    def __init__(self, mirror: RepoMirror) -> None:
+        self._mirror = mirror
+
+    @property
+    def did(self) -> str:
+        return self._mirror.did
+
+    @property
+    def entries(self) -> Mapping[str, CID]:
+        """Every record held, ``collection/rkey`` to its CID. Read-only and
+        live: a mapping kept from this shows each frame once it is applied.
+        ``dict(view.entries)`` is a snapshot to compare against later."""
+        return _LiveEntries(self._mirror)
+
+    def get_record(self, collection: str, rkey: str) -> dict[str, Any] | None:
+        """The record at ``collection/rkey``; None when the producer has no
+        such record."""
+        return self._mirror.get_record(collection, rkey)
+
+    @property
+    def rev(self) -> str | None:
+        return self._mirror.rev
+
+    @property
+    def seq(self) -> int | None:
+        return self._mirror.seq
+
+    @property
+    def status(self) -> FollowStatus | None:
+        return self._mirror.status
+
+    def __repr__(self) -> str:
+        return f"MirrorView({self.did!r}, rev={self.rev!r}, records={len(self._mirror.entries)})"
+
+
+def _host_port(url: str) -> tuple[str, int, bool]:
+    """The host (an IPv6 address without brackets), the port (from the
+    scheme when the address names none) and whether it is TLS."""
+    parts = urlsplit(url)
+    secure = parts.scheme in ("wss", "https")
+    if parts.hostname is None:
+        raise ValueError(f"{url} names no host")
+    return parts.hostname, parts.port or (443 if secure else 80), secure
+
+
+async def _fetch_dialed(
+    connector: Callable[[str, int], Awaitable[socket.socket]],
+    url: str,
+    params: dict[str, str],
+    max_body: int,
+) -> bytes:
+    """GET ``url`` over a socket ``connector`` opens, speaking TLS over it
+    for ``https``; the body of a 200, or ``httpx.HTTPStatusError``."""
+    import h11
+    import httpx
+
+    request_url = httpx.URL(url, params=params)
+    host, port, secure = _host_port(str(request_url))
+    sock = await connector(host, port)
+    reader, writer = await asyncio.open_connection(
+        sock=sock,
+        ssl=ssl.create_default_context() if secure else None,
+        server_hostname=host if secure else None,
+    )
+    try:
+        conn = h11.Connection(our_role=h11.CLIENT)
+        target = request_url.raw_path.decode("ascii")
+        authority = request_url.netloc.decode("ascii")
+        writer.write(
+            conn.send(h11.Request(method="GET", target=target, headers=[("Host", authority)]))
+            or b""
+        )
+        writer.write(conn.send(h11.EndOfMessage()) or b"")
+        await writer.drain()
+        body = bytearray()
+        while True:
+            event = conn.next_event()
+            if event is h11.NEED_DATA:
+                conn.receive_data(await reader.read(65536))
+            elif isinstance(event, h11.Response):
+                if event.status_code != 200:
+                    # refused: the body is not the repo, so none is read
+                    request = httpx.Request("GET", request_url)
+                    httpx.Response(event.status_code, request=request).raise_for_status()
+            elif isinstance(event, h11.Data):
+                body += event.data
+                if len(body) > max_body:
+                    raise RepoError(f"the repo is longer than {max_body} bytes")
+            elif isinstance(event, (h11.EndOfMessage, h11.ConnectionClosed)):
+                break
+        return bytes(body)
+    finally:
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
 
 
 class PeerApp:
@@ -1238,6 +1494,48 @@ class PeerApp:
         if producer_did not in self._followed:
             return None
         return self._mirrors[producer_did].status
+
+    def follow_health(self, producer_did: str) -> SourceHealth | None:
+        """What the source of the follow of ``producer_did`` says of its
+        connection: connected since when, or lost since when, how many tries
+        have failed and why the last one did. None when the producer is not
+        followed, or its source keeps no health
+        (:class:`WebSocketFrameSource` keeps one).
+
+        :meth:`follow_status` says what is held, which is as true of a
+        producer that has written nothing as of one that cannot be reached;
+        this tells them apart. The source still keeps trying: what to do
+        about a producer lost for long is the builder's.
+
+        A follow that has ended, its source closed by the producer or by an
+        error it could not get past, is no longer followed, so this answers
+        None for it as for a producer never followed; :meth:`on_follow_ended`
+        is where its end is told.
+        """
+        entry = self._followed.get(producer_did)
+        return entry[1].health if entry is not None else None
+
+    def mirror(self, producer_did: str) -> MirrorView | None:
+        """The verified copy of ``producer_did``'s repo this app keeps while
+        it follows it: every record it holds (``entries``), each one
+        (``get_record``), and where it is. None when the producer is not
+        followed.
+
+        It is the latest state the follow has verified, which is not always
+        the producer's present one: a new follow may begin from an older
+        valid copy, and ``follow(newer_than=)`` refuses one older than a
+        state already held. Handlers are told of records created or
+        updated, except those shed to ``on_dropped`` when the queue is full
+        and a CID already seen; the copy is how a builder sees the rest,
+        such as a record its owner deleted: keep ``dict(view.entries)``
+        and compare it with ``entries`` later. It is a live, read-only view:
+        it shows each frame as soon as the follow has applied it, until the
+        follow ends; a later follow of the same producer has a copy of its
+        own, so ask ``mirror()`` again.
+        """
+        if producer_did not in self._followed:
+            return None
+        return MirrorView(self._mirrors[producer_did])
 
     async def unfollow(self, producer_did: str) -> None:
         entry = self._followed.pop(producer_did, None)

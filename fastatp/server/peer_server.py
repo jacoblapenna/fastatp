@@ -30,7 +30,7 @@ import inspect
 import logging
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -99,6 +99,40 @@ class ResolvedCaller:
 
     did: str
     proof: str | None = None
+    #: How a stream that outlives the request proves this name again: the
+    #: resolver that named the caller from records (a tunnel address, a
+    #: delegation chain) leaves one; it answers whether the name still
+    #: holds and whether what it rests on can expire. Not compared.
+    _renew: Callable[[], Awaitable[tuple[bool, bool]]] | None = field(
+        default=None, compare=False, repr=False
+    )
+
+
+#: The collections whose records decide who is admitted, or who a caller is.
+_ADMISSION_COLLECTIONS = ("dev.fastatp.auth.capability", "dev.fastatp.auth.delegation")
+
+
+class _Grants:
+    """A server's count of changes that may have changed who is admitted,
+    shared by every repo it hosts: a commit touching a capability or a
+    delegation, a head replaced whole, a repo no longer hosted. A
+    subscriber admitted under one count is checked again when it moves."""
+
+    __slots__ = ("count",)
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def changed(self) -> None:
+        self.count += 1
+
+
+def _touches_admission(event: CommitEvent) -> bool:
+    for op in event.ops:
+        collection, _, _rkey = str(op.get("path", "")).partition("/")
+        if collection in _ADMISSION_COLLECTIONS:
+            return True
+    return False
 
 
 CallerResolver = Callable[
@@ -172,8 +206,10 @@ class _HostedRepo:
         public: bool = False,
         owner_pull: bool | OwnerRule = False,
         expires_at: datetime | None = None,
+        grants: _Grants | None = None,
     ) -> None:
         self.repo = repo
+        self.grants = grants if grants is not None else _Grants()
         self.backfill_window = backfill_window
         self.public = public
         self.owner_pull = owner_pull
@@ -231,6 +267,8 @@ class _HostedRepo:
         """Announce a commit under the seq its head swap assigned."""
         await self.announce()
         frame = encode_frame("#commit", commit_frame_body(self.repo.did, event.seq, event))
+        if _touches_admission(event):
+            self.grants.changed()
         self._emit_frame(event.seq, frame)
         return event
 
@@ -256,6 +294,8 @@ class _HostedRepo:
         await self.announce()
         rev, car = self.repo.rev, self.repo.commit_car()
         seq = await self.repo.advance_seq()
+        # a head replaced whole may hold other capabilities than before
+        self.grants.changed()
         self._emit_frame(
             seq, encode_frame("#sync", sync_frame_body(self.did, seq, rev, car, _now_iso()))
         )
@@ -355,6 +395,12 @@ def _no_callers(conn: HTTPConnection) -> None:
     return None
 
 
+def _binding_expires(repo: Repo, did: str) -> bool:
+    """Can the capability binding ``did``'s address in ``repo`` run out?"""
+    entry = live_capabilities(repo).get(did)
+    return entry is not None and entry[1].expires_at is not None
+
+
 class TunnelIdentityResolver:
     """The doorman for a peer that admits over WireGuard: source tunnel IP
     -> DID via signed capabilities. A server uses it when the builder asks
@@ -412,11 +458,33 @@ class TunnelIdentityResolver:
             )
 
     async def __call__(self, conn: HTTPConnection) -> ResolvedCaller | None:
-        if self._server is None:
-            return None  # handed to no server: it has no repos to name anyone from
         ip = self._source(conn)
         if ip is None:
             return None
+        bound = await self._bound(ip)
+        if bound is None:
+            return None
+        did, repo_did = bound
+
+        async def renew() -> tuple[bool, bool]:
+            # the address names whoever the repos say it names now, and a
+            # binding whose capability can run out is asked about each frame;
+            # the granting repo is read without reaping it, and one past its
+            # time binds nobody
+            server = self._server
+            host = server._hosts.get(repo_did) if server is not None else None
+            holds = host is not None and not host.is_expired() and await self._bound(ip) == bound
+            # a granting repo that has a time to live can run out too
+            expires = host is not None and (
+                host.expires_at is not None or _binding_expires(host.repo, did)
+            )
+            return holds, holds and expires
+
+        return ResolvedCaller(did, proof=f"repo:{repo_did}", _renew=renew)
+
+    async def _bound(self, ip: str) -> AddressBinding | None:
+        if self._server is None:
+            return None  # handed to no server: it has no repos to name anyone from
         bound: AddressBinding | None = None
         if self._lookup is not None:
             hit = self._lookup(ip)
@@ -426,10 +494,7 @@ class TunnelIdentityResolver:
                 bound = hit
         if bound is None:
             bound = self._server._ip_to_did().get(ip)  # the walk: authoritative, slow
-        if bound is None:
-            return None
-        did, repo_did = bound
-        return ResolvedCaller(did, proof=f"repo:{repo_did}")
+        return bound
 
 
 class RepoHandle:
@@ -515,19 +580,30 @@ class PeerServer:
         identity_resolver: CallerResolver | None = None,
         warn_on_proxy: bool = True,
         proxy_warn_threshold: int = 8,
+        public: bool = True,
     ) -> None:
-        """Host ``repo`` as ``peer``'s public firehose. For a fresh repo use
-        ``await PeerServer.create(peer)``, which signs the genesis commit."""
+        """Host ``repo`` as ``peer``'s firehose. For a fresh repo use
+        ``await PeerServer.create(peer)``, which signs the genesis commit.
+
+        The primary repo is public unless ``public=False``: anyone who
+        reaches the server reads it, admitted to a hosted repo or not. That
+        is right for a server hosting one repo behind a tunnel, where
+        reaching the server is the admission. ``public=False`` gates it like
+        any repo ``register`` hosts: readable only by callers the doorman
+        admits.
+        """
         if peer.did is None:
             raise ValueError("PeerServer requires a Peer with a did")
         if repo.did != peer.did:
             raise ValueError(f"the primary repo is for {repo.did}, not this peer's {peer.did}")
         self.peer = peer
         self.backfill_window = backfill_window
+        self._grants = _Grants()
         primary = _HostedRepo(
             repo,
             backfill_window,
-            public=True,  # the peer's own repo is its public firehose
+            public=public,
+            grants=self._grants,
         )
         self._primary = primary
         self._hosts: dict[str, _HostedRepo] = {primary.did: primary}
@@ -666,6 +742,7 @@ class PeerServer:
             public=public,
             owner_pull=owner_pull,
             expires_at=expires_at,
+            grants=self._grants,
         )
         self._hosts[repo.did] = host
         await host.announce()
@@ -683,6 +760,7 @@ class PeerServer:
         if host is self._primary:
             raise ValueError("cannot unregister the primary repo")
         self._hosts.pop(host.did, None)
+        self._grants.changed()  # its delegations vouch for nobody now
         await self._retire(host)
 
     def _drop(self, host: _HostedRepo) -> None:
@@ -699,6 +777,7 @@ class PeerServer:
         matters), never a substrate feature.
         """
         self._hosts.pop(host.did, None)
+        self._grants.changed()  # its delegations vouch for nobody now
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:  # no loop: nobody to announce to
@@ -739,6 +818,7 @@ class PeerServer:
         reaped = [h for h in self._hosts.values() if h.is_expired(moment)]
         for host in reaped:
             self._hosts.pop(host.did, None)
+            self._grants.changed()  # its delegations vouch for nobody now
             await self._retire(host)
         return [h.did for h in reaped]
 
@@ -836,7 +916,9 @@ class PeerServer:
         (:meth:`_binding_is_live`) before it names anyone.
         """
         mapping: dict[str, tuple[str, str]] = {}
-        for host in self._hosts.values():
+        now = datetime.now(UTC)
+        # a repo past its time grants nothing, reaped or not
+        for host in (h for h in self._hosts.values() if not h.is_expired(now)):
             for subject, (_rkey, cap) in live_capabilities(host.repo).items():
                 if cap.wg_public_key:
                     try:
@@ -852,7 +934,7 @@ class PeerServer:
         DID and carry a key that derives exactly this address: a cache entry
         that survived a revocation or a key rotation fails here."""
         host = self._hosts.get(repo_did)
-        if host is None:
+        if host is None or host.is_expired():
             return False
         entry = live_capabilities(host.repo).get(did)
         if entry is None or not entry[1].wg_public_key:
@@ -912,6 +994,21 @@ class PeerServer:
             return False, verdict
         return True, ""
 
+    def _standing(self, caller: ResolvedCaller, host: _HostedRepo) -> tuple[bool, bool]:
+        """Does ``host`` still admit ``caller``, and can what admits it
+        expire? Asked again of a stream already open, so it warns nobody."""
+        owner = host.owner_pull is not False and self._is_owner(caller, host)
+        entry = None if owner else live_capabilities(host.repo).get(caller.did)
+        verdict = _core.doorman_admit(
+            False,
+            True,
+            owner,
+            list(entry[1].actions) if entry is not None else None,
+            ACTION_SUBSCRIBE,
+        )
+        admitted = verdict not in ("no-identity", "not-admitted")
+        return admitted, entry is not None and entry[1].expires_at is not None
+
     async def _open_read(self, conn: HTTPConnection, did: str | None) -> _HostedRepo | None:
         """The host a single-repo read may proceed against, or ``None``.
 
@@ -926,16 +1023,24 @@ class PeerServer:
         an in-memory scan that only a caller presenting an identity can
         measure. ``listRepos`` keeps the same rule per repo.
         """
+        read = await self._open_read_as(conn, did)
+        return None if read is None else read[0]
+
+    async def _open_read_as(
+        self, conn: HTTPConnection, did: str | None
+    ) -> tuple[_HostedRepo, ResolvedCaller | None] | None:
+        """:meth:`_open_read`, and who the caller was admitted as (``None``
+        for a public repo), for a read that goes on after this answer."""
         host = self._resolve_host(did)
         if host is not None and host.public:
-            return host  # open to all: no caller to resolve, nothing to hide
+            return host, None  # open to all: no caller to resolve, nothing to hide
         # gated or absent: resolve first, so both run the same checks
         caller = await self._resolve_caller(conn)
         if host is None:
             return None
         allowed, reason = self._admit_caller(conn, caller, host)
         if allowed:
-            return host
+            return host, caller
         self._tell_refused_read(host, caller, reason)
         return None
 
@@ -1216,7 +1321,11 @@ class PeerServer:
 
     async def _subscribe(self, websocket: WebSocket) -> None:
         did = websocket.query_params.get("did")
-        host = await self._open_read(websocket, did)
+        # read before the caller is named: a change landing from here on
+        # moves the count, and the stream checks again
+        seen = self._grants.count
+        read = await self._open_read_as(websocket, did)
+        host, reader = (None, None) if read is None else read
         cursor = _core.serve_cursor(websocket.query_params.get("cursor"))
 
         async def refuse(refusal: tuple[int, str, str]) -> None:
@@ -1249,6 +1358,9 @@ class PeerServer:
         # listen for client disconnect (and server shutdown) concurrently:
         # a send-only loop would block on the queue forever and stall shutdown
         receiver = asyncio.create_task(self._wait_disconnect(websocket))
+        # the first live frame checks, which also learns whether what the
+        # reader rests on can expire
+        recheck = True
         try:
             last_sent = await host.catch_up(websocket, cursor, joined_at=joined_at)
             if last_sent is None:
@@ -1267,6 +1379,14 @@ class PeerServer:
                     break
                 if seq <= last_sent:
                     continue
+                # absence is revocation, for a stream as for a request: a
+                # reader no longer admitted is told what a stranger is told
+                if reader is not None and (recheck or self._grants.count != seen):
+                    seen = self._grants.count
+                    still, recheck = await self._still_reading(reader, host)
+                    if not still:
+                        await websocket.send_bytes(_refusal_frame(_repo_not_found(did)))
+                        break
                 await websocket.send_bytes(frame)
                 last_sent = seq
         except WebSocketDisconnect:
@@ -1276,6 +1396,16 @@ class PeerServer:
             host._queues.discard(queue)
             with contextlib.suppress(Exception):
                 await websocket.close()
+
+    async def _still_reading(self, caller: ResolvedCaller, host: _HostedRepo) -> tuple[bool, bool]:
+        """Is ``caller`` still who it was named as, and still admitted to
+        ``host``? And can either expire, so the next frame asks again? A
+        name the builder's resolver gave with no way to renew it is kept."""
+        named, naming_expires = True, False
+        if caller._renew is not None:
+            named, naming_expires = await caller._renew()
+        admitted, granted_expires = self._standing(caller, host)
+        return named and admitted, naming_expires or granted_expires
 
     @staticmethod
     async def _wait_disconnect(websocket: WebSocket) -> None:

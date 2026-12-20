@@ -1192,6 +1192,15 @@ impl ReconcileReport {
 /// ways. A crash in between can then only leave a peer the next
 /// [`reconcile`](Self::reconcile) removes, never a revoked peer that
 /// could come back.
+///
+/// The repos a server hosts share its interface: the doorman names a
+/// tunnel caller from the capabilities of any of them. So a reconciler
+/// writes records only to its own repo, and reads the others before it
+/// takes a peer off: a key that a live capability in any repo the server
+/// hosts names stays, and a reconcile puts every such peer on. Revoking a
+/// reader in one repo leaves it reading the others, with nothing pinned,
+/// and one reconcile settles the interface for all of them. How many
+/// repos to keep, and who reads which, is the builder's.
 #[derive(Clone)]
 pub struct Reconciler {
     writer: RepoHandle,
@@ -1255,6 +1264,30 @@ impl Reconciler {
     async fn live_now(&self) -> Vec<(String, String, Capability)> {
         let repo = self.writer.repo().await;
         live(capabilities(&repo), now_micros())
+    }
+
+    /// The peers the live capabilities of every other repo the server
+    /// hosts name: `public key -> (allowed ips, subject)`. Those repos
+    /// share this one's interface, so a key one of them names belongs on
+    /// it whatever this repo says. A record there that names no key is
+    /// not this reconciler's to settle, and holds nothing back.
+    async fn named_beside(&self, now_micros: i64) -> BTreeMap<String, (String, String)> {
+        let mut named = BTreeMap::new();
+        for handle in self.writer.hosted_beside() {
+            let held = {
+                let repo = handle.repo().await;
+                live(capabilities(&repo), now_micros)
+            };
+            for (_, _, capability) in held {
+                let peer = capability
+                    .peer()
+                    .and_then(|peer| Some((peer.allowed_ips().ok()?, peer.public_key)));
+                if let Some((ips, key)) = peer {
+                    named.entry(key).or_insert((ips, capability.subject));
+                }
+            }
+        }
+        named
     }
 
     /// Authorize `did`: sign a capability, then open the tunnel.
@@ -1339,14 +1372,24 @@ impl Reconciler {
         let Some(key) = key else {
             return self.apply_desired(&mut ReconcileReport::default()).await;
         };
+        if self.pinned.contains(key) {
+            return Ok(());
+        }
         let live = self.live_now().await;
         // while a live record names no key, any peer may be the one it
         // opened, so none is removed: the same rule a reconcile keeps
         let explained = live.iter().any(|(_, _, held)| {
             held.wg_public_key.is_none() || held.wg_public_key.as_deref() == Some(key)
         });
-        if !explained && !self.pinned.contains(key) {
-            self.interface.remove_peer(key)?;
+        if explained || self.named_beside(now_micros()).await.contains_key(key) {
+            return Ok(());
+        }
+        self.interface.remove_peer(key)?;
+        // a grant in another repo may have landed since it was read: its
+        // record came first, so asking again finds it, and its peer goes
+        // back on
+        if let Some((ips, _)) = self.named_beside(now_micros()).await.get(key) {
+            self.interface.add_peer(key, ips)?;
         }
         Ok(())
     }
@@ -1363,7 +1406,8 @@ impl Reconciler {
     /// Withdraw `did`'s authorization: end the record, then the tunnel.
     /// Gives the revocation, or `None` when `did` held no live grant.
     /// The peer stays on the interface when another live grant names the
-    /// same key, or the key is [`pinned`](Self::pinned).
+    /// same key, in this repo or another the server hosts, or the key is
+    /// [`pinned`](Self::pinned).
     pub async fn revoke(&self, did: &str, reason: &str) -> Result<Option<Revocation>, AuthzError> {
         let _one_at_a_time = self.writer.authz_lock().await;
         let held = self
@@ -1392,14 +1436,16 @@ impl Reconciler {
 
     /// Make the interface's peers the ones the live capabilities name.
     ///
-    /// First the expired capabilities are ended, each with a revocation
-    /// whose reason is `expired`. Then the interface is compared with the
-    /// keys the live records carry: a missing peer is added, and a peer
-    /// no record explains is removed unless it is pinned. No DID document
-    /// is read, so a grantee whose document changed is not followed and a
-    /// DNS failure cannot touch who is connected. A record that carries
-    /// no key is reported in `failed`, and while there is one nothing is
-    /// removed: its peer cannot be told from a stray.
+    /// First the expired capabilities in this repo are ended, each with a
+    /// revocation whose reason is `expired`. Then the interface is compared
+    /// with the keys the live records carry, in this repo and every other
+    /// the server hosts: a missing peer is added, and a peer no record
+    /// explains is removed unless it is pinned. The report names the
+    /// subjects of every repo it settled. No DID document is read, so a
+    /// grantee whose document changed is not followed and a DNS failure
+    /// cannot touch who is connected. A record in this repo
+    /// that carries no key is reported in `failed`, and while there is one
+    /// nothing is removed: its peer cannot be told from a stray.
     pub async fn reconcile(&self) -> Result<ReconcileReport, AuthzError> {
         self.reconcile_at(now_micros()).await
     }
@@ -1441,6 +1487,10 @@ impl Reconciler {
         report: &mut ReconcileReport,
         now_micros: i64,
     ) -> Result<(), AuthzError> {
+        // the interface is read before the records: a peer another repo's
+        // grant put on it since is then explained by a record that landed
+        // before it did, and is not taken for a stray
+        let current = self.interface.peers()?;
         let held = {
             let repo = self.writer.repo().await;
             live(capabilities(&repo), now_micros)
@@ -1465,7 +1515,9 @@ impl Reconciler {
                 }
             }
         }
-        let current = self.interface.peers()?;
+        for (key, named) in self.named_beside(now_micros).await {
+            desired.entry(key).or_insert(named);
+        }
         for (key, (ips, subject)) in &desired {
             let there = current.get(key).map(|now| ips_of(now));
             if there == Some(ips_of(ips)) {
@@ -1490,6 +1542,23 @@ impl Reconciler {
                 self.interface.remove_peer(key)?;
                 report.removed.push(key.clone());
             }
+        }
+        if !report.removed.is_empty() {
+            // another repo has its own lock, so a grant there may have
+            // landed after it was read: its record came first, so asking
+            // again finds it, and its peer goes back on
+            let named = self.named_beside(now_micros).await;
+            let mut removed = Vec::new();
+            for key in std::mem::take(&mut report.removed) {
+                match named.get(&key) {
+                    Some((ips, subject)) => {
+                        self.interface.add_peer(&key, ips)?;
+                        report.added.push(subject.clone());
+                    }
+                    None => removed.push(key),
+                }
+            }
+            report.removed = removed;
         }
         Ok(())
     }

@@ -53,7 +53,10 @@ to hand-roll it on `Peer.verify()` + `RepoMirror`:
   any compromise is one peer.
 - **Bilateral, unilateral kill switch.** Either peer severs the other alone,
   live, via `wg set` — absence is cryptographic unreachability. (Already true
-  of the reconciler; PeerApp just exposes it as `admit`/`evict`.)
+  of the reconciler; PeerApp just exposes it as `admit`/`evict`.) A server
+  hosting several repos shares one interface among them, so evicting a reader
+  from one repo leaves it its WireGuard peer while another repo there still
+  admits it; the doorman refuses it the evicted repo all the same.
 - **Idempotency is free** by content addressing: a record's CID is its
   identity, so replay after reconnect dedupes with zero coordination — but only
   if handlers are written idempotent per CID, which the framework should make
@@ -79,11 +82,17 @@ listener-isolation or security boundary.** Forced by the shipped code:
 
 Consequences the framework must honor:
 
-- **Different visibility for different listeners => different DIDs/repos, not
-  different collections.** A capability surface some peers may reach and others
-  may not is its own DID (`did:web:acme.com:tool-fx`), repo, key, and
-  `PeerServer`. `PeerApp` is therefore built around **one DID per app
-  instance**; you run several `PeerApp`s for several surfaces.
+- **A repo is the smallest thing reading is granted on.** The firehose sends
+  whole commits and a follower verifies whole commits, so two listeners who may
+  see different things read different repos, not different collections of one.
+  That is a limit of the substrate, not advice on how to lay an app out: how
+  many repos a builder keeps, and who reads which, is the builder's. One server
+  hosts as many as it is given, each gated by the doorman, on one interface:
+  the reconciler reads the capabilities of every repo the server hosts before
+  it takes a peer off, so revoking a reader in one repo leaves it reading the
+  others. `PeerApp` is built around **one DID per app instance**; a builder who
+  wants several surfaces runs several `PeerApp`s, or hosts more repos beside
+  one.
 - **DIDs are cheap; run many peers in one process.** Under `did:web` a DID is a
   slug; `DIDServer` serves `/{slug}/did.json`. One RPi process hosts a fleet of
   `PeerApp`s, each independently grantable/killable. **Identity boundary !=

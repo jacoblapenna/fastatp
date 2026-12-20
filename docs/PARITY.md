@@ -236,9 +236,12 @@ Python to Rust.
 | `RepoMirror(newer_than=)` | `mirror::RepoMirror::newer_than` |  |
 | `RepoMirror.apply_commit` | `mirror::RepoMirror::apply_commit` |  |
 | `RepoMirror.apply_sync` | `mirror::RepoMirror::apply_sync` |  |
+| `RepoMirror.export_car` | `mirror::RepoMirror::export_car` |  |
 | `RepoMirror.get_record` | `mirror::RepoMirror::get_record` |  |
 | `RepoMirror.handle_frame` | `mirror::RepoMirror::handle_frame` |  |
 | `RepoMirror.load_checkpoint` | `mirror::RepoMirror::load_checkpoint` |  |
+| `RepoMirror.prove` | `mirror::RepoMirror::prove` |  |
+| `RepoMirror.prove_absent` | `mirror::RepoMirror::prove_absent` |  |
 | `RepoMirror.rev` | `mirror::RepoMirror::rev` |  |
 | `RepoMirror.status` | `mirror::RepoMirror::status` |  |
 | `RepoMirror.signing_keys` | `resolver::signing_key` | The key a resolved document signs with; the mirror resolves it at each verification. |
@@ -275,6 +278,7 @@ Python to Rust.
 | `PeerServer(backfill_window=)` | `server::PeerServerBuilder::backfill_window` |  |
 | `PeerServer(warn_on_proxy=)` | `server::PeerServer::on_refused_read` | Rust hands every refused read to the builder and logs no warning of its own. |
 | `PeerServer(proxy_warn_threshold=)` | `server::PeerServer::on_refused_read` | See `warn_on_proxy=`. |
+| `PeerServer(public=)` | `server::PeerServerBuilder::gated` | Rust's primary is public unless `gated()` is called; Python's unless `public=False`. |
 | `PeerServer.apply_writes` | `server::RepoHandle::apply_writes` | On the handle of the server's own repo, `PeerServer::primary()`. |
 | `PeerServer.create` | `server::PeerServer::new`, `server::PeerServer::builder` |  |
 | `PeerServer.create(repo=)` | `server::PeerServer::new` | Always given in Rust. |
@@ -380,6 +384,8 @@ Python to Rust.
 | `PeerApp.follow(start_cursor=)` | `source::WebSocketSource::start_cursor` |  |
 | `PeerApp.follow(newer_than=)` | `app::PeerApp::follow_newer_than` |  |
 | `PeerApp.follow_status` | `app::PeerApp::follow_status` |  |
+| `PeerApp.follow_health` | `app::PeerApp::follow_health` | Python answers a `SourceHealth` (`state` as text); Rust a `source::Health` enum. |
+| `PeerApp.mirror` | `app::PeerApp::mirror` | Python answers a read-only `MirrorView` at once; Rust awaits a `MirrorRead` that holds the next frame back while it is kept. |
 | `PeerApp.follow_attested` | `app::PeerApp::follow_attested` |  |
 | `PeerApp.follow_attested(firehose_url=)` | `app::PeerApp::follow_attested_url` |  |
 | `PeerApp.follow_attested(source=)` | `app::PeerApp::follow_attested` |  |

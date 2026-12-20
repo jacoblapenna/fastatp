@@ -15,6 +15,139 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Added
+
+- A server's primary repo can be gated: Python
+  `PeerServer(..., public=False)` (and `PeerServer.create`), Rust
+  `PeerServerBuilder::gated()`. It was always public, served to any
+  caller that reaches the server. That is right for a server hosting one
+  repo behind a tunnel, where reaching the server is the admission; with
+  several, a caller admitted only to another repo, or to none, read
+  the primary too. A
+  gated primary is read only by callers its own records admit, like any
+  repo `register` hosts. The default is unchanged.
+
+- A firehose source can be handed its connections: Rust
+  `WebSocketSource::connector`, Python `WebSocketFrameSource(connector=)`.
+  The connector opens a connection to a host and port (Rust: any
+  `AsyncRead + AsyncWrite + Send + Unpin + 'static` stream; Python: a
+  connected socket), and the
+  source uses it for the stream, each reconnect and the checkpoint. A
+  program whose WireGuard lives inside it, as on a phone, reads through
+  its own tunnel with no kernel interface and no loopback port. The
+  default is still the operating system's network, and `wss`/`https`
+  still check the certificate. Python's source also takes
+  `max_checkpoint` (64 MB unless set), as Rust's does.
+
+- `PeerApp` hands over the verified copy of a repo it follows: Rust
+  `PeerApp::mirror` (a read guard that derefs to `RepoMirror`), Python
+  `PeerApp.mirror` (a read-only `MirrorView`). Its `entries` and
+  `get_record` are the latest state the follow verified, so a builder
+  sees what handlers are never told, such as a record its owner deleted,
+  by comparing `entries` before and after. A new follow may begin from an
+  older valid copy; `newer_than` refuses one older than a state already
+  held. None when the producer is not followed.
+
+- A mirror gives back what it verified: `RepoMirror::export_car` (Rust)
+  and `RepoMirror.export_car` (Python) answer the producer's signed
+  commit, its tree and every record held, as the CAR a `getRepo` route
+  serves. Save it where you choose; after a restart a new mirror's
+  `load_checkpoint` or a frozen repo's `import_car` takes it up and
+  checks the signature again. With the mirror's `status` saved beside it
+  (for `newer_than` and the resume cursor), the producer is asked only
+  for what was missed.
+
+- A follower cuts proofs from what it verified: `RepoMirror::prove` and
+  `prove_absent` (Rust), `RepoMirror.prove` and `prove_absent` (Python)
+  answer the same CAR the producer's `Repo::prove` and `prove_absent`
+  would, byte for byte,
+  checkable with the producer's key alone. A follower can keep the mail
+  it was shown without a second repo or a second verification. The tree
+  is built once per commit held, when first asked.
+- Rust: `fastatp::mirror` re-exports the firehose's pieces,
+  `decode_frame`, `Event` (with `Kind` and `Blocks`), `FrameError` and
+  `SyncError`, for a builder who looks at a frame before handing it on.
+  Python has had `decode_frame` in `fastatp.repo.sync`.
+
+- A follow can tell a quiet producer from one it cannot reach: Rust
+  `PeerApp::follow_health` (from `FrameSource::health`, a `HealthWatch`
+  a source keeps), Python `PeerApp.follow_health` (from
+  `FrameSource.health`). It answers connected since when, or lost since
+  when, how many tries have failed and why the last one did.
+  `WebSocketSource` and `WebSocketFrameSource` keep one; a source of the
+  builder's may. The source still keeps trying for ever: what to do about
+  a producer lost for long is the builder's.
+- Opening a firehose connection has a time limit the builder can set:
+  `WebSocketSource::connect_timeout` (Rust, which had none) and
+  `WebSocketFrameSource(connect_timeout=)` (Python, which now also covers
+  a connector), ten seconds unless set.
+
+- Rust derive: the items of a `Vec` take limits of their own,
+  `#[lexicon(items(format = "did"))]`, written under the array's `items`
+  in the document and checked by `to_value` and `from_value`. A
+  `max_length` beside it still counts the list. A limit that does not
+  apply to the item type, or `items(...)` on a field that is not a `Vec`,
+  does not compile. Python's `list[Did]` already wrote and checked this;
+  a cross-SDK vector now holds the two to the same constraints for a
+  list of DIDs (the vector's `about` field still differs, a union in
+  Rust and a ref in Python, as before).
+- Rust: `fastatp::syntax`, the Lexicon string format checks (did,
+  handle, nsid, at-uri, datetime and the rest) and the grapheme count,
+  for a builder to run wherever else they need one.
+
+### Fixed
+
+- Python `MaxLength` and `MinLength` work on a `list` and on `Bytes`, as
+  Lexicon's `maxLength` and `minLength` do: they count a list's items and
+  the bytes of `Bytes`. They were left out of the exported document, and
+  validating the field crashed with `'list' object has no attribute
+  'encode'`. `annotated_types.MaxLen` and `MinLen` still work on a list.
+
+- Python's `WebSocketFrameSource` lets a lost connection go before it
+  reconnects. When a producer went silent past `recv_timeout`, the
+  source left that connection open; if the reconnect then failed, it
+  went back to waiting on the dead socket, so each wait took another
+  full `recv_timeout`. Rust's source already dropped it.
+
+- The Rust HTTP clients (`WebSocketSource`'s checkpoint, `HttpFetch` and
+  `push_proof`) start on a machine with no certificate store, such as a
+  slim container image without `ca-certificates`. They failed there with
+  `builder error` even for plain `http` inside a tunnel, where no
+  certificate is checked. Now plain `http` works, and an `https` address
+  is refused with an error that says the store is missing and how to add
+  one. The Python SDK was never affected: httpx checks against certifi's
+  bundle, installed with it.
+
+- Revoking a reader in one gated repo no longer cuts it off from the other
+  repos the same server hosts. The repos a server hosts share its
+  WireGuard interface, and a reconciler knew only its own repo: `revoke`
+  took the key off the interface when that repo no longer named it, and
+  `reconcile` removed every peer only another repo explained. A
+  reconciler (Python `WireGuardReconciler`, Rust `Reconciler`) now reads
+  the live capabilities of every repo its server hosts before it takes a
+  peer off, and a reconcile puts on every peer any of them names, so one
+  reconcile settles the interface for all of them with nothing pinned.
+  Records are still written only to the reconciler's own repo, and a
+  record there that names no key still holds every removal back; one
+  that names no key in another repo does not.
+- Deleting or expiring a reader's capability now ends a firehose stream
+  the reader already had open. The server asked the doorman once, when the stream
+  opened, so a reader revoked afterwards kept receiving every commit
+  wherever nothing else cut it off: when its key stayed on a shared
+  interface because another hosted repo still admitted it, and for
+  callers that never came through a tunnel (a builder's resolver, the
+  browser gate). Now a gated repo's stream checks again before a frame,
+  whenever a capability or a delegation has changed in a repo the server
+  hosts, and on every frame while the capability or a delegation it rests
+  on can expire. A reader no longer admitted gets `RepoNotFound`, the
+  frame a refused subscriber gets, and the stream ends; the commit that
+  revoked it is not sent. The check also asks again who the caller is: a
+  tunnel address is looked up again and a browser pen's delegation chain
+  walked again, so severing a pen ends the stream it opened. A name the
+  builder's own resolver gave is not asked for again, since it may have
+  rested on a proof good once, but its capability is still checked. Both
+  SDKs.
+
 ## [0.5.1] - 2026-12-10
 
 ### Added

@@ -34,18 +34,27 @@
 //! ```
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use fastatp_core::sync::{decode_frame, Event, FrameError, SyncError, Synced};
+use fastatp_core::car;
+use fastatp_core::mst;
+use fastatp_core::sync::Synced;
 use thiserror::Error;
 
 pub use fastatp_core::sync::NewRecord;
+/// The firehose's own pieces, for a builder who looks at a frame before,
+/// or instead of, handing it to a mirror: [`decode_frame`] splits a frame
+/// into its header and body, and [`Event`] opens a `#commit` or `#sync`
+/// body, or a whole-repo CAR, far enough to name the commit it carries.
+/// Opening one checks nothing: a mirror checks the signature.
+pub use fastatp_core::sync::{decode_frame, Blocks, Event, FrameError, Kind, SyncError};
 
 use crate::cid::Cid;
 use crate::commit::Commit;
 use crate::crypto::{AcceptedAlgorithms, Algorithm};
 use crate::dagcbor::{self, DagCborError, Value};
 use crate::policy::{DeprecatedKey, DeprecatedKeyHandler, Refusal, Seen};
+use crate::repo::RepoError;
 use crate::resolver::{signing_keys, KeysError, ResolveError, Resolver};
 
 /// Why the mirror refused what it was fed. The mirror is unchanged.
@@ -217,6 +226,9 @@ pub struct RepoMirror {
     newer_than: Option<(String, Cid)>,
     on_deprecated_key: Option<Arc<dyn DeprecatedKeyHandler>>,
     accepted: AcceptedAlgorithms,
+    /// The tree under the commit held, built from the records when a
+    /// proof or an export first asks, and kept while that commit is held.
+    tree: Mutex<Option<(Cid, Arc<mst::MemoryBlockStore>)>>,
 }
 
 impl std::fmt::Debug for RepoMirror {
@@ -246,6 +258,7 @@ impl RepoMirror {
             newer_than: None,
             on_deprecated_key: None,
             accepted: AcceptedAlgorithms::default(),
+            tree: Mutex::new(None),
         }
     }
 
@@ -348,6 +361,153 @@ impl RepoMirror {
             .get(&format!("{collection}/{rkey}"))
             .and_then(|cid| self.blocks.get(cid));
         block.map(|block| dagcbor::decode(block)).transpose()
+    }
+
+    /// What this mirror holds, as a CAR: the producer's signed commit,
+    /// the tree under it and every record, the shape a `getRepo` route
+    /// answers with. None before a commit is held.
+    ///
+    /// It is how a follower keeps what it verified without asking the
+    /// producer again: save it where you choose, and after a restart
+    /// hand it to [`load_checkpoint`](Self::load_checkpoint) of a new
+    /// mirror, or to a frozen repo's
+    /// [`import_car`](crate::repo::Repo::import_car). Either checks the
+    /// signature again. The tree is built anew from the records held,
+    /// which gives the very tree the commit signed.
+    ///
+    /// The CAR holds the repo, not the follow. Save
+    /// [`status`](Self::status) beside it: give it to
+    /// [`newer_than`](Self::newer_than) of the new mirror, so nothing
+    /// older than what was kept is adopted, and its `seq` to
+    /// [`resume_from`](Self::resume_from), so the stream picks up where
+    /// it was.
+    ///
+    /// A mirror whose records do not build the tree its commit signed, or
+    /// that lacks a record's block, is refused
+    /// ([`RepoError::Invalid`], [`RepoError::MissingBlock`]) rather than
+    /// written out as a CAR no one would take.
+    pub fn export_car(&self) -> Result<Option<Vec<u8>>, RepoError> {
+        let Some((commit, tree)) = self.tree()? else {
+            return Ok(None);
+        };
+        let mut blocks = vec![(commit.cid(), commit.to_dag_cbor())];
+        blocks.extend(
+            tree.blocks()
+                .iter()
+                .map(|(cid, block)| (cid.clone(), block.clone())),
+        );
+        for cid in self.entries.values().collect::<HashSet<_>>() {
+            let block = self
+                .blocks
+                .get(cid)
+                .ok_or_else(|| RepoError::MissingBlock(cid.clone()))?;
+            blocks.push((cid.clone(), block.clone()));
+        }
+        Ok(Some(car::encode_car(&[commit.cid()], &blocks)))
+    }
+
+    /// A standalone proof of the record at `collection/rkey` as this
+    /// mirror holds it: the same CAR [`Repo::prove`](crate::repo::Repo::prove)
+    /// cuts, the producer's signed commit, the tree path down to the
+    /// record and the record. Anyone holding it can check it with the
+    /// producer's public key and nothing else
+    /// ([`proof::verify`](crate::proof::verify)).
+    ///
+    /// It is how a follower keeps the mail it was shown: what it verified
+    /// once, cut into a piece that outlives the record's deletion at the
+    /// source. A path with no record is refused as
+    /// [`RepoError::NoRecord`].
+    pub fn prove(&self, collection: &str, rkey: &str) -> Result<Vec<u8>, RepoError> {
+        let key = format!("{collection}/{rkey}");
+        let record = self
+            .entries
+            .get(&key)
+            .ok_or_else(|| RepoError::NoRecord(key.clone()))?;
+        let (commit, tree) = self
+            .tree()?
+            .ok_or_else(|| RepoError::NoRecord(key.clone()))?;
+        let path = mst::prove_path(&*tree, &commit.data, &key)?;
+        let block = self
+            .blocks
+            .get(record)
+            .ok_or_else(|| RepoError::NoRecord(key.clone()))?;
+        Ok(Self::proof(commit, &tree, path, Some((record, block))))
+    }
+
+    /// A standalone proof that the producer's repo, at the commit this
+    /// mirror holds, has no record at `collection/rkey`: the same CAR
+    /// [`Repo::prove_absent`](crate::repo::Repo::prove_absent) cuts
+    /// ([`proof::verify_absent`](crate::proof::verify_absent)). A path
+    /// that holds a record is refused as [`RepoError::RecordExists`],
+    /// and a mirror that holds no commit yet has nothing to prove from
+    /// ([`RepoError::Invalid`]).
+    pub fn prove_absent(&self, collection: &str, rkey: &str) -> Result<Vec<u8>, RepoError> {
+        let key = format!("{collection}/{rkey}");
+        if self.entries.contains_key(&key) {
+            return Err(RepoError::RecordExists(key));
+        }
+        let (commit, tree) = self
+            .tree()?
+            .ok_or_else(|| RepoError::Invalid(format!("nothing of {} is held yet", self.did)))?;
+        let path = mst::prove_absent(&*tree, &commit.data, &key)?;
+        Ok(Self::proof(commit, &tree, path, None))
+    }
+
+    /// The CAR of a proof: the commit, the tree nodes on `path`, and the
+    /// record when there is one.
+    fn proof(
+        commit: &Commit,
+        tree: &mst::MemoryBlockStore,
+        path: Vec<Cid>,
+        record: Option<(&Cid, &Vec<u8>)>,
+    ) -> Vec<u8> {
+        let mut seen = HashSet::new();
+        let mut blocks = vec![(commit.cid(), commit.to_dag_cbor())];
+        for cid in path {
+            if let Some(block) = tree.blocks().get(&cid) {
+                if seen.insert(cid.clone()) {
+                    blocks.push((cid, block.clone()));
+                }
+            }
+        }
+        if let Some((cid, block)) = record {
+            blocks.push((cid.clone(), block.clone()));
+        }
+        car::encode_car(&[commit.cid()], &blocks)
+    }
+
+    /// The commit held and the tree under it, built from the records held
+    /// the first time it is asked for at this commit. None before a
+    /// commit is held; refused when the records held do not build the
+    /// tree the commit signed.
+    fn tree(&self) -> Result<Option<(&Commit, Arc<mst::MemoryBlockStore>)>, RepoError> {
+        let Some(commit) = self.commit.as_ref() else {
+            return Ok(None);
+        };
+        let mut kept = self.tree.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((root, tree)) = kept.as_ref() {
+            if *root == commit.data {
+                return Ok(Some((commit, tree.clone())));
+            }
+        }
+        let mut tree = mst::MemoryBlockStore::new();
+        let root = mst::build(&mut tree, &self.entries).map_err(|error| {
+            RepoError::Invalid(format!(
+                "the records of {} build no tree: {error}",
+                self.did
+            ))
+        })?;
+        if root != commit.data {
+            // only a bug here could bring it about: every change held was
+            // checked against the commit that came with it
+            return Err(RepoError::Invalid(format!(
+                "the records held for {} are not the tree its commit signed",
+                self.did
+            )));
+        }
+        let tree = Arc::new(tree);
+        *kept = Some((root, tree.clone()));
+        Ok(Some((commit, tree)))
     }
 
     /// Take in one frame off the producer's firehose. Answers with the
