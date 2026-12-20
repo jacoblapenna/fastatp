@@ -327,6 +327,22 @@ fn the_items_of_a_list_have_limits_of_their_own() {
     assert!(readers(&["did:web:a", "did:web:b", "did:web:c"])
         .to_value()
         .is_err());
+    // an item's own length is the item's
+    let long = format!("did:web:{}.example", "a".repeat(60));
+    assert!(readers(&[&long]).to_value().is_err());
+    let bad = value(json!({"$type": "com.example.readers", "dids": [long]}));
+    assert!(Readers::from_value(&bad).is_err());
+
+    // known values name the usual ones without closing the set, so an
+    // action the list does not know still goes through, both ways
+    for action in ["read", "delete"] {
+        let acting = Readers {
+            dids: vec!["did:web:a.example".to_owned()],
+            actions: Some(vec![action.to_owned()]),
+        };
+        let record = acting.to_value().unwrap();
+        assert_eq!(Readers::from_value(&record).unwrap(), acting);
+    }
 
     // the same checks, for a builder to run anywhere
     assert!(fastatp::syntax::did("did:web:a.example").is_ok());

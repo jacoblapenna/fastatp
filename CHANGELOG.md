@@ -88,7 +88,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `max_length` beside it still counts the list. A limit that does not
   apply to the item type, or `items(...)` on a field that is not a `Vec`,
   does not compile. Python's `list[Did]` already wrote and checked this;
-  a cross-SDK vector now holds the two to the same document.
+  a cross-SDK vector now holds the two to the same constraints for a
+  list of DIDs (the vector's `about` field still differs, a union in
+  Rust and a ref in Python, as before).
 - Rust: `fastatp::syntax`, the Lexicon string format checks (did,
   handle, nsid, at-uri, datetime and the rest) and the grapheme count,
   for a builder to run wherever else they need one.
