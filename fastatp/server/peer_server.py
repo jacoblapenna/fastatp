@@ -395,6 +395,12 @@ def _no_callers(conn: HTTPConnection) -> None:
     return None
 
 
+def _binding_expires(repo: Repo, did: str) -> bool:
+    """Can the capability binding ``did``'s address in ``repo`` run out?"""
+    entry = live_capabilities(repo).get(did)
+    return entry is not None and entry[1].expires_at is not None
+
+
 class TunnelIdentityResolver:
     """The doorman for a peer that admits over WireGuard: source tunnel IP
     -> DID via signed capabilities. A server uses it when the builder asks
@@ -462,16 +468,15 @@ class TunnelIdentityResolver:
 
         async def renew() -> tuple[bool, bool]:
             # the address names whoever the repos say it names now, and a
-            # binding whose capability can run out is asked about each frame
-            holds = await self._bound(ip) == bound
-            return holds, holds and self._binding_expires(did, repo_did)
+            # binding whose capability can run out is asked about each frame;
+            # the granting repo is read without reaping it, and one past its
+            # time binds nobody
+            server = self._server
+            host = server._hosts.get(repo_did) if server is not None else None
+            holds = host is not None and not host.is_expired() and await self._bound(ip) == bound
+            return holds, holds and host is not None and _binding_expires(host.repo, did)
 
         return ResolvedCaller(did, proof=f"repo:{repo_did}", _renew=renew)
-
-    def _binding_expires(self, did: str, repo_did: str) -> bool:
-        repo = self._server.hosted_repo(repo_did) if self._server is not None else None
-        entry = live_capabilities(repo).get(did) if repo is not None else None
-        return entry is not None and entry[1].expires_at is not None
 
     async def _bound(self, ip: str) -> AddressBinding | None:
         if self._server is None:

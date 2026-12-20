@@ -1073,14 +1073,21 @@ impl PeerServer {
     /// is never told to a stranger, and a single-use proof presented for a
     /// DID this server does not host is still spent.
     async fn open_read(&self, request: &Request, did: Option<&str>) -> Option<Arc<Host>> {
-        self.open_read_as(request, did)
+        self.open_read_as(request, did, false)
             .await
             .map(|admitted| admitted.host)
     }
 
-    /// [`open_read`](Self::open_read), and who the caller was admitted as,
-    /// for a read that goes on after this answer: a firehose.
-    async fn open_read_as(&self, request: &Request, did: Option<&str>) -> Option<Admitted> {
+    /// [`open_read`](Self::open_read), and, when the read goes on after
+    /// this answer (`stream`, a firehose), who the caller was admitted as.
+    /// A one-off read skips what only a stream needs: when its naming
+    /// runs out.
+    async fn open_read_as(
+        &self,
+        request: &Request,
+        did: Option<&str>,
+        stream: bool,
+    ) -> Option<Admitted> {
         let host = self.resolve_host(did).await;
         if let Some(host) = host.as_ref().filter(|host| host.public) {
             return Some(Admitted {
@@ -1097,7 +1104,7 @@ impl PeerServer {
         let (verdict, granted_expires) = admits(caller, &host).await;
         if verdict.admits() {
             let mut reader = None;
-            if let Some((caller, naming)) = named {
+            if let Some((caller, naming)) = named.filter(|_| stream) {
                 let naming_expires = match &naming {
                     Naming::Chain { .. } => self.still_named(&caller, &naming).await.1,
                     Naming::Tunnel(_) => self.binding_expires(&caller).await,
@@ -1297,7 +1304,7 @@ impl PeerServer {
     /// hosted and for one this caller may not read is the same frame.
     pub async fn subscribe(&self, request: &Request) -> Subscription {
         let did = request.param("did");
-        let Some(admitted) = self.open_read_as(request, did).await else {
+        let Some(admitted) = self.open_read_as(request, did, true).await else {
             return Subscription::refused(&Refusal::RepoNotFound(did.map(str::to_owned)));
         };
         let cursor = match serve::cursor(request.param("cursor")) {
