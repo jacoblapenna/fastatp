@@ -53,9 +53,9 @@ impl Client {
     /// The client to reach `url` with, or why it cannot be reached: an
     /// `https` address on a machine with no certificate store.
     pub(crate) fn to(&self, url: &str) -> Result<&reqwest::Client, String> {
-        let https = url
-            .get(..8)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+        // read as reqwest will read it, which forgives leading spaces and
+        // stray tabs; an address it cannot read fails when it is sent
+        let https = reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "https");
         if https && !self.store {
             return Err(NO_STORE.to_owned());
         }

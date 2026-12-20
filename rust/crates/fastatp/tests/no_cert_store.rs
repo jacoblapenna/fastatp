@@ -1,9 +1,11 @@
 //! A machine with no certificate store, like a slim container image
 //! without `ca-certificates`: plain http still works, and https says what
 //! is missing. Its own test binary, because the store is chosen through
-//! the process's environment.
+//! the process's environment. Linux only: there the store is the bundle
+//! and directory these variables name, while macOS and Windows keep theirs
+//! in the system, which no variable empties.
 
-#![cfg(all(feature = "http", feature = "axum"))]
+#![cfg(all(feature = "http", feature = "axum", target_os = "linux"))]
 
 use fastatp::app::{push_proof, AppError};
 use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
@@ -33,7 +35,10 @@ async fn plain_http_works_without_a_certificate_store_and_https_says_what_is_mis
         .await
         .unwrap();
     let port = listener.local_addr().unwrap().port();
-    let router = server.router();
+    // somewhere to push to: what a push intake answers a proof it took
+    let router = server
+        .router()
+        .route("/intake", axum::routing::post(|| async { "taken" }));
     let serving = tokio::spawn(async move { axum::serve(listener, router).await });
 
     // a follower in a tunnel: the checkpoint comes over plain http
@@ -48,6 +53,11 @@ async fn plain_http_works_without_a_certificate_store_and_https_says_what_is_mis
         .await
         .unwrap();
     assert_ne!(page.status, 0);
+
+    // and a peer that hosts nothing pushes a proof over plain http
+    push_proof(&format!("http://127.0.0.1:{port}/intake"), b"proof")
+        .await
+        .unwrap();
 
     // https cannot be checked, and every client says why and what to do
     let missing = |reason: &str| {
