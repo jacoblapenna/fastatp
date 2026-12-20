@@ -1543,6 +1543,23 @@ impl Reconciler {
                 report.removed.push(key.clone());
             }
         }
+        if !report.removed.is_empty() {
+            // another repo has its own lock, so a grant there may have
+            // landed after it was read: its record came first, so asking
+            // again finds it, and its peer goes back on
+            let named = self.named_beside(now_micros).await;
+            let mut removed = Vec::new();
+            for key in std::mem::take(&mut report.removed) {
+                match named.get(&key) {
+                    Some((ips, subject)) => {
+                        self.interface.add_peer(&key, ips)?;
+                        report.added.push(subject.clone());
+                    }
+                    None => removed.push(key),
+                }
+            }
+            report.removed = removed;
+        }
         Ok(())
     }
 }

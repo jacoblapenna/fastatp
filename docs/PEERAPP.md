@@ -53,7 +53,10 @@ to hand-roll it on `Peer.verify()` + `RepoMirror`:
   any compromise is one peer.
 - **Bilateral, unilateral kill switch.** Either peer severs the other alone,
   live, via `wg set` — absence is cryptographic unreachability. (Already true
-  of the reconciler; PeerApp just exposes it as `admit`/`evict`.)
+  of the reconciler; PeerApp just exposes it as `admit`/`evict`.) A server
+  hosting several repos shares one interface among them, so evicting a reader
+  from one repo leaves it its WireGuard peer while another repo there still
+  admits it; the doorman refuses it the evicted repo all the same.
 - **Idempotency is free** by content addressing: a record's CID is its
   identity, so replay after reconnect dedupes with zero coordination — but only
   if handlers are written idempotent per CID, which the framework should make

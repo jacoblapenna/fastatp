@@ -250,15 +250,11 @@ class WireGuardReconciler:
         self.interface.add_peer(info.public_key, info.allowed_ips)  # then the teeth
         if existing is not None:
             old_key = existing[1].wg_public_key
-            if old_key and old_key != info.public_key and old_key not in self.pinned_pubkeys:
+            if old_key and old_key != info.public_key:
                 # the superseded key goes with its record, unless another live
-                # grant still names it (two DIDs on one machine share a key)
-                still_named = any(
-                    cap.wg_public_key == old_key
-                    for _subject, (_rkey, cap) in live_capabilities(_repo_of(self.writer)).items()
-                )
-                if not still_named:
-                    self.interface.remove_peer(old_key)
+                # grant still names it, here (two DIDs on one machine share a
+                # key) or in another repo the server hosts, or it is pinned
+                await self._forget_peer(old_key)
             elif not old_key:
                 # the superseded record (written by 0.2) named no key, so the
                 # peer it once opened cannot be named either: prune whatever

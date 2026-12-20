@@ -544,6 +544,62 @@ fn gated_repos_on_one_interface_keep_a_reader_the_others_still_admit() {
 }
 
 #[test]
+fn another_repo_keeps_a_superseded_key_and_its_keyless_record_holds_nothing() {
+    run(async {
+        let server = PeerServer::builder(repo().await).tunnel_callers().build();
+        let interface = Arc::new(MemoryWireGuard::new());
+        let alice = did_key();
+        let mut gated = Vec::new();
+        for _ in 0..2 {
+            let handle = server
+                .register(repo().await, Hosting::gated())
+                .await
+                .unwrap();
+            let reconciler = Reconciler::new(handle.clone(), interface.clone(), KeyResolver);
+            reconciler
+                .grant(&alice, Grant::by_key(KEY_A))
+                .await
+                .unwrap();
+            gated.push((handle, reconciler));
+        }
+        let keys = || -> Vec<String> { interface.peers().unwrap().into_keys().collect() };
+
+        // granted again in the first by a new key: the second still names
+        // the old one, so it stays
+        gated[0]
+            .1
+            .grant(&alice, Grant::by_key(KEY_B))
+            .await
+            .unwrap();
+        let mut both = vec![KEY_A.to_owned(), KEY_B.to_owned()];
+        both.sort();
+        assert_eq!(keys(), both);
+
+        // a record in the second that names no key holds back nothing the
+        // first removes
+        let keyless = Capability {
+            subject: BOB_WEB.to_owned(),
+            actions: vec![ACTION_SUBSCRIBE.to_owned()],
+            collections: None,
+            expires_at: None,
+            note: None,
+            wg_public_key: None,
+        };
+        gated[1]
+            .0
+            .put_record(CAPABILITY_COLLECTION, "3kaaaaaaaaa22", keyless.to_value())
+            .await
+            .unwrap();
+        interface.add_peer(KEY_C, &allowed(KEY_C)).unwrap();
+        let report = gated[0].1.reconcile().await.unwrap();
+        assert_eq!(report.removed, [KEY_C.to_owned()]);
+
+        gated[0].1.revoke(&alice, "revoked").await.unwrap();
+        assert_eq!(keys(), [KEY_A.to_owned()]);
+    });
+}
+
+#[test]
 fn a_tunnel_stream_ends_when_its_capability_goes_though_the_tunnel_stays() {
     run(async {
         let server = PeerServer::builder(repo().await).tunnel_callers().build();

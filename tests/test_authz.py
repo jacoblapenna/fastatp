@@ -603,3 +603,37 @@ async def test_gated_repos_on_one_interface_keep_a_reader_the_others_still_admit
 
     await second.revoke(alice)
     assert set(interface.peers()) == {CAROL_KEY}
+
+
+async def test_another_repo_keeps_a_superseded_key_and_its_keyless_record_holds_nothing(grantor):
+    """Granting a reader again by a new key leaves the old key on the
+    interface while another repo the server hosts still names it. A record in
+    that other repo that names no key is not this reconciler's to settle, and
+    holds no removal back."""
+    server, interface, _primary = grantor
+    alice = crypto.encode_did_key(crypto.generate_keypair("k256").public_key())
+    reconcilers = []
+    for _ in range(2):
+        key = crypto.generate_keypair("k256")
+        repo = await Repo.create(crypto.encode_did_key(key.public_key()), key)
+        handle = await server.register(repo)
+        reconciler = WireGuardReconciler(handle, interface, resolver)
+        await reconciler.grant(alice, wg_public_key=ALICE_KEY)
+        reconcilers.append(reconciler)
+    first, second = reconcilers
+
+    await first.grant(alice, wg_public_key=CAROL_KEY)
+    assert set(interface.peers()) == {ALICE_KEY, CAROL_KEY}
+
+    await second.writer.put_record(
+        Capability.nsid,
+        generate_tid(),
+        Capability(subject=BOB, actions=[ACTION_SUBSCRIBE]),
+    )
+    stray = _wg_key(9)
+    interface.add_peer(stray, "fd5a::9/128")
+    report = await first.reconcile()
+    assert report.removed == [stray]
+
+    await first.revoke(alice)
+    assert set(interface.peers()) == {ALICE_KEY}
