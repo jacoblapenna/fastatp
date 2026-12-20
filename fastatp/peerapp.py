@@ -30,10 +30,9 @@ import random
 import socket
 import ssl
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -407,6 +406,29 @@ class WebSocketFrameSource(FrameSource):
             return bytes(body)
 
 
+class _LiveEntries(Mapping[str, CID]):
+    """The records a mirror holds, read from it at each use: the mirror
+    puts a new dict in place with each frame it applies, so a mapping kept
+    from before would go on showing the old one."""
+
+    __slots__ = ("_mirror",)
+
+    def __init__(self, mirror: RepoMirror) -> None:
+        self._mirror = mirror
+
+    def __getitem__(self, path: str) -> CID:
+        return self._mirror.entries[path]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(dict(self._mirror.entries))
+
+    def __len__(self) -> int:
+        return len(self._mirror.entries)
+
+    def __contains__(self, path: object) -> bool:
+        return path in self._mirror.entries
+
+
 class MirrorView:
     """A read-only view of the verified copy of a followed repo, from
     :meth:`PeerApp.mirror`: what :class:`RepoMirror` offers to read, and
@@ -423,8 +445,9 @@ class MirrorView:
 
     @property
     def entries(self) -> Mapping[str, CID]:
-        """Every record held, ``collection/rkey`` to its CID."""
-        return MappingProxyType(self._mirror.entries)
+        """Every record held, ``collection/rkey`` to its CID. Read-only and
+        live: a mapping kept from this shows each frame once it is applied."""
+        return _LiveEntries(self._mirror)
 
     def get_record(self, collection: str, rkey: str) -> dict[str, Any] | None:
         """The record at ``collection/rkey``; None when the producer has no
@@ -1381,10 +1404,15 @@ class PeerApp:
         (``get_record``), and where it is. None when the producer is not
         followed.
 
-        Handlers are told what was created or updated; the copy is how a
-        builder sees the rest, such as a record its owner deleted: compare
-        ``entries`` before and after. It is a live, read-only view: it shows
-        each frame as soon as the follow has applied it.
+        It is the latest state the follow has verified, which is not always
+        the producer's present one: a new follow may begin from an older
+        valid copy, and ``follow(newer_than=)`` refuses one older than a
+        state already held. Handlers are told of records created or
+        updated, except those shed to ``on_dropped`` when the queue is full
+        and a CID already seen; the copy is how a builder sees the rest,
+        such as a record its owner deleted: compare ``entries`` before and
+        after. It is a live, read-only view: it shows each frame as soon as
+        the follow has applied it.
         """
         if producer_did not in self._followed:
             return None

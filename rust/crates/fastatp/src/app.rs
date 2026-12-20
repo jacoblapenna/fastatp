@@ -2039,12 +2039,21 @@ impl PeerApp {
     /// ([`get_record`](RepoMirror::get_record)), and where it is. None
     /// when the producer is not followed.
     ///
-    /// Handlers are told what was created or updated; the copy is how a
-    /// builder sees the rest, such as a record its owner deleted: compare
-    /// `entries` before and after. The follow waits to apply its next
-    /// frame while a read is held, so take what you need and let it go,
-    /// and never hold one inside a deprecated-key handler, which the
-    /// follow calls while it applies a frame.
+    /// It is the latest state the follow has verified, which is not
+    /// always the producer's present one: a new follow may begin from an
+    /// older valid copy, and [`follow_newer_than`](Self::follow_newer_than)
+    /// refuses one older than a state already held. Handlers are told of
+    /// records created or updated, except those shed to `on_dropped` when
+    /// the queue is full and a CID already seen; the copy is how a builder
+    /// sees the rest, such as a record its owner deleted: compare
+    /// `entries` before and after.
+    ///
+    /// The follow waits to apply its next frame while a read is held, so
+    /// take what you need and let it go. Drop it before
+    /// [`unfollow`](Self::unfollow) or [`close`](Self::close), which wait
+    /// for the follow to stop. Never call this from a deprecated-key
+    /// handler: the follow calls that handler while it applies a frame,
+    /// holding the copy, so the read would wait for itself.
     pub async fn mirror(&self, producer_did: &str) -> Option<MirrorRead> {
         let mirror = {
             let followed = lock(&self.inner.followed);

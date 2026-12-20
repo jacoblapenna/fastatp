@@ -248,21 +248,29 @@ async def test_the_copy_of_a_followed_repo_shows_what_its_owner_deleted(two_apps
 
     await agent.app.admit(tool.did)
     await tool.app.follow(agent.did, source=_src(agent, tool))
-    await asyncio.sleep(0.02)
+    copy = tool.app.mirror(agent.did)
+    assert copy is not None
+    entries = copy.entries  # kept: it must go on showing the copy as it is
+
+    async def until(done: Callable[[], bool]) -> None:
+        async with asyncio.timeout(5):
+            while not done():
+                await asyncio.sleep(0.01)
+
+    await until(lambda: copy.status is not None)
     for rkey in ("kept", "gone"):
         await agent.app.emit(
             QuoteRequest.nsid, rkey, QuoteRequest(context_id=generate_tid(), pair=rkey)
         )
-    await asyncio.sleep(0.1)
-    copy = tool.app.mirror(agent.did)
-    assert copy is not None
-    before = dict(copy.entries)
+    paths = {f"{QuoteRequest.nsid}/{rkey}" for rkey in ("kept", "gone")}
+    await until(lambda: len(heard) == 2 and paths <= set(entries))
+    before = dict(entries)
     assert sorted(heard) == ["gone", "kept"]
 
     # a handler hears of no deletion; the copy shows it
     await agent.server.delete_record(QuoteRequest.nsid, "gone")
-    await asyncio.sleep(0.1)
-    assert [path for path in before if path not in copy.entries] == [f"{QuoteRequest.nsid}/gone"]
+    await until(lambda: f"{QuoteRequest.nsid}/gone" not in entries)
+    assert [path for path in before if path not in entries] == [f"{QuoteRequest.nsid}/gone"]
     assert copy.get_record(QuoteRequest.nsid, "gone") is None
     kept = copy.get_record(QuoteRequest.nsid, "kept")
     assert kept is not None and kept["pair"] == "kept"
