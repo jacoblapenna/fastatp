@@ -97,6 +97,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- Python `MaxLength` and `MinLength` work on a `list` and on `Bytes`, as
+  Lexicon's `maxLength` and `minLength` do: they count a list's items and
+  the bytes of `Bytes`. They were left out of the exported document, and
+  validating the field crashed with `'list' object has no attribute
+  'encode'`. `annotated_types.MaxLen` and `MinLen` still work on a list.
+
 - Python's `WebSocketFrameSource` lets a lost connection go before it
   reconnects. When a producer went silent past `recv_timeout`, the
   source left that connection open; if the reconnect then failed, it

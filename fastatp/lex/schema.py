@@ -800,7 +800,13 @@ def _export_field(
     if annotation is datetime:
         return {"type": "string", "format": "datetime"}
     if annotation is Bytes:
-        return {"type": "bytes"}
+        schema = {"type": "bytes"}
+        for marker in metadata:
+            if isinstance(marker, MinLength):
+                schema["minLength"] = marker.limit
+            elif isinstance(marker, MaxLength):
+                schema["maxLength"] = marker.limit
+        return schema
     if annotation is CidLink:
         return {"type": "cid-link"}
     if annotation is Blob:
@@ -817,6 +823,10 @@ def _export_field(
                 schema["minLength"] = marker.min_length
             elif isinstance(marker, annotated_types.MaxLen):
                 schema["maxLength"] = marker.max_length
+            elif isinstance(marker, MinLength):
+                schema["minLength"] = marker.limit
+            elif isinstance(marker, MaxLength):
+                schema["maxLength"] = marker.limit
         return schema
     if origin is Literal:
         values = get_args(annotation)
