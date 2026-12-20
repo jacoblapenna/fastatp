@@ -184,7 +184,8 @@ async def test_a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out(se
         _peer(), identity_resolver=TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
     )
     a = await srv.register(await _channel_repo())
-    b = await srv.register(await _channel_repo(), ttl=1.5)
+    # wide enough that the setup below never reaches it
+    b = await srv.register(await _channel_repo(), ttl=3.0)
     await _admit(a, ALICE)  # no key: a admits alice, and names no address
     binding = Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE], wg_public_key=WG_KEY)
     await b.put_record(Capability.nsid, generate_tid(), binding)
@@ -194,7 +195,7 @@ async def test_a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out(se
         async with websockets.connect(url) as ws:
             await _note(a, "in-time")
             assert (await _next_event(ws))["t"] == "#commit"
-            await asyncio.sleep(1.7)
+            await asyncio.sleep(3.3)
             await _note(a, "too-late")
             with pytest.raises(RepoError, match="RepoNotFound"):
                 await _next_event(ws)
