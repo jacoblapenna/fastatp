@@ -40,7 +40,7 @@ CID = "bafyreiclp443lavogvhj3d2ob2cxbfuscni2k5jk7bebjzg7khl3esabwq"
 # The same types as rust/crates/fastatp-cross/src/lexicon.rs.
 class Place(BaseModel):
     name: Annotated[str, MaxGraphemes(64)]
-    tags: Annotated[list[str], annotated_types.MaxLen(3)] | None = None
+    tags: Annotated[list[str], MaxLength(3)] | None = None
 
 
 class Sensor(Lexicon):
@@ -70,7 +70,7 @@ class Reading(Lexicon):
     source: Sensor | None = None
     samples: list[int] | None = None
     about: Sensor | None = None  # see test_the_union_is_written_differently
-    watchers: Annotated[list[Did], annotated_types.MaxLen(8)] | None = None
+    watchers: Annotated[list[Did], MaxLength(8)] | None = None
 
 
 @pytest.fixture(scope="session")
