@@ -786,6 +786,69 @@ fn a_tunnel_stream_ends_when_the_capability_naming_its_address_runs_out() {
 }
 
 #[test]
+fn a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out() {
+    run(async {
+        let (primary, _pen, _storage) = repo().await;
+        let server = PeerServer::builder(primary).tunnel_callers().build();
+        let (stream_repo, _pen, _storage) = repo().await;
+        let stream_did = stream_repo.did().to_owned();
+        let streamed = server
+            .register(stream_repo, Hosting::gated())
+            .await
+            .unwrap();
+        // the capability naming the address never runs out; its repo does
+        let (naming_repo, _pen, _storage) = repo().await;
+        let naming = server
+            .register(
+                naming_repo,
+                Hosting::gated().ttl(Duration::from_millis(1_500)),
+            )
+            .await
+            .unwrap();
+        let alice = "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme";
+        let key = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+        streamed
+            .put_record(
+                CAPABILITY_COLLECTION,
+                "3kaaaaaaaaa22",
+                capability(alice, &["subscribe"], None),
+            )
+            .await
+            .unwrap();
+        let binding = Value::map(vec![
+            ("$type", Value::from(CAPABILITY_COLLECTION)),
+            ("subject", Value::from(alice)),
+            ("actions", Value::Array(vec![Value::from("subscribe")])),
+            ("wg_public_key", Value::from(key)),
+        ]);
+        naming
+            .put_record(CAPABILITY_COLLECTION, "3kbbbbbbbbb22", binding)
+            .await
+            .unwrap();
+        let address = std::net::IpAddr::V6(fastatp::authz::overlay_address(key).unwrap());
+        let mut feed = server
+            .subscribe(
+                &firehose()
+                    .with_query("did", &stream_did)
+                    .with_remote(address),
+            )
+            .await;
+        streamed
+            .put_record(NOTE, "a", note("in time"))
+            .await
+            .unwrap();
+        assert_eq!(event(&feed.next().await.unwrap()).0, "#commit");
+        std::thread::sleep(Duration::from_millis(1_700));
+        streamed
+            .put_record(NOTE, "b", note("too late"))
+            .await
+            .unwrap();
+        assert_eq!(error(&feed.next().await.unwrap()).0, "RepoNotFound");
+        assert_eq!(feed.next().await, None);
+    });
+}
+
+#[test]
 fn a_stream_open_when_its_capability_goes_gets_no_frame_after_it() {
     run(async {
         let (primary, _pen, _storage) = repo().await;

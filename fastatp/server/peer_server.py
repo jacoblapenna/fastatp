@@ -474,7 +474,11 @@ class TunnelIdentityResolver:
             server = self._server
             host = server._hosts.get(repo_did) if server is not None else None
             holds = host is not None and not host.is_expired() and await self._bound(ip) == bound
-            return holds, holds and host is not None and _binding_expires(host.repo, did)
+            # a granting repo that has a time to live can run out too
+            expires = host is not None and (
+                host.expires_at is not None or _binding_expires(host.repo, did)
+            )
+            return holds, holds and expires
 
         return ResolvedCaller(did, proof=f"repo:{repo_did}", _renew=renew)
 
@@ -903,7 +907,9 @@ class PeerServer:
         (:meth:`_binding_is_live`) before it names anyone.
         """
         mapping: dict[str, tuple[str, str]] = {}
-        for host in self._hosts.values():
+        now = datetime.now(UTC)
+        # a repo past its time grants nothing, reaped or not
+        for host in (h for h in self._hosts.values() if not h.is_expired(now)):
             for subject, (_rkey, cap) in live_capabilities(host.repo).items():
                 if cap.wg_public_key:
                     try:
@@ -919,7 +925,7 @@ class PeerServer:
         DID and carry a key that derives exactly this address: a cache entry
         that survived a revocation or a key rotation fails here."""
         host = self._hosts.get(repo_did)
-        if host is None:
+        if host is None or host.is_expired():
             return False
         entry = live_capabilities(host.repo).get(did)
         if entry is None or not entry[1].wg_public_key:

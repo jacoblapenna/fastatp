@@ -175,6 +175,34 @@ async def test_a_tunnel_stream_ends_when_the_capability_naming_its_address_runs_
                 await _next_event(ws)
 
 
+async def test_a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out(serve_app):
+    """The capability that makes the address alice's never runs out, but the
+    repo it sits in has a time to live. When that passes the address names
+    nobody, reaped or not, and the stream ends; a new connection from the
+    address is not admitted either."""
+    srv = await PeerServer.create(
+        _peer(), identity_resolver=TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
+    )
+    a = await srv.register(await _channel_repo())
+    b = await srv.register(await _channel_repo(), ttl=1.5)
+    await _admit(a, ALICE)  # no key: a admits alice, and names no address
+    binding = Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE], wg_public_key=WG_KEY)
+    await b.put_record(Capability.nsid, generate_tid(), binding)
+
+    async with serve_app(srv.app) as port:
+        url = f"ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={a.did}"
+        async with websockets.connect(url) as ws:
+            await _note(a, "in-time")
+            assert (await _next_event(ws))["t"] == "#commit"
+            await asyncio.sleep(1.7)
+            await _note(a, "too-late")
+            with pytest.raises(RepoError, match="RepoNotFound"):
+                await _next_event(ws)
+        async with websockets.connect(url) as ws:
+            with pytest.raises(RepoError, match="RepoNotFound"):
+                await _next_event(ws)
+
+
 async def test_a_tunnel_stream_ends_when_its_capability_goes_though_another_repo_admits_it(
     serve_app,
 ):

@@ -837,8 +837,8 @@ impl PeerServer {
         }
     }
 
-    /// Can the capability that names a tunnel caller expire? It sits in
-    /// the repo the caller's proof names.
+    /// Can what names a tunnel caller run out: the capability, in the
+    /// repo the caller's proof names, or that repo's own time to live?
     async fn binding_expires(&self, caller: &ResolvedCaller) -> bool {
         let Some(repo_did) = caller
             .proof
@@ -850,6 +850,9 @@ impl PeerServer {
         let Some(host) = self.inner.host(repo_did) else {
             return false;
         };
+        if host.expires_at.is_some() {
+            return true;
+        }
         let repo = host.repo.read().await;
         granted_actions(&repo, &caller.did).is_some_and(|(_, expires)| expires)
     }
