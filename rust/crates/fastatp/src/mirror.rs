@@ -36,6 +36,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use fastatp_core::car;
+use fastatp_core::mst;
 use fastatp_core::sync::{decode_frame, Event, FrameError, SyncError, Synced};
 use thiserror::Error;
 
@@ -46,6 +48,7 @@ use crate::commit::Commit;
 use crate::crypto::{AcceptedAlgorithms, Algorithm};
 use crate::dagcbor::{self, DagCborError, Value};
 use crate::policy::{DeprecatedKey, DeprecatedKeyHandler, Refusal, Seen};
+use crate::repo::RepoError;
 use crate::resolver::{signing_keys, KeysError, ResolveError, Resolver};
 
 /// Why the mirror refused what it was fed. The mirror is unchanged.
@@ -348,6 +351,64 @@ impl RepoMirror {
             .get(&format!("{collection}/{rkey}"))
             .and_then(|cid| self.blocks.get(cid));
         block.map(|block| dagcbor::decode(block)).transpose()
+    }
+
+    /// What this mirror holds, as a CAR: the producer's signed commit,
+    /// the tree under it and every record, the shape a `getRepo` route
+    /// answers with. `None` before a commit is held.
+    ///
+    /// It is how a follower keeps what it verified without asking the
+    /// producer again: save it where you choose, and after a restart
+    /// hand it to [`load_checkpoint`](Self::load_checkpoint) of a new
+    /// mirror, or to a frozen repo's
+    /// [`import_car`](crate::repo::Repo::import_car). Either checks the
+    /// signature again. The tree is built anew from the records held,
+    /// which gives the very tree the commit signed.
+    ///
+    /// The CAR holds the repo, not the follow. Save
+    /// [`status`](Self::status) beside it: give it to
+    /// [`newer_than`](Self::newer_than) of the new mirror, so nothing
+    /// older than what was kept is adopted, and its `seq` to
+    /// [`resume_from`](Self::resume_from), so the stream picks up where
+    /// it was.
+    ///
+    /// A mirror whose records do not build the tree its commit signed, or
+    /// that lacks a record's block, is refused
+    /// ([`RepoError::Invalid`], [`RepoError::MissingBlock`]) rather than
+    /// written out as a CAR no one would take.
+    pub fn export_car(&self) -> Result<Option<Vec<u8>>, RepoError> {
+        let Some(commit) = self.commit.as_ref() else {
+            return Ok(None);
+        };
+        let mut tree = mst::MemoryBlockStore::new();
+        let root = mst::build(&mut tree, &self.entries).map_err(|error| {
+            RepoError::Invalid(format!(
+                "the records of {} build no tree: {error}",
+                self.did
+            ))
+        })?;
+        if root != commit.data {
+            // only a bug here could bring it about: every change held was
+            // checked against the commit that came with it
+            return Err(RepoError::Invalid(format!(
+                "the records held for {} are not the tree its commit signed",
+                self.did
+            )));
+        }
+        let mut blocks = vec![(commit.cid(), commit.to_dag_cbor())];
+        blocks.extend(
+            tree.blocks()
+                .iter()
+                .map(|(cid, block)| (cid.clone(), block.clone())),
+        );
+        for cid in self.entries.values().collect::<HashSet<_>>() {
+            let block = self
+                .blocks
+                .get(cid)
+                .ok_or_else(|| RepoError::MissingBlock(cid.clone()))?;
+            blocks.push((cid.clone(), block.clone()));
+        }
+        Ok(Some(car::encode_car(&[commit.cid()], &blocks)))
     }
 
     /// Take in one frame off the producer's firehose. Answers with the
