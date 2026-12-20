@@ -4,6 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,6 +20,7 @@ use thiserror::Error;
 
 use super::gate::BrowserGate;
 use super::{Method, Request, Response};
+use crate::authz::DELEGATION_COLLECTION;
 use crate::json;
 use crate::policy::{RefusedRead, RefusedReadHandler};
 use crate::repo::{CommitEvent, Repo, RepoError, WriteOp};
@@ -278,10 +280,16 @@ struct Host {
     /// Held across a grant or a revocation in this repo: each reads the
     /// live capabilities and then writes, and two must not interleave.
     authz: async_lock::Mutex<()>,
+    /// The server's count of changes that may have changed who is
+    /// admitted, shared by every repo it hosts: a commit touching a
+    /// capability or a delegation, a head replaced whole, a repo no longer
+    /// hosted. A subscriber admitted under one count is checked again when
+    /// it moves.
+    grants: Arc<AtomicU64>,
 }
 
 impl Host {
-    fn new(repo: Repo, hosting: Hosting, window: usize) -> Host {
+    fn new(repo: Repo, hosting: Hosting, window: usize, grants: Arc<AtomicU64>) -> Host {
         Host {
             did: repo.did().to_owned(),
             repo: async_lock::RwLock::new(repo),
@@ -292,7 +300,14 @@ impl Host {
             stream: Mutex::new(Stream::default()),
             announced: async_lock::Mutex::new(false),
             authz: async_lock::Mutex::new(()),
+            grants,
         }
+    }
+
+    /// Who is admitted may have changed: open subscribers ask again before
+    /// their next frame.
+    fn grants_changed(&self) {
+        self.grants.fetch_add(1, Ordering::SeqCst);
     }
 
     fn stream(&self) -> MutexGuard<'_, Stream> {
@@ -343,6 +358,17 @@ impl Host {
     }
 
     fn emit_commit(&self, event: &CommitEvent) -> Result<(), PeerServerError> {
+        // who is admitted, or who a caller is, may have changed
+        let grants = [CAPABILITY_COLLECTION, DELEGATION_COLLECTION];
+        let touches = |path: &str| {
+            grants.iter().any(|collection| {
+                path.strip_prefix(collection)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        if event.ops.iter().any(|op| touches(&op.path)) {
+            self.grants_changed();
+        }
         let ops = event
             .ops
             .iter()
@@ -406,6 +432,8 @@ impl Host {
     /// Tell subscribers the account is no longer hosted here, then cut
     /// them. They are cut whatever becomes of the frame.
     async fn retire(&self) {
+        // its delegations vouch for nobody now
+        self.grants_changed();
         let told = async {
             self.announce().await?;
             let mut repo = self.repo.write().await;
@@ -432,6 +460,8 @@ struct Inner {
     /// Names browser callers, when the server has one.
     gate: Option<BrowserGate>,
     on_refused_read: RwLock<Option<Arc<dyn RefusedReadHandler>>>,
+    /// The count every hosted repo moves when who is admitted may change.
+    grants: Arc<AtomicU64>,
 }
 
 impl Inner {
@@ -557,10 +587,12 @@ impl PeerServerBuilder {
 
     /// The server.
     pub fn build(self) -> PeerServer {
+        let grants = Arc::new(AtomicU64::new(0));
         let primary = Arc::new(Host::new(
             self.repo,
             Hosting::public(),
             self.backfill_window,
+            grants.clone(),
         ));
         let hosts = HashMap::from([(primary.did.clone(), primary.clone())]);
         PeerServer {
@@ -572,6 +604,7 @@ impl PeerServerBuilder {
                 tunnel_lookup: self.tunnel_lookup,
                 gate: self.gate,
                 on_refused_read: RwLock::new(None),
+                grants,
             }),
         }
     }
@@ -669,7 +702,12 @@ impl PeerServer {
         if !matches!(hosting.owner, OwnerPull::Off) && !repo.frozen() {
             return Err(PeerServerError::OwnerPullNeedsFrozen(repo.did().to_owned()));
         }
-        let host = Arc::new(Host::new(repo, hosting, self.inner.backfill_window));
+        let host = Arc::new(Host::new(
+            repo,
+            hosting,
+            self.inner.backfill_window,
+            self.inner.grants.clone(),
+        ));
         {
             let mut hosts = self
                 .inner
@@ -749,16 +787,74 @@ impl PeerServer {
     }
 
     async fn resolve_caller(&self, request: &Request) -> Option<ResolvedCaller> {
+        self.name_caller(request).await.map(|(caller, _)| caller)
+    }
+
+    /// [`resolve_caller`](Self::resolve_caller), and what the name rests
+    /// on, so a stream that goes on after the request can prove it again.
+    async fn name_caller(&self, request: &Request) -> Option<(ResolvedCaller, Naming)> {
         let named = match &self.inner.resolver {
-            Callers::Resolver(resolver) => resolver.resolve(request).await,
-            Callers::Tunnel => self.tunnel_caller(request).await,
+            Callers::Resolver(resolver) => resolver
+                .resolve(request)
+                .await
+                .map(|caller| (caller, Naming::Kept)),
+            Callers::Tunnel => self
+                .tunnel_caller(request)
+                .await
+                .map(|caller| (caller, Naming::Tunnel(request.clone()))),
             Callers::Nobody => None,
         };
         match named {
-            Some(caller) => Some(caller),
+            Some(named) => Some(named),
             // a caller the first plane has no name for may be a browser
-            None => self.browser_caller(request).await,
+            None => self.name_browser_caller(request).await,
         }
+    }
+
+    /// Is `caller` still who `naming` said it was? A tunnel address is
+    /// looked up again and a delegation chain walked again, both from the
+    /// repos as they stand. A name the builder's resolver gave is kept:
+    /// it is the builder's, and may have rested on a proof good once.
+    /// Answers whether it holds and whether it can expire.
+    async fn still_named(&self, caller: &ResolvedCaller, naming: &Naming) -> (bool, bool) {
+        match naming {
+            Naming::Kept => (true, false),
+            Naming::Tunnel(request) => {
+                let again = self.tunnel_caller(request).await;
+                let holds = again.as_ref() == Some(caller);
+                (holds, holds && self.binding_expires(caller).await)
+            }
+            Naming::Chain { pen, issuer } => {
+                let chain =
+                    crate::authz::walk_delegation_chain(pen, issuer, self, now_micros()).await;
+                let expires = chain.as_ref().is_some_and(|links| {
+                    links
+                        .iter()
+                        .any(|link| link.delegation.expires_at.is_some())
+                });
+                (chain.is_some(), expires)
+            }
+        }
+    }
+
+    /// Can what names a tunnel caller run out: the capability, in the
+    /// repo the caller's proof names, or that repo's own time to live?
+    async fn binding_expires(&self, caller: &ResolvedCaller) -> bool {
+        let Some(repo_did) = caller
+            .proof
+            .as_deref()
+            .and_then(|proof| proof.strip_prefix("repo:"))
+        else {
+            return false;
+        };
+        let Some(host) = self.inner.host(repo_did) else {
+            return false;
+        };
+        if host.expires_at.is_some() {
+            return true;
+        }
+        let repo = host.repo.read().await;
+        granted_actions(&repo, &caller.did).is_some_and(|(_, expires)| expires)
     }
 
     /// Who `request` comes from, going by the signed challenge it
@@ -777,16 +873,28 @@ impl PeerServer {
     /// The knock names one repo (`did`), and its nonce is spent by the
     /// asking: call this once for a request.
     pub async fn browser_caller(&self, request: &Request) -> Option<ResolvedCaller> {
+        self.name_browser_caller(request)
+            .await
+            .map(|(caller, _)| caller)
+    }
+
+    async fn name_browser_caller(&self, request: &Request) -> Option<(ResolvedCaller, Naming)> {
         let knock = self.inner.gate.as_ref()?.knock(request).await?;
         let issuer = match knock.speaker {
             // a documentless did:key speaks only for itself, and proved it
-            Speaker::Pen => return Some(ResolvedCaller::signature(knock.pen)),
+            Speaker::Pen => return Some((ResolvedCaller::signature(knock.pen), Naming::Kept)),
             Speaker::Issuer(issuer) => issuer,
         };
         // rooted in the issuer's own repo: that repo's word
-        crate::authz::walk_delegation_chain(&knock.pen, &issuer, self, now_micros())
-            .await
-            .map(|_| ResolvedCaller::by_repo(issuer.clone(), &issuer))
+        crate::authz::walk_delegation_chain(&knock.pen, &issuer, self, now_micros()).await?;
+        let caller = ResolvedCaller::by_repo(issuer.clone(), &issuer);
+        Some((
+            caller,
+            Naming::Chain {
+                pen: knock.pen,
+                issuer,
+            },
+        ))
     }
 
     /// Who `request` comes from, going by the tunnel address it came
@@ -883,23 +991,7 @@ impl PeerServer {
     /// owner pull, and otherwise only a caller with a live `subscribe`
     /// capability in that repo's own records. Every other case is refused.
     async fn admits(&self, caller: Option<&ResolvedCaller>, host: &Host) -> Verdict {
-        if host.public {
-            return Verdict::Public;
-        }
-        let repo = host.repo.read().await;
-        let owner = caller.is_some_and(|caller| is_owner(caller, host, &repo));
-        let granted = match caller {
-            Some(caller) if !owner => granted_actions(&repo, &caller.did),
-            _ => None,
-        };
-        let actions: Option<Vec<&str>> = granted
-            .as_ref()
-            .map(|actions| actions.iter().map(String::as_str).collect());
-        let standing = caller.map(|_| Standing {
-            owner,
-            granted: actions.as_deref(),
-        });
-        doorman::admit(false, standing, ACTION_SUBSCRIBE)
+        admits(caller, host).await.0
     }
 
     /// Be told when the doorman refuses a read of a gated repo.
@@ -984,17 +1076,54 @@ impl PeerServer {
     /// is never told to a stranger, and a single-use proof presented for a
     /// DID this server does not host is still spent.
     async fn open_read(&self, request: &Request, did: Option<&str>) -> Option<Arc<Host>> {
+        self.open_read_as(request, did, false)
+            .await
+            .map(|admitted| admitted.host)
+    }
+
+    /// [`open_read`](Self::open_read), and, when the read goes on after
+    /// this answer (`stream`, a firehose), who the caller was admitted as.
+    /// A one-off read skips what only a stream needs: when its naming
+    /// runs out.
+    async fn open_read_as(
+        &self,
+        request: &Request,
+        did: Option<&str>,
+        stream: bool,
+    ) -> Option<Admitted> {
         let host = self.resolve_host(did).await;
-        if host.as_ref().is_some_and(|host| host.public) {
-            return host;
+        if let Some(host) = host.as_ref().filter(|host| host.public) {
+            return Some(Admitted {
+                host: host.clone(),
+                reader: None,
+            });
         }
-        let caller = self.resolve_caller(request).await;
+        // read before the caller is named: a change landing from here on
+        // moves the count, and the first frame checks again
+        let generation = self.inner.grants.load(Ordering::SeqCst);
+        let named = self.name_caller(request).await;
         let host = host?;
-        let verdict = self.admits(caller.as_ref(), &host).await;
+        let caller = named.as_ref().map(|(caller, _)| caller);
+        let (verdict, granted_expires) = admits(caller, &host).await;
         if verdict.admits() {
-            return Some(host);
+            let mut reader = None;
+            if let Some((caller, naming)) = named.filter(|_| stream) {
+                let naming_expires = match &naming {
+                    Naming::Chain { .. } => self.still_named(&caller, &naming).await.1,
+                    Naming::Tunnel(_) => self.binding_expires(&caller).await,
+                    Naming::Kept => false,
+                };
+                reader = Some(Reader {
+                    server: self.clone(),
+                    caller,
+                    naming,
+                    generation,
+                    expires: granted_expires || naming_expires,
+                });
+            }
+            return Some(Admitted { host, reader });
         }
-        self.tell_refused(&host, caller.as_ref(), verdict);
+        self.tell_refused(&host, caller, verdict);
         None
     }
 
@@ -1178,14 +1307,14 @@ impl PeerServer {
     /// hosted and for one this caller may not read is the same frame.
     pub async fn subscribe(&self, request: &Request) -> Subscription {
         let did = request.param("did");
-        let Some(host) = self.open_read(request, did).await else {
+        let Some(admitted) = self.open_read_as(request, did, true).await else {
             return Subscription::refused(&Refusal::RepoNotFound(did.map(str::to_owned)));
         };
         let cursor = match serve::cursor(request.param("cursor")) {
             Ok(cursor) => cursor,
             Err(refused) => return Subscription::refused(&refused),
         };
-        match open_stream(host, cursor).await {
+        match open_stream(admitted, cursor).await {
             Ok(subscription) => subscription,
             Err(error) => {
                 log::error!(target: "fastatp::server", "could not open a firehose: {error}");
@@ -1222,11 +1351,42 @@ impl crate::authz::DelegationSource for PeerServer {
     }
 }
 
+/// A read the doorman let through: the repo, and who it admitted to a
+/// gated one.
+struct Admitted {
+    host: Arc<Host>,
+    reader: Option<Reader>,
+}
+
+/// What a caller's name rests on.
+enum Naming {
+    /// The builder's resolver named it, or a pen proved itself: kept.
+    Kept,
+    /// A capability whose WireGuard key derives the address it came from.
+    Tunnel(Request),
+    /// A chain of delegation records from `issuer` down to `pen`.
+    Chain { pen: String, issuer: String },
+}
+
+/// Who a gated repo's subscriber was admitted as, kept so the doorman can
+/// be asked again while the stream runs.
+struct Reader {
+    server: PeerServer,
+    caller: ResolvedCaller,
+    naming: Naming,
+    /// The server's count of admission changes when it was last checked.
+    generation: u64,
+    /// A capability or a delegation it rests on can expire, so every frame
+    /// checks.
+    expires: bool,
+}
+
 /// Start a subscriber's stream: what it missed, then the live tail.
 async fn open_stream(
-    host: Arc<Host>,
+    admitted: Admitted,
     cursor: Option<i64>,
 ) -> Result<Subscription, PeerServerError> {
+    let Admitted { host, reader } = admitted;
     // a subscriber is the first thing some hosts hear
     host.announce().await?;
     let (opening, last_sent, id, queue) = {
@@ -1274,7 +1434,12 @@ async fn open_stream(
     Ok(Subscription {
         opening,
         last_sent,
-        live: Some(Live { host, id, queue }),
+        live: Some(Live {
+            host,
+            id,
+            queue,
+            reader,
+        }),
     })
 }
 
@@ -1325,11 +1490,37 @@ fn is_owner(caller: &ResolvedCaller, host: &Host, repo: &Repo) -> bool {
     }
 }
 
-/// The actions `did`'s live capability in `repo` grants, if it holds one.
-/// Presence is authorization and absence is revocation, so this is read
-/// from the repo each time it is asked. A record that is not a capability
-/// grants nobody.
-fn granted_actions(repo: &Repo, did: &str) -> Option<Vec<String>> {
+/// The doorman's answer for a read of `host` by `caller`, and whether it
+/// rests on a capability that can expire. A public repo is open. A gated
+/// one admits its owner when the host chose owner pull, and otherwise only
+/// a caller with a live `subscribe` capability in that repo's own records.
+/// Every other case is refused.
+async fn admits(caller: Option<&ResolvedCaller>, host: &Host) -> (Verdict, bool) {
+    if host.public {
+        return (Verdict::Public, false);
+    }
+    let repo = host.repo.read().await;
+    let owner = caller.is_some_and(|caller| is_owner(caller, host, &repo));
+    let granted = match caller {
+        Some(caller) if !owner => granted_actions(&repo, &caller.did),
+        _ => None,
+    };
+    let expires = granted.as_ref().is_some_and(|(_, expires)| *expires);
+    let actions: Option<Vec<&str>> = granted
+        .as_ref()
+        .map(|(actions, _)| actions.iter().map(String::as_str).collect());
+    let standing = caller.map(|_| Standing {
+        owner,
+        granted: actions.as_deref(),
+    });
+    (doorman::admit(false, standing, ACTION_SUBSCRIBE), expires)
+}
+
+/// The actions `did`'s live capability in `repo` grants, if it holds one,
+/// and whether that capability can expire. Presence is authorization and
+/// absence is revocation, so this is read from the repo each time it is
+/// asked. A record that is not a capability grants nobody.
+fn granted_actions(repo: &Repo, did: &str) -> Option<(Vec<String>, bool)> {
     let records: Vec<(String, Value)> = repo
         .list_records(CAPABILITY_COLLECTION)
         .into_iter()
@@ -1365,18 +1556,53 @@ fn granted_actions(repo: &Repo, did: &str) -> Option<Vec<String>> {
         .map(|at| &records[at])
         .find(|(_, record)| record.get("subject").and_then(Value::as_str) == Some(did))?;
     let actions = record.get("actions").and_then(Value::as_array)?;
-    Some(
+    let expires = record.get("expires_at").and_then(Value::as_str).is_some();
+    Some((
         actions
             .iter()
             .filter_map(|action| action.as_str().map(str::to_owned))
             .collect(),
-    )
+        expires,
+    ))
 }
 
 struct Live {
     host: Arc<Host>,
     id: u64,
     queue: async_channel::Receiver<Frame>,
+    /// `None` for a public repo, where there is nobody to ask about.
+    reader: Option<Reader>,
+}
+
+impl Live {
+    /// Is the reader still admitted? Asked before each live frame of a
+    /// gated repo, and answered from the doorman again only when a change
+    /// that could move it has landed, or when the capability can expire.
+    async fn still_admitted(&mut self) -> bool {
+        let Some(reader) = self.reader.as_mut() else {
+            return true;
+        };
+        let generation = self.host.grants.load(Ordering::SeqCst);
+        if generation == reader.generation && !reader.expires {
+            return true;
+        }
+        let (named, naming_expires) = reader
+            .server
+            .still_named(&reader.caller, &reader.naming)
+            .await;
+        let (verdict, granted_expires) = admits(Some(&reader.caller), &self.host).await;
+        reader.generation = generation;
+        reader.expires = naming_expires || granted_expires;
+        named && verdict.admits()
+    }
+
+    /// Stop handing this subscriber frames.
+    fn leave(self) {
+        self.host
+            .stream()
+            .subscribers
+            .retain(|(id, _)| *id != self.id);
+    }
 }
 
 /// One subscriber's stream of firehose frames.
@@ -1389,6 +1615,13 @@ struct Live {
 /// A subscriber that reads too slowly is dropped by the server, not held
 /// for: it gets the frames it was already given, then a `ConsumerTooSlow`
 /// error frame, and reconnects with its cursor.
+///
+/// Absence is revocation, for a stream as for a request. A subscriber to a
+/// gated repo whose capability is deleted, or expires, gets no frame after
+/// that: it is told `RepoNotFound`, the frame a refused subscriber gets,
+/// and the stream ends. This holds however the caller was named (a tunnel,
+/// a resolver, the browser gate), and whether or not anything else takes
+/// its tunnel down.
 pub struct Subscription {
     opening: VecDeque<Vec<u8>>,
     last_sent: i64,
@@ -1428,11 +1661,17 @@ impl Subscription {
             return Some(frame);
         }
         loop {
-            let live = self.live.as_ref()?;
+            let live = self.live.as_mut()?;
             match live.queue.recv().await {
                 // already sent while catching up
                 Ok((seq, _)) if seq as i64 <= self.last_sent => continue,
                 Ok((seq, frame)) => {
+                    if !live.still_admitted().await {
+                        let live = self.live.take()?;
+                        let did = live.host.did.clone();
+                        live.leave();
+                        return error_frame(&Refusal::RepoNotFound(Some(did)));
+                    }
                     self.last_sent = seq as i64;
                     return Some(frame.to_vec());
                 }
@@ -1455,10 +1694,7 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         if let Some(live) = self.live.take() {
-            live.host
-                .stream()
-                .subscribers
-                .retain(|(id, _)| *id != live.id);
+            live.leave();
         }
     }
 }
@@ -1626,6 +1862,8 @@ impl RepoHandle {
         let mut repo = self.host.repo.write().await;
         let seq = repo.advance_seq().await?;
         let frame = self.host.sync_frame(&repo, seq)?;
+        // a head replaced whole may hold other capabilities than before
+        self.host.grants_changed();
         self.host.emit_frame(seq, frame);
         Ok(())
     }

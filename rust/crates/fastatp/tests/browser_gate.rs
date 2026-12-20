@@ -16,6 +16,7 @@ use fastatp::server::{
     LIST_REPOS_PATH,
 };
 use fastatp::storage::Storage;
+use fastatp_core::sync::{decode_frame, FrameError};
 
 const ROOT: &str = "did:web:user.shelf.example:aaaabbbbccccddddeeeeffffgggghhhh";
 
@@ -149,6 +150,51 @@ fn an_admitted_pen_reads_and_a_severed_pen_is_refused_at_its_next_knock() {
         let refused = server.handle(honest(&server, &pen).await).await;
         assert_eq!(refused.status, 404);
         assert_eq!(body(&refused)["error"], "RepoNotFound");
+    });
+}
+
+#[test]
+fn a_stream_open_when_its_pen_is_severed_gets_no_frame_after_it() {
+    run(async {
+        let server = server_with_gate().await;
+        let handle = user_repo(&server, ROOT).await;
+        let pen = pen();
+        delegate(&handle, &pen.did_key()).await;
+        let nonce_ = nonce(&server).await;
+        let sig = sign(&pen, &nonce_, ROOT).await;
+        let subscribe = knock(
+            FIREHOSE_PATH,
+            ROOT,
+            &pen.did_key(),
+            &nonce_,
+            &sig,
+            Some(ROOT),
+        );
+        let mut feed = server.subscribe(&subscribe).await;
+        handle
+            .put_record(
+                "com.example.note",
+                "a",
+                Value::map(vec![("text", Value::from("hi"))]),
+            )
+            .await
+            .unwrap();
+        let (header, _) = decode_frame(&feed.next().await.unwrap()).unwrap();
+        assert_eq!(header.get("t").unwrap().as_str(), Some("#commit"));
+
+        // sever: the capability still names ROOT, but this pen no longer
+        // speaks for ROOT, so the stream it opened ends
+        handle
+            .delete_record(DELEGATION_COLLECTION, "3kaaaaaaaaa23")
+            .await
+            .unwrap();
+        match decode_frame(&feed.next().await.unwrap()) {
+            Err(FrameError::ErrorFrame { error, .. }) => {
+                assert_eq!(error.unwrap().as_str(), Some("RepoNotFound"));
+            }
+            other => panic!("not an error frame: {other:?}"),
+        }
+        assert_eq!(feed.next().await, None);
     });
 }
 

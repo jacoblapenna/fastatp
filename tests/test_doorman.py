@@ -11,6 +11,7 @@ import base64
 import json
 import logging
 from collections.abc import Awaitable
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import httpx
@@ -78,6 +79,157 @@ async def _first_frame(port, did, cursor=0):
 
 
 # --- the required gate test ---------------------------------------------------
+
+
+async def _next_event(ws) -> dict:
+    """The next frame's header on a live stream, past any #identity or
+    #account. An error frame raises, as ``decode_frame`` raises it."""
+    for _ in range(8):
+        header, _body = decode_frame(
+            await asyncio.wait_for(cast("Awaitable[bytes]", ws.recv()), 5.0)
+        )
+        if header.get("t") not in ("#identity", "#account"):
+            return header
+    raise AssertionError("no event within 8 frames")
+
+
+async def _note(handle, rkey: str) -> None:
+    await handle.put_record("com.example.note", rkey, {"$type": "com.example.note", "text": rkey})
+
+
+async def test_a_stream_open_when_its_capability_goes_gets_no_frame_after_it(serve_app):
+    """Absence is revocation for a stream already open: the commit that
+    deletes the reader's capability does not reach it, the refusal a
+    stranger gets does, and the resolver is not asked again."""
+    asked = []
+
+    def resolver(conn):
+        asked.append(conn)
+        return ALICE
+
+    srv = await PeerServer.create(_peer(), identity_resolver=resolver)
+    a = await srv.register(await _channel_repo())
+    rkey = generate_tid()
+    await a.put_record(Capability.nsid, rkey, Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE]))
+
+    async with serve_app(srv.app) as port:
+        url = f"ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={a.did}"
+        async with websockets.connect(url) as ws:
+            await _note(a, "first")
+            assert (await _next_event(ws))["t"] == "#commit"
+            await _admit(a, BOB)  # a grant to someone else changes nothing for alice
+            assert (await _next_event(ws))["t"] == "#commit"
+            await a.delete_record(Capability.nsid, rkey)
+            with pytest.raises(RepoError, match="RepoNotFound"):
+                await _next_event(ws)
+        assert len(asked) == 1
+
+
+async def test_a_stream_ends_when_its_capability_runs_out(serve_app):
+    srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
+    a = await srv.register(await _channel_repo())
+    # to the second, so at least two seconds from now and at most three
+    soon = (datetime.now(UTC) + timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    await a.put_record(
+        Capability.nsid,
+        generate_tid(),
+        Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE], expires_at=soon),
+    )
+
+    async with serve_app(srv.app) as port:
+        url = f"ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={a.did}"
+        async with websockets.connect(url) as ws:
+            await _note(a, "in-time")
+            assert (await _next_event(ws))["t"] == "#commit"
+            await asyncio.sleep(3.2)
+            await _note(a, "too-late")  # nothing touched the capability
+            with pytest.raises(RepoError, match="RepoNotFound"):
+                await _next_event(ws)
+
+
+async def test_a_tunnel_stream_ends_when_the_capability_naming_its_address_runs_out(serve_app):
+    """The stream's repo admits alice with no end, but the address is hers
+    only by a capability in another repo, which runs out. Then the address
+    names nobody, and the stream ends with no write to either record."""
+    srv = await PeerServer.create(
+        _peer(), identity_resolver=TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
+    )
+    a = await srv.register(await _channel_repo())
+    b = await srv.register(await _channel_repo())
+    await _admit(a, ALICE)  # no key: a admits alice, and names no address
+    # to the second, so at least two seconds from now and at most three
+    soon = (datetime.now(UTC) + timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    binding = Capability(
+        subject=ALICE, actions=[ACTION_SUBSCRIBE], wg_public_key=WG_KEY, expires_at=soon
+    )
+    await b.put_record(Capability.nsid, generate_tid(), binding)
+
+    async with serve_app(srv.app) as port:
+        url = f"ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={a.did}"
+        async with websockets.connect(url) as ws:
+            await _note(a, "in-time")
+            assert (await _next_event(ws))["t"] == "#commit"
+            await asyncio.sleep(3.2)
+            await _note(a, "too-late")
+            with pytest.raises(RepoError, match="RepoNotFound"):
+                await _next_event(ws)
+
+
+async def test_a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out(serve_app):
+    """The capability that makes the address alice's never runs out, but the
+    repo it sits in has a time to live. When that passes the address names
+    nobody, reaped or not, and the stream ends; a new connection from the
+    address is not admitted either."""
+    srv = await PeerServer.create(
+        _peer(), identity_resolver=TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
+    )
+    a = await srv.register(await _channel_repo())
+    # wide enough that the setup below never reaches it
+    b = await srv.register(await _channel_repo(), ttl=3.0)
+    await _admit(a, ALICE)  # no key: a admits alice, and names no address
+    binding = Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE], wg_public_key=WG_KEY)
+    await b.put_record(Capability.nsid, generate_tid(), binding)
+
+    async with serve_app(srv.app) as port:
+        url = f"ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={a.did}"
+        async with websockets.connect(url) as ws:
+            await _note(a, "in-time")
+            assert (await _next_event(ws))["t"] == "#commit"
+            await asyncio.sleep(3.3)
+            await _note(a, "too-late")
+            with pytest.raises(RepoError, match="RepoNotFound"):
+                await _next_event(ws)
+        async with websockets.connect(url) as ws:
+            with pytest.raises(RepoError, match="RepoNotFound"):
+                await _next_event(ws)
+
+
+async def test_a_tunnel_stream_ends_when_its_capability_goes_though_another_repo_admits_it(
+    serve_app,
+):
+    """The reader is admitted to two repos on one interface, so revoking it
+    in one leaves its key, and its tunnel, in place. The stream it opened
+    on that one ends all the same."""
+    srv = await PeerServer.create(
+        _peer(), identity_resolver=TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
+    )
+    a = await srv.register(await _channel_repo())
+    b = await srv.register(await _channel_repo())
+    rkey = generate_tid()
+    cap = Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE], wg_public_key=WG_KEY)
+    await a.put_record(Capability.nsid, rkey, cap)
+    await _admit(b, ALICE, wg_key=WG_KEY)
+
+    async with serve_app(srv.app) as port:
+        url = f"ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={a.did}"
+        async with websockets.connect(url) as ws:
+            await _note(a, "first")
+            assert (await _next_event(ws))["t"] == "#commit"
+            await a.delete_record(Capability.nsid, rkey)
+            await _note(a, "after")
+            with pytest.raises(RepoError, match="RepoNotFound"):
+                await _next_event(ws)
+        assert (await _get(port, b.did)).status_code == 200  # and still reads the other repo
 
 
 async def test_admitted_to_a_is_refused_b(serve_app):

@@ -20,9 +20,12 @@ use fastatp::dagcbor::Value;
 use fastatp::mirror::RepoMirror;
 use fastatp::repo::Repo;
 use fastatp::resolver::{KeyResolver, ResolveError, Resolver};
-use fastatp::server::{AddressLookup, Hosting, PeerServer, RepoHandle, Request, GET_REPO_PATH};
+use fastatp::server::{
+    AddressLookup, Hosting, PeerServer, RepoHandle, Request, FIREHOSE_PATH, GET_REPO_PATH,
+};
 use fastatp::storage::Storage;
 use fastatp::BoxFuture;
+use fastatp_core::sync::{decode_frame, FrameError};
 
 // 32 bytes each, in the base64 WireGuard writes a key in
 const KEY_A: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
@@ -474,6 +477,74 @@ fn one_key_granted_in_two_repos_names_whoever_the_repo_asked_for_says() {
             assert_eq!(server.tunnel_caller(&read).await.unwrap().did(), subject);
             assert_eq!(server.handle(read).await.status, 200);
         }
+    });
+}
+
+#[test]
+fn a_tunnel_stream_ends_when_its_capability_goes_though_the_tunnel_stays() {
+    run(async {
+        let server = PeerServer::builder(repo().await).tunnel_callers().build();
+        let interface = Arc::new(MemoryWireGuard::new());
+        let alice = did_key();
+        let mut gated = Vec::new();
+        // one reader admitted to two repos on one interface
+        for _ in 0..2 {
+            let private = repo().await;
+            let did = private.did().to_owned();
+            let handle = server.register(private, Hosting::gated()).await.unwrap();
+            let reconciler = Reconciler::new(handle.clone(), interface.clone(), KeyResolver);
+            reconciler
+                .grant(&alice, Grant::by_key(KEY_A))
+                .await
+                .unwrap();
+            gated.push((did, handle, reconciler));
+        }
+        let (did, handle, reconciler) = &gated[0];
+        let address = IpAddr::V6(overlay_address(KEY_A).unwrap());
+        let subscribe = Request::get(FIREHOSE_PATH)
+            .with_query("did", did)
+            .with_remote(address);
+        let mut feed = server.subscribe(&subscribe).await;
+        handle
+            .put_record(
+                "com.example.note",
+                "a",
+                Value::map(vec![("text", Value::from("hi"))]),
+            )
+            .await
+            .unwrap();
+        let (header, _) = decode_frame(&feed.next().await.unwrap()).unwrap();
+        assert_eq!(header.get("t").unwrap().as_str(), Some("#commit"));
+
+        // revoked in one repo. The other still admits alice, so its key must
+        // stay on the interface: pinned here, as an app had to pin it, and
+        // alice still reads the other repo through the same tunnel
+        reconciler
+            .clone()
+            .pinned([KEY_A])
+            .revoke(&alice, "revoked")
+            .await
+            .unwrap();
+        assert!(interface.peers().unwrap().contains_key(KEY_A));
+        let other = Request::get(GET_REPO_PATH)
+            .with_query("did", &gated[1].0)
+            .with_remote(address);
+        assert_eq!(server.handle(other).await.status, 200);
+        handle
+            .put_record(
+                "com.example.note",
+                "b",
+                Value::map(vec![("text", Value::from("after"))]),
+            )
+            .await
+            .unwrap();
+        match decode_frame(&feed.next().await.unwrap()) {
+            Err(FrameError::ErrorFrame { error, .. }) => {
+                assert_eq!(error.unwrap().as_str(), Some("RepoNotFound"));
+            }
+            other => panic!("not an error frame: {other:?}"),
+        }
+        assert_eq!(feed.next().await, None);
     });
 }
 
