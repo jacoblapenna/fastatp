@@ -799,10 +799,7 @@ fn a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out() {
         // the capability naming the address never runs out; its repo does
         let (naming_repo, _pen, _storage) = repo().await;
         let naming = server
-            .register(
-                naming_repo,
-                Hosting::gated().ttl(Duration::from_millis(1_500)),
-            )
+            .register(naming_repo, Hosting::gated().ttl(Duration::from_secs(3)))
             .await
             .unwrap();
         let alice = "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme";
@@ -838,7 +835,7 @@ fn a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out() {
             .await
             .unwrap();
         assert_eq!(event(&feed.next().await.unwrap()).0, "#commit");
-        std::thread::sleep(Duration::from_millis(1_700));
+        std::thread::sleep(Duration::from_millis(3_300));
         streamed
             .put_record(NOTE, "b", note("too late"))
             .await
