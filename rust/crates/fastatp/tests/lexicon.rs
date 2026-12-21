@@ -348,3 +348,86 @@ fn the_items_of_a_list_have_limits_of_their_own() {
     assert!(fastatp::syntax::did("did:web:a.example").is_ok());
     assert!(fastatp::syntax::did("alice").is_err());
 }
+
+/// Where a note was written.
+#[derive(LexiconObject, Debug, PartialEq)]
+struct Place {
+    city: String,
+    #[lexicon(rest)]
+    rest: std::collections::BTreeMap<String, Value>,
+}
+
+/// A note from an older writer's point of view.
+#[derive(Lexicon, Debug, PartialEq)]
+#[lexicon(nsid = "com.example.keptNote")]
+struct KeptNote {
+    text: String,
+    place: Option<Place>,
+    #[lexicon(rest)]
+    rest: std::collections::BTreeMap<String, Value>,
+}
+
+/// The same note, read by a struct that keeps nothing it does not name.
+#[derive(Lexicon, Debug)]
+#[lexicon(nsid = "com.example.keptNote")]
+struct BareNote {
+    text: String,
+}
+
+#[test]
+fn a_record_from_a_newer_writer_is_written_back_whole() {
+    let newer = Value::map(vec![
+        ("$type", Value::from("com.example.keptNote")),
+        ("text", Value::from("hi")),
+        ("mood", Value::from("glad")),
+        ("tags", Value::Array(vec![Value::from("a")])),
+        (
+            "place",
+            Value::map(vec![
+                ("city", Value::from("Oslo")),
+                ("zip", Value::from("0150")),
+            ]),
+        ),
+    ]);
+    let note = KeptNote::from_value(&newer).unwrap();
+    // what the struct does not name is kept, and $type is not a kept field
+    assert_eq!(note.rest.keys().collect::<Vec<_>>(), ["mood", "tags"]);
+    assert_eq!(
+        note.place.as_ref().unwrap().rest["zip"],
+        Value::from("0150")
+    );
+    // and written back: the same record, field for field
+    let written = note.to_value().unwrap();
+    assert_eq!(written, newer);
+    // a kept field is in no document
+    let doc = KeptNote::lexicon_json();
+    assert!(doc["defs"]["main"]["record"]["properties"]
+        .get("rest")
+        .is_none());
+
+    // a named field wins over a kept one of the same name
+    let mut odd = KeptNote::from_value(&newer).unwrap();
+    odd.rest.insert("text".to_owned(), Value::from("shadow"));
+    odd.rest
+        .insert("$type".to_owned(), Value::from("com.example.other"));
+    let written = odd.to_value().unwrap();
+    assert_eq!(written.get("text"), Some(&Value::from("hi")));
+    assert_eq!(
+        written.get("$type"),
+        Some(&Value::from("com.example.keptNote"))
+    );
+
+    // even an optional field left out: the kept one does not stand in
+    let mut unplaced = KeptNote::from_value(&newer).unwrap();
+    unplaced.place = None;
+    unplaced
+        .rest
+        .insert("place".to_owned(), Value::from("a string, not a place"));
+    let written = unplaced.to_value().unwrap();
+    assert_eq!(written.get("place"), None);
+    assert_eq!(KeptNote::from_value(&written).unwrap().place, None);
+
+    // without a rest field the unknown fields are dropped, as before
+    let bare = BareNote::from_value(&newer).unwrap();
+    assert_eq!(bare.to_value().unwrap().get("mood"), None);
+}

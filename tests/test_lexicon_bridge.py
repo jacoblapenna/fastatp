@@ -732,3 +732,51 @@ def test_every_kind_of_field_reads_what_it_wrote():
         except LexiconValidationError as e:
             pytest.fail(f"{kind}: wrote {wrote} and refused to read it: {e}")
         assert read.to_json_dict() == wrote, kind
+
+
+def test_a_record_from_a_newer_writer_is_written_back_whole():
+    # a record keeps the fields its class does not name; a nested model
+    # keeps them when generated from a document, or when it allows extras
+    from pydantic import ConfigDict
+
+    from fastatp.lex.schema import from_lexicon_json
+
+    class Place(_BM):
+        model_config = ConfigDict(extra="allow")
+        city: str
+
+    class PlainPlace(_BM):
+        city: str
+
+    class KeptNote(Lexicon):
+        nsid = "com.example.test.keptNote"
+        text: str
+        place: Place | None = None
+
+    class PlainNote(Lexicon):
+        nsid = "com.example.test.plainNote"
+        text: str
+        place: PlainPlace | None = None
+
+    newer = {
+        "$type": "com.example.test.keptNote",
+        "text": "hi",
+        "mood": "glad",
+        "place": {"city": "Oslo", "zip": "0150"},
+    }
+    kept = KeptNote.from_json_dict(newer)
+    assert kept.to_json_dict() == newer
+    # and in the bytes that are signed and stored
+    from fastatp import dagcbor, datamodel
+
+    assert datamodel.to_json(dagcbor.decode(kept.to_dag_cbor())) == newer
+    # generated from the document: the nested object keeps them too
+    # (it also names the object's own type, which is how it writes one)
+    generated = from_lexicon_json(KeptNote.to_lexicon_json())
+    again = generated.from_json_dict(newer).to_json_dict()
+    assert again["mood"] == "glad" and again["place"]["zip"] == "0150"
+    # a nested model of the builder's own that allows nothing extra drops
+    # what it does not name (pydantic's default); the record still keeps
+    plain = PlainNote.from_json_dict({**newer, "$type": "com.example.test.plainNote"})
+    assert plain.to_json_dict()["mood"] == "glad"
+    assert plain.to_json_dict()["place"] == {"city": "Oslo"}

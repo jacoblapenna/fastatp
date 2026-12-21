@@ -52,7 +52,43 @@
 //! array's `items`: `#[lexicon(items(format = "did"))]` on a `Vec<String>`
 //! is a list of DIDs, and a `max_length` beside it still counts the list.
 //! The format checks themselves are [`crate::syntax`], to run anywhere
-//! else. A doc comment on a field is
+//! else.
+//!
+//! A struct holds only the fields it names, so a record from a newer
+//! writer, with a field this struct does not know, loses that field when
+//! it is read and written back. To keep it, give the struct one field
+//! `#[lexicon(rest)]` of type `BTreeMap<String, Value>`: it gathers every
+//! field the struct does not name when a record is read, and puts them
+//! back when it is written. It is in no document, takes no limits, and a
+//! named field wins over a kept one of the same name. Python's `Lexicon`
+//! keeps such fields always.
+//!
+//! ```
+//! # #[cfg(feature = "derive")] {
+//! use std::collections::BTreeMap;
+//! use fastatp::dagcbor::Value;
+//! use fastatp::lexicon::Lexicon;
+//!
+//! #[derive(Lexicon)]
+//! #[lexicon(nsid = "com.example.note")]
+//! struct Note {
+//!     text: String,
+//!     #[lexicon(rest)]
+//!     rest: BTreeMap<String, Value>,
+//! }
+//!
+//! let newer = Value::map(vec![
+//!     ("$type", Value::from("com.example.note")),
+//!     ("text", Value::from("hi")),
+//!     ("mood", Value::from("glad")),
+//! ]);
+//! let note = Note::from_value(&newer).unwrap();
+//! assert_eq!(note.rest["mood"], Value::from("glad"));
+//! assert_eq!(note.to_value().unwrap().get("mood"), Some(&Value::from("glad")));
+//! # }
+//! ```
+//!
+//! A doc comment on a field is
 //! its description, and one on a record type is the record's. A limit on a
 //! field it does not apply to (a `maximum` on a `String`) does not compile.
 //!
@@ -611,6 +647,34 @@ pub mod __private {
         Value::Map(entries)
     }
 
+    /// The fields of `value` that are none of `named` (and not `$type`):
+    /// what a `#[lexicon(rest)]` field keeps.
+    pub fn rest(value: &Value, named: &[&str]) -> BTreeMap<String, Value> {
+        let Value::Map(entries) = value else {
+            return BTreeMap::new();
+        };
+        entries
+            .iter()
+            .filter(|(key, _)| key != "$type" && !named.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+
+    /// `object` with the fields a `#[lexicon(rest)]` field kept put back.
+    /// A field the struct names wins over a kept one of the same name,
+    /// even when it is an `Option` left out.
+    pub fn with_rest(object: Value, rest: &BTreeMap<String, Value>, named: &[&str]) -> Value {
+        let Value::Map(mut entries) = object else {
+            return object;
+        };
+        for (key, value) in rest {
+            if key != "$type" && !named.contains(&key.as_str()) {
+                entries.push((key.clone(), value.clone()));
+            }
+        }
+        Value::Map(entries)
+    }
+
     /// The schema of a union of record lexicons.
     pub fn union(refs: Vec<Value>, closed: bool) -> Value {
         let refs = refs
@@ -681,6 +745,36 @@ pub mod __private {
 /// struct Readers {
 ///     #[lexicon(items(format = "did"))]
 ///     did: String,
+/// }
+/// ```
+///
+/// A `rest` field with a limit, and two of them:
+///
+/// ```compile_fail
+/// use std::collections::BTreeMap;
+/// use fastatp::dagcbor::Value;
+/// use fastatp::lexicon::Lexicon;
+///
+/// #[derive(Lexicon)]
+/// #[lexicon(nsid = "com.example.note")]
+/// struct Note {
+///     #[lexicon(rest, max_length = 4)]
+///     rest: BTreeMap<String, Value>,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use std::collections::BTreeMap;
+/// use fastatp::dagcbor::Value;
+/// use fastatp::lexicon::Lexicon;
+///
+/// #[derive(Lexicon)]
+/// #[lexicon(nsid = "com.example.note")]
+/// struct Note {
+///     #[lexicon(rest)]
+///     some: BTreeMap<String, Value>,
+///     #[lexicon(rest)]
+///     more: BTreeMap<String, Value>,
 /// }
 /// ```
 ///

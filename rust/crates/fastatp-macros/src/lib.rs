@@ -190,7 +190,9 @@ fn inside_option(ty: &Type) -> Option<&Type> {
     }
 }
 
-fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
+/// The struct's fields, and the one marked `#[lexicon(rest)]` if any: it
+/// keeps every field of the object the struct does not name.
+fn fields(input: &DeriveInput) -> syn::Result<(Vec<Field>, Option<syn::Ident>)> {
     let named = match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Named(named) => &named.named,
@@ -204,9 +206,12 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
         _ => return Err(Error::new(input.ident.span(), "expected a struct")),
     };
     let mut found = Vec::new();
+    let mut rest: Option<syn::Ident> = None;
     for field in named {
         let ident = field.ident.clone().expect("a named field");
         let mut name = ident.to_string().trim_start_matches("r#").to_owned();
+        let mut renamed = false;
+        let mut is_rest = false;
         let mut limits = Vec::new();
         let mut limit_keys = Vec::new();
         let mut item_limits = Vec::new();
@@ -217,6 +222,7 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
                 let word = word.unwrap_or_default();
                 if word == "rename" {
                     name = meta.value()?.parse::<LitStr>()?.value();
+                    renamed = true;
                 } else if word == "items" {
                     if inside_vec(inside_option(&field.ty).unwrap_or(&field.ty)).is_none() {
                         return Err(meta.error("items(..) is for the items of a Vec"));
@@ -236,6 +242,8 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
                             )),
                         }
                     })?;
+                } else if word == "rest" {
+                    is_rest = true;
                 } else if let Some((tokens, key)) = limit(&word, &meta)? {
                     limits.push(tokens);
                     limit_keys.push(key);
@@ -243,11 +251,28 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
                     return Err(meta.error(
                         "expected rename, format, min_length, max_length, min_graphemes, \
                          max_graphemes, known_values(..), minimum, maximum, max_size, \
-                         accept(..) or items(..)",
+                         accept(..), items(..) or rest",
                     ));
                 }
                 Ok(())
             })?;
+        }
+        if is_rest {
+            if renamed || !limits.is_empty() || !item_limits.is_empty() {
+                return Err(Error::new(
+                    field.span(),
+                    "#[lexicon(rest)] keeps the fields the struct does not name; \
+                     it takes no name and no limits",
+                ));
+            }
+            if rest.is_some() {
+                return Err(Error::new(
+                    field.span(),
+                    "only one field can be #[lexicon(rest)]",
+                ));
+            }
+            rest = Some(ident);
+            continue;
         }
         if !item_limits.is_empty() {
             limits.push(quote!(::fastatp::lexicon::__private::Limit::Items(
@@ -275,7 +300,7 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
             item_keys,
         });
     }
-    Ok(found)
+    Ok((found, rest))
 }
 
 /// The field list a document is built from.
@@ -329,7 +354,7 @@ fn limit_checks(fields: &[Field]) -> Tokens {
 }
 
 /// A struct into and out of an object value.
-fn moves(fields: &[Field], type_name: Tokens) -> Tokens {
+fn moves(fields: &[Field], rest: Option<&syn::Ident>, type_name: Tokens) -> Tokens {
     let out = fields.iter().map(|field| {
         let (ident, name) = (&field.ident, &field.name);
         if field.optional {
@@ -348,14 +373,24 @@ fn moves(fields: &[Field], type_name: Tokens) -> Tokens {
             quote!(#ident: ::fastatp::lexicon::__private::take(value, #name)?)
         }
     });
+    let named: Vec<&String> = fields.iter().map(|field| &field.name).collect();
+    let (keep, take_rest) = match rest {
+        Some(rest) => (
+            quote!(::fastatp::lexicon::__private::with_rest(object, &self.#rest, &[#(#named),*])),
+            quote!(#rest: ::fastatp::lexicon::__private::rest(value, &[#(#named),*]),),
+        ),
+        None => (quote!(object), quote!()),
+    };
     quote! {
         fn to_field(&self) -> ::fastatp::dagcbor::Value {
-            ::fastatp::lexicon::__private::object_value(#type_name, ::std::vec![#(#out),*])
+            let object =
+                ::fastatp::lexicon::__private::object_value(#type_name, ::std::vec![#(#out),*]);
+            #keep
         }
         fn from_field(
             value: &::fastatp::dagcbor::Value,
         ) -> ::core::result::Result<Self, ::fastatp::lexicon::LexiconError> {
-            ::core::result::Result::Ok(Self { #(#back),* })
+            ::core::result::Result::Ok(Self { #(#back,)* #take_rest })
         }
     }
 }
@@ -370,9 +405,13 @@ fn record(input: &DeriveInput) -> syn::Result<Tokens> {
         ));
     };
     let key = on.key.map_or_else(|| "tid".to_owned(), |key| key.value());
-    let fields = fields(input)?;
+    let (fields, rest) = fields(input)?;
     let (ident, specs, description) = (&input.ident, specs(&fields), description(&input.attrs));
-    let moves = moves(&fields, quote!(::core::option::Option::Some(#nsid)));
+    let moves = moves(
+        &fields,
+        rest.as_ref(),
+        quote!(::core::option::Option::Some(#nsid)),
+    );
     let checks = limit_checks(&fields);
     Ok(quote! {
         #checks
@@ -423,9 +462,9 @@ fn object(input: &DeriveInput) -> syn::Result<Tokens> {
              #[lexicon(name = \"...\")]",
         ));
     }
-    let fields = fields(input)?;
+    let (fields, rest) = fields(input)?;
     let (ident, specs) = (&input.ident, specs(&fields));
-    let moves = moves(&fields, quote!(::core::option::Option::None));
+    let moves = moves(&fields, rest.as_ref(), quote!(::core::option::Option::None));
     let checks = limit_checks(&fields);
     Ok(quote! {
         #checks
