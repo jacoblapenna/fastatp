@@ -22,7 +22,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `PeerApp::follow_health_changed`, Python
   `FrameSource.health_changed_from` and `PeerApp.follow_health_changed`.
   Each waits until the health is no longer the one given and answers
-  with what it is then, at once if it already differs. A follow that
+  with what it is then, at once if it already differs. The `PeerApp`
+  calls, and Python's on a source that keeps no health, answer None at
+  once when there is nothing to wait on: a producer not followed, or a
+  source that keeps no health. A follow that
   ends, however it ends, reads closed, so a wait on it is woken. The Rust
   wait runs on any async runtime and adds no dependency.
 

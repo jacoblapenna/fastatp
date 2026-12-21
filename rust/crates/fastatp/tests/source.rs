@@ -265,18 +265,44 @@ async fn a_source_says_when_it_lost_the_producer_and_why() {
     serving.abort();
 }
 
-/// A source of the builder's own that is connected, sends nothing, and
-/// says nothing when it is closed.
-struct Silent(HealthWatch);
+/// A source of the builder's own that is connected, sends nothing until
+/// it is told to end, and says nothing when it is closed.
+struct Silent {
+    health: HealthWatch,
+    // told: the stream fails (true) or ends (false)
+    end: Arc<tokio::sync::Notify>,
+    fails: bool,
+}
+
+impl Silent {
+    fn new(fails: bool) -> (Self, Arc<tokio::sync::Notify>) {
+        let end = Arc::new(tokio::sync::Notify::new());
+        let silent = Silent {
+            health: HealthWatch::new(),
+            end: end.clone(),
+            fails,
+        };
+        (silent, end)
+    }
+}
 
 impl FrameSource for Silent {
     fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
-        self.0.connected();
+        self.health.connected();
         Box::pin(async { Ok(()) })
     }
 
     fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
-        Box::pin(std::future::pending())
+        Box::pin(async move {
+            self.end.notified().await;
+            if self.fails {
+                Err(SourceError::Failed(
+                    "a fault the follow cannot get past".into(),
+                ))
+            } else {
+                Ok(None)
+            }
+        })
     }
 
     fn close(&mut self) -> BoxFuture<'_, ()> {
@@ -284,7 +310,7 @@ impl FrameSource for Silent {
     }
 
     fn health(&self) -> Option<HealthWatch> {
-        Some(self.0.clone())
+        Some(self.health.clone())
     }
 }
 
@@ -328,43 +354,39 @@ async fn a_driver_waits_for_a_change_of_health_with_no_timer() {
     );
 
     // a PeerApp's follow: none to wait on when not followed, and a wait on
-    // one the app ends is woken with Closed, though the source said nothing
-    let pen = Signer::generate(SIGNING_ALGORITHM);
-    let own = Repo::create(pen.did_key(), pen, Storage::memory())
-        .await
-        .unwrap();
-    let app = PeerApp::new(PeerServer::new(own), KeyResolver);
+    // one that ends is woken with Closed however it ends, though the
+    // source said nothing
     let producer = Signer::generate(SIGNING_ALGORITHM).did_key();
-    assert_eq!(
-        app.follow_health_changed(&producer, &Health::Idle).await,
-        None
-    );
-    app.follow(&producer, Silent(HealthWatch::new()))
-        .await
-        .unwrap();
-    let seen = app.follow_health(&producer).unwrap();
-    assert!(matches!(seen, Health::Connected { .. }));
-    let (woken, ()) = tokio::join!(within(app.follow_health_changed(&producer, &seen)), async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    for end in ["close", "unfollow", "a fault", "the stream ending"] {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let own = Repo::create(pen.did_key(), pen, Storage::memory())
+            .await
+            .unwrap();
+        let app = PeerApp::new(PeerServer::new(own), KeyResolver);
+        assert_eq!(
+            app.follow_health_changed(&producer, &Health::Idle).await,
+            None
+        );
+        let (source, ending) = Silent::new(end == "a fault");
+        app.follow(&producer, source).await.unwrap();
+        let seen = app.follow_health(&producer).unwrap();
+        assert!(matches!(seen, Health::Connected { .. }));
+        let (woken, ()) =
+            tokio::join!(within(app.follow_health_changed(&producer, &seen)), async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                match end {
+                    "close" => app.close().await,
+                    "unfollow" => app.unfollow(&producer).await,
+                    _ => ending.notify_one(),
+                }
+            });
+        assert_eq!(woken, Some(Health::Closed), "{end}");
+        let gone = within(async {
+            while app.follow_health(&producer).is_some() {
+                tokio::task::yield_now().await;
+            }
+        });
+        gone.await;
         app.close().await;
-    });
-    assert_eq!(woken, Some(Health::Closed));
-    assert_eq!(app.follow_health(&producer), None);
-
-    // and the same for one the builder unfollows
-    let pen = Signer::generate(SIGNING_ALGORITHM);
-    let own = Repo::create(pen.did_key(), pen, Storage::memory())
-        .await
-        .unwrap();
-    let app = PeerApp::new(PeerServer::new(own), KeyResolver);
-    app.follow(&producer, Silent(HealthWatch::new()))
-        .await
-        .unwrap();
-    let seen = app.follow_health(&producer).unwrap();
-    let (woken, ()) = tokio::join!(within(app.follow_health_changed(&producer, &seen)), async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        app.unfollow(&producer).await;
-    });
-    assert_eq!(woken, Some(Health::Closed));
-    app.close().await;
+    }
 }

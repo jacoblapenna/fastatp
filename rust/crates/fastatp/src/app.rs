@@ -2213,6 +2213,11 @@ impl PeerApp {
             follow.stop.notify_one();
             // the task closes its source on the way out
             let _ = follow.ingest.await;
+            // and says the follow is over; this is for a task that could
+            // not, having panicked
+            if let Some(health) = &follow.health {
+                health.set(Health::Closed);
+            }
         }
     }
 
@@ -2612,12 +2617,12 @@ impl Following {
                 }
             }
         }
-        self.source.close().await;
-        // over, whatever the source does on close: a wait on its health
-        // is woken
+        // over, whatever the source does on close, and before a close
+        // that may take its time: a wait on its health is woken
         if let Some(health) = self.source.health() {
             health.set(Health::Closed);
         }
+        self.source.close().await;
         if let Some((cause, error)) = ended {
             self.tell_ended(cause, error.as_ref()).await;
         }

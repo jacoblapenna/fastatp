@@ -482,18 +482,22 @@ async def test_a_follow_that_ends_wakes_its_wait_whatever_its_source_does():
     from fastatp.peerapp import FrameSource, PeerApp, SourceHealth
 
     class Mute(FrameSource):
-        """A builder's source that keeps health, sends nothing (or fails
-        when told to), and wakes no one, not even on close."""
+        """A builder's source that keeps health, sends nothing until told
+        to end (failing, or ending the stream), and wakes no one, not even
+        on close."""
 
-        def __init__(self) -> None:
-            self.fail = asyncio.Event()
+        def __init__(self, fails: bool) -> None:
+            self.fails = fails
+            self.end = asyncio.Event()
 
         async def open(self) -> None:
             pass
 
         async def __aiter__(self):  # type: ignore[override]
-            await self.fail.wait()
-            raise RuntimeError("a fault the follow cannot get past")
+            await self.end.wait()
+            if self.fails:
+                raise RuntimeError("a fault the follow cannot get past")
+            return
             yield b""  # pragma: no cover - makes this an async generator
 
         async def close(self) -> None:
@@ -516,9 +520,9 @@ async def test_a_follow_that_ends_wakes_its_wait_whatever_its_source_does():
             )
         )
 
-    for end in ("unfollow", "aclose", "a fault"):
+    for end in ("unfollow", "aclose", "a fault", "the stream ending"):
         peer = await app()
-        source = Mute()
+        source = Mute(fails=end == "a fault")
         try:
             await peer.follow(DID, source=source)
             seen = peer.follow_health(DID)
@@ -531,7 +535,7 @@ async def test_a_follow_that_ends_wakes_its_wait_whatever_its_source_does():
             elif end == "aclose":
                 await peer.aclose()
             else:
-                source.fail.set()
+                source.end.set()
             woken = await asyncio.wait_for(waiting, 2)
             assert woken == SourceHealth("closed"), end
             assert peer.follow_health(DID) is None
