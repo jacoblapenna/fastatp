@@ -17,6 +17,15 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A derived Rust record or object can keep the fields it does not name:
+  `#[lexicon(rest)]` on one `BTreeMap<String, Value>` field gathers
+  them when a record is read and writes them back. Without it, a Rust
+  peer that read and rewrote a record from a newer writer lost the
+  newer fields, where Python's `Lexicon` keeps them. It is in no
+  document and takes no limits, and a named field wins over a kept one.
+  Python's docs now say which nested models keep such fields (generated
+  ones, and your own with `extra="allow"`).
+
 - A driver can wait for a firehose source's health to change instead of
   reading it on a timer: Rust `HealthWatch::changed_from` and
   `PeerApp::follow_health_changed`, Python

@@ -43,6 +43,13 @@ class Lexicon(BaseModel):
     Subclasses register themselves globally by NSID at definition time; the
     last definition for an NSID wins (re-definition is allowed to support
     notebooks and hot reload).
+
+    A record keeps the fields its class does not name, so a record from a
+    newer writer is written back whole. A nested object does too when its
+    model was generated from a lexicon document; a nested model of your
+    own keeps them only with ``model_config = ConfigDict(extra="allow")``,
+    and drops them otherwise (pydantic's default). The Rust derive keeps
+    them in a ``#[lexicon(rest)]`` field.
     """
 
     model_config = ConfigDict(populate_by_name=True, extra="allow")
