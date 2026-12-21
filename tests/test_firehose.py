@@ -667,3 +667,120 @@ async def test_a_follow_starts_from_a_copy_it_saved(tmp_path):
             await each.aclose()
         uv_server.should_exit = True
         await task
+
+
+async def test_a_driver_waits_for_a_followed_copy_to_change_with_no_timer(tmp_path):
+    from fastatp.peerapp import FrameSource, PeerApp, WebSocketFrameSource
+
+    key = crypto.generate_keypair("k256")
+    srv = await PeerServer.create(Peer(did=DID, signing_key=key))
+    path = str(tmp_path / "peer.sock")
+    uv_server = uvicorn.Server(uvicorn.Config(srv.app, uds=path, log_level="error"))
+    task = asyncio.create_task(uv_server.serve())
+    while not uv_server.started:
+        await asyncio.sleep(0.01)
+    doc = build_did_document(did=DID, signing_key=key.public_key())
+
+    async def resolver(did):
+        return doc if did == DID else None
+
+    async def connector(host: str, port: int) -> socket.socket:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(sock, path)
+        return sock
+
+    own = crypto.generate_keypair("k256")
+
+    async def app() -> PeerApp:
+        return PeerApp(
+            await PeerServer.create(
+                Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own)
+            ),
+            resolver=resolver,
+        )
+
+    url = f"ws://[fd5a::1]:2583{FIREHOSE_PATH}"
+    peer = await app()
+    try:
+        assert await peer.follow_changed(DID, None) is None
+        heard: asyncio.Queue[str] = asyncio.Queue()
+
+        @peer.on(Reading)
+        async def on_reading(record, envelope):
+            await heard.put(envelope.rkey)
+
+        await peer.follow(DID, source=WebSocketFrameSource(url, connector=connector))
+
+        # a record written wakes a wait on a follow that held nothing
+        waiting = asyncio.create_task(peer.follow_changed(DID, None))
+        await asyncio.sleep(0.05)
+        assert not waiting.done()
+        await srv.put_record(Reading.nsid, "kept", _reading(0))
+        written = await asyncio.wait_for(waiting, 5)
+        assert written is not None
+        assert await asyncio.wait_for(heard.get(), 5) == "kept"
+        view = peer.mirror(DID)
+        assert view is not None
+        assert f"{Reading.nsid}/kept" in dict(view.entries)
+
+        # a wait nothing changes for is still waiting
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(peer.follow_changed(DID, written), 0.1)
+
+        # a record deleted wakes it too, though no handler hears of it, and
+        # shows as absent from the copy
+        waiting = asyncio.create_task(peer.follow_changed(DID, written))
+        await asyncio.sleep(0.05)
+        assert not waiting.done()
+        await srv.delete_record(Reading.nsid, "kept")
+        deleted = await asyncio.wait_for(waiting, 5)
+        assert deleted is not None and deleted > written
+        assert f"{Reading.nsid}/kept" not in dict(view.entries)
+        assert heard.empty()
+
+        # a change made before the wait began is not missed
+        assert await asyncio.wait_for(peer.follow_changed(DID, written), 1) == deleted
+    finally:
+        await peer.aclose()
+        uv_server.should_exit = True
+        await task
+
+    class Mute(FrameSource):
+        """Sends nothing until told to end, failing or ending the stream."""
+
+        def __init__(self, fails: bool) -> None:
+            self.fails = fails
+            self.end = asyncio.Event()
+
+        async def open(self) -> None:
+            pass
+
+        async def __aiter__(self):  # type: ignore[override]
+            await self.end.wait()
+            if self.fails:
+                raise RuntimeError("a fault the follow cannot get past")
+            return
+            yield b""  # pragma: no cover - makes this an async generator
+
+        async def close(self) -> None:
+            pass
+
+    # a wait on a follow that ends is woken with None, however it ends
+    for end in ("unfollow", "aclose", "a fault", "the stream ending"):
+        peer = await app()
+        source = Mute(fails=end == "a fault")
+        try:
+            await peer.follow(DID, source=source)
+            waiting = asyncio.create_task(peer.follow_changed(DID, None))
+            await asyncio.sleep(0.05)
+            assert not waiting.done()
+            if end == "unfollow":
+                await peer.unfollow(DID)
+            elif end == "aclose":
+                await peer.aclose()
+            else:
+                source.end.set()
+            assert await asyncio.wait_for(waiting, 2) is None, end
+        finally:
+            await peer.aclose()

@@ -569,3 +569,109 @@ async fn a_follow_starts_from_a_copy_it_saved() {
     blind.close().await;
     serving.abort();
 }
+
+#[tokio::test]
+async fn a_driver_waits_for_a_followed_copy_to_change_with_no_timer() {
+    use fastatp::app::PeerApp;
+
+    async fn within<T>(wait: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .expect("the wait was never woken")
+    }
+
+    let fresh = || async {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        Repo::create(pen.did_key(), pen, Storage::memory())
+            .await
+            .unwrap()
+    };
+    let server = PeerServer::builder(fresh().await).build();
+    let repo = fresh().await;
+    let did = repo.did().to_owned();
+    let handle = server.register(repo, Hosting::public()).await.unwrap();
+    let (pipes, accepted) = mpsc::unbounded_channel();
+    let router = server.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(Pipes(accepted), router).await });
+    let dial = move |_host: String, _port: u16| {
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let handed = pipes.send(theirs);
+        async move {
+            handed.map_err(|_| std::io::Error::other("gone"))?;
+            Ok(ours)
+        }
+    };
+    let url = format!("ws://[fd5a::1]:2583{FIREHOSE_PATH}?did={did}");
+
+    let app = PeerApp::new(PeerServer::new(fresh().await), KeyResolver);
+    assert_eq!(app.follow_changed(&did, None).await, None);
+    let (sent, mut heard) = mpsc::unbounded_channel();
+    app.on(NOTE, move |mail| {
+        let sent = sent.clone();
+        async move {
+            sent.send(mail.rkey)?;
+            Ok(())
+        }
+    });
+    app.follow(&did, WebSocketSource::new(url).connector(dial))
+        .await
+        .unwrap();
+
+    // a record written wakes a wait on a follow that held nothing
+    let (written, ()) = tokio::join!(within(app.follow_changed(&did, None)), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        handle.put_record(NOTE, "kept", note("here")).await.unwrap();
+    });
+    let written = written.expect("still followed");
+    assert_eq!(within(heard.recv()).await.unwrap(), "kept");
+    let before = app.mirror(&did).await.unwrap().entries().clone();
+    assert!(before.contains_key(&format!("{NOTE}/kept")));
+
+    // a wait nothing changes for is still waiting
+    assert!(tokio::time::timeout(
+        Duration::from_millis(100),
+        app.follow_changed(&did, Some(&written))
+    )
+    .await
+    .is_err());
+
+    // a record deleted wakes it too, though no handler hears of it, and
+    // shows as absent from the copy
+    let (deleted, ()) = tokio::join!(within(app.follow_changed(&did, Some(&written))), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        handle.delete_record(NOTE, "kept").await.unwrap();
+    });
+    let deleted = deleted.expect("still followed");
+    assert!(deleted > written);
+    let after = app.mirror(&did).await.unwrap().entries().clone();
+    assert!(!after.contains_key(&format!("{NOTE}/kept")));
+    assert!(heard.try_recv().is_err());
+
+    // a change made before the wait began is not missed
+    assert_eq!(
+        within(app.follow_changed(&did, Some(&written))).await,
+        Some(deleted.clone())
+    );
+    app.close().await;
+    serving.abort();
+
+    // a wait on a follow that ends is woken with None, however it ends,
+    // though the source said nothing
+    let producer = Signer::generate(SIGNING_ALGORITHM).did_key();
+    for end in ["close", "unfollow", "a fault", "the stream ending"] {
+        let app = PeerApp::new(PeerServer::new(fresh().await), KeyResolver);
+        let (source, ending) = Silent::new(end == "a fault");
+        app.follow(&producer, source).await.unwrap();
+        let waiting = app.follow_changed(&producer, None);
+        let (woken, ()) = tokio::join!(within(waiting), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            match end {
+                "close" => app.close().await,
+                "unfollow" => app.unfollow(&producer).await,
+                _ => ending.notify_one(),
+            }
+        });
+        assert_eq!(woken, None, "{end}");
+        app.close().await;
+    }
+}
