@@ -75,7 +75,7 @@ use std::time::{Duration, SystemTime};
 use fastatp_core::sync::decode_frame;
 use futures_util::FutureExt;
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot, Notify, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Notify, Semaphore};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use crate::authz::{
@@ -1098,7 +1098,7 @@ struct Followed {
 struct Follow {
     id: u64,
     /// where its mirror is, kept current by the task that owns the mirror
-    status: Arc<Mutex<Option<FollowStatus>>>,
+    status: Held,
     /// the mirror itself, written only by that task
     mirror: Arc<async_lock::RwLock<RepoMirror>>,
     /// what the source says of its connection, when it says
@@ -2096,7 +2096,7 @@ impl PeerApp {
     /// [`follow_newer_than`](Self::follow_newer_than).
     pub fn follow_status(&self, producer_did: &str) -> Option<FollowStatus> {
         let followed = lock(&self.inner.followed);
-        let status = lock(&followed.live.get(producer_did)?.status).clone();
+        let status = followed.live.get(producer_did)?.status.get();
         status
     }
 
@@ -2145,6 +2145,30 @@ impl PeerApp {
         Some(watch.changed_from(seen).await)
     }
 
+    /// Wait until the copy the follow of `producer_did` holds is no
+    /// longer at `since`, the rev a driver last saw (None for a follow
+    /// that held nothing yet), and answer with the rev it holds then: at
+    /// once if it already differs, so a change between reading and
+    /// waiting is never missed. A driver waits on this and on whatever
+    /// else it waits for, with no timer to look again.
+    ///
+    /// It is woken by every state the follow adopts, whatever brought it
+    /// (an event, a `#sync`, a checkpoint), and so by a record deleted as
+    /// much as by one written, which no handler hears of. Compare
+    /// [`mirror`](Self::mirror)'s entries before and after to see what
+    /// changed: a deleted record shows as absent.
+    ///
+    /// None at once when the producer is not followed, and when the
+    /// follow ends, however it ends (unfollowed, the app closed, or an
+    /// error it could not get past): a wait on it is woken.
+    pub async fn follow_changed(&self, producer_did: &str, since: Option<&str>) -> Option<String> {
+        let held = {
+            let followed = lock(&self.inner.followed);
+            followed.live.get(producer_did)?.status.clone()
+        };
+        held.changed_from(since).await
+    }
+
     /// The verified copy of `producer_did`'s repo this app keeps while
     /// it follows it: every record it holds
     /// ([`entries`](RepoMirror::entries)), each one
@@ -2158,7 +2182,8 @@ impl PeerApp {
     /// records created or updated, except those shed to `on_dropped` when
     /// the queue is full and a CID already seen; the copy is how a builder
     /// sees the rest, such as a record its owner deleted: keep a clone of
-    /// `entries` and compare it with a later read.
+    /// `entries` and compare it with a later read, which
+    /// [`follow_changed`](Self::follow_changed) says when to make.
     ///
     /// The follow waits to apply its next frame while a read is held, so
     /// take what you need and let it go. Drop it before
@@ -2230,7 +2255,7 @@ impl PeerApp {
             Err(error) => return Err(error.into()),
         }
         let health = source.health();
-        let status = Arc::new(Mutex::new(mirror.status()));
+        let status = Held::new(mirror.status());
         let mirror = Arc::new(async_lock::RwLock::new(mirror));
         let id = self.inner.next_follow.fetch_add(1, Ordering::Relaxed);
         let stop = Arc::new(Notify::new());
@@ -2313,6 +2338,7 @@ impl PeerApp {
             if let Some(health) = &follow.health {
                 health.set(Health::Closed);
             }
+            follow.status.end();
         }
     }
 
@@ -2349,6 +2375,7 @@ impl PeerApp {
             if let Some(health) = &follow.health {
                 health.set(Health::Closed);
             }
+            follow.status.end();
         }
         for worker in draining {
             worker.abort();
@@ -2649,6 +2676,58 @@ impl std::fmt::Debug for MirrorRead {
     }
 }
 
+/// Where a follow's mirror is, and whether the follow is over, with a
+/// wait on either changing.
+#[derive(Clone)]
+struct Held(Arc<watch::Sender<HeldNow>>);
+
+#[derive(Default)]
+struct HeldNow {
+    status: Option<FollowStatus>,
+    over: bool,
+}
+
+impl Held {
+    fn new(status: Option<FollowStatus>) -> Self {
+        Held(Arc::new(watch::Sender::new(HeldNow {
+            status,
+            over: false,
+        })))
+    }
+
+    fn get(&self) -> Option<FollowStatus> {
+        self.0.borrow().status.clone()
+    }
+
+    /// Wakes a wait only when the status changed.
+    fn set(&self, status: Option<FollowStatus>) {
+        self.0.send_if_modified(|now| {
+            let changed = now.status != status;
+            now.status = status;
+            changed
+        });
+    }
+
+    fn end(&self) {
+        self.0
+            .send_if_modified(|now| !std::mem::replace(&mut now.over, true));
+    }
+
+    async fn changed_from(&self, since: Option<&str>) -> Option<String> {
+        let mut seen = self.0.subscribe();
+        let now = seen
+            .wait_for(|now| {
+                now.over || now.status.as_ref().map(|status| status.rev.as_str()) != since
+            })
+            .await
+            .ok()?;
+        if now.over {
+            return None;
+        }
+        now.status.as_ref().map(|status| status.rev.clone())
+    }
+}
+
 /// One follow: a source, the mirror it feeds, and the queue its verified
 /// records leave by.
 struct Following {
@@ -2660,7 +2739,7 @@ struct Following {
     /// checkpoint takes to apply; read by [`PeerApp::mirror`]
     mirror: Arc<async_lock::RwLock<RepoMirror>>,
     /// where the mirror is, for the app to answer `follow_status` with
-    status: Arc<Mutex<Option<FollowStatus>>>,
+    status: Held,
     queue: mpsc::Sender<Envelope>,
     stop: Arc<Notify>,
 }
@@ -2678,7 +2757,7 @@ impl Following {
             match frame {
                 Ok(Some(frame)) => {
                     let carry_on = self.take(&frame).await;
-                    *lock(&self.status) = self.mirror.read().await.status();
+                    self.status.set(self.mirror.read().await.status());
                     if !carry_on {
                         break;
                     }
@@ -2698,7 +2777,7 @@ impl Following {
                         limit,
                     };
                     let carry_on = self.refused(unread).await;
-                    *lock(&self.status) = self.mirror.read().await.status();
+                    self.status.set(self.mirror.read().await.status());
                     if !carry_on {
                         break;
                     }
@@ -2717,6 +2796,7 @@ impl Following {
         if let Some(health) = self.source.health() {
             health.set(Health::Closed);
         }
+        self.status.end();
         self.source.close().await;
         if let Some((cause, error)) = ended {
             self.tell_ended(cause, error.as_ref()).await;
@@ -2834,7 +2914,7 @@ impl Following {
         // before the records go to their handlers, whichever way they
         // came (an event, a #sync, a checkpoint after a refusal), so a
         // handler that saves the status saves the one its record came with
-        *lock(&self.status) = self.mirror.read().await.status();
+        self.status.set(self.mirror.read().await.status());
         let received_at = now_iso();
         for (path, record_cid, record) in found {
             let Some((collection, rkey)) = path.split_once('/') else {
