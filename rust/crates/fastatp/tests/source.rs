@@ -390,3 +390,182 @@ async fn a_driver_waits_for_a_change_of_health_with_no_timer() {
         app.close().await;
     }
 }
+
+#[tokio::test]
+async fn a_follow_starts_from_a_copy_it_saved() {
+    use fastatp::app::{AppError, PeerApp};
+    use fastatp::mirror::FollowStatus;
+    use std::sync::atomic::AtomicBool;
+
+    let fresh = || async {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        Repo::create(pen.did_key(), pen, Storage::memory())
+            .await
+            .unwrap()
+    };
+    let server = PeerServer::builder(fresh().await).build();
+    let repo = fresh().await;
+    let did = repo.did().to_owned();
+    let handle = server.register(repo, Hosting::public()).await.unwrap();
+    let (pipes, accepted) = mpsc::unbounded_channel();
+    let router = server.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(Pipes(accepted), router).await });
+
+    // the producer can be put out of reach
+    let refuse = Arc::new(AtomicBool::new(false));
+    let refusing = refuse.clone();
+    let dial = move |_host: String, _port: u16| {
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let handed = (!refusing.load(Ordering::SeqCst)).then(|| pipes.send(theirs));
+        async move {
+            match handed {
+                Some(Ok(())) => Ok(ours),
+                _ => Err(std::io::Error::other("out of reach")),
+            }
+        }
+    };
+    let url = format!("ws://[fd5a::1]:2583{FIREHOSE_PATH}?did={did}");
+    let source = || {
+        WebSocketSource::new(url.clone())
+            .connector(dial.clone())
+            .max_backoff(Duration::from_millis(100))
+    };
+    let app = || async { PeerApp::new(PeerServer::new(fresh().await), KeyResolver) };
+
+    // a first run follows, hears a note, and saves what it verified and
+    // where it is
+    let first = app().await;
+    first.follow(&did, source()).await.unwrap();
+    let mut seen = Health::Idle;
+    while !matches!(seen, Health::Connected { .. }) {
+        seen = tokio::time::timeout(
+            Duration::from_secs(5),
+            first.follow_health_changed(&did, &seen),
+        )
+        .await
+        .expect("the first follow never connected")
+        .unwrap();
+    }
+    handle
+        .put_record(NOTE, "first", note("before the copy was saved"))
+        .await
+        .unwrap();
+    let at = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(at) = first.follow_status(&did) {
+                return at;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first follow never held the repo");
+    let car = first
+        .mirror(&did)
+        .await
+        .unwrap()
+        .export_car()
+        .unwrap()
+        .unwrap();
+    first.close().await;
+
+    // the next run holds the copy from the start, with the producer out
+    // of reach, and says the link is down
+    refuse.store(true, Ordering::SeqCst);
+    let second = app().await;
+    let (sent, mut heard) = mpsc::unbounded_channel();
+    second.on(NOTE, move |mail| {
+        let sent = sent.clone();
+        async move {
+            sent.send(mail.rkey)?;
+            Ok(())
+        }
+    });
+    second
+        .follow_saved_copy(&did, source(), &car, &at)
+        .await
+        .unwrap();
+    let held = second.mirror(&did).await.unwrap();
+    assert!(held.get_record(NOTE, "first").unwrap().is_some());
+    drop(held);
+    assert_eq!(second.follow_status(&did).unwrap().rev, at.rev);
+    assert!(matches!(
+        second.follow_health(&did),
+        Some(Health::Lost { .. })
+    ));
+
+    // the producer comes back and writes: only what is new is handed on
+    refuse.store(false, Ordering::SeqCst);
+    handle
+        .put_record(NOTE, "second", note("after the copy"))
+        .await
+        .unwrap();
+    let rkey = tokio::time::timeout(Duration::from_secs(10), heard.recv())
+        .await
+        .expect("the new record never came")
+        .unwrap();
+    assert_eq!(rkey, "second");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let now = second.follow_status(&did).unwrap();
+    assert!(now.rev > at.rev);
+    assert_eq!(now.records, 2, "the new record was not added to the copy");
+    assert!(
+        heard.try_recv().is_err(),
+        "a record in the copy was handed on again"
+    );
+    second.close().await;
+
+    // a copy that does not verify is refused, and so is one that is not
+    // the state it was given with; neither is followed
+    let third = app().await;
+    let mut broken = car.clone();
+    let last = broken.len() - 3;
+    broken[last] ^= 0xff;
+    assert!(matches!(
+        third.follow_saved_copy(&did, source(), &broken, &at).await,
+        Err(AppError::CopyRefused(_))
+    ));
+    let elsewhere = FollowStatus::new("2222222222222", at.data.clone());
+    assert!(matches!(
+        third
+            .follow_saved_copy(&did, source(), &car, &elsewhere)
+            .await,
+        Err(AppError::CopyNotAt { .. })
+    ));
+    assert!(third.following().is_empty());
+    third.close().await;
+
+    // a copy that cannot be checked yet, the producer's document out of
+    // reach, is not refused as a bad copy: it may verify later
+    struct Away;
+    impl fastatp::resolver::Resolver for Away {
+        fn resolve<'a>(
+            &'a self,
+            did: &'a str,
+        ) -> fastatp::BoxFuture<'a, Result<fastatp::dagcbor::Value, fastatp::resolver::ResolveError>>
+        {
+            Box::pin(async move {
+                Err(fastatp::resolver::ResolveError::Unreachable {
+                    did: did.to_owned(),
+                    reason: "out of reach".into(),
+                })
+            })
+        }
+    }
+    // a did:key carries its document in itself, so this producer has one
+    // that must be fetched
+    let web = "did:web:producer.example";
+    let pen = Signer::generate(SIGNING_ALGORITHM);
+    let mut away = Repo::create(web, pen, Storage::memory()).await.unwrap();
+    away.put_record(NOTE, "first", note("kept")).await.unwrap();
+    let kept = away.export_car().unwrap();
+    let there = FollowStatus::new(away.rev(), away.commit().data.clone());
+    let blind = PeerApp::new(PeerServer::new(fresh().await), Away);
+    assert!(matches!(
+        blind.follow_saved_copy(web, source(), &kept, &there).await,
+        Err(AppError::CopyUnchecked(_))
+    ));
+    assert!(blind.following().is_empty());
+    blind.close().await;
+    serving.abort();
+}

@@ -13,7 +13,7 @@ import uvicorn
 import websockets
 
 from fastatp import Peer, PeerServer, RepoMirror, build_did_document, crypto
-from fastatp.exceptions import RepoError
+from fastatp.exceptions import DIDNotFound, RepoError
 from fastatp.lex.types import Datetime
 from fastatp.lexicon import Lexicon
 from fastatp.repo.sync import decode_frame
@@ -541,3 +541,129 @@ async def test_a_follow_that_ends_wakes_its_wait_whatever_its_source_does():
             assert peer.follow_health(DID) is None
         finally:
             await peer.aclose()
+
+
+async def test_a_follow_starts_from_a_copy_it_saved(tmp_path):
+    from fastatp.peerapp import PeerApp, WebSocketFrameSource
+    from fastatp.repo.sync import FollowStatus
+
+    key = crypto.generate_keypair("k256")
+    srv = await PeerServer.create(Peer(did=DID, signing_key=key))
+    path = str(tmp_path / "peer.sock")
+    uv_server = uvicorn.Server(uvicorn.Config(srv.app, uds=path, log_level="error"))
+    task = asyncio.create_task(uv_server.serve())
+    while not uv_server.started:
+        await asyncio.sleep(0.01)
+    doc = build_did_document(did=DID, signing_key=key.public_key())
+
+    async def resolver(did):
+        return doc if did == DID else None
+
+    # the producer can be put out of reach
+    refuse = False
+
+    async def connector(host: str, port: int) -> socket.socket:
+        if refuse:
+            raise ConnectionRefusedError("out of reach")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(sock, path)
+        return sock
+
+    url = f"ws://[fd5a::1]:2583{FIREHOSE_PATH}"
+
+    def source() -> WebSocketFrameSource:
+        return WebSocketFrameSource(url, connector=connector, max_backoff=0.1)
+
+    async def app() -> PeerApp:
+        own = crypto.generate_keypair("k256")
+        return PeerApp(
+            await PeerServer.create(
+                Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own)
+            ),
+            resolver=resolver,
+        )
+
+    async def until(what, check, timeout=10.0):
+        async with asyncio.timeout(timeout):
+            while not check():
+                await asyncio.sleep(0.01)
+
+    apps: list[PeerApp] = []
+    try:
+        # a first run follows, hears a note, and saves what it verified
+        # and where it is
+        first = await app()
+        apps.append(first)
+        await first.follow(DID, source=source())
+        await srv.put_record(Reading.nsid, "first", _reading(0))
+        await until("the first follow holds the repo", lambda: first.follow_status(DID))
+        at = first.follow_status(DID)
+        view = first.mirror(DID)
+        assert at is not None and view is not None
+        car = view.export_car()
+        assert car is not None
+        await first.aclose()
+
+        # the next run holds the copy from the start, with the producer out
+        # of reach, and says the link is down
+        refuse = True
+        second = await app()
+        apps.append(second)
+        heard: asyncio.Queue[str] = asyncio.Queue()
+
+        @second.on(Reading)
+        async def on_reading(record, envelope):
+            await heard.put(envelope.rkey)
+
+        with pytest.raises(ValueError):
+            await second.follow(DID, source=source(), saved_copy=car)
+        await second.follow(DID, source=source(), saved_copy=car, newer_than=at)
+        held = second.mirror(DID)
+        assert held is not None and held.get_record(Reading.nsid, "first") is not None
+        status = second.follow_status(DID)
+        assert status is not None and status.rev == at.rev
+        health = second.follow_health(DID)
+        assert health is not None and health.state == "lost"
+
+        # the producer comes back and writes: only what is new is handed on
+        refuse = False
+        await srv.put_record(Reading.nsid, "second", _reading(1))
+        assert await asyncio.wait_for(heard.get(), 10) == "second"
+        await asyncio.sleep(0.2)
+        assert heard.empty(), "a record in the copy was handed on again"
+        now = second.follow_status(DID)
+        assert now is not None and now.rev > at.rev and now.records == 2
+        await second.aclose()
+
+        # a copy that does not verify is refused, and so is one that is
+        # not the state it was given with; neither is followed
+        third = await app()
+        apps.append(third)
+        broken = bytearray(car)
+        broken[-3] ^= 0xFF
+        with pytest.raises(RepoError):
+            await third.follow(DID, source=source(), saved_copy=bytes(broken), newer_than=at)
+        elsewhere = FollowStatus("2222222222222", at.data)
+        with pytest.raises(RepoError, match="not at 2222222222222"):
+            await third.follow(DID, source=source(), saved_copy=car, newer_than=elsewhere)
+        assert third.follow_status(DID) is None and third.mirror(DID) is None
+
+        # a copy that cannot be checked yet, the producer's document out of
+        # reach, is not refused as a bad copy: it may verify later
+        own = crypto.generate_keypair("k256")
+        blind = PeerApp(
+            await PeerServer.create(
+                Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own)
+            ),
+            resolver=lambda did: asyncio.sleep(0, None),
+        )
+        apps.append(blind)
+        with pytest.raises(DIDNotFound):
+            await blind.follow(DID, source=source(), saved_copy=car, newer_than=at)
+        assert blind.mirror(DID) is None
+    finally:
+        for each in apps:
+            await each.aclose()
+        uv_server.should_exit = True
+        await task

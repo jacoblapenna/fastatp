@@ -421,7 +421,8 @@ class WebSocketFrameSource(FrameSource):
     async def __aiter__(self) -> AsyncIterator[bytes]:
         from websockets import exceptions as ws_exc
 
-        assert self._ws is not None, "open() before iterating"
+        # a source whose open() failed holds no connection, and starts by
+        # trying again, as after one it lost
         attempt = 0
         while not self._closed:
             try:
@@ -600,6 +601,12 @@ class MirrorView:
     @property
     def status(self) -> FollowStatus | None:
         return self._mirror.status
+
+    def export_car(self) -> bytes | None:
+        """What is held, as a CAR, as :meth:`RepoMirror.export_car` writes
+        it: save it with :attr:`status` to give a later
+        ``PeerApp.follow(saved_copy=)``. None before a commit is held."""
+        return self._mirror.export_car()
 
     def __repr__(self) -> str:
         return f"MirrorView({self.did!r}, rev={self.rev!r}, records={len(self._mirror.entries)})"
@@ -1477,6 +1484,7 @@ class PeerApp:
         firehose_url: str | None = None,
         start_cursor: int | None = None,
         newer_than: FollowStatus | None = None,
+        saved_copy: bytes | None = None,
     ) -> None:
         """Subscribe to ``producer_did``'s firehose and dispatch its records.
 
@@ -1499,9 +1507,41 @@ class PeerApp:
         handlers again: ``newer_than`` bounds how old a state can be, and
         keeps nothing. An application that must not act twice on a record
         keys what it did on the record's CID.
+
+        ``saved_copy`` starts the follow from a copy of the repo saved
+        earlier: what :meth:`MirrorView.export_car` wrote, with the
+        :meth:`follow_status` saved beside it given as ``newer_than``
+        (``seq`` included, to resume the stream where it was). The copy is
+        checked as any copy is (the producer's signature over its commit,
+        the tree against the commit), and must be the very state
+        ``newer_than`` names: otherwise :class:`RepoError` is raised and
+        nothing is followed. Checking it needs the producer's DID
+        document, which a ``did:key`` carries in itself.
+
+        Then the follow holds the copy from the start, in :meth:`mirror`
+        and :meth:`follow_status`, whether the producer can be reached or
+        not: if the source cannot open, the follow keeps the copy and the
+        source keeps trying, and :meth:`follow_health` says so. The
+        firehose is resumed from the saved seq without fetching the repo,
+        anything older than the copy is refused, and the handlers hear
+        only of records written after it. Where and how the copy is kept
+        is the application's.
+
+        A copy that cannot be checked yet, because the producer's DID
+        document cannot be had, raises the resolver's :class:`DIDError`
+        (``DIDNotFound``, ``DIDResolutionTimeout``), not ``RepoError``:
+        keep it and try again. Keeping the copy through an unreachable
+        producer is the source's part: a :class:`WebSocketFrameSource`
+        that failed to open tries again as after a lost connection, and a
+        source of your own that ends instead ends the follow, as any end
+        of its stream does.
         """
         if producer_did in self._followed:
             return
+        if saved_copy is not None and newer_than is None:
+            raise ValueError(
+                "a saved copy is given with the follow_status saved beside it, as newer_than"
+            )
         if source is None:
             if firehose_url is None:
                 raise ValueError(
@@ -1509,16 +1549,40 @@ class PeerApp:
                     "discovery is not implemented; pass firehose_url explicitly)"
                 )
             source = WebSocketFrameSource(firehose_url, start_cursor)
-        await source.open()  # subscription live before we return
         mirror = RepoMirror(
             producer_did,
             resolver=self.resolver,
             accept_algorithms=self.accept_algorithms,
-            newer_than=newer_than,
+            # a saved copy is held instead, and is a floor of its own
+            newer_than=newer_than if saved_copy is None else None,
         )
         # asked through the app at the time, so a handler registered after
-        # the follow began still counts
+        # the follow began still counts, and a saved copy is asked about
         mirror._on_deprecated_key = self._ask_deprecated_key
+        if saved_copy is not None:
+            assert newer_than is not None
+            # checked before anything is opened, and the firehose resumes
+            # after it
+            await mirror.load_checkpoint(saved_copy)
+            held = mirror.status
+            if held is None or (held.rev, held.data) != (newer_than.rev, newer_than.data):
+                raise RepoError(
+                    f"the saved copy is at rev {held.rev if held else None}, "
+                    f"not at {newer_than.rev} as its status says"
+                )
+            if newer_than.seq is not None:
+                mirror.seq = newer_than.seq
+                source.advance(newer_than.seq)
+        try:
+            await source.open()  # subscription live before we return
+        except Exception as e:
+            if saved_copy is None:
+                raise
+            # with a copy held, an unreachable producer is a follow that
+            # waits for it: the source keeps trying, and says so
+            log.warning(
+                "peerapp: following %s from a saved copy: %s; trying again", producer_did, e
+            )
         task = asyncio.create_task(self._ingest(producer_did, source, mirror))
         self._mirrors[producer_did] = mirror
         self._followed[producer_did] = (task, source)
