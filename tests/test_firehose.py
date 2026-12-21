@@ -398,3 +398,146 @@ async def test_a_source_says_when_it_lost_the_producer_and_why(tmp_path):
         await source.close()
         uv_server.should_exit = True
         await task
+
+
+async def test_a_driver_waits_for_a_change_of_health_with_no_timer(tmp_path):
+    from fastatp.peerapp import FrameSource, PeerApp, SourceHealth, WebSocketFrameSource
+
+    url = f"ws://[fd5a::1]:2583{FIREHOSE_PATH}"
+
+    async def refused(host: str, port: int) -> socket.socket:
+        raise ConnectionRefusedError("refused by the test")
+
+    # a wait is woken by the change, and answers with what it is now
+    source = WebSocketFrameSource(url, connector=refused)
+    seen = source.health
+    waiting = asyncio.create_task(source.health_changed_from(seen))
+    await asyncio.sleep(0.05)
+    assert not waiting.done()  # nothing changed, so it is still waiting
+    with pytest.raises(ConnectionRefusedError):
+        await source.open()
+    now = await asyncio.wait_for(waiting, 2)
+    assert now.state == "lost" and now.attempts == 1
+    # a change made before the wait began is not missed
+    assert (await asyncio.wait_for(source.health_changed_from(SourceHealth("idle")), 2)) == now
+    # and closing is a change too
+    waiting = asyncio.create_task(source.health_changed_from(now))
+    await source.close()
+    assert (await asyncio.wait_for(waiting, 2)).state == "closed"
+
+    # a source that keeps no health has none to wait on
+    class Silent(FrameSource):
+        async def __aiter__(self):  # type: ignore[override]
+            await asyncio.Event().wait()
+            yield b""
+
+    assert await Silent().health_changed_from(SourceHealth("idle")) is None
+
+    # a PeerApp's follow: none to wait on when not followed, and a wait on
+    # one that ends is woken with "closed"
+    key = crypto.generate_keypair("k256")
+    srv = await PeerServer.create(Peer(did=DID, signing_key=key))
+    path = str(tmp_path / "peer.sock")
+    uv_server = uvicorn.Server(uvicorn.Config(srv.app, uds=path, log_level="error"))
+    task = asyncio.create_task(uv_server.serve())
+    while not uv_server.started:
+        await asyncio.sleep(0.01)
+
+    async def connector(host: str, port: int) -> socket.socket:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(sock, path)
+        return sock
+
+    own = crypto.generate_keypair("k256")
+    app = PeerApp(
+        await PeerServer.create(Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own))
+    )
+    try:
+        assert await app.follow_health_changed(DID, SourceHealth("idle")) is None
+        for end in ("unfollow", "aclose"):
+            if end == "aclose":
+                app = PeerApp(
+                    await PeerServer.create(
+                        Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own)
+                    )
+                )
+            await app.follow(DID, source=WebSocketFrameSource(url, connector=connector))
+            seen = app.follow_health(DID)
+            assert seen is not None and seen.state == "connected"
+            waiting = asyncio.create_task(app.follow_health_changed(DID, seen))
+            await asyncio.sleep(0.05)
+            assert not waiting.done()
+            await (app.unfollow(DID) if end == "unfollow" else app.aclose())
+            woken = await asyncio.wait_for(waiting, 2)
+            assert woken is not None and woken.state == "closed", end
+            assert app.follow_health(DID) is None
+    finally:
+        await app.aclose()
+        uv_server.should_exit = True
+        await task
+
+
+async def test_a_follow_that_ends_wakes_its_wait_whatever_its_source_does():
+    from fastatp.peerapp import FrameSource, PeerApp, SourceHealth
+
+    class Mute(FrameSource):
+        """A builder's source that keeps health, sends nothing until told
+        to end (failing, or ending the stream), and wakes no one, not even
+        on close."""
+
+        def __init__(self, fails: bool) -> None:
+            self.fails = fails
+            self.end = asyncio.Event()
+
+        async def open(self) -> None:
+            pass
+
+        async def __aiter__(self):  # type: ignore[override]
+            await self.end.wait()
+            if self.fails:
+                raise RuntimeError("a fault the follow cannot get past")
+            return
+            yield b""  # pragma: no cover - makes this an async generator
+
+        async def close(self) -> None:
+            pass
+
+        @property
+        def health(self) -> SourceHealth:
+            return SourceHealth("connected")
+
+        async def health_changed_from(self, seen: SourceHealth) -> SourceHealth:
+            await asyncio.Event().wait()  # never woken
+            raise AssertionError("never")
+
+    own = crypto.generate_keypair("k256")
+
+    async def app() -> PeerApp:
+        return PeerApp(
+            await PeerServer.create(
+                Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own)
+            )
+        )
+
+    for end in ("unfollow", "aclose", "a fault", "the stream ending"):
+        peer = await app()
+        source = Mute(fails=end == "a fault")
+        try:
+            await peer.follow(DID, source=source)
+            seen = peer.follow_health(DID)
+            assert seen == SourceHealth("connected")
+            waiting = asyncio.create_task(peer.follow_health_changed(DID, seen))
+            await asyncio.sleep(0.05)
+            assert not waiting.done()
+            if end == "unfollow":
+                await peer.unfollow(DID)
+            elif end == "aclose":
+                await peer.aclose()
+            else:
+                source.end.set()
+            woken = await asyncio.wait_for(waiting, 2)
+            assert woken == SourceHealth("closed"), end
+            assert peer.follow_health(DID) is None
+        finally:
+            await peer.aclose()

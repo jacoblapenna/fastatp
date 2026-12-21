@@ -236,6 +236,18 @@ class FrameSource:
         :meth:`PeerApp.follow_health` hands it on."""
         return None
 
+    async def health_changed_from(self, seen: SourceHealth) -> SourceHealth | None:
+        """Wait until :attr:`health` is no longer ``seen``, and answer with
+        what it is then; at once if it already differs, so a change between
+        reading ``seen`` and waiting is never missed. A driver waits on this
+        and on the next frame together, with no timer to look again.
+
+        None at once unless the source keeps track. A source that keeps
+        track wakes the wait on every change; :class:`WebSocketFrameSource`
+        does. A :class:`PeerApp` wakes a wait on a follow that ends itself,
+        whatever the source does on close."""
+        return None
+
     async def checkpoint(self, did: str) -> bytes | None:
         """Fetch a full current-state CAR for ``did`` (the ``getRepo`` body).
 
@@ -317,6 +329,7 @@ class WebSocketFrameSource(FrameSource):
         #: the WebSocket handshake together; a try that takes longer fails,
         #: and the source tries again as after any failure
         self.connect_timeout = connect_timeout
+        self._health_woken = asyncio.Event()
         self._health = SourceHealth("idle")
         self.max_checkpoint = max_checkpoint
         self.connector = connector
@@ -339,6 +352,22 @@ class WebSocketFrameSource(FrameSource):
     @property
     def health(self) -> SourceHealth:
         return self._health
+
+    @property
+    def _health(self) -> SourceHealth:
+        return self._health_now
+
+    @_health.setter
+    def _health(self, health: SourceHealth) -> None:
+        # every change wakes every wait in health_changed_from
+        self._health_now = health
+        woken, self._health_woken = self._health_woken, asyncio.Event()
+        woken.set()
+
+    async def health_changed_from(self, seen: SourceHealth) -> SourceHealth:
+        while self._health_now == seen:
+            await self._health_woken.wait()
+        return self._health_now
 
     async def _connect(self) -> None:
         try:
@@ -699,6 +728,9 @@ class PeerApp:
         self._attestation_waiters: dict[tuple[str, str], asyncio.Future[Attestation]] = {}
         self._registrations: dict[str, _Registration] = {}
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
+        # set when its follow ends, however it ends: what wakes a wait in
+        # follow_health_changed whatever the source does on close
+        self._follow_over: dict[str, asyncio.Event] = {}
         # the mirror of each follow begun, read only while it is in _followed
         self._mirrors: dict[str, RepoMirror] = {}
         # the attested peers being followed, by the DID followed: the key,
@@ -1490,6 +1522,7 @@ class PeerApp:
         task = asyncio.create_task(self._ingest(producer_did, source, mirror))
         self._mirrors[producer_did] = mirror
         self._followed[producer_did] = (task, source)
+        self._follow_over[producer_did] = asyncio.Event()
 
     def follow_status(self, producer_did: str) -> FollowStatus | None:
         """Where the follow of ``producer_did`` is: the commit its mirror
@@ -1524,6 +1557,35 @@ class PeerApp:
         entry = self._followed.get(producer_did)
         return entry[1].health if entry is not None else None
 
+    async def follow_health_changed(
+        self, producer_did: str, seen: SourceHealth
+    ) -> SourceHealth | None:
+        """Wait until the health of the follow of ``producer_did`` is no
+        longer ``seen``, and answer with what it is then, as
+        :meth:`FrameSource.health_changed_from` does: a driver waits on this
+        and on whatever else it waits for, with no timer to look again.
+        None at once when the producer is not followed or its source keeps
+        no health.
+
+        A follow that ends, however it ends (unfollowed, the app closed, or
+        an error it could not get past), reads ``"closed"``, whatever its
+        source does on close, so a wait on it is woken; after that the
+        follow is gone and this answers None.
+        """
+        entry = self._followed.get(producer_did)
+        if entry is None:
+            return None
+        changed = asyncio.ensure_future(entry[1].health_changed_from(seen))
+        over = asyncio.ensure_future(self._follow_over[producer_did].wait())
+        try:
+            await asyncio.wait({changed, over}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiting in (changed, over):
+                waiting.cancel()
+        if changed.done() and not changed.cancelled():
+            return changed.result()
+        return SourceHealth("closed")
+
     def mirror(self, producer_did: str) -> MirrorView | None:
         """The verified copy of ``producer_did``'s repo this app keeps while
         it follows it: every record it holds (``entries``), each one
@@ -1551,6 +1613,7 @@ class PeerApp:
         if entry is None:
             return
         self._mirrors.pop(producer_did, None)
+        self._over(producer_did)
         task, source = entry
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -1657,8 +1720,15 @@ class PeerApp:
         """Take a follow off the books from inside its own task."""
         if self._followed.pop(producer_did, None) is not None:
             self._mirrors.pop(producer_did, None)
+            self._over(producer_did)
             await source.close()
             await self._let_go_attested(producer_did)
+
+    def _over(self, producer_did: str) -> None:
+        """Wake every wait on the health of the follow that just ended."""
+        over = self._follow_over.pop(producer_did, None)
+        if over is not None:
+            over.set()
 
     async def _follow_ended(self, source: FrameSource, ended: hooks.FollowEnded) -> None:
         """A follow ended that nobody asked to end: forget it, so it can be
@@ -1668,6 +1738,7 @@ class PeerApp:
             return  # the builder let go of it first; that is not news
         del self._followed[ended.did]
         self._mirrors.pop(ended.did, None)
+        self._over(ended.did)
         with contextlib.suppress(Exception):
             await source.close()
         await self._let_go_attested(ended.did)
