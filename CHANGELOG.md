@@ -17,6 +17,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A driver can wait for a followed copy to change instead of reading it
+  on a timer: Rust `PeerApp::follow_changed` and Python
+  `PeerApp.follow_changed` answer with the rev held once it is no
+  longer the one given, at once if it already differs. Every state the
+  follow adopts wakes it, a deleted record included, which no handler
+  hears of; compare `mirror()`'s entries to see what changed. A follow
+  that ends, however it ends, wakes the wait with None.
+
 - A follow can start from a copy of the producer's repo saved earlier:
   Rust `PeerApp::follow_saved_copy` and Python
   `PeerApp.follow(saved_copy=, newer_than=)`, with the CAR a mirror
@@ -51,6 +59,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
   wait runs on any async runtime and adds no dependency.
 
 ### Fixed
+
+- A Python `WebSocketFrameSource` that failed to reach its producer
+  more than about a thousand times in a row (some eighteen hours at the
+  default 64 s ceiling) crashed with `OverflowError` working out its
+  next wait, which ended the follow. The doubling now stops at 2**16, as
+  the Rust source's always has.
 
 - A firehose source no longer says it lost a producer that was only
   quiet. When nothing came for `recv_timeout`, Rust `WebSocketSource` and

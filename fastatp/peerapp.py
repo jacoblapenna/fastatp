@@ -479,7 +479,7 @@ class WebSocketFrameSource(FrameSource):
             while not self._closed:
                 # capped exponential backoff with jitter; resumes at
                 # self.cursor, which advance() has been keeping fresh
-                delay = min(2.0**attempt, self.max_backoff) + random.uniform(0, 0.5)
+                delay = _backoff(attempt, self.max_backoff)
                 attempt += 1
                 await asyncio.sleep(delay)
                 try:
@@ -612,6 +612,14 @@ class MirrorView:
         return f"MirrorView({self.did!r}, rev={self.rev!r}, records={len(self._mirror.entries)})"
 
 
+def _backoff(attempt: int, max_backoff: float) -> float:
+    """How long to wait before try ``attempt`` (from 0): doubling from a
+    second up to ``max_backoff``, with up to half a second of jitter. The
+    doubling stops at 2**16, as the Rust source's does, so a producer out
+    of reach for days never overflows it."""
+    return min(2.0 ** min(attempt, 16), max_backoff) + random.uniform(0, 0.5)
+
+
 def _host_port(url: str) -> tuple[str, int, bool]:
     """The host (an IPv6 address without brackets), the port (from the
     scheme when the address names none) and whether it is TLS."""
@@ -738,6 +746,9 @@ class PeerApp:
         # set when its follow ends, however it ends: what wakes a wait in
         # follow_health_changed whatever the source does on close
         self._follow_over: dict[str, asyncio.Event] = {}
+        # set and replaced each time a follow's copy may have moved: what
+        # wakes a wait in follow_changed
+        self._copy_moved: dict[str, asyncio.Event] = {}
         # the mirror of each follow begun, read only while it is in _followed
         self._mirrors: dict[str, RepoMirror] = {}
         # the attested peers being followed, by the DID followed: the key,
@@ -1587,6 +1598,7 @@ class PeerApp:
         self._mirrors[producer_did] = mirror
         self._followed[producer_did] = (task, source)
         self._follow_over[producer_did] = asyncio.Event()
+        self._copy_moved[producer_did] = asyncio.Event()
 
     def follow_status(self, producer_did: str) -> FollowStatus | None:
         """Where the follow of ``producer_did`` is: the commit its mirror
@@ -1650,6 +1662,45 @@ class PeerApp:
             return changed.result()
         return SourceHealth("closed")
 
+    async def follow_changed(self, producer_did: str, since: str | None) -> str | None:
+        """Wait until the copy the follow of ``producer_did`` holds is no
+        longer at ``since``, the rev a driver last saw (None for a follow
+        that held nothing yet), and answer with the rev it holds then: at
+        once if it already differs, so a change between reading and
+        waiting is never missed. A driver waits on this and on whatever
+        else it waits for, with no timer to look again. A follow that holds
+        nothing yet answers once it adopts a state, whatever ``since`` is.
+
+        It is woken by every state the follow adopts, whatever brought it
+        (an event, a ``#sync``, a checkpoint), and so by a record deleted
+        as much as by one written, which no handler hears of. Compare
+        :meth:`mirror`'s ``entries`` before and after to see what changed:
+        a deleted record shows as absent.
+
+        None at once when the producer is not followed, and when the
+        follow ends, however it ends (unfollowed, the app closed, or an
+        error it could not get past): a wait on it is woken.
+        """
+        if producer_did not in self._followed:
+            return None
+        # this follow's end, not that of one begun after it
+        over = self._follow_over[producer_did]
+        while True:
+            if over.is_set():
+                return None
+            rev = self._mirrors[producer_did].rev
+            # a follow that holds nothing yet has nothing to answer with,
+            # whatever rev was seen before
+            if rev is not None and rev != since:
+                return rev
+            moved = asyncio.ensure_future(self._copy_moved[producer_did].wait())
+            ended = asyncio.ensure_future(over.wait())
+            try:
+                await asyncio.wait({moved, ended}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for waiting in (moved, ended):
+                    waiting.cancel()
+
     def mirror(self, producer_did: str) -> MirrorView | None:
         """The verified copy of ``producer_did``'s repo this app keeps while
         it follows it: every record it holds (``entries``), each one
@@ -1663,7 +1714,8 @@ class PeerApp:
         updated, except those shed to ``on_dropped`` when the queue is full
         and a CID already seen; the copy is how a builder sees the rest,
         such as a record its owner deleted: keep ``dict(view.entries)``
-        and compare it with ``entries`` later. It is a live, read-only view:
+        and compare it with ``entries`` later, which :meth:`follow_changed`
+        says when to do. It is a live, read-only view:
         it shows each frame as soon as the follow has applied it, until the
         follow ends; a later follow of the same producer has a copy of its
         own, so ask ``mirror()`` again.
@@ -1777,6 +1829,13 @@ class PeerApp:
 
     async def _deliver(self, producer_did: str, envelopes: list[Envelope]) -> None:
         """Queue verified records for their handlers."""
+        # before the records go to their handlers, whichever way they came
+        # (an event, a #sync, a checkpoint), even when there are none, as
+        # after a deletion: every wait on the copy looks again
+        moved = self._copy_moved.get(producer_did)
+        if moved is not None:
+            self._copy_moved[producer_did] = asyncio.Event()
+            moved.set()
         for env in envelopes:
             await self._enqueue(producer_did, env)
 
@@ -1793,6 +1852,7 @@ class PeerApp:
         over = self._follow_over.pop(producer_did, None)
         if over is not None:
             over.set()
+        self._copy_moved.pop(producer_did, None)
 
     async def _follow_ended(self, source: FrameSource, ended: hooks.FollowEnded) -> None:
         """A follow ended that nobody asked to end: forget it, so it can be
