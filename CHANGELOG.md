@@ -17,6 +17,18 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A follow can start from a copy of the producer's repo saved earlier:
+  Rust `PeerApp::follow_saved_copy` and Python
+  `PeerApp.follow(saved_copy=, newer_than=)`, with the CAR a mirror
+  exports (now also from Python `MirrorView.export_car`) and the status
+  saved beside it. The copy is checked again and must be the state that
+  status names. The follow holds it from the start, even when the
+  producer cannot be reached (the source keeps trying, and its health
+  says so), resumes the firehose from the saved seq without fetching
+  the repo, and hands the handlers only what was written after it.
+  A Python `WebSocketFrameSource` whose `open()` failed now retries when
+  iterated, instead of failing an assertion.
+
 - A derived Rust record or object can keep the fields it does not name:
   `#[lexicon(rest)]` on one `BTreeMap<String, Value>` field gathers
   them when a record is read and writes them back. Without it, a Rust

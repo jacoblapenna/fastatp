@@ -206,6 +206,21 @@ pub enum AppError {
     /// An attestation whose time has passed.
     #[error("the attestation for {0:?} has expired")]
     AttestationExpired(String),
+    /// A saved copy given to
+    /// [`follow_saved_copy`](PeerApp::follow_saved_copy) did not verify:
+    /// not signed by the producer's key, a tree that does not match its
+    /// commit, or older than the state it was given with.
+    #[error("the saved copy was refused: {0}")]
+    CopyRefused(#[source] MirrorError),
+    /// A saved copy that verified, at another state than the one it was
+    /// given with: the copy and its status were not saved together.
+    #[error("the saved copy is at rev {held}, not at {given} as its status says")]
+    CopyNotAt {
+        /// The rev the copy holds.
+        held: String,
+        /// The rev its status names.
+        given: String,
+    },
     /// A private channel was asked for a `did:key`, which has no DID
     /// document, and its WireGuard key was not said
     /// ([`Channel::issuer_key`]).
@@ -1993,7 +2008,8 @@ impl PeerApp {
         producer_did: &str,
         source: impl FrameSource + 'static,
     ) -> Result<(), AppError> {
-        self.follow_from(producer_did, Box::new(source), None).await
+        self.follow_from(producer_did, Box::new(source), None, None)
+            .await
     }
 
     /// Follow `producer_did` as [`follow`](Self::follow) does, refusing
@@ -2018,7 +2034,40 @@ impl PeerApp {
         source: impl FrameSource + 'static,
         newer_than: &FollowStatus,
     ) -> Result<(), AppError> {
-        self.follow_from(producer_did, Box::new(source), Some(newer_than))
+        self.follow_from(producer_did, Box::new(source), Some(newer_than), None)
+            .await
+    }
+
+    /// Follow `producer_did` from a copy of its repo saved earlier, as
+    /// [`follow`](Self::follow) does from nothing: `car` is what
+    /// [`RepoMirror::export_car`] wrote, and `at` the
+    /// [`follow_status`](Self::follow_status) saved beside it.
+    ///
+    /// The copy is checked as any copy is (the producer's signature over
+    /// its commit, the tree against the commit), and must be the very
+    /// state `at` names: refused otherwise
+    /// ([`AppError::CopyRefused`], [`AppError::CopyNotAt`]), and nothing
+    /// is followed. Checking it needs the producer's DID document, which
+    /// a `did:key` carries in itself.
+    ///
+    /// Then the follow holds the copy from the start, in
+    /// [`mirror`](Self::mirror) and [`follow_status`](Self::follow_status),
+    /// whether the producer can be reached or not: if the source cannot
+    /// open, the follow keeps the copy and the source keeps trying, and
+    /// [`follow_health`](Self::follow_health) says so. The firehose is
+    /// resumed from `at`'s seq without fetching the repo, anything older
+    /// than the copy is refused as in
+    /// [`follow_newer_than`](Self::follow_newer_than), and the handlers
+    /// hear only of records written after it. Where and how the copy is
+    /// kept is the application's.
+    pub async fn follow_saved_copy(
+        &self,
+        producer_did: &str,
+        source: impl FrameSource + 'static,
+        car: &[u8],
+        at: &FollowStatus,
+    ) -> Result<(), AppError> {
+        self.follow_from(producer_did, Box::new(source), Some(at), Some((car, at)))
             .await
     }
 
@@ -2114,6 +2163,7 @@ impl PeerApp {
         producer_did: &str,
         mut source: Box<dyn FrameSource>,
         newer_than: Option<&FollowStatus>,
+        saved: Option<(&[u8], &FollowStatus)>,
     ) -> Result<(), AppError> {
         {
             let followed = lock(&self.inner.followed);
@@ -2124,9 +2174,6 @@ impl PeerApp {
                 return Ok(());
             }
         }
-        source.open().await?;
-        let health = source.health();
-
         let mut mirror = RepoMirror::new(producer_did, self.inner.resolver.clone())
             .accepting(self.inner.accepted.clone())
             // asked through the app at that moment, so a handler
@@ -2135,8 +2182,37 @@ impl PeerApp {
         if let Some(newer_than) = newer_than {
             mirror = mirror.newer_than(newer_than);
         }
+        // a saved copy is checked before anything is opened, and the
+        // firehose resumes after it
+        if let Some((car, at)) = saved {
+            mirror
+                .load_checkpoint(car)
+                .await
+                .map_err(AppError::CopyRefused)?;
+            let held = mirror.status().map(|status| (status.rev, status.data));
+            if held.as_ref() != Some(&(at.rev.clone(), at.data.clone())) {
+                return Err(AppError::CopyNotAt {
+                    held: held.map(|(rev, _)| rev).unwrap_or_default(),
+                    given: at.rev.clone(),
+                });
+            }
+            if let Some(seq) = at.seq {
+                mirror.resume_from(seq);
+                source.advance(seq);
+            }
+        }
+        match source.open().await {
+            Ok(()) => {}
+            // with a copy held, an unreachable producer is a follow that
+            // waits for it: the source keeps trying, and says so
+            Err(error) if saved.is_some() => {
+                log::warn!("following {producer_did} from a saved copy: {error}; trying again");
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let health = source.health();
+        let status = Arc::new(Mutex::new(mirror.status()));
         let mirror = Arc::new(async_lock::RwLock::new(mirror));
-        let status = Arc::new(Mutex::new(None));
         let id = self.inner.next_follow.fetch_add(1, Ordering::Relaxed);
         let stop = Arc::new(Notify::new());
         let (queue, waiting) = mpsc::channel(self.inner.queue_size);
