@@ -373,10 +373,10 @@ fn moves(fields: &[Field], rest: Option<&syn::Ident>, type_name: Tokens) -> Toke
             quote!(#ident: ::fastatp::lexicon::__private::take(value, #name)?)
         }
     });
-    let named = fields.iter().map(|field| &field.name);
+    let named: Vec<&String> = fields.iter().map(|field| &field.name).collect();
     let (keep, take_rest) = match rest {
         Some(rest) => (
-            quote!(::fastatp::lexicon::__private::with_rest(object, &self.#rest)),
+            quote!(::fastatp::lexicon::__private::with_rest(object, &self.#rest, &[#(#named),*])),
             quote!(#rest: ::fastatp::lexicon::__private::rest(value, &[#(#named),*]),),
         ),
         None => (quote!(object), quote!()),

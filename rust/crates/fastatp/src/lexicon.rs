@@ -64,6 +64,7 @@
 //! keeps such fields always.
 //!
 //! ```
+//! # #[cfg(feature = "derive")] {
 //! use std::collections::BTreeMap;
 //! use fastatp::dagcbor::Value;
 //! use fastatp::lexicon::Lexicon;
@@ -84,6 +85,7 @@
 //! let note = Note::from_value(&newer).unwrap();
 //! assert_eq!(note.rest["mood"], Value::from("glad"));
 //! assert_eq!(note.to_value().unwrap().get("mood"), Some(&Value::from("glad")));
+//! # }
 //! ```
 //!
 //! A doc comment on a field is
@@ -659,13 +661,14 @@ pub mod __private {
     }
 
     /// `object` with the fields a `#[lexicon(rest)]` field kept put back.
-    /// A field the struct names wins over a kept one of the same name.
-    pub fn with_rest(object: Value, rest: &BTreeMap<String, Value>) -> Value {
+    /// A field the struct names wins over a kept one of the same name,
+    /// even when it is an `Option` left out.
+    pub fn with_rest(object: Value, rest: &BTreeMap<String, Value>, named: &[&str]) -> Value {
         let Value::Map(mut entries) = object else {
             return object;
         };
         for (key, value) in rest {
-            if key != "$type" && !entries.iter().any(|(named, _)| named == key) {
+            if key != "$type" && !named.contains(&key.as_str()) {
                 entries.push((key.clone(), value.clone()));
             }
         }

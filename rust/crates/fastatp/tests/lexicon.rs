@@ -417,6 +417,16 @@ fn a_record_from_a_newer_writer_is_written_back_whole() {
         Some(&Value::from("com.example.keptNote"))
     );
 
+    // even an optional field left out: the kept one does not stand in
+    let mut unplaced = KeptNote::from_value(&newer).unwrap();
+    unplaced.place = None;
+    unplaced
+        .rest
+        .insert("place".to_owned(), Value::from("a string, not a place"));
+    let written = unplaced.to_value().unwrap();
+    assert_eq!(written.get("place"), None);
+    assert_eq!(KeptNote::from_value(&written).unwrap().place, None);
+
     // without a rest field the unknown fields are dropped, as before
     let bare = BareNote::from_value(&newer).unwrap();
     assert_eq!(bare.to_value().unwrap().get("mood"), None);
