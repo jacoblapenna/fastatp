@@ -15,6 +15,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Added
+
+- A driver can wait for a firehose source's health to change instead of
+  reading it on a timer: Rust `HealthWatch::changed_from` and
+  `PeerApp::follow_health_changed`, Python
+  `FrameSource.health_changed_from` and `PeerApp.follow_health_changed`.
+  Each waits until the health is no longer the one given and answers
+  with what it is then, at once if it already differs. A follow that
+  ends, however it ends, reads closed, so a wait on it is woken. The Rust
+  wait runs on any async runtime and adds no dependency.
+
 ### Fixed
 
 - A firehose source no longer says it lost a producer that was only

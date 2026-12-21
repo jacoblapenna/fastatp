@@ -385,6 +385,7 @@ Python to Rust.
 | `PeerApp.follow(newer_than=)` | `app::PeerApp::follow_newer_than` |  |
 | `PeerApp.follow_status` | `app::PeerApp::follow_status` |  |
 | `PeerApp.follow_health` | `app::PeerApp::follow_health` | Python answers a `SourceHealth` (`state` as text); Rust a `source::Health` enum. |
+| `PeerApp.follow_health_changed` | `app::PeerApp::follow_health_changed` | Both wait until the health is no longer the one given; the source's own wait is Python `FrameSource.health_changed_from`, Rust `source::HealthWatch::changed_from`. |
 | `PeerApp.mirror` | `app::PeerApp::mirror` | Python answers a read-only `MirrorView` at once; Rust awaits a `MirrorRead` that holds the next frame back while it is kept. |
 | `PeerApp.follow_attested` | `app::PeerApp::follow_attested` |  |
 | `PeerApp.follow_attested(firehose_url=)` | `app::PeerApp::follow_attested_url` |  |

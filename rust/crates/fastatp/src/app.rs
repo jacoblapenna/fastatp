@@ -2061,6 +2061,25 @@ impl PeerApp {
             .map(HealthWatch::get)
     }
 
+    /// Wait until the health of the follow of `producer_did` is no longer
+    /// `seen`, and answer with what it is then, as
+    /// [`HealthWatch::changed_from`] does: a driver waits on this and on
+    /// whatever else it waits for, with no timer to look again. None at
+    /// once when the producer is not followed or its source keeps no
+    /// health.
+    ///
+    /// A follow that ends, however it ends (unfollowed, the app closed,
+    /// or an error it could not get past), reads [`Health::Closed`], so a
+    /// wait on it is woken; after that the follow is gone and this
+    /// answers None.
+    pub async fn follow_health_changed(&self, producer_did: &str, seen: &Health) -> Option<Health> {
+        let watch = {
+            let followed = lock(&self.inner.followed);
+            followed.live.get(producer_did)?.health.clone()?
+        };
+        Some(watch.changed_from(seen).await)
+    }
+
     /// The verified copy of `producer_did`'s repo this app keeps while
     /// it follows it: every record it holds
     /// ([`entries`](RepoMirror::entries)), each one
@@ -2227,6 +2246,9 @@ impl PeerApp {
             follow.stop.notify_one();
             let _ = follow.ingest.await;
             follow.worker.abort();
+            if let Some(health) = &follow.health {
+                health.set(Health::Closed);
+            }
         }
         for worker in draining {
             worker.abort();
@@ -2591,6 +2613,11 @@ impl Following {
             }
         }
         self.source.close().await;
+        // over, whatever the source does on close: a wait on its health
+        // is woken
+        if let Some(health) = self.source.health() {
+            health.set(Health::Closed);
+        }
         if let Some((cause, error)) = ended {
             self.tell_ended(cause, error.as_ref()).await;
         }

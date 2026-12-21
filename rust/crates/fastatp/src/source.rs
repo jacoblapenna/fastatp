@@ -14,7 +14,11 @@
 //! The crate ships no hostname: the firehose to read is the builder's to
 //! name.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::SystemTime;
 
 use thiserror::Error;
@@ -54,12 +58,42 @@ pub enum Health {
 /// A source's [`Health`], readable while the source is busy waiting for
 /// a frame: what [`FrameSource::health`] hands out. Clones read the same
 /// state.
+///
+/// [`get`](Self::get) reads it now. [`changed_from`](Self::changed_from)
+/// waits until it is something else, so a driver can wait on the next
+/// frame and on a change of health together, with no timer of its own:
+///
+/// ```
+/// # use fastatp::source::{Health, HealthWatch};
+/// # async fn watch(health: HealthWatch) {
+/// let mut seen = health.get();
+/// loop {
+///     seen = health.changed_from(&seen).await;
+///     println!("the link is now {seen:?}");
+///     if seen == Health::Closed {
+///         break;
+///     }
+/// }
+/// # }
+/// ```
 #[derive(Debug, Clone)]
-pub struct HealthWatch(Arc<Mutex<Health>>);
+pub struct HealthWatch(Arc<Mutex<Shared>>);
+
+#[derive(Debug)]
+struct Shared {
+    health: Health,
+    // the tasks waiting for a change, by the key their wait holds
+    waiting: HashMap<u64, Waker>,
+    next_key: u64,
+}
 
 impl Default for HealthWatch {
     fn default() -> Self {
-        HealthWatch(Arc::new(Mutex::new(Health::Idle)))
+        HealthWatch(Arc::new(Mutex::new(Shared {
+            health: Health::Idle,
+            waiting: HashMap::new(),
+            next_key: 0,
+        })))
     }
 }
 
@@ -69,17 +103,35 @@ impl HealthWatch {
         Self::default()
     }
 
+    fn shared(&self) -> MutexGuard<'_, Shared> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The source's health now.
     pub fn get(&self) -> Health {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.shared().health.clone()
+    }
+
+    /// Wait until the health is no longer `seen`, and answer with what it
+    /// is then. Answers at once if it already differs, so a change
+    /// between reading `seen` and waiting is never missed. Works on any
+    /// async runtime.
+    ///
+    /// A source that is closed reads [`Health::Closed`] and changes no
+    /// more, so a wait from `Closed` waits for ever. A follow a `PeerApp`
+    /// ends reads `Closed`, however it ended.
+    pub fn changed_from(&self, seen: &Health) -> impl Future<Output = Health> + Send + 'static {
+        Changed {
+            watch: self.clone(),
+            seen: seen.clone(),
+            key: None,
+        }
     }
 
     /// Record the source's health: for a source of the builder's own.
+    /// Wakes every wait in [`changed_from`](Self::changed_from).
     pub fn set(&self, health: Health) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = health;
+        self.update(|current| *current = health);
     }
 
     /// Record a connection that opened.
@@ -92,18 +144,70 @@ impl HealthWatch {
     /// Record a try that failed, or a connection that was lost, for
     /// `reason`: the first one starts the count, the rest add to it.
     pub fn failed(&self, reason: impl Into<String>) {
-        let mut health = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (since, attempts) = match &*health {
-            Health::Lost {
-                since, attempts, ..
-            } => (*since, attempts.saturating_add(1)),
-            _ => (SystemTime::now(), 1),
+        let reason = reason.into();
+        self.update(|health| {
+            let (since, attempts) = match &*health {
+                Health::Lost {
+                    since, attempts, ..
+                } => (*since, attempts.saturating_add(1)),
+                _ => (SystemTime::now(), 1),
+            };
+            *health = Health::Lost {
+                since,
+                attempts,
+                reason,
+            };
+        });
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Health)) {
+        let woken: Vec<Waker> = {
+            let mut shared = self.shared();
+            change(&mut shared.health);
+            shared.waiting.drain().map(|(_, waker)| waker).collect()
         };
-        *health = Health::Lost {
-            since,
-            attempts,
-            reason: reason.into(),
-        };
+        // woken outside the lock: a woken task may read the health at once
+        for waker in woken {
+            waker.wake();
+        }
+    }
+}
+
+/// A wait in [`HealthWatch::changed_from`].
+struct Changed {
+    watch: HealthWatch,
+    seen: Health,
+    key: Option<u64>,
+}
+
+impl Future for Changed {
+    type Output = Health;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Health> {
+        let this = &mut *self;
+        let mut shared = this.watch.shared();
+        if shared.health != this.seen {
+            if let Some(key) = this.key.take() {
+                shared.waiting.remove(&key);
+            }
+            return Poll::Ready(shared.health.clone());
+        }
+        let key = *this.key.get_or_insert_with(|| {
+            let key = shared.next_key;
+            shared.next_key = shared.next_key.wrapping_add(1);
+            key
+        });
+        // one entry per wait however often it is polled, kept current
+        shared.waiting.insert(key, cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl Drop for Changed {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            self.watch.shared().waiting.remove(&key);
+        }
     }
 }
 
