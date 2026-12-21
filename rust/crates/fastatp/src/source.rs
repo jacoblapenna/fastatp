@@ -305,7 +305,8 @@ mod websocket {
     ///   count as one: the connection is healthy and the producer may have
     ///   stopped. Silence is not a failure, so the
     ///   [`health`](FrameSource::health) stays connected through the check
-    ///   and reads [`Health::Lost`] only if the reconnect fails.
+    ///   and reads [`Health::Lost`](super::Health::Lost) only if the
+    ///   reconnect fails.
     /// - A frame over [`max_frame`](Self::max_frame) is not read:
     ///   [`next`](FrameSource::next) answers with
     ///   [`SourceError::FrameTooLarge`]. Reconnecting from the same
@@ -681,12 +682,14 @@ mod websocket {
                         Read::Quiet(limit) => {
                             // the health is left as it is: the reconnect
                             // says whether the producer is still there,
-                            // and only a failed one is a loss
+                            // and only a failed one is a loss. A link that
+                            // held for a whole `recv_timeout` was not
+                            // failing, so the check waits as after a frame
                             log::debug!(
-                                "firehose {}: no frame in {}s; reconnecting to check",
-                                self.url,
-                                limit.as_secs()
+                                "firehose {}: no frame in {limit:?}; reconnecting to check",
+                                self.url
                             );
+                            self.attempt = 0;
                             self.socket = None;
                         }
                         Read::Lost(reason) => {

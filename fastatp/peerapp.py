@@ -426,10 +426,13 @@ class WebSocketFrameSource(FrameSource):
                 # stays as it is, and only a reconnect that fails is a loss.
                 # (alive-but-silent servers are invisible to WS pings)
                 log.debug(
-                    "peerapp: no frame from %s in %.0fs; reconnecting to check",
+                    "peerapp: no frame from %s in %gs; reconnecting to check",
                     self.url,
                     self.recv_timeout,
                 )
+                # a link that held for a whole recv_timeout was not
+                # failing, so the check waits as after a frame
+                attempt = 0
             except Exception as e:
                 if self._closed:
                     return

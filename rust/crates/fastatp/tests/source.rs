@@ -118,7 +118,7 @@ async fn a_source_reads_a_repo_over_connections_it_is_handed() {
 async fn a_source_says_when_it_lost_the_producer_and_why() {
     use fastatp::app::PeerApp;
     use fastatp::source::Health;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     let pen = Signer::generate(SIGNING_ALGORITHM);
     let repo = Repo::create(pen.did_key(), pen, Storage::memory())
@@ -132,9 +132,14 @@ async fn a_source_says_when_it_lost_the_producer_and_why() {
 
     let refuse = Arc::new(AtomicBool::new(false));
     let refusing = refuse.clone();
+    let opened = Arc::new(AtomicUsize::new(0));
+    let opening = opened.clone();
     let dial = move |_host: String, _port: u16| {
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
         let refused = refusing.load(Ordering::SeqCst);
+        if !refused {
+            opening.fetch_add(1, Ordering::SeqCst);
+        }
         let handed = (!refused).then(|| pipes.send(theirs));
         async move {
             match handed {
@@ -159,8 +164,9 @@ async fn a_source_says_when_it_lost_the_producer_and_why() {
     let Health::Connected { since: first } = watch.get() else {
         panic!("not connected")
     };
+    let before = opened.load(Ordering::SeqCst);
     let looking = async {
-        let until = tokio::time::Instant::now() + Duration::from_millis(1_200);
+        let until = tokio::time::Instant::now() + Duration::from_millis(2_500);
         while tokio::time::Instant::now() < until {
             if let lost @ Health::Lost { .. } = watch.get() {
                 return Some(lost);
@@ -170,7 +176,7 @@ async fn a_source_says_when_it_lost_the_producer_and_why() {
         None
     };
     let (waited, lost) = tokio::join!(
-        tokio::time::timeout(Duration::from_millis(1_200), feed.next()),
+        tokio::time::timeout(Duration::from_millis(2_500), feed.next()),
         looking
     );
     assert!(waited.is_err(), "a quiet producer sent a frame");
@@ -179,6 +185,8 @@ async fn a_source_says_when_it_lost_the_producer_and_why() {
         panic!("not connected")
     };
     assert!(last > first, "the quiet link was never checked");
+    let checks = opened.load(Ordering::SeqCst) - before;
+    assert!(checks >= 2, "checked {checks} times, not again and again");
 
     // the producer goes quiet, and then every try is refused: the source
     // keeps trying, and says so
