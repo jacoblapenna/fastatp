@@ -312,10 +312,13 @@ async def test_a_source_says_when_it_lost_the_producer_and_why(tmp_path):
     while not uv_server.started:
         await asyncio.sleep(0.01)
     refuse = False
+    opened = 0
 
     async def connector(host: str, port: int) -> socket.socket:
+        nonlocal opened
         if refuse:
             raise ConnectionRefusedError("refused by the test")
+        opened += 1
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.setblocking(False)
         await asyncio.get_running_loop().sock_connect(sock, path)
@@ -328,6 +331,30 @@ async def test_a_source_says_when_it_lost_the_producer_and_why(tmp_path):
         assert source.health == SourceHealth("idle")
         await source.open()
         assert source.health.state == "connected"
+
+        # a producer that is quiet but still there is checked on and never
+        # reads as lost: each check is a new connection, and nothing more
+        quiet = WebSocketFrameSource(url, connector=connector, recv_timeout=0.3, max_backoff=0.1)
+        await quiet.open()
+        first = quiet.health.since
+        before = opened
+        seen: list[SourceHealth] = []
+
+        async def look() -> None:
+            while True:
+                seen.append(quiet.health)
+                await asyncio.sleep(0.005)
+
+        looking = asyncio.create_task(look())
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(aiter(quiet)), 2.5)
+        looking.cancel()
+        assert [h for h in seen if h.state == "lost"] == []
+        assert quiet.health.state == "connected"
+        assert first is not None and quiet.health.since is not None
+        assert quiet.health.since > first, "the quiet link was never checked"
+        assert opened - before >= 2, f"checked {opened - before} times, not again and again"
+        await quiet.close()
 
         # the producer goes quiet, and then every try is refused: the
         # source keeps trying, and says so

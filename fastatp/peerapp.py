@@ -193,7 +193,9 @@ class SourceHealth:
     ``state`` is ``"idle"`` (not opened yet), ``"connected"`` (since
     ``since``), ``"lost"`` (not connected and trying: since ``since``,
     ``attempts`` tries have failed, the last for ``reason``) or
-    ``"closed"``.
+    ``"closed"``. A producer that is only quiet never reads ``"lost"``: a
+    source checking on a silent link stays ``"connected"`` unless the check
+    fails.
     """
 
     state: str
@@ -271,8 +273,11 @@ class WebSocketFrameSource(FrameSource):
       builder who wants another rule gives ``follow`` a source of its own;
     - reconnects resume from the last :meth:`advance`'d cursor, not the
       construction-time one;
-    - an inactivity timeout catches alive-but-silent servers that WS pings
-      cannot (the connection is healthy; the producer just stopped sending);
+    - an inactivity timeout (``recv_timeout``) reconnects to a producer
+      that has sent nothing for that long, to check it is still there, which
+      WS pings cannot (the connection is healthy; the producer may have
+      stopped). Silence is not a failure: :attr:`health` stays connected
+      through the check and reads ``"lost"`` only if the reconnect fails;
     - ``max_size`` defaults to the sync spec's frame ceiling, not the
       websockets library's 1 MiB default (which drops legitimate commits and
       masquerades as decode errors).
@@ -417,13 +422,17 @@ class WebSocketFrameSource(FrameSource):
                     e,
                 )
             except TimeoutError:
-                self._health = self._health.failed(f"no frame in {self.recv_timeout:g}s")
-                log.warning(
-                    "peerapp: no frame from %s in %.0fs; reconnecting (alive-but-"
-                    "silent servers are invisible to WS pings)",
+                # silence is a reason to check, not a failure: the health
+                # stays as it is, and only a reconnect that fails is a loss.
+                # (alive-but-silent servers are invisible to WS pings)
+                log.debug(
+                    "peerapp: no frame from %s in %gs; reconnecting to check",
                     self.url,
                     self.recv_timeout,
                 )
+                # a link that held for a whole recv_timeout was not
+                # failing, so the check waits as after a frame
+                attempt = 0
             except Exception as e:
                 if self._closed:
                     return
