@@ -15,6 +15,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Fixed
+
+- A firehose source no longer says it lost a producer that was only
+  quiet. When nothing came for `recv_timeout`, Rust `WebSocketSource` and
+  Python `WebSocketFrameSource` reported `Lost` (`attempts: 1`, "no frame
+  in 300s") and logged a warning before they had tried anything, so a
+  reachable repo with nothing to say read as down every five minutes. The
+  source still reconnects to check, but its health stays connected
+  through the check, the message is logged at debug, and it reads lost
+  only if the reconnect fails, with the reason it failed for.
+
 ## [0.5.2] - 2026-12-20
 
 ### Added

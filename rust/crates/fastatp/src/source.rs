@@ -36,7 +36,9 @@ pub enum Health {
     },
     /// Not connected, and trying: since `since`, `attempts` times, the
     /// last one failing for `reason`. A producer that is unreachable, or
-    /// that refuses this reader at every try, shows here.
+    /// that refuses this reader at every try, shows here. A producer that
+    /// is only quiet does not: a source checking on a silent link stays
+    /// [`Connected`](Health::Connected) unless the check fails.
     Lost {
         /// When the connection was lost, or the first try failed.
         since: SystemTime,
@@ -298,9 +300,12 @@ mod websocket {
     ///   [`advance`](FrameSource::advance), never from the one it was
     ///   built with.
     /// - A producer that stays connected and sends no event for
-    ///   [`recv_timeout`](Self::recv_timeout) is treated as gone. A
-    ///   WebSocket ping cannot see that, and does not count as one: the
-    ///   connection is healthy and the producer has just stopped.
+    ///   [`recv_timeout`](Self::recv_timeout) is reconnected to, to check
+    ///   it is still there. A WebSocket ping cannot see that, and does not
+    ///   count as one: the connection is healthy and the producer may have
+    ///   stopped. Silence is not a failure, so the
+    ///   [`health`](FrameSource::health) stays connected through the check
+    ///   and reads [`Health::Lost`] only if the reconnect fails.
     /// - A frame over [`max_frame`](Self::max_frame) is not read:
     ///   [`next`](FrameSource::next) answers with
     ///   [`SourceError::FrameTooLarge`]. Reconnecting from the same
@@ -388,8 +393,10 @@ mod websocket {
         }
 
         /// How long a connected producer may send nothing before the
-        /// connection is opened again; five minutes unless set, and
-        /// `None` to wait for ever.
+        /// connection is opened again, to check it is still there; five
+        /// minutes unless set, and `None` to wait for ever. A producer
+        /// that answers the reconnect was only quiet, and its health
+        /// never reads lost.
         pub fn recv_timeout(mut self, timeout: Option<Duration>) -> Self {
             self.recv_timeout = timeout;
             self
@@ -527,9 +534,7 @@ mod websocket {
                 Some(limit) => {
                     match tokio::time::timeout_at(self.heard + limit, socket.next()).await {
                         Ok(message) => message,
-                        Err(_) => {
-                            return Read::Lost(format!("no frame in {}s", limit.as_secs()));
-                        }
+                        Err(_) => return Read::Quiet(limit),
                     }
                 }
             };
@@ -564,6 +569,9 @@ mod websocket {
         Other,
         Ended,
         TooLarge,
+        /// Nothing came for `recv_timeout`: a reason to check, not a
+        /// failure. A producer with nothing to say looks the same.
+        Quiet(Duration),
         Lost(String),
     }
 
@@ -669,6 +677,17 @@ mod websocket {
                             self.closed = true;
                             self.health.set(super::Health::Closed);
                             return Ok(None);
+                        }
+                        Read::Quiet(limit) => {
+                            // the health is left as it is: the reconnect
+                            // says whether the producer is still there,
+                            // and only a failed one is a loss
+                            log::debug!(
+                                "firehose {}: no frame in {}s; reconnecting to check",
+                                self.url,
+                                limit.as_secs()
+                            );
+                            self.socket = None;
                         }
                         Read::Lost(reason) => {
                             log::warn!("firehose {}: {reason}; reconnecting", self.url);

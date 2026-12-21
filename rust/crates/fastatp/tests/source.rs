@@ -154,6 +154,32 @@ async fn a_source_says_when_it_lost_the_producer_and_why() {
     feed.open().await.unwrap();
     assert!(matches!(watch.get(), Health::Connected { .. }));
 
+    // a producer that is quiet but still there is checked on and never
+    // reads as lost: each check is a new connection, and nothing more
+    let Health::Connected { since: first } = watch.get() else {
+        panic!("not connected")
+    };
+    let looking = async {
+        let until = tokio::time::Instant::now() + Duration::from_millis(1_200);
+        while tokio::time::Instant::now() < until {
+            if let lost @ Health::Lost { .. } = watch.get() {
+                return Some(lost);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        None
+    };
+    let (waited, lost) = tokio::join!(
+        tokio::time::timeout(Duration::from_millis(1_200), feed.next()),
+        looking
+    );
+    assert!(waited.is_err(), "a quiet producer sent a frame");
+    assert_eq!(lost, None, "a quiet producer read as lost");
+    let Health::Connected { since: last } = watch.get() else {
+        panic!("not connected")
+    };
+    assert!(last > first, "the quiet link was never checked");
+
     // the producer goes quiet, and then every try is refused: the source
     // keeps trying, and says so
     refuse.store(true, Ordering::SeqCst);
