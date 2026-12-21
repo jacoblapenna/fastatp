@@ -1526,6 +1526,15 @@ class PeerApp:
         anything older than the copy is refused, and the handlers hear
         only of records written after it. Where and how the copy is kept
         is the application's.
+
+        A copy that cannot be checked yet, because the producer's DID
+        document cannot be had, raises the resolver's :class:`DIDError`
+        (``DIDNotFound``, ``DIDResolutionTimeout``), not ``RepoError``:
+        keep it and try again. Keeping the copy through an unreachable
+        producer is the source's part: a :class:`WebSocketFrameSource`
+        that failed to open tries again as after a lost connection, and a
+        source of your own that ends instead ends the follow, as any end
+        of its stream does.
         """
         if producer_did in self._followed:
             return
@@ -1547,6 +1556,9 @@ class PeerApp:
             # a saved copy is held instead, and is a floor of its own
             newer_than=newer_than if saved_copy is None else None,
         )
+        # asked through the app at the time, so a handler registered after
+        # the follow began still counts, and a saved copy is asked about
+        mirror._on_deprecated_key = self._ask_deprecated_key
         if saved_copy is not None:
             assert newer_than is not None
             # checked before anything is opened, and the firehose resumes
@@ -1571,9 +1583,6 @@ class PeerApp:
             log.warning(
                 "peerapp: following %s from a saved copy: %s; trying again", producer_did, e
             )
-        # asked through the app at the time, so a handler registered after
-        # the follow began still counts
-        mirror._on_deprecated_key = self._ask_deprecated_key
         task = asyncio.create_task(self._ingest(producer_did, source, mirror))
         self._mirrors[producer_did] = mirror
         self._followed[producer_did] = (task, source)

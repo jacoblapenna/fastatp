@@ -1105,3 +1105,26 @@ async def test_a_current_key_on_a_pushed_proof_never_reaches_the_key_handler():
         assert asked == []
     finally:
         await app.aclose()
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+async def test_a_saved_copy_signed_with_a_deprecated_key_is_asked_about(signing_type_deprecated):
+    from fastatp.repo.sync import FollowStatus
+
+    key = crypto.generate_keypair()
+    repo = await Repo.create(DID, key)
+    await repo.put_record(NSID, "a", _note(0))
+    at = FollowStatus(repo.rev, repo.commit.data)
+    app = await _app(key)
+    asked: list[hooks.DeprecatedKey] = []
+
+    @app.on_deprecated_key("commit")
+    async def decide(seen):
+        asked.append(seen)
+        return False
+
+    with pytest.raises(DeprecatedKeyRefused):
+        await app.follow(DID, source=_Scripted([]), saved_copy=repo.export_car(), newer_than=at)
+    assert asked == [hooks.DeprecatedKey("commit", DID, signing_type_deprecated, "the-next-one")]
+    assert app.mirror(DID) is None
+    await app.aclose()

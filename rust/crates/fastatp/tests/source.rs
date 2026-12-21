@@ -534,5 +534,38 @@ async fn a_follow_starts_from_a_copy_it_saved() {
     ));
     assert!(third.following().is_empty());
     third.close().await;
+
+    // a copy that cannot be checked yet, the producer's document out of
+    // reach, is not refused as a bad copy: it may verify later
+    struct Away;
+    impl fastatp::resolver::Resolver for Away {
+        fn resolve<'a>(
+            &'a self,
+            did: &'a str,
+        ) -> fastatp::BoxFuture<'a, Result<fastatp::dagcbor::Value, fastatp::resolver::ResolveError>>
+        {
+            Box::pin(async move {
+                Err(fastatp::resolver::ResolveError::Unreachable {
+                    did: did.to_owned(),
+                    reason: "out of reach".into(),
+                })
+            })
+        }
+    }
+    // a did:key carries its document in itself, so this producer has one
+    // that must be fetched
+    let web = "did:web:producer.example";
+    let pen = Signer::generate(SIGNING_ALGORITHM);
+    let mut away = Repo::create(web, pen, Storage::memory()).await.unwrap();
+    away.put_record(NOTE, "first", note("kept")).await.unwrap();
+    let kept = away.export_car().unwrap();
+    let there = FollowStatus::new(away.rev(), away.commit().data.clone());
+    let blind = PeerApp::new(PeerServer::new(fresh().await), Away);
+    assert!(matches!(
+        blind.follow_saved_copy(web, source(), &kept, &there).await,
+        Err(AppError::CopyUnchecked(_))
+    ));
+    assert!(blind.following().is_empty());
+    blind.close().await;
     serving.abort();
 }

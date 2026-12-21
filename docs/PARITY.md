@@ -383,7 +383,7 @@ Python to Rust.
 | `PeerApp.follow(firehose_url=)` | `app::PeerApp::follow_url` |  |
 | `PeerApp.follow(start_cursor=)` | `source::WebSocketSource::start_cursor` |  |
 | `PeerApp.follow(newer_than=)` | `app::PeerApp::follow_newer_than` |  |
-| `PeerApp.follow(saved_copy=)` | `app::PeerApp::follow_saved_copy` | Python takes the status saved with the copy as `newer_than` and raises `RepoError` for a copy refused or not at it; Rust takes it as `at` and answers `AppError::CopyRefused` or `AppError::CopyNotAt`. |
+| `PeerApp.follow(saved_copy=)` | `app::PeerApp::follow_saved_copy` | Python takes the status saved with the copy as `newer_than` and raises `RepoError` for a copy refused or not at it, and the resolver's `DIDError` when it cannot be checked yet; Rust takes it as `at` and answers `AppError::CopyRefused`, `AppError::CopyNotAt` or `AppError::CopyUnchecked`. |
 | `PeerApp.follow_status` | `app::PeerApp::follow_status` |  |
 | `PeerApp.follow_health` | `app::PeerApp::follow_health` | Python answers a `SourceHealth` (`state` as text); Rust a `source::Health` enum. |
 | `PeerApp.follow_health_changed` | `app::PeerApp::follow_health_changed` | Both wait until the health is no longer the one given, answer None at once for a producer not followed or a source that keeps no health, and wake with closed when the follow ends. Python takes and answers a `SourceHealth`, Rust a `source::Health`. The source's own wait is Python `FrameSource.health_changed_from`, Rust `source::HealthWatch::changed_from`. |

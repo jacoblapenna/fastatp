@@ -93,7 +93,7 @@ use crate::policy::{
 };
 use crate::proof::{self, Expect, VerifyError};
 use crate::repo::{CommitEvent, Repo};
-use crate::resolver::Resolver;
+use crate::resolver::{ResolveError, Resolver};
 use crate::server::{
     iso, now_iso, now_micros, Hosting, Method, PeerServer, PeerServerError, RepoHandle, Request,
     Response, FIREHOSE_PATH,
@@ -211,7 +211,14 @@ pub enum AppError {
     /// not signed by the producer's key, a tree that does not match its
     /// commit, or older than the state it was given with.
     #[error("the saved copy was refused: {0}")]
-    CopyRefused(#[source] MirrorError),
+    CopyRefused(MirrorError),
+    /// A saved copy given to
+    /// [`follow_saved_copy`](PeerApp::follow_saved_copy) could not be
+    /// checked, because no DID document could be had for the producer.
+    /// The copy may be sound: the cause may pass, and the same copy may
+    /// verify a moment later.
+    #[error("the saved copy could not be checked: {0}")]
+    CopyUnchecked(ResolveError),
     /// A saved copy that verified, at another state than the one it was
     /// given with: the copy and its status were not saved together.
     #[error("the saved copy is at rev {held}, not at {given} as its status says")]
@@ -2060,6 +2067,15 @@ impl PeerApp {
     /// [`follow_newer_than`](Self::follow_newer_than), and the handlers
     /// hear only of records written after it. Where and how the copy is
     /// kept is the application's.
+    ///
+    /// A copy that cannot be checked yet, because the producer's DID
+    /// document cannot be had, is [`AppError::CopyUnchecked`], not
+    /// refused: keep it and try again.
+    ///
+    /// Keeping the copy through an unreachable producer is the source's
+    /// part: [`WebSocketSource`] that failed to open tries again as it
+    /// does after a lost connection. A source of the application's own
+    /// that ends instead ends the follow, as any end of its stream does.
     pub async fn follow_saved_copy(
         &self,
         producer_did: &str,
@@ -2188,7 +2204,10 @@ impl PeerApp {
             mirror
                 .load_checkpoint(car)
                 .await
-                .map_err(AppError::CopyRefused)?;
+                .map_err(|error| match error {
+                    MirrorError::Unresolved(unresolved) => AppError::CopyUnchecked(unresolved),
+                    refused => AppError::CopyRefused(refused),
+                })?;
             let held = mirror.status().map(|status| (status.rev, status.data));
             if held.as_ref() != Some(&(at.rev.clone(), at.data.clone())) {
                 return Err(AppError::CopyNotAt {

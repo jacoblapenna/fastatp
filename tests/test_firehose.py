@@ -13,7 +13,7 @@ import uvicorn
 import websockets
 
 from fastatp import Peer, PeerServer, RepoMirror, build_did_document, crypto
-from fastatp.exceptions import RepoError
+from fastatp.exceptions import DIDNotFound, RepoError
 from fastatp.lex.types import Datetime
 from fastatp.lexicon import Lexicon
 from fastatp.repo.sync import decode_frame
@@ -648,6 +648,20 @@ async def test_a_follow_starts_from_a_copy_it_saved(tmp_path):
         with pytest.raises(RepoError, match="not at 2222222222222"):
             await third.follow(DID, source=source(), saved_copy=car, newer_than=elsewhere)
         assert third.follow_status(DID) is None and third.mirror(DID) is None
+
+        # a copy that cannot be checked yet, the producer's document out of
+        # reach, is not refused as a bad copy: it may verify later
+        own = crypto.generate_keypair("k256")
+        blind = PeerApp(
+            await PeerServer.create(
+                Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own)
+            ),
+            resolver=lambda did: asyncio.sleep(0, None),
+        )
+        apps.append(blind)
+        with pytest.raises(DIDNotFound):
+            await blind.follow(DID, source=source(), saved_copy=car, newer_than=at)
+        assert blind.mirror(DID) is None
     finally:
         for each in apps:
             await each.aclose()
