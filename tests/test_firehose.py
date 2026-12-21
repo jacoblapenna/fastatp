@@ -787,3 +787,14 @@ async def test_a_driver_waits_for_a_followed_copy_to_change_with_no_timer(tmp_pa
             assert await asyncio.wait_for(waiting, 2) is None, end
         finally:
             await peer.aclose()
+
+
+def test_a_source_out_of_reach_for_days_keeps_its_backoff():
+    from fastatp.peerapp import _backoff
+
+    assert 1.0 <= _backoff(0, 64.0) <= 1.5
+    assert 64.0 <= _backoff(10, 64.0) <= 64.5
+    # past a thousand failed tries in a row, the doubling no longer
+    # overflows a float
+    assert 64.0 <= _backoff(5000, 64.0) <= 64.5
+    assert 0.1 <= _backoff(5000, 0.1) <= 0.6

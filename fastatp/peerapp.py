@@ -479,7 +479,7 @@ class WebSocketFrameSource(FrameSource):
             while not self._closed:
                 # capped exponential backoff with jitter; resumes at
                 # self.cursor, which advance() has been keeping fresh
-                delay = min(2.0**attempt, self.max_backoff) + random.uniform(0, 0.5)
+                delay = _backoff(attempt, self.max_backoff)
                 attempt += 1
                 await asyncio.sleep(delay)
                 try:
@@ -610,6 +610,14 @@ class MirrorView:
 
     def __repr__(self) -> str:
         return f"MirrorView({self.did!r}, rev={self.rev!r}, records={len(self._mirror.entries)})"
+
+
+def _backoff(attempt: int, max_backoff: float) -> float:
+    """How long to wait before try ``attempt`` (from 0): doubling from a
+    second up to ``max_backoff``, with up to half a second of jitter. The
+    doubling stops at 2**16, as the Rust source's does, so a producer out
+    of reach for days never overflows it."""
+    return min(2.0 ** min(attempt, 16), max_backoff) + random.uniform(0, 0.5)
 
 
 def _host_port(url: str) -> tuple[str, int, bool]:

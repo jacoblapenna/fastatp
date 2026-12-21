@@ -60,6 +60,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A Python `WebSocketFrameSource` that failed to reach its producer
+  more than about a thousand times in a row (some eighteen hours at the
+  default 64 s ceiling) crashed with `OverflowError` working out its
+  next wait, which ended the follow. The doubling now stops at 2**16, as
+  the Rust source's always has.
+
 - A firehose source no longer says it lost a producer that was only
   quiet. When nothing came for `recv_timeout`, Rust `WebSocketSource` and
   Python `WebSocketFrameSource` reported `Lost` (`attempts: 1`, "no frame
