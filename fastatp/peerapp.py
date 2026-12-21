@@ -1660,7 +1660,8 @@ class PeerApp:
         that held nothing yet), and answer with the rev it holds then: at
         once if it already differs, so a change between reading and
         waiting is never missed. A driver waits on this and on whatever
-        else it waits for, with no timer to look again.
+        else it waits for, with no timer to look again. A follow that holds
+        nothing yet answers once it adopts a state, whatever ``since`` is.
 
         It is woken by every state the follow adopts, whatever brought it
         (an event, a ``#sync``, a checkpoint), and so by a record deleted
@@ -1680,7 +1681,9 @@ class PeerApp:
             if over.is_set():
                 return None
             rev = self._mirrors[producer_did].rev
-            if rev != since:
+            # a follow that holds nothing yet has nothing to answer with,
+            # whatever rev was seen before
+            if rev is not None and rev != since:
                 return rev
             moved = asyncio.ensure_future(self._copy_moved[producer_did].wait())
             ended = asyncio.ensure_future(over.wait())

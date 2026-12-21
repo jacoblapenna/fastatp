@@ -2150,7 +2150,8 @@ impl PeerApp {
     /// that held nothing yet), and answer with the rev it holds then: at
     /// once if it already differs, so a change between reading and
     /// waiting is never missed. A driver waits on this and on whatever
-    /// else it waits for, with no timer to look again.
+    /// else it waits for, with no timer to look again. A follow that holds
+    /// nothing yet answers once it adopts a state, whatever `since` is.
     ///
     /// It is woken by every state the follow adopts, whatever brought it
     /// (an event, a `#sync`, a checkpoint), and so by a record deleted as
@@ -2717,7 +2718,13 @@ impl Held {
         let mut seen = self.0.subscribe();
         let now = seen
             .wait_for(|now| {
-                now.over || now.status.as_ref().map(|status| status.rev.as_str()) != since
+                // a follow that holds nothing yet has nothing to answer
+                // with, whatever rev was seen before
+                now.over
+                    || now
+                        .status
+                        .as_ref()
+                        .is_some_and(|status| Some(status.rev.as_str()) != since)
             })
             .await
             .ok()?;

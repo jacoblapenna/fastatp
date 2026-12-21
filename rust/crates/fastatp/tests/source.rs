@@ -662,6 +662,13 @@ async fn a_driver_waits_for_a_followed_copy_to_change_with_no_timer() {
         let app = PeerApp::new(PeerServer::new(fresh().await), KeyResolver);
         let (source, ending) = Silent::new(end == "a fault");
         app.follow(&producer, source).await.unwrap();
+        // holding nothing yet, it waits, whatever rev was seen before
+        assert!(tokio::time::timeout(
+            Duration::from_millis(50),
+            app.follow_changed(&producer, Some("3jzfcijpj2z2a"))
+        )
+        .await
+        .is_err());
         let waiting = app.follow_changed(&producer, None);
         let (woken, ()) = tokio::join!(within(waiting), async {
             tokio::time::sleep(Duration::from_millis(50)).await;

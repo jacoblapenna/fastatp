@@ -772,6 +772,9 @@ async def test_a_driver_waits_for_a_followed_copy_to_change_with_no_timer(tmp_pa
         source = Mute(fails=end == "a fault")
         try:
             await peer.follow(DID, source=source)
+            # holding nothing yet, it waits, whatever rev was seen before
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(peer.follow_changed(DID, "3jzfcijpj2z2a"), 0.05)
             waiting = asyncio.create_task(peer.follow_changed(DID, None))
             await asyncio.sleep(0.05)
             assert not waiting.done()
