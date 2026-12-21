@@ -14,8 +14,9 @@ use fastatp::mirror::RepoMirror;
 use fastatp::repo::Repo;
 use fastatp::resolver::KeyResolver;
 use fastatp::server::{Hosting, PeerServer, FIREHOSE_PATH};
-use fastatp::source::{FrameSource, WebSocketSource};
+use fastatp::source::{FrameSource, Health, HealthWatch, SourceError, WebSocketSource};
 use fastatp::storage::Storage;
+use fastatp::BoxFuture;
 use fastatp_core::sync::decode_frame;
 use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
@@ -117,7 +118,6 @@ async fn a_source_reads_a_repo_over_connections_it_is_handed() {
 #[tokio::test]
 async fn a_source_says_when_it_lost_the_producer_and_why() {
     use fastatp::app::PeerApp;
-    use fastatp::source::Health;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     let pen = Signer::generate(SIGNING_ALGORITHM);
@@ -238,19 +238,24 @@ async fn a_source_says_when_it_lost_the_producer_and_why() {
         app.follow_health(&did),
         Some(Health::Connected { .. })
     ));
-    // and what it says once the producer is lost and every try refused
+    // and what it says once the producer is lost and every try refused,
+    // waited for rather than looked at again and again
     refuse.store(true, Ordering::SeqCst);
     let lost = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut seen = app.follow_health(&did).unwrap();
         loop {
-            if let Some(Health::Lost {
+            seen = app
+                .follow_health_changed(&did, &seen)
+                .await
+                .expect("still followed");
+            if let Health::Lost {
                 attempts, reason, ..
-            }) = app.follow_health(&did)
+            } = &seen
             {
                 if reason.contains("refused by the test") {
-                    return attempts;
+                    return *attempts;
                 }
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -258,4 +263,108 @@ async fn a_source_says_when_it_lost_the_producer_and_why() {
     assert!(lost >= 1, "{lost}");
     app.close().await;
     serving.abort();
+}
+
+/// A source of the builder's own that is connected, sends nothing, and
+/// says nothing when it is closed.
+struct Silent(HealthWatch);
+
+impl FrameSource for Silent {
+    fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
+        self.0.connected();
+        Box::pin(async { Ok(()) })
+    }
+
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn close(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn health(&self) -> Option<HealthWatch> {
+        Some(self.0.clone())
+    }
+}
+
+#[tokio::test]
+async fn a_driver_waits_for_a_change_of_health_with_no_timer() {
+    use fastatp::app::PeerApp;
+
+    async fn within<T>(wait: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .expect("the wait was never woken")
+    }
+
+    // a wait is woken by the change, and answers with what it is now
+    let watch = HealthWatch::new();
+    let seen = watch.get();
+    let (now, ()) = tokio::join!(within(watch.changed_from(&seen)), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        watch.failed("refused");
+    });
+    assert!(matches!(now, Health::Lost { attempts: 1, .. }));
+    // a change made before the wait began is not missed
+    let stale = Health::Idle;
+    assert!(matches!(
+        within(watch.changed_from(&stale)).await,
+        Health::Lost { .. }
+    ));
+    // each try that fails is a change of its own
+    let seen = watch.get();
+    let (now, ()) = tokio::join!(within(watch.changed_from(&seen)), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        watch.failed("refused again");
+    });
+    assert!(matches!(now, Health::Lost { attempts: 2, .. }));
+    // and a wait nothing changes for is still waiting
+    let seen = watch.get();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), watch.changed_from(&seen))
+            .await
+            .is_err()
+    );
+
+    // a PeerApp's follow: none to wait on when not followed, and a wait on
+    // one the app ends is woken with Closed, though the source said nothing
+    let pen = Signer::generate(SIGNING_ALGORITHM);
+    let own = Repo::create(pen.did_key(), pen, Storage::memory())
+        .await
+        .unwrap();
+    let app = PeerApp::new(PeerServer::new(own), KeyResolver);
+    let producer = Signer::generate(SIGNING_ALGORITHM).did_key();
+    assert_eq!(
+        app.follow_health_changed(&producer, &Health::Idle).await,
+        None
+    );
+    app.follow(&producer, Silent(HealthWatch::new()))
+        .await
+        .unwrap();
+    let seen = app.follow_health(&producer).unwrap();
+    assert!(matches!(seen, Health::Connected { .. }));
+    let (woken, ()) = tokio::join!(within(app.follow_health_changed(&producer, &seen)), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        app.close().await;
+    });
+    assert_eq!(woken, Some(Health::Closed));
+    assert_eq!(app.follow_health(&producer), None);
+
+    // and the same for one the builder unfollows
+    let pen = Signer::generate(SIGNING_ALGORITHM);
+    let own = Repo::create(pen.did_key(), pen, Storage::memory())
+        .await
+        .unwrap();
+    let app = PeerApp::new(PeerServer::new(own), KeyResolver);
+    app.follow(&producer, Silent(HealthWatch::new()))
+        .await
+        .unwrap();
+    let seen = app.follow_health(&producer).unwrap();
+    let (woken, ()) = tokio::join!(within(app.follow_health_changed(&producer, &seen)), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        app.unfollow(&producer).await;
+    });
+    assert_eq!(woken, Some(Health::Closed));
+    app.close().await;
 }
