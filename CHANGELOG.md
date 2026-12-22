@@ -30,6 +30,19 @@ To upgrade safely within one minor line, pin with `~=`, for example
   followed copy lists a collection's records as a repo does: Rust
   `RepoMirror::list_records`, and Python `RepoMirror.list_records` and
   `MirrorView.list_records`.
+- A handle resolves to a DID, checked both ways: Rust
+  `handle::HandleResolver` and Python `HandleResolver` resolve a domain to
+  the DID it names (a `did=` DNS TXT record at `_atproto.<handle>`, or
+  `https://<handle>/.well-known/atproto-did`) only when that DID's document
+  claims `at://<handle>` back, and `handle_of` gives the handle a DID goes
+  by. DNS is asked of the servers the system is configured with, never
+  one the package names: Python asks it by default (dnspython, now a
+  dependency), and Rust when given `.dns(handle::SystemDns::new()?)` (the
+  `http` feature, on hickory-resolver). Either lookup can be replaced, and
+  the resolver's `host_policy` keeps its HTTPS GET from the hosts it
+  refuses by name. An
+  identity claims a handle with Rust `DocumentBuilder::handle` or Python
+  `Identity.pretty_document(handle=)`.
 - A peer server answers the two routes a relay asks a host for. Every
   repo answers `com.atproto.sync.getRepoStatus`: whether it is active
   here, as its last `#account` frame said, the reason when not, and its

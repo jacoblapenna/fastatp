@@ -58,6 +58,8 @@ dependencies = [
     "starlette>=0.37",
     "pydantic>=2.0",
     "cryptography>=50",
+    # a handle's DNS TXT record, asked of the system's own resolver
+    "dnspython>=2.6",
     "httpx>=0.27",
     # httpx's own HTTP/1.1 parser, named because a firehose source given a
     # connector fetches its checkpoint over that connection with it
