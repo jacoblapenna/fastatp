@@ -139,14 +139,22 @@ fn blob(entries: &serde_json::Map<String, serde_json::Value>) -> Result<(), Json
             return Err(JsonError::BadType(format!("a blob is missing {key:?}")));
         }
     }
-    if !entries["mimeType"].is_string() {
+    if !entries["mimeType"]
+        .as_str()
+        .is_some_and(|mime| !mime.is_empty())
+    {
         return Err(JsonError::BadType(
-            "a blob's mimeType must be a string".into(),
+            "a blob's mimeType must be a non-empty string".into(),
         ));
     }
     if !(entries["size"].is_i64() || entries["size"].is_u64()) {
         return Err(JsonError::BadType(
             "a blob's size must be an integer".into(),
+        ));
+    }
+    if entries["size"].as_i64().is_some_and(|size| size < 0) {
+        return Err(JsonError::BadType(
+            "a blob's size may not be negative".into(),
         ));
     }
     Ok(())
@@ -233,6 +241,10 @@ mod tests {
             serde_json::json!({"$type": "blob", "mimeType": "text/plain", "size": 2}),
             serde_json::json!({"$type": "blob", "ref": {"$link": cid}, "mimeType": 1, "size": 2}),
             serde_json::json!({"$type": "blob", "ref": {"$link": cid}, "mimeType": "a/b", "size": "2"}),
+            // the data-model spec: a size is never negative, a mimeType
+            // never empty
+            serde_json::json!({"$type": "blob", "ref": {"$link": cid}, "mimeType": "a/b", "size": -1}),
+            serde_json::json!({"$type": "blob", "ref": {"$link": cid}, "mimeType": "", "size": 2}),
         ] {
             assert!(to_value(&bad).is_err(), "{bad} was read");
         }

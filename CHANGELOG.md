@@ -237,6 +237,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- Data may nest 256 levels deep, the atproto reference's limit on what a
+  record holds (`MAX_CBOR_NESTED_LEVELS`), where FastATP stopped at 128 and
+  refused records a reference PDS writes. Both directions, both languages.
+- A blob's `size` may not be negative and its `mimeType` may not be empty,
+  as the data-model spec says and the Go reference checks. Refused by the
+  data model and by Lexicon validation, in both languages. The legacy blob
+  form, which records no size, is still read.
+- A CID string over 256 characters and a multikey over 4,096 are refused
+  before they are decoded. The TypeScript reference stops a multikey at
+  128 characters, which an ML-DSA-87 key exceeds, so FastATP keeps Go's
+  limit.
 - The continuity resolver checks a self-certifying DID against its own
   chain, in both languages. A `did:web:<host>:<slug>` whose slug has the
   shape of a continuity slug, and whose document advertises no twin, is

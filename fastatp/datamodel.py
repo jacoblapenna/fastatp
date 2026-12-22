@@ -15,6 +15,10 @@ from typing import Any
 from fastatp.cid import CID
 from fastatp.exceptions import DataModelError
 
+#: How many arrays and maps may sit inside one another: the core's
+#: ``dagcbor::MAX_DEPTH``, the atproto reference's ``MAX_CBOR_NESTED_LEVELS``.
+MAX_DEPTH = 256
+
 __all__ = ["blob_refs", "from_json", "to_json"]
 
 
@@ -40,14 +44,16 @@ def _validate_blob(obj: dict[str, Any]) -> None:
     for key in ("ref", "mimeType", "size"):
         if key not in obj:
             raise DataModelError(f"blob is missing required field {key!r}")
-    if not isinstance(obj["mimeType"], str):
-        raise DataModelError("blob mimeType must be a string")
+    if not isinstance(obj["mimeType"], str) or not obj["mimeType"]:
+        raise DataModelError("blob mimeType must be a non-empty string")
     if not isinstance(obj["size"], int) or isinstance(obj["size"], bool):
         raise DataModelError("blob size must be an integer")
+    if obj["size"] < 0:
+        raise DataModelError("blob size may not be negative")
 
 
 def _from_json(obj: Any, depth: int) -> Any:
-    if depth > 128:
+    if depth > MAX_DEPTH:
         raise DataModelError("data is nested too deeply")
     if obj is None or isinstance(obj, (bool, str)):
         return obj
@@ -93,7 +99,7 @@ def from_json(obj: Any) -> Any:
 
 
 def _to_json(obj: Any, depth: int) -> Any:
-    if depth > 128:
+    if depth > MAX_DEPTH:
         raise DataModelError("data is nested too deeply")
     if isinstance(obj, CID):
         return {"$link": obj.encode()}

@@ -479,6 +479,15 @@ class Blob(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _normalize_legacy(cls, v: Any) -> Any:
+        if isinstance(v, dict):
+            # the data-model spec: a mimeType is never empty, and a typed
+            # blob's size is never negative (the legacy form, below, has no
+            # size, which is read as -1)
+            if v.get("mimeType") == "" or v.get("mime_type") == "":
+                raise ValueError("blob mimeType may not be empty")
+            size = v.get("size")
+            if isinstance(size, int) and not isinstance(size, bool) and size < 0:
+                raise ValueError("blob size may not be negative")
         if isinstance(v, dict) and "$type" not in v and "cid" in v and "mimeType" in v:
             # deprecated pre-typed blob form; size is unknown in that format
             return {

@@ -65,8 +65,10 @@ pub enum DagCborError {
 /// of nested array heads from an untrusted peer would overflow the stack.
 /// The JSON face of the data model (`fastatp/datamodel.py`) has the same
 /// limit, and both directions hold it: a peer does not encode what another
-/// peer would refuse to decode.
-pub const MAX_DEPTH: usize = 128;
+/// peer would refuse to decode. It is the atproto reference's limit on what
+/// a record may hold (`MAX_CBOR_NESTED_LEVELS` in `@atproto/lex-data`), so
+/// whatever a reference PDS writes, a FastATP peer reads.
+pub const MAX_DEPTH: usize = 256;
 
 /// A tree in the atproto data model.
 ///
