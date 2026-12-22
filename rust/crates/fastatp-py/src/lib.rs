@@ -106,6 +106,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(resolve::shelf_size_refusal, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::shelf_refusal, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::shelf_admit, module)?)?;
+    module.add_function(wrap_pyfunction!(resolve::shelf_document_json, module)?)?;
+    module.add_function(wrap_pyfunction!(resolve::shelf_route_path, module)?)?;
+    module.add_function(wrap_pyfunction!(resolve::shelf_handle_answer, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::shelf_rollback_refusal, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_constants, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_require, module)?)?;

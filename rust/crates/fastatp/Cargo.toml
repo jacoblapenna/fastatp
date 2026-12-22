@@ -107,6 +107,12 @@ required-features = ["http", "axum"]
 name = "hosted_peer"
 required-features = ["axum"]
 
+[[example]]
+name = "device_fleet"
+required-features = ["http", "axum"]
+# run as a test too: `cargo test` plays the demo end to end
+test = true
+
 [dev-dependencies]
 pollster = "1.0"
 # the example's listener; the crate's own axum has no server in it

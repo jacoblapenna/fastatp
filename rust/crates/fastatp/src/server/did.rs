@@ -1,6 +1,7 @@
 //! [`DidServer`]: DID documents and continuity chains over HTTP.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 use fastatp_core::continuity::Chain;
@@ -27,6 +28,12 @@ pub trait DidSource: Send + Sync {
     /// A source with no chains leaves this as it is.
     fn chain<'a>(&'a self, slug: &'a str) -> BoxFuture<'a, Result<Option<Chain>, StorageError>> {
         let _ = slug;
+        Box::pin(async { Ok(None) })
+    }
+
+    /// The DID `/.well-known/atproto-did` answers with, when the domain's
+    /// DID claims a handle. A source with no handle leaves this as it is.
+    fn handle(&self) -> BoxFuture<'_, Result<Option<String>, StorageError>> {
         Box::pin(async { Ok(None) })
     }
 }
@@ -63,6 +70,7 @@ pub struct Documents {
 struct Held {
     documents: HashMap<String, Value>,
     chains: HashMap<String, Chain>,
+    handle: Option<String>,
 }
 
 impl Documents {
@@ -87,7 +95,16 @@ impl Documents {
     /// its `did:web` at the root, and its twin's document and chain under
     /// the twin's slug. Call it again after a rotation.
     pub fn publish(&self, identity: &Identity) -> Result<(), IdentityError> {
-        let pretty = identity.pretty_document()?;
+        self.publish_with(identity, identity.pretty_document()?)
+    }
+
+    /// [`publish`](Self::publish), with the root document built by the
+    /// caller from [`Identity::document_builder`]: one that names where the
+    /// repo is served (`pds_endpoint`) or claims a handle (`handle`). When
+    /// it claims a handle, `/.well-known/atproto-did` answers with the DID.
+    /// Call it again after a rotation, with the document built again.
+    pub fn publish_with(&self, identity: &Identity, pretty: Value) -> Result<(), IdentityError> {
+        let handle = shelf::handle_answer(&pretty);
         let twin = match identity.chain() {
             Some(chain) => Some((chain.slug().map_err(IdentityError::from)?, chain.clone())),
             None => None,
@@ -95,11 +112,90 @@ impl Documents {
         // one write: a reader never sees the new key beside the old chain
         let mut held = self.write();
         held.documents.insert(String::new(), pretty);
+        held.handle = handle;
         if let Some((slug, chain)) = twin {
             held.documents.insert(slug.clone(), chain.head().clone());
             held.chains.insert(slug, chain);
         }
         Ok(())
+    }
+
+    /// Write every file this table serves into `dir`, at the paths a server
+    /// answers them under and with the same bytes: `.well-known/did.json`,
+    /// `<slug>/did.json`, `<slug>/chain.json`, and
+    /// `.well-known/atproto-did` when the domain's DID claims a handle. A
+    /// static host serving `dir` answers every identity lookup as the peer
+    /// would, so a peer behind something private can keep its DID lookups
+    /// off its own network. Export again after a rotation. Answers the
+    /// files written, and removes a handle file the domain's DID no
+    /// longer claims. A path that is not plain name segments (ASCII
+    /// letters, digits, `.`, `_`, `-`; never `.` or `..`) is
+    /// [`std::io::ErrorKind::InvalidInput`], and nothing is written. A
+    /// directory inside `dir` that is a link is the operator's own layout,
+    /// and is followed; a file is written whole and moved into place, so a
+    /// file that was a link becomes a file.
+    pub fn export(&self, dir: impl AsRef<std::path::Path>) -> std::io::Result<Vec<PathBuf>> {
+        let files: Vec<(String, Vec<u8>)> = {
+            let held = self.read();
+            let documents = held.documents.iter().map(|(slug, document)| {
+                let path = shelf::route_path(&DidRoute::Document(slug.clone()));
+                (path, shelf::document_json(document))
+            });
+            let chains = held.chains.iter().map(|(slug, chain)| {
+                let path = shelf::route_path(&DidRoute::Chain(slug.clone()));
+                (path, shelf::document_json(&chain.to_value()))
+            });
+            let handle = held.handle.iter().map(|did| {
+                let path = shelf::route_path(&DidRoute::Handle);
+                (path, did.clone().into_bytes())
+            });
+            documents.chain(chains).chain(handle).collect()
+        };
+        let dir = dir.as_ref();
+        // every path is plain name segments, so no slug can name a parent,
+        // a root or a drive on any platform
+        let plain = |segment: &str| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        };
+        let crooked = files
+            .iter()
+            .find(|(path, _)| !path.trim_start_matches('/').split('/').all(plain));
+        if let Some((path, _)) = crooked {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{path} is not plain name segments"),
+            ));
+        }
+        let mut written = Vec::with_capacity(files.len());
+        for (path, bytes) in files {
+            let file = dir.join(path.trim_start_matches('/'));
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            // written whole, then moved into place: a static host serving
+            // `dir` never hands out half a document
+            let partial = file.with_extension("partial");
+            std::fs::write(&partial, bytes)?;
+            std::fs::rename(&partial, &file)?;
+            written.push(file);
+        }
+        // a handle no longer claimed must not go on being answered by a
+        // static host, as the live server stops answering it
+        let handle_path = shelf::route_path(&DidRoute::Handle);
+        let handle_file = dir.join(handle_path.trim_start_matches('/'));
+        if !written.contains(&handle_file) {
+            match std::fs::remove_file(&handle_file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        written.sort();
+        Ok(written)
     }
 
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, Held> {
@@ -123,6 +219,10 @@ impl DidSource for Documents {
     fn chain<'a>(&'a self, slug: &'a str) -> BoxFuture<'a, Result<Option<Chain>, StorageError>> {
         Box::pin(async move { Ok(self.read().chains.get(slug).cloned()) })
     }
+
+    fn handle(&self) -> BoxFuture<'_, Result<Option<String>, StorageError>> {
+        Box::pin(async move { Ok(self.read().handle.clone()) })
+    }
 }
 
 impl ShelfStore for Documents {
@@ -144,6 +244,9 @@ impl<S: DidSource + ?Sized> DidSource for Arc<S> {
     }
     fn chain<'a>(&'a self, slug: &'a str) -> BoxFuture<'a, Result<Option<Chain>, StorageError>> {
         (**self).chain(slug)
+    }
+    fn handle(&self) -> BoxFuture<'_, Result<Option<String>, StorageError>> {
+        (**self).handle()
     }
 }
 
@@ -234,6 +337,7 @@ impl DidServer {
             Method::Get => match shelf::did_route(&request.path) {
                 Some(DidRoute::Document(slug)) => self.document(&slug).await,
                 Some(DidRoute::Chain(slug)) => self.chain(&slug).await,
+                Some(DidRoute::Handle) => self.handle_did().await,
                 None => not_found("nothing is served at this path"),
             },
             Method::Post if request.path == SHELF_INTAKE_PATH && self.shelf.is_some() => {
@@ -251,8 +355,7 @@ impl DidServer {
 
     async fn document(&self, slug: &str) -> Response {
         match self.source.document(slug).await {
-            Ok(Some(document)) => Response::json(200, &json::from_value(&document))
-                .with_header("cache-control", CACHE_CONTROL),
+            Ok(Some(document)) => served(&document),
             Ok(None) => not_found("no DID document for this path"),
             Err(error) => unavailable(&error),
         }
@@ -260,9 +363,21 @@ impl DidServer {
 
     async fn chain(&self, slug: &str) -> Response {
         match self.source.chain(slug).await {
-            Ok(Some(chain)) => Response::json(200, &json::from_value(&chain.to_value()))
-                .with_header("cache-control", CACHE_CONTROL),
+            Ok(Some(chain)) => served(&chain.to_value()),
             Ok(None) => not_found("no continuity chain for this path"),
+            Err(error) => unavailable(&error),
+        }
+    }
+
+    async fn handle_did(&self) -> Response {
+        match self.source.handle().await {
+            Ok(Some(did)) => Response {
+                status: 200,
+                headers: vec![("content-type", "text/plain; charset=utf-8".to_owned())],
+                body: did.into_bytes(),
+            }
+            .with_header("cache-control", CACHE_CONTROL),
+            Ok(None) => not_found("this domain's DID claims no handle"),
             Err(error) => unavailable(&error),
         }
     }
@@ -336,6 +451,16 @@ impl DidServer {
             locks.remove(slug);
         }
     }
+}
+
+/// A document or a chain log, as every server and export writes it.
+fn served(value: &Value) -> Response {
+    Response {
+        status: 200,
+        headers: vec![("content-type", "application/json".to_owned())],
+        body: shelf::document_json(value),
+    }
+    .with_header("cache-control", CACHE_CONTROL)
 }
 
 fn not_found(message: &str) -> Response {

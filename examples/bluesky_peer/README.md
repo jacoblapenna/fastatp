@@ -26,16 +26,15 @@ rule).
 ## Topology (reference deployment)
 
 ```
-      static identity (any CDN / Pages — survives peer downtime)
-        https://alice.example.com/.well-known/did.json
-        https://alice.example.com/.well-known/atproto-did
-        https://alice.example.com/<slug>/did.json     <- the continuity twin
-        https://alice.example.com/<slug>/chain.json   <- FastATP peers verify this;
-                                                         the network sees the DID doc
-                       │ serviceEndpoint
-                       ▼
-      your peer (any always-on box, reachable via any https tunnel)
-        peer.py — PeerServer
+      your peer at https://alice.example.com (any always-on box, reachable
+      via any https tunnel): peer.py — PeerServer
+        identity documents, served by the peer itself
+          /.well-known/did.json
+          /.well-known/atproto-did
+          /<slug>/did.json        <- the continuity twin
+          /<slug>/chain.json      <- FastATP peers verify this;
+                                     the network sees the DID doc
+        repos
           ├─ did:web:alice.example.com          PUBLIC  (the persona; Bluesky sees this)
           └─ did:web:alice.example.com:<slug>   GATED   (internal agents; never announced)
                        ▲
@@ -48,40 +47,58 @@ rule).
 - The DID document's `serviceEndpoint` may be ANY https host: Cloudflare
   Tunnel serves a custom hostname, Tailscale Funnel a `*.ts.net` one.
   Identity is not tied to the tunnel vendor. WebSockets pass through both.
-- The static artifacts mean **no DIDServer process is required**: `PeerServer`
-  is the only process you run.
+- The peer serves its own identity documents, so **`PeerServer` is the only
+  process you run** and the domain needs no other website. A peer behind
+  something private, or one that should answer DID lookups while it is
+  down, exports the same files instead (`bootstrap_identity.py --out`) for
+  any static host (a CDN, Pages, a bucket) at the domain; the document's
+  `serviceEndpoint` (`--pds`) then names wherever the peer is reachable.
 
 ## Runbook
 
-### 1. Mint the identity + static artifacts
+### 1. Mint the identity
 
 ```
-python bootstrap_identity.py --domain alice.example.com \
-    --pds https://YOUR-TUNNEL-HOSTNAME --state ./state --out ./static
+python bootstrap_identity.py --domain alice.example.com --state ./state
 ```
 
 Store the printed rotation pen COLD (it is shown exactly once; it is your
 recovery authority, and single-use: a rotation spends it and prints the next
-one). Host `./static/` as the SITE ROOT of
-`https://alice.example.com/` (e.g. Cloudflare Pages) — it contains
-`.well-known/` and the twin's `<slug>/` directory. The signing pen never
-leaves `./state/`.
+one). The signing pen never leaves `./state/`.
+
+The peer (step 3) serves the identity's documents itself. To host them
+elsewhere instead, export them. `bootstrap_identity.py` mints only when
+`./state/identity.json` is absent: run again on the same state directory,
+it opens the identity there and mints nothing, so the export can come later.
+
+```
+python bootstrap_identity.py --domain alice.example.com --state ./state \
+    --pds https://YOUR-TUNNEL-HOSTNAME --out ./static
+```
+
+and host `./static/` as the SITE ROOT of `https://alice.example.com/` (e.g.
+Cloudflare Pages): it holds `.well-known/` and the twin's `<slug>/`
+directory, the same bytes the peer would serve.
 
 ### 2. Wire the handle
 
 The handle IS the domain. Publish ONE of (they must agree with the DID):
 
 - DNS TXT: `_atproto.alice.example.com` → `did=did:web:alice.example.com`
-- or serve the emitted `.well-known/atproto-did` file (step 1 already put it
-  in `./static/`).
+- or the `.well-known/atproto-did` file, which the peer serves (or the
+  export in step 1 wrote into `./static/`).
 
 Both directions must agree or the account shows as `invalid handle`.
 
 ### 3. Run the peer behind the tunnel
 
 ```
-python peer.py --domain alice.example.com --state ./state --port 8100
+python peer.py --domain alice.example.com --state ./state --port 8100 \
+    [--pds https://YOUR-TUNNEL-HOSTNAME]
 ```
+
+`--pds` is where the DID document says the repo is served; it defaults to
+`https://alice.example.com`, the peer serving its own domain.
 
 Point your tunnel's https hostname at `127.0.0.1:8100`. Verify locally with
 Bluesky's own tooling (Go): `goat repo export <your-hostname>` and
@@ -136,10 +153,13 @@ and the commit emits on the public firehose for the relay to index.
   PDS hostnames; if indexing stalls after `requestCrawl`, that is the first
   thing to check (then `#account` visibility — this peer emits it).
 - Rotation: with the peer stopped, run
-  `python ../hygiene/rotate.py --state ./state --pds https://YOUR-TUNNEL-HOSTNAME --out ./static`
+  `python ../hygiene/rotate.py --state ./state`
   (or call `await identity.rotate(..., next_rotation_keys=[...])` yourself).
-  It writes fresh static artifacts (did.json + chain.json) into `--out`;
-  republish them, and see `../hygiene/README.md` for the full runbook.
+  The peer serves the new documents when it restarts. If a static host
+  serves them, run
+  `python ../hygiene/rotate.py --state ./state --pds https://YOUR-TUNNEL-HOSTNAME --out ./static`
+  instead, which exports them again, and republish `./static/`. See
+  `../hygiene/README.md` for the full runbook.
 
 ## What is deliberately absent
 

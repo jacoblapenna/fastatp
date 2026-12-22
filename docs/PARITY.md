@@ -100,8 +100,15 @@ Python to Rust.
 | `Identity.peer(accept_algorithms=)` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
 | `Identity.pretty_document` | `identity::Identity::pretty_document` |  |
 | `Identity.pretty_document(handle=)` | `did::DocumentBuilder::handle` | On `Identity::document_builder`. |
+| `Identity.pretty_document(pds_endpoint=)` | `did::DocumentBuilder::pds_endpoint` |  |
 | `Identity.repo` | `identity::Identity::repo`, `identity::Identity::repo_mut` |  |
 | `Identity.rotate` | `identity::Identity::rotate` |  |
+| `IdentityDocuments` | `server::Documents` | Python names it for what it holds; Rust's is also the in-memory `DidSource` and `ShelfStore` of a `DidServer`. |
+| `IdentityDocuments.publish` | `server::Documents::publish` |  |
+| `IdentityDocuments.publish(document=)` | `server::Documents::publish_with` |  |
+| `IdentityDocuments.answer` | `server::DidSource::document`, `server::DidSource::chain`, `server::DidSource::handle` | Python answers the bytes served at a path; Rust answers each document as a value, and its `DidServer` writes the same bytes. |
+| `IdentityDocuments.export` | `server::Documents::export` |  |
+| `IdentityDocuments.serve` | `server::DidServer::handle` |  |
 | `Identity.rotation_private_key` | `identity::Identity::take_rotation_private_key` | Taken once in Rust, so the key is not left in memory. |
 | `Identity.signer` | `identity::Identity::signer` |  |
 | `Identity.signing_key` | `identity::Identity::signer` | Rust has the signer alone; a software signer gives its key with `Signer::software_key`. |
@@ -294,6 +301,7 @@ Python to Rust.
 | `PeerServer(proxy_warn_threshold=)` | `server::PeerServer::on_refused_read` | See `warn_on_proxy=`. |
 | `PeerServer(public=)` | `server::PeerServerBuilder::gated` | Rust's primary is public unless `gated()` is called; Python's unless `public=False`. |
 | `PeerServer(describe_server=)` | `server::PeerServerBuilder::describe_server` | A DID that is not one is refused when given: Python raises `ValueError`, Rust returns `PeerServerError::NotADid`. |
+| `PeerServer(identity_documents=)` | `server::PeerServerBuilder::identity_documents` |  |
 | `PeerServer.apply_writes` | `server::RepoHandle::apply_writes` | On the handle of the server's own repo, `PeerServer::primary()`. |
 | `PeerServer.create` | `server::PeerServer::new`, `server::PeerServer::builder` |  |
 | `PeerServer.create(repo=)` | `server::PeerServer::new` | Always given in Rust. |

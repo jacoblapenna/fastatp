@@ -152,13 +152,19 @@ def build_genesis(
 
 
 def build_pretty(
-    domain: str, signing_key: AnyPublicKey, twin_did: str, *, handle: str | None = None
+    domain: str,
+    signing_key: AnyPublicKey,
+    twin_did: str,
+    *,
+    handle: str | None = None,
+    pds_endpoint: str | None = None,
 ) -> DIDDocument:
     """The pretty ``did:web:<domain>`` document: same signing key, ``alsoKnownAs
     -> twin``. Its keys MUST match the chain head (the resolver enforces).
 
     ``handle`` is claimed ahead of the twin as ``at://<handle>``, lower-cased;
-    a name that is not a handle raises ``HandleError``."""
+    a name that is not a handle raises ``HandleError``. ``pds_endpoint`` names
+    where the DID's repo is served (its ``#atproto_pds`` service)."""
     names = [twin_did]
     if handle is not None:
         names.insert(0, "at://" + _core.handle_normalize(handle))
@@ -166,6 +172,7 @@ def build_pretty(
         did=_pretty_did(domain),
         signing_key=signing_key,
         also_known_as=names,
+        pds_endpoint=pds_endpoint,
     )
 
 
