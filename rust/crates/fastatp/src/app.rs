@@ -1082,6 +1082,9 @@ impl Drop for Inner {
         if let Some((_, worker)) = &followed.pushed {
             worker.abort();
         }
+        if let Some(watch) = &followed.delegates {
+            watch.abort();
+        }
     }
 }
 
@@ -1094,6 +1097,10 @@ struct Followed {
     draining: Vec<AbortHandle>,
     /// The queue pushed records leave by and its worker, once one came.
     pushed: Option<(mpsc::Sender<Envelope>, AbortHandle)>,
+    /// The devices followed because this app delegates to them, and the
+    /// task that keeps that so, once `follow_delegates` started it.
+    delegated: BTreeSet<String>,
+    delegates: Option<AbortHandle>,
 }
 
 struct Follow {
@@ -2016,7 +2023,7 @@ impl PeerApp {
         producer_did: &str,
         source: impl FrameSource + 'static,
     ) -> Result<(), AppError> {
-        self.follow_from(producer_did, Box::new(source), None, None)
+        self.follow_from(producer_did, Box::new(source), None, None, false)
             .await
     }
 
@@ -2042,8 +2049,14 @@ impl PeerApp {
         source: impl FrameSource + 'static,
         newer_than: &FollowStatus,
     ) -> Result<(), AppError> {
-        self.follow_from(producer_did, Box::new(source), Some(newer_than), None)
-            .await
+        self.follow_from(
+            producer_did,
+            Box::new(source),
+            Some(newer_than),
+            None,
+            false,
+        )
+        .await
     }
 
     /// Follow `producer_did` from a copy of its repo saved earlier, as
@@ -2084,8 +2097,14 @@ impl PeerApp {
         car: &[u8],
         at: &FollowStatus,
     ) -> Result<(), AppError> {
-        self.follow_from(producer_did, Box::new(source), Some(at), Some((car, at)))
-            .await
+        self.follow_from(
+            producer_did,
+            Box::new(source),
+            Some(at),
+            Some((car, at)),
+            false,
+        )
+        .await
     }
 
     /// Where the follow of `producer_did` is: the commit its mirror
@@ -2240,12 +2259,16 @@ impl PeerApp {
             .is_some()
     }
 
+    /// `delegated`: the follow is `follow_delegates`' own, claimed in the
+    /// same lock that puts it on the books, so a follow the builder began
+    /// first is never claimed (and never ended by a revocation).
     async fn follow_from(
         &self,
         producer_did: &str,
         mut source: Box<dyn FrameSource>,
         newer_than: Option<&FollowStatus>,
         saved: Option<(&[u8], &FollowStatus)>,
+        delegated: bool,
     ) -> Result<(), AppError> {
         {
             let followed = lock(&self.inner.followed);
@@ -2322,6 +2345,9 @@ impl PeerApp {
                 let worker =
                     tokio::spawn(work(Arc::downgrade(&self.inner), waiting)).abort_handle();
                 let ingest = tokio::spawn(following.run());
+                if delegated {
+                    followed.delegated.insert(producer_did.to_owned());
+                }
                 followed.live.insert(
                     producer_did.to_owned(),
                     Follow {
@@ -2390,6 +2416,116 @@ impl PeerApp {
         dids
     }
 
+    /// Follow every device this app delegates to, for as long as it does.
+    ///
+    /// A delegation record in this app's own repo (`issuer` this app's
+    /// DID, `subject` the device's) is what a device is added with, and
+    /// deleting it is how it is removed. Once this is called, the app
+    /// follows each device a live delegation names, at the firehose its
+    /// DID document's `#atproto_pds` service points to, and unfollows it
+    /// when its delegation is deleted. Nothing else is needed to add or
+    /// remove a device. Following decides only what the app hears: it
+    /// grants nothing.
+    ///
+    /// A device found nowhere is not followed: a `did:key`, or a document
+    /// that names no repo host or cannot be read. A phone that serves no
+    /// repo pushes its records to the app instead ([`take_pushed`](Self::take_pushed));
+    /// a device whose document could not be read is tried again at the
+    /// next change to the app's delegations. A delegation that expires
+    /// without being deleted ends its follow at the next change too, and
+    /// [`speaks_for`](Self::speaks_for), not the follow, is what decides
+    /// whether a device's request is acted on. A producer the builder
+    /// followed itself is left to the builder.
+    ///
+    /// Answers after one pass over the delegations there are now: a device
+    /// that could not be followed in it (its document unread, its host
+    /// unreachable) is tried again at the next change to the delegations,
+    /// and why it was not followed is logged. Calling it again does
+    /// nothing more; [`close`](Self::close) stops it.
+    pub async fn follow_delegates(&self) -> Result<(), AppError> {
+        {
+            let followed = lock(&self.inner.followed);
+            if followed.closed {
+                return Err(AppError::Closed);
+            }
+            if followed.delegates.is_some() {
+                return Ok(());
+            }
+        }
+        let since = self.inner.server.grants().count();
+        self.follow_delegated_now().await;
+        let app = Arc::downgrade(&self.inner);
+        let server = self.inner.server.clone();
+        let watch = tokio::spawn(async move {
+            let mut since = since;
+            loop {
+                since = server.grants().changed_from(since).await;
+                let Some(inner) = app.upgrade() else {
+                    return;
+                };
+                PeerApp { inner }.follow_delegated_now().await;
+            }
+        });
+        let mut followed = lock(&self.inner.followed);
+        if followed.closed || followed.delegates.is_some() {
+            watch.abort();
+        } else {
+            followed.delegates = Some(watch.abort_handle());
+        }
+        Ok(())
+    }
+
+    /// Follow the devices delegated now that are not followed, and
+    /// unfollow those followed for a delegation that is gone.
+    async fn follow_delegated_now(&self) {
+        let me = self.did();
+        let live: BTreeSet<String> = {
+            let own = self.inner.server.primary();
+            let repo = own.repo().await;
+            crate::authz::live_delegations(&repo, now_micros(), Some(&me))
+                .into_keys()
+                .collect()
+        };
+        let gone: Vec<String> = {
+            let followed = lock(&self.inner.followed);
+            followed.delegated.difference(&live).cloned().collect()
+        };
+        for device in gone {
+            lock(&self.inner.followed).delegated.remove(&device);
+            self.unfollow(&device).await;
+        }
+        for device in live {
+            let known = {
+                let followed = lock(&self.inner.followed);
+                followed.live.contains_key(&device)
+            };
+            if known || device == me {
+                continue;
+            }
+            let document = match self.inner.resolver.resolve(&device).await {
+                Ok(document) => document,
+                Err(error) => {
+                    log::warn!(
+                        "not following delegated {device}: its DID document: {error}; \
+                         tried again at the next change to the delegations"
+                    );
+                    continue;
+                }
+            };
+            let Some(url) = fastatp_core::resolve::firehose_url(&document, &device) else {
+                log::info!("not following delegated {device}: its document names no repo host");
+                continue;
+            };
+            let source = Box::new(WebSocketSource::new(url));
+            if let Err(error) = self.follow_from(&device, source, None, None, true).await {
+                log::warn!(
+                    "not following delegated {device}: {error}; tried again at the next \
+                     change to the delegations"
+                );
+            }
+        }
+    }
+
     /// Stop every follow and every handler call. The server is left as
     /// it is: what serves it is the application's to stop.
     pub async fn close(&self) {
@@ -2402,6 +2538,7 @@ impl PeerApp {
                 let follows: Vec<(String, Follow)> = followed.live.drain().collect();
                 let mut draining = std::mem::take(&mut followed.draining);
                 draining.extend(followed.pushed.take().map(|(_, worker)| worker));
+                draining.extend(followed.delegates.take());
                 (follows, draining)
             };
             for (did, _) in &follows {

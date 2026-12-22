@@ -549,6 +549,57 @@ pub fn signing_key_candidates(document: &Value) -> Result<Vec<PublicKey>, Resolv
         .collect())
 }
 
+/// Where the firehose of `did`'s repo is: the `#atproto_pds` service its
+/// document names, as a WebSocket URL for
+/// `com.atproto.sync.subscribeRepos` (`https` becomes `wss`, `http` becomes
+/// `ws`), with `?did=` naming the repo, as a host of several repos is asked.
+/// `None` when the document names no repo host, or names one that is not
+/// an origin alone (a path, a query, a fragment, userinfo, a backslash or
+/// whitespace), or names plain HTTP on a host that is not local. A `did:key` has no document services, so it is never
+/// found here: such a peer pushes its records instead.
+pub fn firehose_url(document: &Value, did: &str) -> Option<String> {
+    let Some(Value::Array(services)) = document.get("service") else {
+        return None;
+    };
+    let endpoint = services.iter().find_map(|service| {
+        let id = service.get("id")?.as_str()?;
+        let named = id == crate::continuity::PDS_SERVICE_ID
+            || id.strip_prefix(did) == Some(crate::continuity::PDS_SERVICE_ID);
+        if !named {
+            return None;
+        }
+        service.get("serviceEndpoint")?.as_str()
+    })?;
+    // a scheme is case-insensitive
+    let (written, rest) = endpoint.split_once("://")?;
+    let origin = rest.trim_end_matches('/');
+    // an origin, and only one: no path, query or fragment, and nothing
+    // (userinfo, a backslash, a space) that could make the host differ
+    // from what was written
+    let crooked = |c: char| matches!(c, '/' | '?' | '#' | '@' | '\\') || c.is_whitespace();
+    if origin.is_empty() || origin.chars().any(|c| crooked(c) || c.is_control()) {
+        return None;
+    }
+    let scheme = match written.to_ascii_lowercase().as_str() {
+        "https" => "wss",
+        // plain HTTP only to a local host, as a did:web is resolved
+        "http" if LOCAL_HOSTS.contains(&bare_host(origin)) => "ws",
+        _ => return None,
+    };
+    let mut query = String::with_capacity(did.len());
+    for byte in did.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b':') {
+            query.push(byte as char);
+        } else {
+            query.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Some(format!(
+        "{scheme}://{origin}{}?did={query}",
+        crate::serve::FIREHOSE_PATH
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -700,5 +751,70 @@ mod tests {
             check_document_id("did:web:b.example", &document),
             Err(ResolveError::IdMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn a_documents_repo_host_names_its_firehose() {
+        let with = |id: &str, endpoint: &str| {
+            Value::map(vec![(
+                "service",
+                Value::Array(vec![Value::map(vec![
+                    ("id", Value::from(id)),
+                    ("type", Value::from("AtprotoPersonalDataServer")),
+                    ("serviceEndpoint", Value::from(endpoint)),
+                ])]),
+            )])
+        };
+        let did = "did:web:a.example";
+        assert_eq!(
+            firehose_url(&with("#atproto_pds", "https://pds.example/"), did).as_deref(),
+            Some("wss://pds.example/xrpc/com.atproto.sync.subscribeRepos?did=did:web:a.example")
+        );
+        assert_eq!(
+            firehose_url(
+                &with(
+                    "did:web:localhost%3A8080#atproto_pds",
+                    "http://127.0.0.1:8080"
+                ),
+                "did:web:localhost%3A8080"
+            )
+            .as_deref(),
+            Some(
+                "ws://127.0.0.1:8080/xrpc/com.atproto.sync.subscribeRepos\
+                 ?did=did:web:localhost%253A8080"
+            )
+        );
+        assert_eq!(
+            firehose_url(&with("#other", "https://pds.example"), did),
+            None
+        );
+        assert_eq!(
+            firehose_url(&with("#atproto_pds", "ftp://pds.example"), did),
+            None
+        );
+        assert_eq!(
+            firehose_url(&with("#atproto_pds", "https://pds.example/sub"), did),
+            None
+        );
+        // a scheme is case-insensitive
+        assert_eq!(
+            firehose_url(&with("#atproto_pds", "HTTPS://pds.example"), did).as_deref(),
+            Some("wss://pds.example/xrpc/com.atproto.sync.subscribeRepos?did=did:web:a.example")
+        );
+        // plain HTTP only to a local host, and an origin alone
+        for refused in [
+            "http://pds.example",
+            "https://user@pds.example",
+            "https://pds.example\\evil.example",
+            "https://pds example",
+        ] {
+            assert_eq!(
+                firehose_url(&with("#atproto_pds", refused), did),
+                None,
+                "{refused}"
+            );
+        }
+        let bare = Value::map(vec![("id", Value::from("did:key:z"))]);
+        assert_eq!(firehose_url(&bare, "did:key:z"), None);
     }
 }

@@ -749,6 +749,10 @@ class PeerApp:
         self._attestation_waiters: dict[tuple[str, str], asyncio.Future[Attestation]] = {}
         self._registrations: dict[str, _Registration] = {}
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
+        # the devices followed because this app delegates to them, and the
+        # task that keeps that so, once follow_delegates started it
+        self._delegated: set[str] = set()
+        self._delegates: asyncio.Task[None] | None = None
         # set when its follow ends, however it ends: what wakes a wait in
         # follow_health_changed whatever the source does on close
         self._follow_over: dict[str, asyncio.Event] = {}
@@ -1553,8 +1557,31 @@ class PeerApp:
         source of your own that ends instead ends the follow, as any end
         of its stream does.
         """
+        await self._follow(
+            producer_did,
+            source=source,
+            firehose_url=firehose_url,
+            start_cursor=start_cursor,
+            newer_than=newer_than,
+            saved_copy=saved_copy,
+        )
+
+    async def _follow(
+        self,
+        producer_did: str,
+        *,
+        source: FrameSource | None = None,
+        firehose_url: str | None = None,
+        start_cursor: int | None = None,
+        newer_than: FollowStatus | None = None,
+        saved_copy: bytes | None = None,
+    ) -> bool:
+        """:meth:`follow`, answering whether this call began the follow:
+        False when one was already running, or when another follow of the
+        same producer got there while this one opened. A close that got
+        there raises."""
         if producer_did in self._followed:
-            return
+            return False
         if saved_copy is not None and newer_than is None:
             raise ValueError(
                 "a saved copy is given with the follow_status saved beside it, as newer_than"
@@ -1600,11 +1627,19 @@ class PeerApp:
             log.warning(
                 "peerapp: following %s from a saved copy: %s; trying again", producer_did, e
             )
+        if self._closed or producer_did in self._followed:
+            # a close, or another follow of the same producer, got there
+            # while this one opened: this one is let go
+            await source.close()
+            if self._closed:
+                raise RuntimeError("follow on a closed PeerApp")
+            return False
         task = asyncio.create_task(self._ingest(producer_did, source, mirror))
         self._mirrors[producer_did] = mirror
         self._followed[producer_did] = (task, source)
         self._follow_over[producer_did] = asyncio.Event()
         self._copy_moved[producer_did] = asyncio.Event()
+        return True
 
     def follow_status(self, producer_did: str) -> FollowStatus | None:
         """Where the follow of ``producer_did`` is: the commit its mirror
@@ -1776,6 +1811,105 @@ class PeerApp:
             await task
         await source.close()
         await self._let_go_attested(producer_did)
+
+    async def follow_delegates(self) -> None:
+        """Follow every device this app delegates to, for as long as it does.
+
+        A delegation record in this app's own repo (``issuer`` this app's
+        DID, ``subject`` the device's) is what a device is added with, and
+        deleting it is how it is removed. Once this is called, the app
+        follows each device a live delegation names, at the firehose its
+        DID document's ``#atproto_pds`` service points to, and unfollows it
+        when its delegation is deleted. Nothing else is needed to add or
+        remove a device. Following decides only what the app hears: it
+        grants nothing.
+
+        A device found nowhere is not followed: a ``did:key``, or a document
+        that names no repo host or cannot be read. A phone that serves no
+        repo pushes its records to the app instead (``enable_push_intake``);
+        a device whose document could not be read is tried again at the
+        next change to the app's delegations. A delegation that expires
+        without being deleted ends its follow at the next change too, and
+        ``speaks_for``, not the follow, is what decides whether a device's
+        request is acted on. A producer the builder followed itself is left
+        to the builder.
+
+        Returns after one pass over the delegations there are now: a device
+        that could not be followed in it (its document unread, its host
+        unreachable) is tried again at the next change to the delegations,
+        and why it was not followed is logged. Calling it again does
+        nothing more; ``aclose`` stops it.
+        """
+        if self._closed:
+            raise RuntimeError("follow_delegates on a closed PeerApp")
+        if self._delegates is not None:
+            return
+        grants = self.server._grants
+        since = grants.count
+        try:
+            await self._follow_delegated_now()
+        except Exception:  # the watch below still starts, and tries again
+            log.exception("following this app's delegates")
+        if self._closed or self._delegates is not None:
+            return
+
+        async def keep() -> None:
+            seen = since
+            while True:
+                seen = await grants.changed_from(seen)
+                try:
+                    await self._follow_delegated_now()
+                except Exception:  # one bad pass must not end the watch
+                    log.exception("following this app's delegates")
+
+        self._delegates = asyncio.create_task(keep())
+
+    async def _follow_delegated_now(self) -> None:
+        """Follow the devices delegated now that are not followed, and
+        unfollow those followed for a delegation that is gone."""
+        from fastatp import _core
+        from fastatp.authz.delegation import live_delegations
+        from fastatp.did.document import DIDDocument
+
+        me = self.did
+        live = set(live_delegations(self.server.repo, issuer=me))
+        for device in sorted(self._delegated - live):
+            self._delegated.discard(device)
+            await self.unfollow(device)
+        for device in sorted(live):
+            if device in self._followed or device == me:
+                continue
+            resolver = self._channel_resolver()
+            try:
+                document = await resolver(device)
+            except Exception as exc:
+                log.warning(
+                    "not following delegated %s: its DID document: %s; tried again at the "
+                    "next change to the delegations",
+                    device,
+                    exc,
+                )
+                continue
+            if isinstance(document, DIDDocument):
+                document = document.to_json_dict()
+            url = _core.resolve_firehose_url(document, device) if document else None
+            if url is None:
+                log.info("not following delegated %s: its document names no repo host", device)
+                continue
+            try:
+                began = await self._follow(device, firehose_url=url)
+            except Exception as exc:
+                log.warning(
+                    "not following delegated %s: %s; tried again at the next change to the "
+                    "delegations",
+                    device,
+                    exc,
+                )
+                continue
+            # claimed only when this pass began it: a follow the builder
+            # began meanwhile stays the builder's
+            if began:
+                self._delegated.add(device)
 
     async def _let_go_attested(self, producer_did: str) -> None:
         """The follow of ``producer_did`` is over: if it was an attested
@@ -2291,6 +2425,11 @@ class PeerApp:
 
     async def aclose(self) -> None:
         self._closed = True
+        if self._delegates is not None:
+            self._delegates.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._delegates
+            self._delegates = None
         for did in list(self._followed):
             await self.unfollow(did)
         for queue in list(self._queues.values()):

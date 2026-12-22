@@ -266,11 +266,49 @@ struct Stream {
     next_id: u64,
 }
 
+/// A server's count of changes that may have changed who is admitted, or
+/// who a caller is, shared by every repo it hosts: a commit touching a
+/// capability or a delegation, a head replaced whole, a repo no longer
+/// hosted. An open subscriber is checked again when it moves, and a task
+/// can wait for it to move.
+#[derive(Default)]
+pub(crate) struct Grants {
+    count: AtomicU64,
+    moved: event_listener::Event,
+}
+
+impl Grants {
+    fn changed(&self) {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        self.moved.notify(usize::MAX);
+    }
+
+    pub(crate) fn count(&self) -> u64 {
+        self.count.load(Ordering::SeqCst)
+    }
+
+    /// Wait until the count is no longer `since`, and answer what it is:
+    /// what `PeerApp::follow_delegates` waits on, so built with the app's
+    /// `http` feature.
+    #[cfg(feature = "http")]
+    pub(crate) async fn changed_from(&self, since: u64) -> u64 {
+        loop {
+            let listener = self.moved.listen();
+            let now = self.count();
+            if now != since {
+                return now;
+            }
+            listener.await;
+        }
+    }
+}
+
 /// One hosted repo with its own seq, backfill and subscribers.
 ///
 /// Each repo carries its own position: a repo that is retired must not
 /// tear its numbers out of a sequence other followers still read, so
-/// nothing here is shared between repos.
+/// its seq, backfill and subscribers are its own (the server's
+/// [`Grants`] count is what repos share).
 struct Host {
     did: String,
     repo: async_lock::RwLock<Repo>,
@@ -290,11 +328,11 @@ struct Host {
     /// capability or a delegation, a head replaced whole, a repo no longer
     /// hosted. A subscriber admitted under one count is checked again when
     /// it moves.
-    grants: Arc<AtomicU64>,
+    grants: Arc<Grants>,
 }
 
 impl Host {
-    fn new(repo: Repo, hosting: Hosting, window: usize, grants: Arc<AtomicU64>) -> Host {
+    fn new(repo: Repo, hosting: Hosting, window: usize, grants: Arc<Grants>) -> Host {
         Host {
             did: repo.did().to_owned(),
             repo: async_lock::RwLock::new(repo),
@@ -313,7 +351,7 @@ impl Host {
     /// Who is admitted may have changed: open subscribers ask again before
     /// their next frame.
     fn grants_changed(&self) {
-        self.grants.fetch_add(1, Ordering::SeqCst);
+        self.grants.changed();
     }
 
     fn stream(&self) -> MutexGuard<'_, Stream> {
@@ -484,7 +522,7 @@ struct Inner {
     gate: Option<BrowserGate>,
     on_refused_read: RwLock<Option<Arc<dyn RefusedReadHandler>>>,
     /// The count every hosted repo moves when who is admitted may change.
-    grants: Arc<AtomicU64>,
+    grants: Arc<Grants>,
     /// The host's own DID, when its operator turned `describeServer` on.
     host_did: Option<String>,
     /// The identity documents it serves beside its repos, when given.
@@ -659,7 +697,7 @@ impl PeerServerBuilder {
 
     /// The server.
     pub fn build(self) -> PeerServer {
-        let grants = Arc::new(AtomicU64::new(0));
+        let grants = Arc::new(Grants::default());
         let primary = Arc::new(Host::new(
             self.repo,
             self.primary,
@@ -751,6 +789,14 @@ impl PeerServer {
             host_did: None,
             identity: None,
         }
+    }
+
+    /// The count of changes that may have changed who is admitted, to
+    /// wait on.
+    // what `PeerApp::follow_delegates` waits on; the app needs `http`
+    #[cfg(feature = "http")]
+    pub(crate) fn grants(&self) -> &Grants {
+        &self.inner.grants
     }
 
     /// The handle to the primary repo.
@@ -1179,7 +1225,7 @@ impl PeerServer {
         }
         // read before the caller is named: a change landing from here on
         // moves the count, and the first frame checks again
-        let generation = self.inner.grants.load(Ordering::SeqCst);
+        let generation = self.inner.grants.count();
         let named = self.name_caller(request).await;
         let host = host?;
         let caller = named.as_ref().map(|(caller, _)| caller);
@@ -1687,7 +1733,7 @@ impl Live {
         let Some(reader) = self.reader.as_mut() else {
             return true;
         };
-        let generation = self.host.grants.load(Ordering::SeqCst);
+        let generation = self.host.grants.count();
         if generation == reader.generation && !reader.expires {
             return true;
         }

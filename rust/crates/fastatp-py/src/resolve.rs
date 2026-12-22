@@ -69,6 +69,16 @@ pub fn resolve_did_key_document<'py>(
     to_python(py, document)
 }
 
+/// The firehose of `did`'s repo, from the `#atproto_pds` service its
+/// document names. `None` when it names none, or names one that is not an
+/// origin alone (a path, a query, a fragment, userinfo, a backslash or
+/// whitespace), or names plain HTTP on a host that is not local.
+#[pyfunction]
+pub fn resolve_firehose_url(document: &Bound<'_, PyAny>, did: &str) -> PyResult<Option<String>> {
+    let document = to_value(document, 0)?;
+    Ok(resolve::firehose_url(&document, did))
+}
+
 /// The bytes a document or chain log is served and exported as.
 #[pyfunction]
 pub fn shelf_document_json<'py>(

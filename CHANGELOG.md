@@ -17,6 +17,20 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- An app follows the devices it delegates to, for as long as it does:
+  Rust `PeerApp::follow_delegates` and Python
+  `PeerApp.follow_delegates()`. Adding a device is writing a delegation
+  record in the app's own repo, and removing it is deleting that record;
+  the app follows each delegated device at the firehose its DID
+  document's `#atproto_pds` service names (with `?did=` for a host of
+  several repos), and unfollows it when the delegation is deleted; a
+  delegation that expires without being deleted ends its follow at the
+  next change to the delegations. Following decides only what the app
+  hears: `speaks_for` still decides what is acted on. A device with no
+  repo to follow, such as a `did:key` phone, is not followed; it can push
+  its records instead, to an app that turned on push intake
+  (`enable_push_intake` in both languages). The firehose is plain
+  `ws://` only for a local host, as a `did:web` is resolved.
 - An identity whose pen is gone recovers on new metal with its rotation
   key: Python `Identity.recover(state_dir=, rotation_private_key=,
   next_rotation_keys=)` and Rust `IdentityBuilder::recover`. Given the

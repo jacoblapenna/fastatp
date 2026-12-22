@@ -121,13 +121,25 @@ class _Grants:
     delegation, a head replaced whole, a repo no longer hosted. A
     subscriber admitted under one count is checked again when it moves."""
 
-    __slots__ = ("count",)
+    __slots__ = ("_moved", "count")
 
     def __init__(self) -> None:
         self.count = 0
+        self._moved: asyncio.Event | None = None
 
     def changed(self) -> None:
         self.count += 1
+        if self._moved is not None:
+            self._moved.set()
+            self._moved = None
+
+    async def changed_from(self, since: int) -> int:
+        """Wait until the count is no longer ``since``, and say what it is."""
+        while self.count == since:
+            if self._moved is None:
+                self._moved = asyncio.Event()
+            await self._moved.wait()
+        return self.count
 
 
 def _touches_admission(event: CommitEvent) -> bool:
