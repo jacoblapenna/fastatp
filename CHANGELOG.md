@@ -31,6 +31,25 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `docs/HOSTED-PEERS.md` says how to move a peer to new metal, and now
   says what "the pen never leaves" means: FastATP offers no path that
   moves it off the device (no call sends it, backs it up or migrates it).
+- A peer serves its own identity documents, and can export them for a
+  static host: Rust `PeerServerBuilder::identity_documents` and Python
+  `PeerServer(identity_documents=)` answer `/.well-known/did.json`, the
+  twin's `/<slug>/did.json` and `/<slug>/chain.json`, and
+  `/.well-known/atproto-did` when the DID claims a handle, beside the
+  repo, so a public peer is its own website. They are published from an
+  `Identity` into Rust `server::Documents` (`publish`, or `publish_with`
+  a document naming a handle and where the repo is served) or Python
+  `IdentityDocuments.publish`, again after a rotation, and the server
+  answers the new ones without a restart. `export` writes the same files,
+  byte for byte, into a directory for a static host, keeping DID lookups
+  off a peer behind something private, and removes a handle file the
+  document no longer claims. A peer's served identity documents, the Rust
+  `DidServer` and both exports write documents as the core does (compact
+  JSON, keys in order), so a resolver sees no difference between a peer
+  and its static host. (The Python `DIDServer` given lookups of its own
+  answers as before.) Python `Identity.pretty_document` takes
+  `pds_endpoint=`. The `bluesky_peer` example serves them from the peer
+  by default, and its scripts export them instead of writing paths.
 - The device-fleet example (`examples/device_fleet/`, and
   `examples/device_fleet.rs` in the `fastatp` crate) is a backend that
   privately hosts its native devices' DIDs and repos from shipped parts:

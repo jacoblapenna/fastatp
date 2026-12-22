@@ -1,10 +1,11 @@
-"""Bootstrap a Bluesky-visible FastATP identity and emit its STATIC artifacts.
+"""Bootstrap a Bluesky-visible FastATP identity, and export its documents.
 
-One subdomain = one atproto-visible identity. This script
-mints (or reloads) the durable identity for ``did:web:<domain>`` and writes
-the three static files the network needs — host them anywhere (a CDN page
-survives your peer being down; the DID doc's serviceEndpoint may point at
-any https host):
+One subdomain = one atproto-visible identity. This script mints (or
+reloads) the durable identity for ``did:web:<domain>``. The peer
+(``peer.py``) serves the identity's documents itself, beside its repo, so a
+public peer needs nothing else. ``--out`` exports the same files, byte for
+byte, for a static host instead (a CDN page survives your peer being down,
+and keeps DID lookups off a peer that sits behind something private):
 
   <out>/.well-known/did.json         -> the pretty document (did:web resolution)
   <out>/.well-known/atproto-did      -> the handle file (handle -> DID)
@@ -29,18 +30,16 @@ public key; the rotation page it signs reveals that public key, and the
 next pen is again only a hash.
 
 Usage:
-  python bootstrap_identity.py --domain alice.example.com \
-      --pds https://peer.example.com --state ./state --out ./static
+  python bootstrap_identity.py --domain alice.example.com --state ./state \
+      [--pds https://peer.example.com --out ./static]
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import json
-from pathlib import Path
 
-from fastatp import build_did_document
+from fastatp import IdentityDocuments
 from fastatp.crypto import private_key_bytes
 from fastatp.identity import Identity
 
@@ -48,40 +47,35 @@ from fastatp.identity import Identity
 async def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--domain", required=True, help="the handle/subdomain, e.g. alice.example.com")
-    ap.add_argument("--pds", required=True, help="public https URL of YOUR peer (tunnel hostname)")
     ap.add_argument("--state", required=True, help="durable identity state dir (keys live here)")
-    ap.add_argument("--out", required=True, help="output dir for the static artifacts")
+    ap.add_argument(
+        "--pds",
+        help="public https URL of YOUR peer, named in the exported document (required with --out)",
+    )
+    ap.add_argument("--out", help="export the identity documents here, for a static host")
     args = ap.parse_args()
+    if args.out and not args.pds:
+        # a static host answering for the domain means the peer is elsewhere,
+        # and the document must say where
+        ap.error("--out needs --pds: the peer's own https URL, not the static host's")
 
     identity = await Identity.bootstrap(domain=args.domain, state_dir=args.state)
     assert identity.chain is not None  # did:web bootstrap always builds a chain
 
-    # the atproto-visible pretty document: handle alias + twin alias + PDS
-    # service entry, same signing key as the chain head (the continuity
-    # resolver enforces that match)
-    doc = build_did_document(
-        did=identity.did,
-        signing_key=identity.signing_key.public_key(),
-        also_known_as=[f"at://{args.domain}", identity.chain.twin_did],
-        pds_endpoint=args.pds,
-    )
-
-    out = Path(args.out)
-    slug = identity.chain.twin_did.rsplit(":", 1)[-1]
-    (out / ".well-known").mkdir(parents=True, exist_ok=True)
-    (out / slug).mkdir(parents=True, exist_ok=True)
-    (out / ".well-known" / "did.json").write_text(json.dumps(doc.to_json_dict(), indent=2) + "\n")
-    (out / ".well-known" / "atproto-did").write_text(identity.did + "\n")
-    (out / slug / "did.json").write_text(
-        json.dumps(identity.chain.head.to_json_dict(), indent=2) + "\n"
-    )
-    (out / slug / "chain.json").write_text(json.dumps(identity.chain.to_json()) + "\n")
-
     print(f"identity : {identity.did}")
-    print(f"handle   : {args.domain}  (serve the .well-known/atproto-did file, or")
+    print(f"handle   : {args.domain}  (the peer serves .well-known/atproto-did, or")
     print(f"           publish DNS TXT _atproto.{args.domain} -> did={identity.did})")
     print(f"twin     : {identity.chain.twin_did}")
-    print(f"artifacts: serve {out}/ as the site root of https://{args.domain}/")
+    if args.out:
+        # the atproto-visible pretty document: handle alias + twin alias +
+        # PDS service entry, same signing key as the chain head; the same
+        # bytes the peer serves when it serves them itself
+        documents = IdentityDocuments()
+        documents.publish(
+            identity, identity.pretty_document(handle=args.domain, pds_endpoint=args.pds)
+        )
+        documents.export(args.out)
+        print(f"exported : serve {args.out}/ as the site root of https://{args.domain}/")
     if identity.rotation_private_key is not None:
         # printed exactly once at mint; Identity does not persist it
         pen = private_key_bytes(identity.rotation_private_key).hex()

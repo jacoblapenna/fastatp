@@ -271,14 +271,23 @@ class Identity:
 
     # --- served documents (for DIDServer / the continuity resolver) -----------
 
-    def pretty_document(self, *, handle: str | None = None) -> DIDDocument:
+    def pretty_document(
+        self, *, handle: str | None = None, pds_endpoint: str | None = None
+    ) -> DIDDocument:
         """The ``did:web:<domain>`` document: the signing key, and
         ``alsoKnownAs`` naming the twin. ``handle`` claims a handle too, as
         ``at://<handle>``: half of one, since the domain must also point at
-        this DID (a DNS TXT record or ``/.well-known/atproto-did``)."""
+        this DID (a DNS TXT record or ``/.well-known/atproto-did``).
+        ``pds_endpoint`` names where the repo is served."""
         if self.domain is None or self.chain is None:
             raise IdentityError("a did:key identity has no did:web pretty document")
-        return build_pretty(self.domain, self.signer.public_key, self.chain.twin_did, handle=handle)
+        return build_pretty(
+            self.domain,
+            self.signer.public_key,
+            self.chain.twin_did,
+            handle=handle,
+            pds_endpoint=pds_endpoint,
+        )
 
     def twin_document(self) -> DIDDocument:
         if self.chain is None:

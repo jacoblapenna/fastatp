@@ -15,12 +15,12 @@ from bluesky_peer.pipeline.demo import DEMO_PNG, SELECTIONS, run_demo  # noqa: E
 
 
 async def test_pipeline_end_to_end(tmp_path):
-    summary = await run_demo("alice.pipeline.example", str(tmp_path / "state"))
+    summary = await run_demo("alice.pipeline.test", str(tmp_path / "state"))
 
     # the persona is the pretty subdomain DID; the curator is a slug twin of
     # the SAME domain, hosted gated on the same process
-    assert summary["persona"] == "did:web:alice.pipeline.example"
-    assert summary["curator"].startswith("did:web:alice.pipeline.example:")
+    assert summary["persona"] == "did:web:alice.pipeline.test"
+    assert summary["curator"].startswith("did:web:alice.pipeline.test:")
     assert summary["curator"] != summary["persona"]
 
     # one post per curator selection, all seen by the public verifying consumer
