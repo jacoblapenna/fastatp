@@ -133,8 +133,8 @@ pub mod crypto {
 /// self-certifying.
 pub mod did {
     pub use fastatp_core::continuity::{
-        rotation_key_hash, Chain, ChainPage, ContinuityError, DocumentBuilder, Service,
-        PDS_SERVICE_ID, PDS_SERVICE_TYPE,
+        rotation_key_hash, Chain, ChainPage, ContinuityError, Document, DocumentBuilder, Service,
+        VerificationMethod, PDS_SERVICE_ID, PDS_SERVICE_TYPE,
     };
 
     #[cfg(feature = "http")]

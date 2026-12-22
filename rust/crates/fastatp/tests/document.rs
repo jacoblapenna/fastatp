@@ -4,7 +4,9 @@
 use fastatp::authz::{WireGuardPeer, WIREGUARD_SERVICE_ID, WIREGUARD_SERVICE_TYPE};
 use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
-use fastatp::did::{DocumentBuilder, Service, PDS_SERVICE_ID, PDS_SERVICE_TYPE};
+use fastatp::did::{
+    rotation_key_hash, Document, DocumentBuilder, Service, PDS_SERVICE_ID, PDS_SERVICE_TYPE,
+};
 use fastatp::identity::Identity;
 use fastatp::json;
 use fastatp::resolver::signing_key;
@@ -141,4 +143,63 @@ fn an_identity_opens_its_own_document_for_adding_to() {
     // an identity with no domain has no document to add to
     let keyed = pollster::block_on(Identity::builder().ephemeral_ok(true).bootstrap()).unwrap();
     assert!(keyed.document_builder().is_err());
+}
+
+#[test]
+fn a_document_is_read_with_its_fields_typed() {
+    let signer = Signer::generate(SIGNING_ALGORITHM);
+    let next = rotation_key_hash(&Signer::generate(SIGNING_ALGORITHM).public_key());
+    let value = DocumentBuilder::new(DID, &signer.public_key())
+        .handle("alice.test.dev")
+        .rotation_keys(["did:key:zRotation"])
+        .next_rotation_key_hashes([next.as_str()])
+        .pds_endpoint("https://a.example")
+        .service(Service::new(
+            "#notes",
+            "ExampleNotes",
+            "https://notes.a.example",
+        ))
+        .build()
+        .unwrap();
+    let document = Document::try_from(&value).unwrap();
+    assert_eq!(document.id, DID);
+    assert_eq!(document.handle(), Some("alice.test.dev"));
+    assert_eq!(document.pds_endpoint(), Some("https://a.example"));
+    assert_eq!(document.rotation_keys, ["did:key:zRotation"]);
+    assert_eq!(document.next_rotation_key_hashes, [next]);
+    assert_eq!(document.signing_key().unwrap(), signer.public_key());
+    assert!(!document.context.is_empty());
+    // an entry is found by its fragment or by its id in full
+    let notes = document.service("#notes").unwrap();
+    assert_eq!(notes.endpoint, "https://notes.a.example");
+    assert_eq!(document.service("did:web:a.example#notes"), Some(notes));
+    let method = &document.verification_method[0];
+    assert_eq!(method.controller, DID);
+    assert_eq!(document.verification_method(&method.id), Some(method));
+    assert!(document.service("#absent").is_none());
+}
+
+#[test]
+fn a_document_read_skips_a_service_it_cannot_read_but_refuses_a_bad_shape() {
+    let read = |json: serde_json::Value| Document::from_value(&json::to_value(&json).unwrap());
+    // the DID spec allows an endpoint that is a map: skipped, not refused
+    let document = read(serde_json::json!({
+        "@context": "https://www.w3.org/ns/did/v1",
+        "id": DID,
+        "service": [
+            {"id": "#map", "type": "Other", "serviceEndpoint": {"origins": ["https://x"]}},
+            {"id": "#atproto_pds", "type": PDS_SERVICE_TYPE, "serviceEndpoint": "https://a.example"},
+        ],
+    }))
+    .unwrap();
+    assert_eq!(document.context, ["https://www.w3.org/ns/did/v1"]);
+    assert_eq!(document.service.len(), 1);
+    assert_eq!(document.pds_endpoint(), Some("https://a.example"));
+    assert!(document.verification_method.is_empty());
+    assert!(document.signing_key().is_err());
+    // what every document must have, it must have in its shape
+    assert!(read(serde_json::json!({"id": "not a did"})).is_err());
+    assert!(read(serde_json::json!({"service": []})).is_err());
+    assert!(read(serde_json::json!({"id": DID, "alsoKnownAs": "at://a.example"})).is_err());
+    assert!(read(serde_json::json!({"id": DID, "verificationMethod": [{"id": "#k"}]})).is_err());
 }

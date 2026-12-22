@@ -38,6 +38,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- Rust reads a DID document through a typed view, `did::Document`
+  (`Document::try_from(&value)`): its id, contexts, `alsoKnownAs`,
+  verification methods, rotation keys and services as fields, and
+  `signing_key`, `handle`, `pds_endpoint`, `service(id)` and
+  `verification_method(id)` to look things up. The resolved `Value` is
+  still what is served and signed; the view only reads it. It answers
+  Python's `DIDDocument`.
 - A host takes in a peer's pushed repo, checked against the peer's chain:
   `RepoIntake` (Python, installed on a `PeerServer`; Rust
   `server::RepoIntake`, given to `PeerServerBuilder::repo_intake`). A peer

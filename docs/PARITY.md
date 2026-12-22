@@ -44,22 +44,22 @@ Python to Rust.
 | `Attestation.nsid` | `authz::ATTESTATION_COLLECTION` | The collection is a constant in Rust; a record type has no class attribute. |
 | `Attestation.peer_info` | `authz::Attestation::peer` |  |
 | `Attestation.wg_public_key` | `authz::Attestation::wg_public_key` |  |
-| `DIDDocument` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument(alsoKnownAs=)` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument(verificationMethod=)` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument(rotationKeys=)` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument(nextRotationKeyHashes=)` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument.also_known_as` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument.context` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument.from_json_dict` | `json::to_value` | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument.get_verification_method` | `resolver::signing_key` | The key a document signs with; Rust has no lookup of a method by its id. |
-| `DIDDocument.get_verification_method(kid=)` | `resolver::signing_key` | See `get_verification_method`. |
-| `DIDDocument.id` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument.next_rotation_key_hashes` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument.rotation_keys` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument.service` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument.to_json_dict` | `json::from_value` | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
-| `DIDDocument.verification_method` | none | A DID document is a `dagcbor::Value` in Rust, as every record is: there is no document class, and a field is read with `Value::get`. |
+| `DIDDocument` | `did::Document` | A typed view of what a resolver returns, a `dagcbor::Value`: the value is still what is served and signed. A document is built with `did::DocumentBuilder`. |
+| `DIDDocument(alsoKnownAs=)` | `did::DocumentBuilder::also_known_as` | A document is built with `did::DocumentBuilder`. |
+| `DIDDocument(verificationMethod=)` | `did::DocumentBuilder::new` | The builder takes the signing key and writes its verification method. |
+| `DIDDocument(rotationKeys=)` | `did::DocumentBuilder::rotation_keys` |  |
+| `DIDDocument(nextRotationKeyHashes=)` | `did::DocumentBuilder::next_rotation_key_hashes` |  |
+| `DIDDocument.also_known_as` | `did::Document::also_known_as` | `did::Document::handle` reads the `at://` name in it. |
+| `DIDDocument.context` | `did::Document::context` |  |
+| `DIDDocument.from_json_dict` | `json::to_value`, `did::Document::from_value` | JSON becomes a `dagcbor::Value`, which `Document` reads. |
+| `DIDDocument.get_verification_method` | `did::Document::signing_key` | The first method's key; `did::Document::verification_method` finds one by its id. |
+| `DIDDocument.get_verification_method(kid=)` | `did::Document::verification_method` | Found by its id in full or by its fragment. |
+| `DIDDocument.id` | `did::Document::id` |  |
+| `DIDDocument.next_rotation_key_hashes` | `did::Document::next_rotation_key_hashes` |  |
+| `DIDDocument.rotation_keys` | `did::Document::rotation_keys` |  |
+| `DIDDocument.service` | `did::Document::service` | A service whose endpoint is not a string is skipped. `did::Document::pds_endpoint` reads where the repo is served. |
+| `DIDDocument.to_json_dict` | `json::from_value` | The document is the `dagcbor::Value` a `Document` was read from. |
+| `DIDDocument.verification_method` | `did::Document::verification_method` |  |
 | `build_did_document` | `did::DocumentBuilder` | `DocumentBuilder::new(did, &key)`, the options as methods, then `build()`. A `did:web` identity's `Identity::document_builder` starts one from its own DID, key and twin. |
 | `build_did_document(fragment=)` | `did::DocumentBuilder::fragment` |  |
 | `build_did_document(also_known_as=)` | `did::DocumentBuilder::also_known_as` |  |
