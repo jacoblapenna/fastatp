@@ -1,23 +1,27 @@
 # Topologies: when there is a shape to pick, and what each needs
 
-Most FastATP networks have nothing to choose here. Each peer is its own
-`did:web`, at its own name, and serves its own document and repo. Anyone
-who resolves its DID learns its key and where its repo is, and follows it
-from there. Who follows whom can then take any shape, and nothing about
-the identities or the hosting changes with it.
+Most FastATP networks have little to choose here. Each peer is its own
+`did:web`, at its own name, and serves its own document and repo, with
+the document naming where the repo is (`pretty_document(pds_endpoint=)`).
+Anyone who resolves its DID learns its key and where its repo is, and
+follows it from there. The shape still decides who follows and talks to
+whom, hub and spoke or mesh, but it asks nothing more of the identities
+or the hosting.
 
-A shape matters only when you want a peer to skip something that plain
-case asks of it:
+The identities and the hosting matter only when you want a peer to skip
+something that plain case asks of it:
 
 - **A DID that resolves.** A peer with no name of its own, such as a
   device a hub runs, can be a `did:key`. Its name is its key, so nothing
-  is served for it, but nobody can learn from it where its repo is. That
-  is the hub-and-spoke shape.
+  is served for it, but nobody can learn from it where its repo is, so
+  someone has to say: in hub and spoke, the hub's delegation does. That
+  is the usual hub-and-spoke case, though a mesh can use `did:key` peers
+  too when the app tells each where the others are.
 - **Hosting of its own.** A peer that can't, or shouldn't, serve its own
-  document, its repo, or both, has a host serve them for it. That is the
-  mesh under one domain, and the hosted peer.
+  document, its repo, or both, has a host serve them for it. Either shape
+  can use a host: the table below has both.
 
-When one of those applies, two questions settle the shape.
+When one of those applies, two questions settle what each peer needs.
 
 1. **Who has to look at whose DID?** This decides which DIDs must
    *resolve*, meaning a stranger can fetch a document for them.
