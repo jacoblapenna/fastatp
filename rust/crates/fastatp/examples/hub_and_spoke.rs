@@ -13,6 +13,11 @@
 //! resolved and nothing is hosted. Where to connect is the builder's to
 //! track: here the hub is handed each device's address when it adds it.
 //!
+//! Privacy in this shape comes from the network: who can reach a device,
+//! and who that device lets in. A `did:key` is its public key, so anyone
+//! who can read a device's repo can verify it. Run it on a network only
+//! its peers can reach, or gate the repos (see the example's README).
+//!
 //! `cargo run --example hub_and_spoke --features http,axum` runs the demo
 //! on 127.0.0.1, which stands in for the network the hub and its devices
 //! share; `cargo test` runs it too.

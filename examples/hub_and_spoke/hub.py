@@ -12,6 +12,11 @@ DID, and a ``did:key`` carries its own public key, so nothing is resolved
 and nothing is hosted. Where to connect is the builder's to track: here it
 is a table of addresses the hub keeps beside its delegations.
 
+Privacy in this shape comes from the network: who can reach a device, and
+who that device lets in. A ``did:key`` is its public key, so anyone who can
+read a device's repo can verify it. Run it on a network only its peers can
+reach, or gate the repos (see the README).
+
 Run ``python hub.py`` for a local demo on 127.0.0.1, which stands in for
 the network the hub and its devices share.
 """

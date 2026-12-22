@@ -15,6 +15,28 @@ device, and a device never sends the hub a call.
 Adding a device is writing its delegation, and revoking it is deleting
 that record: absence is revocation.
 
+## Privacy here comes from the network
+
+**In this shape, what other peers can see is decided by two things: who
+can reach a spoke, and who that spoke lets in.** Nothing else hides it.
+
+- A device's DID is a `did:key`, and a `did:key` is its public key.
+  Anyone who learns the DID can check every commit that device signs.
+  The key is not a secret and is not hard to find: it is in the
+  delegation record in the hub's repo.
+- So a peer that can read the hub's repo knows each device's key. A peer
+  that can also reach a device, and is let in, can read that device's
+  repo and verify all of it.
+- What nobody else can do is write as a device, or have the hub act for
+  them. That takes the device's pen, or a delegation in the hub's repo.
+
+Run this shape on a network only its peers can reach: a tailnet, a
+WireGuard overlay, one LAN. If others share that network, gate the repos
+as [`hosted_peer`](../hosted_peer/README.md) does, with capability
+records and the doorman, the hub's repo included. A builder who puts a
+device's repo on the open internet has made it public, and readable by
+design.
+
 The same example is written in both languages:
 
 - Python: [`hub.py`](hub.py). Run `python hub.py`.
@@ -55,6 +77,11 @@ acts on, at the moment each request arrives. So a device whose delegation
 is deleted, or has expired, is refused from that moment, even while the hub
 still follows it. The demo shows this before the hub unfollows.
 
+A delegation says only who speaks for the hub. What a device may ask for
+is the hub's handlers: the record types the hub has an `on` for, and what
+each handler does once `speaks_for` says yes. A request of any other type
+reaches no handler.
+
 ## When a device goes away
 
 A device that closes its app looks like a repo whose connection went down.
@@ -70,11 +97,6 @@ one LAN) that is already true. Across the open internet a device usually
 cannot take a connection, so the device needs such a network to be
 followed. The demo's 127.0.0.1 stands in for it; the example has not been
 run across a real one.
-
-Every repo here is readable by anyone who can reach it. If the records
-must stay private from others on the network, gate the repos as
-[`hosted_peer`](../hosted_peer/README.md) does, with capability records
-and the doorman.
 
 ## What this writes by hand
 
