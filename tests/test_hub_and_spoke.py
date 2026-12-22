@@ -20,4 +20,6 @@ async def test_two_devices_operate_the_hub_until_one_is_revoked_and_a_stranger_i
     assert summary["handheld_followed"] is False
     assert summary["laptop_followed"] is True
     # a peer the hub follows but never delegated to was heard and refused
-    assert summary["refused"] == [summary["stranger_did"]]
+    # (a request of the handheld's still waiting when it was revoked may be
+    # refused too)
+    assert summary["stranger_did"] in summary["refused"]
