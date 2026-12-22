@@ -257,15 +257,17 @@ Signup runs client-side (browser WASM peer) before the builder is involved:
 3. Build and self-sign the genesis DID document; the twin slug is
    derived from the genesis hash — the identity's *name* is computed
    client-side, not assigned.
-4. Create the genesis repo commit locally, including the first pen's
-   capability record.
+4. Create the genesis repo commit locally, signed by the pen.
 
-Then one POST to the builder: genesis doc + chain page one + repo CAR. The
-builder shelves the doc (DIDServer), hosts the repo gated to the pen
-(PeerServer + doorman), and binds pen → repo (router). At no instant does the
-builder hold a secret or sign anything. This is shelf rental, not account
-creation. The builder's signup gate (payment, email, rate limit) is its own
-sovereign admission policy — edge business logic, never substrate.
+Then two POSTs to the builder: the chain to its shelf (`DIDServer` with
+the shelf intake on), which checks it certifies itself and serves the
+document; and the genesis repo CAR to its **repo intake** (`RepoIntake`),
+which checks it against the shelved chain head and hosts it gated, with
+owner pull by the pen the chain names. At no instant does the builder hold
+a secret or sign anything. This is shelf rental, not account creation. The
+builder's signup gate (payment, email, rate limit) is its own sovereign
+admission policy — edge business logic in the shelf's `shelf_accept` and
+the intake's rule, never substrate.
 
 ## Runtime shape (all shipped)
 
@@ -294,11 +296,21 @@ sovereign admission policy — edge business logic, never substrate.
   code.
 - Browser peer pushes signed records via **push intake**:
   `Repo.prove()` slice POSTed, `Peer.verify()`d, dispatched.
-- The **router** ("when content arrives signed by this pen, deliver to that
-  pen's repo") is the intake path + the pen→repo capability binding. The
-  routing table is signed data, not trusted server state. Ingestion is
-  idempotent by CID; the router is a landlord — it can drop or delay, never
-  forge or misfile undetectably.
+- The **repo intake** (`RepoIntake`, Rust `server::RepoIntake`, opt-in) is
+  where a peer that holds nothing but a pen keeps its repo: it pushes the
+  whole repo as a CAR (`POST /push-car?did=`) after it writes. The library
+  checks every push, and none of the checks is the builder's to turn off:
+  signed by the key the shelved chain head names now (or the key a
+  `did:key` is), for the right DID, and newer than what is held, so a
+  replayed checkpoint never rolls a repo back. What is held binds only
+  while the key that signed it still writes the repo, so after a rotation
+  the new pen's first push lands even if a lost pen pushed a checkpoint
+  with a rev far ahead. Then the builder's rule (`accept`) says yes or
+  no: by default, a DID on this host's shelf and nothing else, since a
+  host that keeps any repo posted to it is free storage for strangers. A
+  repo is hosted on its first accepted push, frozen and gated with owner
+  pull by the chain head's pen. The host is a landlord: it can drop or
+  delay, never forge or misfile undetectably.
 - Reads are gated per repo by the **doorman**. Native peers: WireGuard
   cryptokey identity. The tunnel key is not a pen and has no DID: it is an
   X25519 key the machine holds beside its pens, it signs nothing, and the

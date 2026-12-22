@@ -16,12 +16,15 @@
 //!   send, which the `axum` feature carries over a WebSocket.
 //! - [`BrowserGate`]: how a peer server learns which browser is asking,
 //!   by a signed, single-use challenge and never a login.
+//! - [`RepoIntake`]: takes in a repo a peer pushes, checked against its
+//!   chain, so a peer that holds nothing but a pen keeps its repo on a host.
 //! - [`BrowserAssets`]: serves a built browser peer bundle from a
 //!   directory you name, and only one built from this crate's release.
 
 mod assets;
 mod did;
 mod gate;
+mod intake;
 mod peer;
 
 pub use assets::{AssetsError, BrowserAssets};
@@ -35,6 +38,9 @@ pub use fastatp_core::shelf::{ShelfRefusal, SHELF_INTAKE_PATH};
 pub use gate::{
     challenge_message, BrowserGate, ChallengeError, GateError, CHALLENGE_LABEL, CHALLENGE_PATH,
     MAX_NONCE_LEN,
+};
+pub use intake::{
+    shelved_only, AcceptPush, Push, RepoIntake, DEFAULT_MAX_PUSH_BYTES, REPO_INTAKE_PATH,
 };
 #[cfg(feature = "http")]
 pub(crate) use peer::iso;
@@ -198,13 +204,21 @@ pub(crate) mod carry {
     pub async fn request(
         incoming: axum::extract::Request,
     ) -> Result<Request, axum::response::Response> {
+        request_up_to(incoming, MAX_BODY).await
+    }
+
+    /// [`request`], reading a body of at most `limit` bytes.
+    pub async fn request_up_to(
+        incoming: axum::extract::Request,
+        limit: usize,
+    ) -> Result<Request, axum::response::Response> {
         let method = match *incoming.method() {
             axum::http::Method::GET => Method::Get,
             axum::http::Method::POST => Method::Post,
             _ => Method::Other,
         };
         let head = head(method, incoming.uri(), incoming.extensions());
-        let body = axum::body::to_bytes(incoming.into_body(), MAX_BODY)
+        let body = axum::body::to_bytes(incoming.into_body(), limit)
             .await
             .map_err(|_| {
                 response(Response::error(

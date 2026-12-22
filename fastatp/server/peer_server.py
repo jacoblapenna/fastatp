@@ -172,6 +172,18 @@ the host knows better — e.g. from the identity's chain head, which names a
 freshly rotated pen before it has signed anything."""
 
 
+class _ChainOwner:
+    """Owner pull by the identity's continuity chain, read again on every
+    ask: the pen the chain head names writes the repo, so a freshly rotated
+    pen pulls before it has pushed anything and the old one is out the
+    moment the longer chain is shelved. What :class:`RepoIntake` hosts with;
+    not a rule a builder passes (the lookup is async, which ``OwnerRule``
+    is not)."""
+
+    def __init__(self, pen: Callable[[str], Awaitable[str | None]]) -> None:
+        self.pen = pen
+
+
 Refusal = tuple[int, str, str]
 """A refusal as the core words it: HTTP status, error name, message."""
 
@@ -1024,9 +1036,9 @@ class PeerServer:
         """
         if host.public:
             return True, ""
-        return self._admit_caller(conn, await self._resolve_caller(conn), host)
+        return await self._admit_caller(conn, await self._resolve_caller(conn), host)
 
-    def _admit_caller(
+    async def _admit_caller(
         self, conn: HTTPConnection, caller: ResolvedCaller | None, host: _HostedRepo
     ) -> tuple[bool, str]:
         """:meth:`_admit_read` with the caller already resolved."""
@@ -1034,7 +1046,11 @@ class PeerServer:
             return True, ""
         # what the host knows about the caller, found only as far as needed;
         # what that standing is worth is the core's rule
-        owner = caller is not None and host.owner_pull is not False and self._is_owner(caller, host)
+        owner = (
+            caller is not None
+            and host.owner_pull is not False
+            and await self._is_owner(caller, host)
+        )
         entry = None
         if caller is not None and not owner:
             entry = live_capabilities(host.repo).get(caller.did)
@@ -1055,10 +1071,10 @@ class PeerServer:
             return False, verdict
         return True, ""
 
-    def _standing(self, caller: ResolvedCaller, host: _HostedRepo) -> tuple[bool, bool]:
+    async def _standing(self, caller: ResolvedCaller, host: _HostedRepo) -> tuple[bool, bool]:
         """Does ``host`` still admit ``caller``, and can what admits it
         expire? Asked again of a stream already open, so it warns nobody."""
-        owner = host.owner_pull is not False and self._is_owner(caller, host)
+        owner = host.owner_pull is not False and await self._is_owner(caller, host)
         entry = None if owner else live_capabilities(host.repo).get(caller.did)
         verdict = _core.doorman_admit(
             False,
@@ -1099,7 +1115,7 @@ class PeerServer:
         caller = await self._resolve_caller(conn)
         if host is None:
             return None
-        allowed, reason = self._admit_caller(conn, caller, host)
+        allowed, reason = await self._admit_caller(conn, caller, host)
         if allowed:
             return host, caller
         self._tell_refused_read(host, caller, reason)
@@ -1174,7 +1190,7 @@ class PeerServer:
         task.add_done_callback(self._telling.discard)
 
     @staticmethod
-    def _is_owner(caller: ResolvedCaller, host: _HostedRepo) -> bool:
+    async def _is_owner(caller: ResolvedCaller, host: _HostedRepo) -> bool:
         """Is ``caller`` the owner of ``host``'s repo: the pen that writes it,
         or the identity itself?
 
@@ -1192,6 +1208,8 @@ class PeerServer:
         if claim == "pen":
             # a pen: is it the one that writes this repo? (a device repo's DID
             # is its own pen, so this covers a pen pulling its own repo too)
+            if isinstance(host.owner_pull, _ChainOwner):
+                return await host.owner_pull.pen(host.did) == caller.did
             if callable(host.owner_pull):
                 return host.owner_pull(host.repo) == caller.did
             try:
@@ -1288,7 +1306,7 @@ class PeerServer:
             host = self._resolve_host(did)
             if host is None:
                 continue
-            allowed, _reason = self._admit_caller(request, caller, host)
+            allowed, _reason = await self._admit_caller(request, caller, host)
             if allowed:
                 visible[did] = host
         page, next_cursor = _core.serve_page_after(list(visible), cursor, limit)
@@ -1491,7 +1509,7 @@ class PeerServer:
         named, naming_expires = True, False
         if caller._renew is not None:
             named, naming_expires = await caller._renew()
-        admitted, granted_expires = self._standing(caller, host)
+        admitted, granted_expires = await self._standing(caller, host)
         return named and admitted, naming_expires or granted_expires
 
     @staticmethod

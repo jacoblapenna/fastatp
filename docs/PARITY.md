@@ -375,6 +375,20 @@ Python to Rust.
 | `DIDServer.run` | `server::DidServer::router` | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
 | `DIDServer.run(host=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
 | `DIDServer.run(port=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `RepoIntake` | `server::RepoIntake` | The shelf it reads chains from is a `ChainResolver` in Python and a `DidSource` in Rust, as each `DIDServer` is built on. |
+| `RepoIntake(accept=)` | `server::RepoIntake::accept` | A Python rule may be sync or async; a Rust closure `Fn(&Push) -> bool` is a rule, and a type of the builder's own that implements `server::AcceptPush` answers asynchronously. |
+| `RepoIntake(storage=)` | `server::RepoIntake::storage` |  |
+| `RepoIntake(path=)` | `server::RepoIntake::path` |  |
+| `RepoIntake(max_bytes=)` | `server::RepoIntake::max_bytes` |  |
+| `RepoIntake(public=)` | `server::RepoIntake::public` |  |
+| `RepoIntake.install` | `server::PeerServerBuilder::repo_intake` | Python hands the intake a server; Rust hands the builder the intake. |
+| `RepoIntake.restore` | `server::RepoIntake::restore` | Rust names the server, which the Python intake already knows from `install`. |
+| `Push` | `server::Push` |  |
+| `Push.did` | `server::Push::did` |  |
+| `Push.hosted` | `server::Push::hosted` |  |
+| `Push.rev` | `server::Push::rev` |  |
+| `Push.shelved` | `server::Push::shelved` |  |
+| `Push.size` | `server::Push::size` |  |
 
 ## The peer app
 

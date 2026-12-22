@@ -38,6 +38,25 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A host takes in a peer's pushed repo, checked against the peer's chain:
+  `RepoIntake` (Python, installed on a `PeerServer`; Rust
+  `server::RepoIntake`, given to `PeerServerBuilder::repo_intake`). A peer
+  that holds nothing but a pen POSTs its whole repo as a CAR to
+  `/push-car?did=`. Every push must be signed by the key the host's
+  shelved chain head names now (or the key a `did:key` is), be for that
+  DID, and be newer than what is held, so a replay never rolls a repo
+  back; what is held binds only while the key that signed it still
+  writes the repo, so a lost or stolen pen cannot shut the owner out
+  after a rotation with a checkpoint whose rev runs far ahead. The
+  builder's rule (`accept`, given a `Push`) then says yes or no, and by
+  default takes only DIDs on the host's shelf. A repo is hosted on its
+  first push, frozen and gated with owner pull by the pen its chain head
+  names (or public, with `public`); `storage` keeps hosted repos and
+  `restore` hosts one again after a restart. `examples/hosted_peer` and
+  `examples/device_fleet` use it in both languages and no longer write
+  their own push routes; the hosted peer's sign-up is its genesis repo's
+  first push.
+
 - A delegation can say where its device's repo is served: `served_at`
   on the delegation record (Python `Delegation(served_at=...)`, Rust
   `Delegation::new(..).served_at(..)`), an origin such as
