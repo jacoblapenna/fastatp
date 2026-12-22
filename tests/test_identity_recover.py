@@ -313,3 +313,78 @@ async def test_a_shelved_identity_mints_reopens_rotates_and_recovers(tmp_path):
     with pytest.raises(IdentityError, match="needs a domain"):
         await Identity.bootstrap(state_dir=tmp_path / "none", shelved=True)
     assert (await Identity.bootstrap(state_dir=new, shelved=True)).did == did
+
+
+async def test_a_shelved_identity_names_its_services_on_its_chain(tmp_path):
+    """Services sit on a page after the first, signed by a rotation key, and
+    every later page keeps them."""
+    from fastatp.did.document import Service
+
+    def repo_at(endpoint: str) -> Service:
+        return Service(
+            id="#atproto_pds", type="AtprotoPersonalDataServer", service_endpoint=endpoint
+        )
+
+    def named(identity: Identity) -> list[str]:
+        return [service.service_endpoint for service in identity.twin_document().service]
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(
+        domain=DOMAIN, state_dir=old, shelved=True, services=[repo_at("https://pump.example")]
+    )
+    assert identity.chain is not None
+    # two pages: the DID, then the page that names the services
+    assert len(identity.chain.pages) == 2
+    identity.chain.verify()
+    assert identity.chain.pages[0].document.service == []
+    assert identity.did == identity.chain.twin_did
+    assert named(identity) == ["https://pump.example"]
+    second_cold = identity.rotation_private_key
+    assert second_cold is not None
+
+    # a rotation keeps them; the key handed back at the mint signs it
+    third_cold = _cold_key()
+    await identity.rotate(
+        crypto.generate_keypair(),
+        second_cold,
+        next_rotation_keys=[crypto.encode_did_key(third_cold.public_key())],
+    )
+    assert named(identity) == ["https://pump.example"]
+
+    # naming them again replaces them, keeps the pen, and spends a key
+    pen = crypto.encode_multikey(identity.signer.public_key)
+    fourth_cold = _cold_key()
+    fourth = [crypto.encode_did_key(fourth_cold.public_key())]
+    with pytest.raises(IdentityError, match="next rotation key"):
+        identity.name_services([], third_cold, next_rotation_keys=[])
+    with pytest.raises(DIDDocumentInvalid):
+        identity.name_services([], _cold_key(), next_rotation_keys=fourth)
+    assert len(identity.chain.pages) == 3
+    identity.name_services(
+        [repo_at("https://moved.example")], third_cold, next_rotation_keys=fourth
+    )
+    identity.chain.verify()
+    assert len(identity.chain.pages) == 4
+    assert named(identity) == ["https://moved.example"]
+    assert crypto.encode_multikey(identity.signer.public_key) == pen
+    assert named(await Identity.load(state_dir=old)) == ["https://moved.example"]
+
+    # a recovery keeps them too
+    shutil.copytree(old, new)
+    (new / "signing.key").unlink()
+    recovered = await Identity.recover(
+        state_dir=new, rotation_private_key=fourth_cold, next_rotation_keys=_next()
+    )
+    assert named(recovered) == ["https://moved.example"]
+
+    # only a shelved identity, and only with the rotation key minted here
+    with pytest.raises(IdentityError, match="only a shelved"):
+        await Identity.bootstrap(domain=DOMAIN, ephemeral_ok=True, services=[])
+    with pytest.raises(IdentityError, match="minted here"):
+        await Identity.bootstrap(
+            domain=DOMAIN, ephemeral_ok=True, shelved=True, services=[], next_rotation_keys=_next()
+        )
+    pretty = await Identity.bootstrap(domain=DOMAIN, ephemeral_ok=True)
+    assert pretty.rotation_private_key is not None
+    with pytest.raises(IdentityError, match="only a shelved"):
+        pretty.name_services([], pretty.rotation_private_key, next_rotation_keys=_next())
