@@ -7,9 +7,10 @@ creation, no OAuth, no sessions, no shared secrets. The relay's read path
 is unauthenticated by design; membership needs no auth substrate, only a
 sync surface that actually conforms (Gates 14–15) and one open read about
 the host: `com.atproto.server.describeServer`, which a relay asks before it
-crawls a host and which answers with the host's DID and nothing else.
-`peer.py` turns it on (`describe_server=` the persona's DID); a FastATP
-peer that never asks a relay to crawl it leaves it off.
+crawls a host and which answers with the host's DID and an empty
+`availableUserDomains` list (no account can be made here). A `PeerServer`
+leaves it off unless given the host's DID; this example asks a relay to
+crawl it, so `peer.py` turns it on (`describe_server=` the persona's DID).
 
 The demo sentence this example makes true:
 
