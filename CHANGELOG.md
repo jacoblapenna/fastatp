@@ -59,7 +59,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `examples/device_fleet` use it in both languages and no longer write
   their own push routes; the hosted peer's sign-up is its genesis repo's
   first push.
-
+- The Lexicon `at-uri` format reads atproto's space form too:
+  `at:space/<space DID>/<space type>/<space key>`, and the same followed by
+  `/<author DID>/<collection>/<record key>` for a record in a space
+  (atproto #6031), as both references do, so a record whose `at-uri`
+  field names a space validates. Such a record comes from an atproto
+  identity, which a peer whose continuity resolver is not strict can
+  follow (ADR 0014). Reading it is syntax only: FastATP does not join
+  spaces. A space URI that stops between the two forms is refused, as the
+  TypeScript reference and the spaces spec have it (the Go reference takes
+  it); vectors from indigo until `atproto-interop-tests` has its own.
 - A delegation can say where its device's repo is served: `served_at`
   on the delegation record (Python `Delegation(served_at=...)`, Rust
   `Delegation::new(..).served_at(..)`), an origin such as

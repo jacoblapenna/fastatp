@@ -1,6 +1,9 @@
 //! Lexicon string-format conformance: the vendored `tests/vectors/syntax`
 //! files. Every line of a `valid` file must pass and every line of an
-//! `invalid` file must fail.
+//! `invalid` file must fail, except the lines a case lists as a marked
+//! conflict (`SPACE_URI_CONFLICTS`): space URIs the Go reference's valid
+//! file holds and FastATP refuses, as the TypeScript reference and the
+//! spaces spec do. Those must fail.
 
 mod common;
 
@@ -53,8 +56,8 @@ const CASES: [(&str, Check, &[&str], &[&str]); 12] = [
     (
         "at-uri",
         at_uri,
-        &["aturi_syntax_valid"],
-        &["aturi_syntax_invalid"],
+        &["aturi_syntax_valid", "spaceuri_syntax_valid"],
+        &["aturi_syntax_invalid", "spaceuri_syntax_invalid"],
     ),
     (
         "cid",
@@ -100,6 +103,14 @@ const CASES: [(&str, Check, &[&str], &[&str]); 12] = [
     ),
 ];
 
+// FASTATP-CONFLICT: indigo's space URI vectors call these valid. The
+// TypeScript reference and the spaces spec take a space, or a whole record
+// in it, and nothing in between; FastATP follows them (PROVENANCE.md).
+const SPACE_URI_CONFLICTS: [&str; 2] = [
+    "at:space/did:plc:asdf123/com.example.space/skey/did:plc:xyz",
+    "at:space/did:plc:asdf123/com.example.space/skey/did:plc:xyz/com.example.record",
+];
+
 #[test]
 fn valid_vectors_pass() {
     for (format, check, valid, _) in CASES {
@@ -107,6 +118,10 @@ fn valid_vectors_pass() {
             let cases = lines(&format!("{file}.txt"));
             assert!(!cases.is_empty(), "{file} is empty");
             for case in cases {
+                if SPACE_URI_CONFLICTS.contains(&case.as_str()) {
+                    assert!(check(&case).is_err(), "{format}: {case:?} accepted");
+                    continue;
+                }
                 if let Err(reason) = check(&case) {
                     panic!("{format}: {case:?} refused: {reason}");
                 }

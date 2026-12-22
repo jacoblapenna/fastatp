@@ -604,9 +604,73 @@ fn percent_encoding_is_sound(v: &str) -> bool {
     std::str::from_utf8(&out).is_ok()
 }
 
-/// `at://<authority>[/<collection>[/<record key>]]`, with a fragment
-/// allowed. `strict` is the form a record reference takes: no trailing
-/// slash, no query, and a record key that is one.
+/// The parts after an AT URI's prefix: its path, its fragment, whether it
+/// has a query, and whether it ends in a slash.
+struct UriTail<'a> {
+    path: &'a str,
+    hash: Option<&'a str>,
+    query: bool,
+    trailing_slash: bool,
+}
+
+fn uri_tail(rest: &str) -> UriTail<'_> {
+    let (rest, hash) = match rest.split_once('#') {
+        Some((rest, hash)) => (rest, Some(hash)),
+        None => (rest, None),
+    };
+    let (path, query) = match rest.split_once('?') {
+        Some((path, _)) => (path, true),
+        None => (rest, false),
+    };
+    let (path, trailing_slash) = match path.strip_suffix('/') {
+        Some(path) => (path, true),
+        None => (path, false),
+    };
+    UriTail {
+        path,
+        hash,
+        query,
+        trailing_slash,
+    }
+}
+
+/// A fragment is a JSON pointer: a slash, then the characters an AT URI
+/// allows, soundly percent-encoded.
+fn at_uri_fragment(hash: &str) -> Check {
+    let pointer = hash.starts_with('/')
+        && hash
+            .bytes()
+            .all(|b| at_uri_char(b) && !matches!(b, b'\\' | b'#' | b'?'));
+    if !pointer {
+        return fail("AT-URI has invalid fragment");
+    }
+    if !percent_encoding_is_sound(hash) {
+        return fail("invalid percent-encoding");
+    }
+    Ok(())
+}
+
+/// What `strict` refuses in either form of AT URI.
+fn at_uri_strict(tail: &UriTail<'_>) -> Check {
+    if tail.trailing_slash {
+        return fail("AT-URI can not have a trailing slash");
+    }
+    if tail.query {
+        return fail("AT-URI query part is not allowed");
+    }
+    Ok(())
+}
+
+/// An AT URI in either of its forms, with a fragment allowed:
+///
+/// - `at://<authority>[/<collection>[/<record key>]]`, a public repo's;
+/// - `at:space/<space DID>/<space type>/<space key>`, a space, and the same
+///   followed by `/<author DID>/<collection>/<record key>`, a record in
+///   one (atproto's spaces, atproto #6031).
+///
+/// `strict` is the form a record reference takes: no trailing slash, no
+/// query, and a record key (and space key) that is one. Reading the space
+/// form is syntax only: FastATP does not join spaces.
 pub fn at_uri(v: &str, strict: bool) -> Check {
     if longer_than(v, 8192) {
         return fail("AT-URI exceeds maximum length");
@@ -614,23 +678,15 @@ pub fn at_uri(v: &str, strict: bool) -> Check {
     if !v.bytes().all(at_uri_char) {
         return fail("disallowed characters in AT-URI");
     }
+    if let Some(rest) = v.strip_prefix("at:space/") {
+        return space_at_uri(rest, strict);
+    }
     let shape = "AT-URI does not match expected format";
     let Some(rest) = v.strip_prefix("at://") else {
         return fail(shape);
     };
-    let (rest, hash) = match rest.split_once('#') {
-        Some((rest, hash)) => (rest, Some(hash)),
-        None => (rest, None),
-    };
-    let (path, query) = match rest.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (rest, None),
-    };
-    let (path, trailing_slash) = match path.strip_suffix('/') {
-        Some(path) => (path, true),
-        None => (path, false),
-    };
-    let mut segments = path.split('/');
+    let tail = uri_tail(rest);
+    let mut segments = tail.path.split('/');
     let authority = segments.next().unwrap_or_default();
     let collection = segments.next();
     let rkey = segments.next();
@@ -645,27 +701,55 @@ pub fn at_uri(v: &str, strict: bool) -> Check {
     if let Some(collection) = collection {
         nsid(collection)?;
     }
-    if let Some(hash) = hash {
-        let pointer = hash.starts_with('/')
-            && hash
-                .bytes()
-                .all(|b| at_uri_char(b) && !matches!(b, b'\\' | b'#' | b'?'));
-        if !pointer {
-            return fail("AT-URI has invalid fragment");
-        }
-        if !percent_encoding_is_sound(hash) {
-            return fail("invalid percent-encoding");
-        }
+    if let Some(hash) = tail.hash {
+        at_uri_fragment(hash)?;
     }
     if strict {
-        if trailing_slash {
-            return fail("AT-URI can not have a trailing slash");
-        }
-        if query.is_some() {
-            return fail("AT-URI query part is not allowed");
-        }
+        at_uri_strict(&tail)?;
         if let Some(rkey) = rkey {
             record_key(rkey)?;
+        }
+    }
+    Ok(())
+}
+
+/// The space form, after `at:space/`. Its authority and author are DIDs,
+/// never handles: a space's membership is keyed on DIDs.
+// FASTATP-CONFLICT: the Go reference also takes a space URI that stops
+// after the author DID, or after the collection; the TypeScript reference
+// and the spaces spec name only the space and a whole record in it, and
+// that is what is taken here.
+fn space_at_uri(rest: &str, strict: bool) -> Check {
+    let shape = "space AT-URI does not match expected format";
+    let tail = uri_tail(rest);
+    let segments: Vec<&str> = tail.path.split('/').collect();
+    if !(segments.len() == 3 || segments.len() == 6) || segments.iter().any(|s| s.is_empty()) {
+        return fail(shape);
+    }
+    if did(segments[0]).is_err() {
+        return fail("space AT-URI authority must be a DID");
+    }
+    if nsid(segments[1]).is_err() {
+        return fail("space AT-URI has invalid space type");
+    }
+    if segments.len() == 6 {
+        if did(segments[3]).is_err() {
+            return fail("space AT-URI author must be a DID");
+        }
+        if nsid(segments[4]).is_err() {
+            return fail("space AT-URI has invalid collection");
+        }
+    }
+    if let Some(hash) = tail.hash {
+        at_uri_fragment(hash)?;
+    }
+    if strict {
+        at_uri_strict(&tail)?;
+        if record_key(segments[2]).is_err() {
+            return fail("space AT-URI has invalid space key");
+        }
+        if segments.len() == 6 && record_key(segments[5]).is_err() {
+            return fail("space AT-URI has invalid record key");
         }
     }
     Ok(())
@@ -777,6 +861,55 @@ mod tests {
                 at_uri(shapeless, false),
                 fail("AT-URI does not match expected format"),
                 "{shapeless}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_space_at_uri_names_a_space_or_a_whole_record_in_one() {
+        // the TypeScript reference's cases (`@atproto/syntax`, `lex-schema`)
+        let space = "at:space/did:plc:abc123/com.example.group/default";
+        let record = "at:space/did:plc:ewvi7nxzyoun6zhxrhs64oiz/app.bsky.group/default/\
+                      did:plc:44ybard66vv44zksje25o7dz/app.bsky.feed.post/3jui7kd54zh2y";
+        for good in [space, record, &format!("{space}#/frag")] {
+            assert!(at_uri(good, true).is_ok(), "{good}");
+        }
+        assert_eq!(
+            at_uri(&format!("{space}/"), true),
+            fail("AT-URI can not have a trailing slash")
+        );
+        assert!(at_uri(&format!("{space}/"), false).is_ok());
+        assert_eq!(
+            at_uri(&format!("{space}?x=1"), true),
+            fail("AT-URI query part is not allowed")
+        );
+        assert_eq!(
+            at_uri("at:space/alice.example/com.example.group/default", true),
+            fail("space AT-URI authority must be a DID")
+        );
+        assert_eq!(
+            at_uri(
+                &format!("{space}/alice.example/com.example.thing/self"),
+                true
+            ),
+            fail("space AT-URI author must be a DID")
+        );
+        // the space key and record key are checked as record keys when strict
+        assert_eq!(
+            at_uri("at:space/did:plc:abc123/com.example.group/..", true),
+            fail("space AT-URI has invalid space key")
+        );
+        // a space alone, or a whole record: nothing in between
+        for partial in [
+            "at:space/did:plc:abc123/com.example.group",
+            &format!("{space}/did:plc:xyz"),
+            &format!("{space}/did:plc:xyz/com.example.thing"),
+            &format!("{record}/more"),
+        ] {
+            assert_eq!(
+                at_uri(partial, true),
+                fail("space AT-URI does not match expected format"),
+                "{partial}"
             );
         }
     }
