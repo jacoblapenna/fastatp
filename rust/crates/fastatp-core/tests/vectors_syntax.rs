@@ -25,7 +25,7 @@ fn at_uri(v: &str) -> Result<(), SyntaxError> {
     syntax::at_uri(v, true)
 }
 
-const CASES: [(&str, Check, &[&str], &[&str]); 11] = [
+const CASES: [(&str, Check, &[&str], &[&str]); 12] = [
     (
         "did",
         syntax::did,
@@ -73,6 +73,12 @@ const CASES: [(&str, Check, &[&str], &[&str]); 11] = [
         syntax::record_key,
         &["recordkey_syntax_valid"],
         &["recordkey_syntax_invalid"],
+    ),
+    (
+        "space-ref",
+        syntax::space_ref,
+        &["spaceref_syntax_valid"],
+        &["spaceref_syntax_invalid"],
     ),
     (
         "uri",

@@ -94,6 +94,7 @@ _STRING_FORMATS = Literal[
     "record-key",
     "uri",
     "language",
+    "space-ref",
 ]
 
 
@@ -374,6 +375,7 @@ _FORMAT_TYPES: dict[str, Any] = {
     "record-key": lex_types.RecordKey,
     "uri": lex_types.Uri,
     "language": lex_types.Language,
+    "space-ref": lex_types.SpaceRef,
     "datetime": lex_types.Datetime,
 }
 
