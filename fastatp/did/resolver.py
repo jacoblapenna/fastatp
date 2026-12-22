@@ -206,6 +206,13 @@ class ContinuityResolver:
     - the served signing keys do not match the chain head (a domain thief who
       swapped keys but cannot extend the chain).
 
+    A DID that is **self-certifying** by its own name (a ``did:web`` whose
+    last segment has the shape of a continuity slug, ``did:web:<host>:<slug>``)
+    is its own twin: its chain is fetched from beside its document and
+    verified, in every mode, and the document served must be that chain's
+    head, whole. A host can neither swap its key nor add to its document.
+    Such a DID with no chain to fetch is refused.
+
     Tiers (edge policy): a **vanilla** did:web resolver ignores the alias
     entirely (graceful degradation — never punished); this resolver **verifies
     if present** and, if the alias is **absent**, returns the plain document
@@ -237,6 +244,10 @@ class ContinuityResolver:
         twin = _core.resolve_twin_to_check(did, served, self.strict)
         if twin is None:
             return doc
+        if twin == did:
+            # a self-certifying DID: its document is its chain's head, so
+            # the whole document is checked, not only its key
+            served = doc.to_json_dict()
 
         from fastatp.did.continuity import ContinuityChain
 

@@ -108,6 +108,8 @@ pub mod proof;
 pub mod repo;
 pub mod resolver;
 pub mod server;
+#[cfg(feature = "http")]
+mod shelve;
 mod signer;
 pub mod source;
 pub mod storage;
@@ -134,6 +136,9 @@ pub mod did {
         rotation_key_hash, Chain, ChainPage, ContinuityError, DocumentBuilder, Service,
         PDS_SERVICE_ID, PDS_SERVICE_TYPE,
     };
+
+    #[cfg(feature = "http")]
+    pub use crate::shelve::{shelve_chain, ShelveError};
 }
 
 /// A repo's signed commit.

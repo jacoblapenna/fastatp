@@ -82,6 +82,8 @@ Python to Rust.
 | `Identity.bootstrap(signer=)` | `identity::IdentityBuilder::signer` |  |
 | `Identity.bootstrap(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.bootstrap(algorithm=)` | `identity::IdentityBuilder::algorithm` |  |
+| `Identity.shelve_to` | `identity::Identity::shelve_to` | With the `http` feature in Rust, which also has it as the free function `did::shelve_chain` for a chain held without its identity (Python's is `fastatp.did.continuity.ContinuityChain.shelve_to`). A `did:key` identity has no chain: Python raises `IdentityError`, Rust returns `did::ShelveError::NoChain`. A refusal is Python's `ShelfRefused` and Rust's `ShelveError::Refused`; a chain that reached no shelf's intake (nothing there, or an answer that is neither the intake's 201 nor a refusal naming itself) is `ShelfUnreachable` and `ShelveError::Failed`. |
+| `Identity.shelve_to(timeout=)` | `identity::Identity::shelve_to` | Rust waits ten seconds. |
 | `Identity.load` | `identity::IdentityBuilder::load`, `identity::Identity::builder` | An empty directory is refused: Python raises `IdentityError`, Rust returns `IdentityError::NoIdentity`. |
 | `Identity.load(signer=)` | `identity::IdentityBuilder::signer` |  |
 | `Identity.load(storage=)` | `identity::IdentityBuilder::storage` |  |
@@ -151,7 +153,7 @@ Python to Rust.
 | Python | Rust | Note |
 | --- | --- | --- |
 | `DIDResolver` | `resolver::Resolver` |  |
-| `ContinuityResolver` | `resolver::ContinuityResolver` |  |
+| `ContinuityResolver` | `resolver::ContinuityResolver` | A self-certifying DID's document must be its chain's head. Rust compares the document as served; Python compares the document it parsed, so a field the document model does not know is dropped before the comparison and never reaches the caller. |
 | `ContinuityResolver(base=)` | `resolver::ContinuityResolver::new` | Always given in Rust. |
 | `ContinuityResolver(strict=)` | `resolver::ContinuityResolver::strict` |  |
 | `ContinuityResolver(chain_fetch=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
