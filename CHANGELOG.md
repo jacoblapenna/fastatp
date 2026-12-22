@@ -17,6 +17,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A shelved identity names its services on its chain, so its document
+  says where its repo is served: `Identity.bootstrap(..., shelved=True,
+  services=[...])` and `Identity.name_services(...)` in Python,
+  `IdentityBuilder::services` and `Identity::name_services` in Rust. The
+  chain's first page cannot carry them (the slug in the DID is its hash),
+  so they sit on a later page, signed by a rotation key: a mint with
+  services writes two pages and hands back the second rotation key.
+  Rotation and recovery carry the services to their own pages. A
+  follower, `follow_delegates` and admission find such a peer's repo
+  from its DID alone. Chains written before this verify as they did.
 - The Lexicon string format `space-ref`, which atproto added on
   2026-11-30 for references to its permissioned spaces
   (`at:space/<did>/<nsid>/<key>`): `fastatp.lex.types.SpaceRef` and

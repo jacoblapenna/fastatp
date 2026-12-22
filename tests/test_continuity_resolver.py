@@ -280,10 +280,14 @@ async def test_a_shelved_identity_resolves_against_its_own_chain():
     DID: its document and chain, served as its shelf would, pass the strict
     resolver."""
     from fastatp import Identity
+    from fastatp.did.document import Service
 
     sock, port = _bind()
+    repo_at = Service(
+        id="#atproto_pds", type="AtprotoPersonalDataServer", service_endpoint="https://pump.example"
+    )
     identity = await Identity.bootstrap(
-        domain=f"127.0.0.1%3A{port}", ephemeral_ok=True, shelved=True
+        domain=f"127.0.0.1%3A{port}", ephemeral_ok=True, shelved=True, services=[repo_at]
     )
     assert identity.chain is not None
     slug = identity.chain.slug
@@ -303,3 +307,6 @@ async def test_a_shelved_identity_resolves_against_its_own_chain():
     assert doc.get_verification_method().public_key_multibase == crypto.encode_multikey(
         identity.signer.public_key
     )
+    # the page that names the services is the head, and what is resolved
+    assert len(identity.chain.pages) == 2
+    assert doc.service == [repo_at]

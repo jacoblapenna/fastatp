@@ -160,6 +160,17 @@ pub struct Service {
 }
 
 impl Service {
+    /// The entry read from a document's `service` list, or `None` if it
+    /// is not three strings.
+    pub fn from_value(entry: &Value) -> Option<Self> {
+        let text = |name: &str| entry.get(name).and_then(Value::as_str);
+        Some(Self::new(
+            text("id")?,
+            text("type")?,
+            text("serviceEndpoint")?,
+        ))
+    }
+
     /// The entry with this id, type and endpoint.
     pub fn new(
         id: impl Into<String>,
@@ -173,7 +184,8 @@ impl Service {
         }
     }
 
-    fn value(&self) -> Value {
+    /// The entry as it is written in a document.
+    pub fn value(&self) -> Value {
         Value::map(vec![
             ("id", Value::from(self.id.as_str())),
             ("type", Value::from(self.kind.as_str())),
