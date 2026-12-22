@@ -25,6 +25,8 @@ mod assets;
 mod did;
 mod gate;
 mod intake;
+#[cfg(feature = "axum")]
+mod listen;
 mod peer;
 
 pub use assets::{AssetsError, BrowserAssets};
@@ -42,6 +44,8 @@ pub use gate::{
 pub use intake::{
     shelved_only, AcceptPush, Push, RepoIntake, DEFAULT_MAX_PUSH_BYTES, REPO_INTAKE_PATH,
 };
+#[cfg(feature = "axum")]
+pub use listen::Serving;
 #[cfg(feature = "http")]
 pub(crate) use peer::iso;
 pub(crate) use peer::{now_iso, now_micros};

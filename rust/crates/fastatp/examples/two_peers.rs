@@ -18,8 +18,6 @@ use fastatp::app::PeerApp;
 use fastatp::dagcbor::Value;
 use fastatp::identity::Identity;
 use fastatp::resolver::KeyResolver;
-use fastatp::server::FIREHOSE_PATH;
-use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 const TASK: &str = "com.example.agent.task";
@@ -34,12 +32,9 @@ async fn peer() -> Result<(PeerApp, String), Box<dyn Error>> {
     // a did:key names its own key, so resolving one fetches nothing
     let app = PeerApp::new(identity.create_server().await?, KeyResolver);
 
-    // the listener and the runtime are the application's
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let firehose = format!("ws://{}{FIREHOSE_PATH}", listener.local_addr()?);
-    let router = app.server().clone().router();
-    tokio::spawn(async move { axum::serve(listener, router).await });
-    Ok((app, firehose))
+    // served in the background on any free port, until the program ends
+    let serving = app.start("127.0.0.1:0").await?;
+    Ok((app, serving.firehose_url()))
 }
 
 fn task(instructions: &str) -> Value {

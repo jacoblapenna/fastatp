@@ -23,8 +23,8 @@
 //! - [`server`]: a DID server for a peer's documents and chain (and a
 //!   shelf for other people's), and a peer server that hosts repos and
 //!   serves them over the sync routes and a firehose. A server answers
-//!   requests and opens no socket; the `axum` feature (on by default)
-//!   makes it a router, the firehose a WebSocket.
+//!   requests; the `axum` feature (on by default) makes it a router, the
+//!   firehose a WebSocket, and serves it on a port with `serve`.
 //!   A browser gate lets a peer server name a browser by a signed,
 //!   single-use knock, with no login, and the browser peer's built
 //!   files are served from a directory you name.
@@ -115,6 +115,12 @@ pub mod source;
 pub mod storage;
 
 pub use signer::BoxFuture;
+
+/// The axum every router here is built with, for an application that
+/// mounts one in routes of its own: the same version, with nothing to
+/// match by hand.
+#[cfg(feature = "axum")]
+pub use axum;
 
 /// Keys and signatures: the pen a peer signs with, public keys as a DID
 /// document carries them, and the algorithms FastATP knows.
