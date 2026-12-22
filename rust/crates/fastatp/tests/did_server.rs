@@ -409,3 +409,34 @@ fn an_export_drops_a_handle_the_document_no_longer_claims() {
         assert!(!handle_file.exists());
     });
 }
+
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn a_did_server_serves_itself_on_a_port_until_stopped() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (alice, _) = identity("alice.example").await;
+    let documents = Arc::new(Documents::new());
+    documents.publish(&alice).unwrap();
+    let serving = DidServer::new("alice.example", documents)
+        .start("127.0.0.1:0")
+        .await
+        .unwrap();
+    assert_eq!(serving.url(), format!("http://{}", serving.local_addr()));
+
+    let mut stream = tokio::net::TcpStream::connect(serving.local_addr())
+        .await
+        .unwrap();
+    stream
+        .write_all(b"GET /.well-known/did.json HTTP/1.1\r\nHost: alice.example\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.contains(alice.did()), "{answer}");
+
+    let addr = serving.local_addr();
+    serving.stop().await;
+    assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+}

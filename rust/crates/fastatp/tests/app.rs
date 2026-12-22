@@ -1337,12 +1337,7 @@ mod calling {
         let (board, poster) = (app().await, app().await);
         let mut notes = collect(&board, NOTE);
         board.enable_push_intake();
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let router = board.router();
-        let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+        let serving = board.start("127.0.0.1:0").await.unwrap();
 
         poster.emit(NOTE, "ad", note("wanted")).await.unwrap();
         let proof = {
@@ -1350,7 +1345,7 @@ mod calling {
             let repo = held.repo().await;
             repo.prove(NOTE, "ad").unwrap()
         };
-        let url = format!("http://127.0.0.1:{port}{PUSH_INTAKE_PATH}");
+        let url = format!("{}{PUSH_INTAKE_PATH}", serving.url());
         use fastatp::app::push_proof;
         push_proof(&url, &proof).await.unwrap();
         assert_eq!(next(&mut notes).await.issuer_did, poster.did());
@@ -1359,7 +1354,7 @@ mod calling {
         let refused = push_proof(&url, b"not a proof").await;
         assert!(matches!(refused, Err(AppError::PushFailed(why)) if why.contains("400")));
 
-        serving.abort();
+        serving.stop().await;
         board.close().await;
         poster.close().await;
     }
@@ -2042,15 +2037,10 @@ async fn a_subscriber_that_has_connected_hears_the_next_commit() {
         .await
         .unwrap();
 
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let router = server.clone().router();
-    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+    let serving = server.clone().start("127.0.0.1:0").await.unwrap();
 
     // no cursor: only what is written from here on
-    let url = format!("ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={did}");
+    let url = format!("{}?did={did}", serving.firehose_url());
     let mut feed = WebSocketSource::new(url);
     feed.open().await.unwrap();
     // written the moment the handshake is over
@@ -2072,7 +2062,7 @@ async fn a_subscriber_that_has_connected_hears_the_next_commit() {
     };
     assert_eq!(heard, i64::try_from(written.seq).ok());
     feed.close().await;
-    serving.abort();
+    serving.stop().await;
 }
 
 /// Frames sent once, in order, on a stream that then stays open.

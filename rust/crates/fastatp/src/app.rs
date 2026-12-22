@@ -2833,6 +2833,32 @@ impl PeerApp {
             .router()
             .route(PUSH_INTAKE_PATH, axum::routing::any(intake))
     }
+
+    /// Serve this app at `addr` (`"127.0.0.1:8001"`, or port 0 for any
+    /// free one) until it stops, which it does only on an error. Its
+    /// server's account is announced first. A builder serving the
+    /// [`router`](Self::router) on their own stack does not need it.
+    pub async fn serve(&self, addr: impl tokio::net::ToSocketAddrs) -> Result<(), AppError> {
+        Ok(self
+            .start(addr)
+            .await?
+            .wait()
+            .await
+            .map_err(PeerServerError::from)?)
+    }
+
+    /// As [`serve`](Self::serve), in the background: what comes back says
+    /// where it is served ([`Serving::firehose_url`](crate::server::Serving::firehose_url)
+    /// is what a follower is given) and stops it.
+    pub async fn start(
+        &self,
+        addr: impl tokio::net::ToSocketAddrs,
+    ) -> Result<crate::server::Serving, AppError> {
+        self.inner.server.announce().await?;
+        Ok(crate::server::Serving::start(self.router(), addr)
+            .await
+            .map_err(PeerServerError::from)?)
+    }
 }
 
 /// Push one record proof ([`Repo::prove`](crate::repo::Repo::prove)) to

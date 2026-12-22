@@ -1105,3 +1105,34 @@ fn a_delegation_with_a_null_or_wrong_typed_field_is_not_one() {
         }
     }
 }
+
+#[cfg(any(feature = "http", feature = "axum"))]
+#[tokio::test]
+async fn run_reconciles_now_and_again_every_interval() {
+    let me = peer().await;
+    let alice = did_key();
+    me.reconciler
+        .grant(&alice, Grant::by_key(KEY_A))
+        .await
+        .unwrap();
+    let looping = {
+        let reconciler = me.reconciler.clone();
+        tokio::spawn(async move { reconciler.run(std::time::Duration::from_millis(10)).await })
+    };
+    // drift the loop must heal, twice: once is the first reconcile, the
+    // second is a later one
+    for _ in 0..2 {
+        me.interface.remove_peer(KEY_A).unwrap();
+        me.interface.add_peer(KEY_B, "10.0.0.9/32").unwrap();
+        let mut healed = false;
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            if me.on_interface().keys().collect::<Vec<_>>() == [KEY_A] {
+                healed = true;
+                break;
+            }
+        }
+        assert!(healed, "the loop did not heal the interface");
+    }
+    looping.abort();
+}

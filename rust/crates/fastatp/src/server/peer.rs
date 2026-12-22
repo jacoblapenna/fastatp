@@ -58,6 +58,9 @@ pub enum PeerServerError {
     /// The host's DID given to describe the server is not a DID.
     #[error("the host's DID {0:?} is not a DID")]
     NotADid(String),
+    /// The port could not be opened, or serving on it failed.
+    #[error("could not serve: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 /// Who is asking, and what proved it.
@@ -763,7 +766,8 @@ impl PeerServerBuilder {
 ///
 /// The server opens no socket: [`handle`](PeerServer::handle) answers a
 /// request and [`subscribe`](PeerServer::subscribe) hands out a stream of
-/// frames. The `axum` feature carries both for you.
+/// frames. The `axum` feature carries both for you, and
+/// [`serve`](PeerServer::serve) puts them on a port.
 ///
 /// ```
 /// use fastatp::dagcbor::Value;
@@ -2145,6 +2149,32 @@ impl PeerServer {
     /// (`into_make_service_with_connect_info::<SocketAddr>()`); without it
     /// a request carries no address.
     pub fn router(self) -> axum::Router {
+        self.routes()
+    }
+
+    /// Serve this server at `addr` (`"127.0.0.1:8001"`, or port 0 for any
+    /// free one) until it stops, which it does only on an error. Its
+    /// account is announced first, as a host's must be before relays take
+    /// its commits.
+    ///
+    /// The listener and its task are this call's; a builder serving the
+    /// [`router`](Self::router) on their own stack does not need it.
+    pub async fn serve(self, addr: impl tokio::net::ToSocketAddrs) -> Result<(), PeerServerError> {
+        Ok(self.start(addr).await?.wait().await?)
+    }
+
+    /// As [`serve`](Self::serve), in the background: what comes back says
+    /// where it is served ([`Serving::firehose_url`](super::Serving::firehose_url)
+    /// is what a follower is given) and stops it.
+    pub async fn start(
+        self,
+        addr: impl tokio::net::ToSocketAddrs,
+    ) -> Result<super::Serving, PeerServerError> {
+        self.announce().await?;
+        Ok(super::Serving::start(self.router(), addr).await?)
+    }
+
+    fn routes(self) -> axum::Router {
         use axum::extract::ws::WebSocketUpgrade;
         use axum::extract::Request as Incoming;
         use axum::http::{Extensions, Uri};

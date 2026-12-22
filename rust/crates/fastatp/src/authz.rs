@@ -1482,6 +1482,21 @@ impl Reconciler {
         self.reconcile_at(now_micros()).await
     }
 
+    /// [`Reconcile`](Self::reconcile) now and every `interval` after, for
+    /// as long as the future is polled: spawn it beside the server, and
+    /// drop or abort it to stop. A reconcile that fails is logged and
+    /// tried again at the next interval, so one storage hiccup never stops
+    /// expiry or healing for good.
+    #[cfg(any(feature = "http", feature = "axum"))]
+    pub async fn run(&self, interval: std::time::Duration) {
+        loop {
+            if let Err(error) = self.reconcile().await {
+                log::warn!(target: "fastatp::authz", "reconcile failed, trying again: {error}");
+            }
+            tokio::time::sleep(interval).await;
+        }
+    }
+
     /// As [`reconcile`](Self::reconcile), with the time given
     /// (microseconds since the Unix epoch).
     pub async fn reconcile_at(&self, now_micros: i64) -> Result<ReconcileReport, AuthzError> {

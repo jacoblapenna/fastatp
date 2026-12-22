@@ -339,13 +339,13 @@ Python to Rust.
 | `PeerServer.register(ttl=)` | `server::Hosting::ttl` |  |
 | `PeerServer.register(expires_at=)` | `server::Hosting::expires_at` |  |
 | `PeerServer.repo` | `server::RepoHandle::repo` | On the handle of the server's own repo, `PeerServer::primary()`. |
-| `PeerServer.run` | `server::PeerServer::router` | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
-| `PeerServer.run(host=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
-| `PeerServer.run(port=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `PeerServer.run` | `server::PeerServer::serve` | Serves until it stops, on the application's runtime: the crate starts none. `router()` is the axum router for an application that serves it on its own stack. |
+| `PeerServer.run(host=)` | `server::PeerServer::serve` | Host and port are one address, `"127.0.0.1:8001"`. |
+| `PeerServer.run(port=)` | `server::PeerServer::serve` | See `run(host=)`. |
 | `PeerServer.seq` | `server::RepoHandle::seq` | On the handle of the server's own repo, `PeerServer::primary()`. |
-| `PeerServer.serve` | `server::PeerServer::router` | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
-| `PeerServer.serve(host=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
-| `PeerServer.serve(port=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `PeerServer.serve` | `server::PeerServer::serve`, `server::PeerServer::start` | `start` serves in the background and says where (`server::Serving`). |
+| `PeerServer.serve(host=)` | `server::PeerServer::serve` | Host and port are one address, `"127.0.0.1:8001"`. |
+| `PeerServer.serve(port=)` | `server::PeerServer::serve` | See `serve(host=)`. |
 | `PeerServer.unregister` | `server::PeerServer::unregister` |  |
 | `RepoHandle` | `server::RepoHandle` |  |
 | `RepoHandle.apply_writes` | `server::RepoHandle::apply_writes` |  |
@@ -372,9 +372,9 @@ Python to Rust.
 | `DIDServer(chain_resolver=)` | `server::DidSource::chain` | The source the server is built on answers for documents and chains both. |
 | `DIDServer(shelf_store=)` | `server::DidServer::shelf` |  |
 | `DIDServer(shelf_accept=)` | `server::ShelfStore::accept` |  |
-| `DIDServer.run` | `server::DidServer::router` | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
-| `DIDServer.run(host=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
-| `DIDServer.run(port=)` | none | The crate opens no socket and starts no runtime: `router()` is an axum router the application serves on its own listener. |
+| `DIDServer.run` | `server::DidServer::serve` | Serves until it stops, on the application's runtime: the crate starts none. `router()` is the axum router for an application that serves it on its own stack. |
+| `DIDServer.run(host=)` | `server::DidServer::serve` | Host and port are one address, `"127.0.0.1:8000"`. |
+| `DIDServer.run(port=)` | `server::DidServer::serve` | See `run(host=)`. |
 | `RepoIntake` | `server::RepoIntake` | The shelf it reads chains from is a `ChainResolver` in Python and a `DidSource` in Rust, as each `DIDServer` is built on. |
 | `RepoIntake(accept=)` | `server::RepoIntake::accept` | A Python rule may be sync or async; a Rust closure `Fn(&Push) -> bool` is a rule, and a type of the caller's own that implements `server::AcceptPush` answers asynchronously. |
 | `RepoIntake(storage=)` | `server::RepoIntake::storage` | A factory called once per DID: a Python callable `storage(did) -> Storage`, a Rust closure `Fn(&str) -> Result<Storage, StorageError>`. |
@@ -591,8 +591,8 @@ Python to Rust.
 | `authz.WireGuardReconciler.reconcile(now=)` | `authz::Reconciler::reconcile_at` |  |
 | `authz.WireGuardReconciler.revoke` | `authz::Reconciler::revoke` |  |
 | `authz.WireGuardReconciler.revoke(reason=)` | `authz::Reconciler::revoke` | Always given in Rust. |
-| `authz.WireGuardReconciler.run` | `authz::Reconciler::reconcile` | A loop that calls `reconcile` is the application's, on its own runtime: the crate starts no task. |
-| `authz.WireGuardReconciler.run(interval=)` | none | See `run`. |
+| `authz.WireGuardReconciler.run` | `authz::Reconciler::run` | A reconcile that fails is logged and tried again at the next interval; Python's loop ends on the error. |
+| `authz.WireGuardReconciler.run(interval=)` | `authz::Reconciler::run` | The interval is a `Duration`, and there is no default. |
 | `authz.build_wireguard_service` | `authz::WireGuardPeer::service` |  |
 | `authz.build_wireguard_service(endpoint=)` | `authz::WireGuardPeer::at` |  |
 | `authz.check_overlay_support` | `authz::check_overlay_support` |  |
