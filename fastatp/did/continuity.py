@@ -281,6 +281,38 @@ class ContinuityChain:
 
     # --- serialization --------------------------------------------------------
 
+    async def shelve_to(self, shelf: str, *, timeout: float = 10.0) -> None:
+        """Send this chain to the shelf at ``shelf``, the origin of a
+        ``DIDServer`` with its shelf intake on (``https://fleet.example``).
+
+        The shelf verifies the chain itself and trusts nothing about the
+        sender, so this sends no credential. A rotation is shelved the same
+        way: send the longer chain. The same chain again is taken; a
+        shorter one is refused. No redirect is followed.
+
+        Raises ``ShelfRefused`` with the shelf's own refusal, and
+        ``ShelfUnreachable`` when the chain did not reach a shelf.
+        """
+        import httpx
+
+        from fastatp.exceptions import ShelfRefused, ShelfUnreachable
+        from fastatp.server.did_server import SHELF_INTAKE_PATH
+
+        url = shelf.rstrip("/") + SHELF_INTAKE_PATH
+        try:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+                answer = await client.post(url, json=self.to_json())
+        except httpx.HTTPError as exc:
+            raise ShelfUnreachable(f"the chain did not reach the shelf: {exc}") from None
+        if answer.is_success:
+            return
+        try:
+            said = answer.json()
+            error, message = said["error"], said.get("message", "")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise ShelfUnreachable(f"the host answered {answer.status_code}") from None
+        raise ShelfRefused(answer.status_code, str(error), str(message))
+
     def to_json(self) -> dict[str, Any]:
         return {
             "chain": [
