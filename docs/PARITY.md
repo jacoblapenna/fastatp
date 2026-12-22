@@ -50,14 +50,14 @@ Python to Rust.
 | `DIDDocument(rotationKeys=)` | `did::DocumentBuilder::rotation_keys` |  |
 | `DIDDocument(nextRotationKeyHashes=)` | `did::DocumentBuilder::next_rotation_key_hashes` |  |
 | `DIDDocument.also_known_as` | `did::Document::also_known_as` | `did::Document::handle` reads the `at://` name in it. |
-| `DIDDocument.context` | `did::Document::context` |  |
+| `DIDDocument.context` | `did::Document::context` | Python fills a missing `@context` with the DID and Multikey contexts; Rust reads it as empty, as the document holds it. |
 | `DIDDocument.from_json_dict` | `json::to_value`, `did::Document::from_value` | JSON becomes a `dagcbor::Value`, which `Document` reads. |
 | `DIDDocument.get_verification_method` | `did::Document::signing_key` | The first method's key; `did::Document::verification_method` finds one by its id. |
-| `DIDDocument.get_verification_method(kid=)` | `did::Document::verification_method` | Found by its id in full or by its fragment. |
+| `DIDDocument.get_verification_method(kid=)` | `did::Document::verification_method` | Found by its id in full, by `#fragment` or by the bare fragment, as in Python; `None` when none matches, where Python raises. |
 | `DIDDocument.id` | `did::Document::id` |  |
 | `DIDDocument.next_rotation_key_hashes` | `did::Document::next_rotation_key_hashes` |  |
 | `DIDDocument.rotation_keys` | `did::Document::rotation_keys` |  |
-| `DIDDocument.service` | `did::Document::service` | A service whose endpoint is not a string is skipped. `did::Document::pds_endpoint` reads where the repo is served. |
+| `DIDDocument.service` | `did::Document::service` | A service whose endpoint is not a string is skipped; one whose id or type is not a string makes the document unreadable. `did::Document::pds_endpoint` reads where the repo is served. |
 | `DIDDocument.to_json_dict` | `json::from_value` | The document is the `dagcbor::Value` a `Document` was read from. |
 | `DIDDocument.verification_method` | `did::Document::verification_method` |  |
 | `build_did_document` | `did::DocumentBuilder` | `DocumentBuilder::new(did, &key)`, the options as methods, then `build()`. A `did:web` identity's `Identity::document_builder` starts one from its own DID, key and twin. |

@@ -163,7 +163,7 @@ fn a_document_is_read_with_its_fields_typed() {
         .unwrap();
     let document = Document::try_from(&value).unwrap();
     assert_eq!(document.id, DID);
-    assert_eq!(document.handle(), Some("alice.test.dev"));
+    assert_eq!(document.handle().as_deref(), Some("alice.test.dev"));
     assert_eq!(document.pds_endpoint(), Some("https://a.example"));
     assert_eq!(document.rotation_keys, ["did:key:zRotation"]);
     assert_eq!(document.next_rotation_key_hashes, [next]);
@@ -173,6 +173,7 @@ fn a_document_is_read_with_its_fields_typed() {
     let notes = document.service("#notes").unwrap();
     assert_eq!(notes.endpoint, "https://notes.a.example");
     assert_eq!(document.service("did:web:a.example#notes"), Some(notes));
+    assert_eq!(document.service("notes"), Some(notes));
     let method = &document.verification_method[0];
     assert_eq!(method.controller, DID);
     assert_eq!(document.verification_method(&method.id), Some(method));
@@ -202,4 +203,12 @@ fn a_document_read_skips_a_service_it_cannot_read_but_refuses_a_bad_shape() {
     assert!(read(serde_json::json!({"service": []})).is_err());
     assert!(read(serde_json::json!({"id": DID, "alsoKnownAs": "at://a.example"})).is_err());
     assert!(read(serde_json::json!({"id": DID, "verificationMethod": [{"id": "#k"}]})).is_err());
+    // a service with no type is malformed, not merely unread
+    let typeless = serde_json::json!({"id": "#x", "serviceEndpoint": "https://x"});
+    assert!(read(serde_json::json!({"id": DID, "service": [typeless]})).is_err());
+    // the first valid `at://` name is the claim; a malformed one before it
+    // does not hide it
+    let aliases = serde_json::json!(["at://not a handle", "at://Alice.Test.Dev"]);
+    let document = read(serde_json::json!({"id": DID, "alsoKnownAs": aliases})).unwrap();
+    assert_eq!(document.handle().as_deref(), Some("alice.test.dev"));
 }

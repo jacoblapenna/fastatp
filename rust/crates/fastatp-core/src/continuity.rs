@@ -236,10 +236,12 @@ impl VerificationMethod {
 ///
 /// It is a view, not a second copy of the document: the [`Value`] is still
 /// what is served, signed and compared, and reading one never changes it.
-/// A list the document leaves out reads as empty. A `service` entry whose
-/// endpoint is not a string (the DID spec allows a map) is skipped rather
-/// than refused, because a document is read for the services its reader
-/// knows; every other field must have the shape atproto gives it.
+/// A list the document leaves out reads as empty, `@context` included:
+/// the view says what the document holds, and fills nothing in. A
+/// `service` entry whose endpoint is not a string (the DID spec allows a
+/// map) is skipped rather than refused, because a document is read for
+/// the services its reader knows; its id and type must still be strings,
+/// and every other field must have the shape atproto gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Document {
@@ -298,8 +300,23 @@ impl Document {
                 .as_array()
                 .ok_or_else(|| bad("service is not a list"))?
                 .iter()
-                .filter_map(Service::from_value)
-                .collect(),
+                .filter_map(|entry| {
+                    let text = |name: &str| {
+                        entry
+                            .get(name)
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| bad(&format!("a service's {name} is not a string")))
+                    };
+                    let (id, kind) = match (text("id"), text("type")) {
+                        (Ok(id), Ok(kind)) => (id, kind),
+                        (Err(error), _) | (_, Err(error)) => return Some(Err(error)),
+                    };
+                    // an endpoint the DID spec allows as a map or a list is
+                    // a service this view does not read: skipped
+                    let endpoint = entry.get("serviceEndpoint")?.as_str()?;
+                    Some(Ok(Service::new(id, kind, endpoint)))
+                })
+                .collect::<Result<_, ContinuityError>>()?,
         };
         Ok(Document {
             context,
@@ -320,16 +337,18 @@ impl Document {
             .public_key()
     }
 
-    /// The verification method whose id is `id`, written in full or as the
-    /// fragment after the DID (`#atproto`).
+    /// The verification method whose id is `id`, written in full, as the
+    /// fragment after the DID (`#atproto`), or as the bare fragment
+    /// (`atproto`).
     pub fn verification_method(&self, id: &str) -> Option<&VerificationMethod> {
         self.verification_method
             .iter()
             .find(|method| self.same_entry(&method.id, id))
     }
 
-    /// The service entry whose id is `id`, written in full or as the
-    /// fragment after the DID (`#atproto_pds`).
+    /// The service entry whose id is `id`, written in full, as the
+    /// fragment after the DID (`#atproto_pds`), or as the bare fragment
+    /// (`atproto_pds`).
     pub fn service(&self, id: &str) -> Option<&Service> {
         self.service
             .iter()
@@ -343,19 +362,20 @@ impl Document {
             .map(|service| service.endpoint.as_str())
     }
 
-    /// The handle the document claims, its first `at://` name. A claim
+    /// The handle the document claims: its first `at://` name that is a
+    /// valid handle, normalized (the DID spec ignores the rest). A claim
     /// only: a handle is the DID's when the handle's own domain says so
-    /// too.
-    pub fn handle(&self) -> Option<&str> {
-        self.also_known_as
-            .iter()
-            .find_map(|name| name.strip_prefix("at://"))
+    /// too ([`crate::handle`]).
+    pub fn handle(&self) -> Option<String> {
+        crate::handle::claimed_handle_among(self.also_known_as.iter().map(String::as_str))
     }
 
     fn same_entry(&self, written: &str, asked: &str) -> bool {
         let fragment = |id: &'_ str| -> String {
             match id.strip_prefix(self.id.as_str()) {
                 Some(rest) if rest.starts_with('#') => rest.to_owned(),
+                // a bare fragment: no `#`, and not a DID or a URL
+                _ if !id.contains(['#', ':']) => format!("#{id}"),
                 _ => id.to_owned(),
             }
         };
