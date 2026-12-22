@@ -1,6 +1,7 @@
 //! The DID server: what it serves, and what its shelf takes in. No socket:
 //! a request goes in and a response comes out.
 
+use std::fs;
 use std::sync::Arc;
 
 use fastatp::crypto::{
@@ -241,5 +242,138 @@ fn a_shelf_refuses_what_does_not_certify_itself_for_it() {
             (declined.status, error(&declined).as_str()),
             (403, "NotAccepted")
         );
+    });
+}
+
+/// The web, as a resolver reaches it: `https://alice.test/<path>` is
+/// whatever `answer` gives for the path.
+struct Web<F>(F);
+
+impl<F> fastatp::resolver::Fetch for Web<F>
+where
+    F: Fn(String) -> BoxFuture<'static, (u16, Vec<u8>)> + Send + Sync,
+{
+    fn get<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> BoxFuture<'a, Result<fastatp::resolver::Response, fastatp::resolver::FetchError>> {
+        let path = url
+            .strip_prefix("https://alice.test")
+            .unwrap_or("/elsewhere")
+            .to_owned();
+        let answer = (self.0)(path);
+        Box::pin(async move {
+            let (status, body) = answer.await;
+            Ok(fastatp::resolver::Response::new(status, body))
+        })
+    }
+}
+
+/// What the domain's DID resolves to, through the continuity check, and
+/// the DID its handle names, both fetched from `web`.
+async fn looked_up<F>(web: Web<F>) -> (Value, String)
+where
+    F: Fn(String) -> BoxFuture<'static, (u16, Vec<u8>)> + Send + Sync + 'static,
+{
+    use fastatp::handle::HandleResolver;
+    use fastatp::resolver::{ContinuityResolver, Resolver, WebResolver};
+
+    let web = Arc::new(web);
+    let resolver =
+        Arc::new(ContinuityResolver::new(WebResolver::new(web.clone()), web.clone()).strict(true));
+    let document = resolver.resolve("did:web:alice.test").await.unwrap();
+    let handles = HandleResolver::new(resolver, web);
+    (document, handles.resolve("alice.test").await.unwrap())
+}
+
+#[test]
+fn a_peer_serves_its_identity_documents_and_exports_the_same_bytes() {
+    use fastatp::server::PeerServer;
+    use fastatp::storage::Storage;
+
+    run(async {
+        let (mut alice, rotation) = identity("alice.test").await;
+        let built = |alice: &Identity| {
+            let document = alice.document_builder().unwrap();
+            let document = document
+                .handle("alice.test")
+                .pds_endpoint("https://alice.test");
+            document.build().unwrap()
+        };
+        let documents = Arc::new(Documents::new());
+        documents.publish_with(&alice, built(&alice)).unwrap();
+        let pen = alice.signer().clone();
+        let repo = fastatp::repo::Repo::create(alice.did(), pen, Storage::memory())
+            .await
+            .unwrap();
+        let server = PeerServer::builder(repo)
+            .identity_documents(documents.clone())
+            .build();
+        let exported = tempfile::tempdir().unwrap();
+        let slug = slug(&alice);
+        let paths = [
+            "/.well-known/did.json".to_owned(),
+            format!("/{slug}/did.json"),
+            format!("/{slug}/chain.json"),
+            "/.well-known/atproto-did".to_owned(),
+        ];
+
+        for round in ["minted", "rotated"] {
+            let written = documents.export(exported.path()).unwrap();
+            assert_eq!(written.len(), 4, "{round}");
+            // served and exported, the same bytes at the same paths
+            for path in &paths {
+                let served = server.handle(Request::get(path.as_str())).await;
+                assert_eq!(served.status, 200, "{round} {path}");
+                let file = exported.path().join(path.trim_start_matches('/'));
+                assert_eq!(served.body, fs::read(file).unwrap(), "{round} {path}");
+            }
+            let handle = server
+                .handle(Request::get("/.well-known/atproto-did"))
+                .await;
+            assert_eq!(handle.body, alice.did().as_bytes());
+
+            // and either resolves, checked against its chain
+            let peer = server.clone();
+            let served = Web(move |path: String| -> BoxFuture<'static, (u16, Vec<u8>)> {
+                let peer = peer.clone();
+                Box::pin(async move {
+                    let answer = peer.handle(Request::get(path.as_str())).await;
+                    (answer.status, answer.body)
+                })
+            });
+            let dir = exported.path().to_owned();
+            let files = Web(move |path: String| -> BoxFuture<'static, (u16, Vec<u8>)> {
+                let file = dir.join(path.trim_start_matches('/'));
+                Box::pin(async move {
+                    match fs::read(file) {
+                        Ok(body) => (200, body),
+                        Err(_) => (404, Vec::new()),
+                    }
+                })
+            });
+            for (document, did) in [looked_up(served).await, looked_up(files).await] {
+                assert_eq!(did, alice.did(), "{round}");
+                assert_eq!(
+                    signing_key(&document).unwrap(),
+                    alice.signer().public_key(),
+                    "{round}"
+                );
+            }
+
+            if round == "minted" {
+                let (_, next) = {
+                    let key = AnyPrivateKey::generate(fastatp::crypto::ROTATION_ALGORITHM);
+                    let did = fastatp::crypto::encode_did_key(&key.public_key());
+                    (key, did)
+                };
+                alice
+                    .rotate(Signer::generate(SIGNING_ALGORITHM), &rotation, &[next])
+                    .await
+                    .unwrap();
+                // published again, the server answers the new pen at once
+                documents.publish_with(&alice, built(&alice)).unwrap();
+            }
+        }
     });
 }
