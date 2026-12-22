@@ -139,6 +139,10 @@ async fn ask_until(
         device.emit(ASK, &generate_tid(), request).await?;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // the last try may have been answered while this slept
+    if done() {
+        return Ok(());
+    }
     Err(format!("nothing came of asking to {text}").into())
 }
 

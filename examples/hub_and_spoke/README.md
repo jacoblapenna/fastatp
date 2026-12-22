@@ -85,9 +85,21 @@ reaches no handler.
 ## When a device goes away
 
 A device that closes its app looks like a repo whose connection went down.
-The hub's follow keeps trying, and when the device is back the follow
-picks up where it left off, records written in between included. The same
-holds for a device following the hub.
+The hub's follow keeps trying, with a growing wait between tries, and
+carries on when the device is back. Three things to know:
+
+- A connection that drops, or a server that says it is going away, is
+  retried. A device that closes the connection as a normal closure ends
+  the follow, and the hub must follow it again.
+- When the hub has missed commits, it fetches the device's repo as it is
+  now and hands its handlers the records that repo holds. A request
+  written and deleted while the hub was away is never seen, and the hub
+  does not replay each write in order.
+- So a handler may be handed a request it has already answered. The demo
+  answers again and the device keeps one copy; a real hub should remember
+  what it has answered.
+
+The same holds for a device following the hub.
 
 ## The network
 
