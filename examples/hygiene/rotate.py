@@ -52,13 +52,17 @@ async def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--state", required=True, help="durable identity state dir")
     ap.add_argument(
-        "--pds", help="public https URL of YOUR peer, for the export (default: https://<domain>)"
+        "--pds", help="public https URL of YOUR peer, named in the export (required with --out)"
     )
     ap.add_argument("--out", help="export the refreshed identity documents here, for a static host")
     ap.add_argument(
         "--pen-file", help="file holding the rotation pen hex (default: prompt, no echo)"
     )
     args = ap.parse_args()
+    if args.out and not args.pds:
+        # a static host answering for the domain means the peer is elsewhere,
+        # and the document must say where
+        ap.error("--out needs --pds: the peer's own https URL, not the static host's")
 
     state = Path(args.state)
     try:
@@ -112,8 +116,7 @@ async def main() -> None:
         # exports: the published copies are stale the moment the rotation
         # above succeeded
         documents = IdentityDocuments()
-        pds = args.pds or f"https://{identity.domain}"
-        document = identity.pretty_document(handle=identity.domain, pds_endpoint=pds)
+        document = identity.pretty_document(handle=identity.domain, pds_endpoint=args.pds)
         documents.publish(identity, document)
         documents.export(args.out)
         print(f"exported: republish {args.out}/ as the site root of https://{identity.domain}/")

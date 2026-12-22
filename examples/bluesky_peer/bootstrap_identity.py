@@ -50,11 +50,14 @@ async def main() -> None:
     ap.add_argument("--state", required=True, help="durable identity state dir (keys live here)")
     ap.add_argument(
         "--pds",
-        help="public https URL of YOUR peer, for the exported document "
-        "(default: https://<domain>, the peer serving its own domain)",
+        help="public https URL of YOUR peer, named in the exported document (required with --out)",
     )
     ap.add_argument("--out", help="export the identity documents here, for a static host")
     args = ap.parse_args()
+    if args.out and not args.pds:
+        # a static host answering for the domain means the peer is elsewhere,
+        # and the document must say where
+        ap.error("--out needs --pds: the peer's own https URL, not the static host's")
 
     identity = await Identity.bootstrap(domain=args.domain, state_dir=args.state)
     assert identity.chain is not None  # did:web bootstrap always builds a chain
@@ -68,8 +71,9 @@ async def main() -> None:
         # PDS service entry, same signing key as the chain head; the same
         # bytes the peer serves when it serves them itself
         documents = IdentityDocuments()
-        pds = args.pds or f"https://{args.domain}"
-        documents.publish(identity, identity.pretty_document(handle=args.domain, pds_endpoint=pds))
+        documents.publish(
+            identity, identity.pretty_document(handle=args.domain, pds_endpoint=args.pds)
+        )
         documents.export(args.out)
         print(f"exported : serve {args.out}/ as the site root of https://{args.domain}/")
     if identity.rotation_private_key is not None:

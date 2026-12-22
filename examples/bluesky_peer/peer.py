@@ -76,8 +76,10 @@ async def build_server(
     kwargs.setdefault("describe_server", identity.did)
     if "identity_documents" not in kwargs:
         documents = IdentityDocuments()
-        pds = pds or f"https://{domain}"
-        documents.publish(identity, identity.pretty_document(handle=domain, pds_endpoint=pds))
+        # named from the identity held, never from what was typed
+        handle = identity.domain or domain
+        pds = pds or f"https://{handle}"
+        documents.publish(identity, identity.pretty_document(handle=handle, pds_endpoint=pds))
         kwargs["identity_documents"] = documents
     server = identity.create_server(identity_resolver=identity_resolver, **kwargs)
     return identity, server

@@ -74,7 +74,7 @@ If a backup archive contains `signing.key`, encrypt the archive (`age`,
 `gpg`); a plaintext copy on a NAS or in a private repo *is* the leaked-pen
 scenario.
 
-**The two non-file assets:** the **domain registration** (for `did:web` the
+**The two assets beyond the state directory's own files:** the **domain registration** (for `did:web` the
 domain *is* the identity — no backup recovers a lapsed domain) and the
 **identity documents** (`did.json`, `atproto-did`, `chain.json`: the peer
 serves them from its state, and an export for a static host is serving, not
@@ -152,8 +152,11 @@ python restore.py --backup /backups/alice-2026-07-19 --state ../bluesky_peer/sta
 
 # path 1: new signing pen, same identity; prompts for the cold rotation pen
 # (domain and curve come from the state dir itself — nothing to retype wrong)
+python rotate.py --state ../bluesky_peer/state
+# or, when a static host serves the documents: --out needs --pds, the same
+# URL of the peer that the published document names
 python rotate.py --state ../bluesky_peer/state \
-    [--pds https://YOUR-TUNNEL-HOSTNAME --out ../bluesky_peer/static]
+    --pds https://YOUR-TUNNEL-HOSTNAME --out ../bluesky_peer/static
 ```
 
 After `rotate.py`: replace the rotation pen in your password manager with

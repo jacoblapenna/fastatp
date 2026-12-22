@@ -67,7 +67,9 @@ recovery authority, and single-use: a rotation spends it and prints the next
 one). The signing pen never leaves `./state/`.
 
 The peer (step 3) serves the identity's documents itself. To host them
-elsewhere instead, export them:
+elsewhere instead, export them. `bootstrap_identity.py` mints only when
+`./state/identity.json` is absent: run again on the same state directory,
+it opens the identity there and mints nothing, so the export can come later.
 
 ```
 python bootstrap_identity.py --domain alice.example.com --state ./state \
@@ -153,10 +155,11 @@ and the commit emits on the public firehose for the relay to index.
 - Rotation: with the peer stopped, run
   `python ../hygiene/rotate.py --state ./state`
   (or call `await identity.rotate(..., next_rotation_keys=[...])` yourself).
-  The peer serves the new documents when it restarts. A static host gets
-  them from `--pds https://YOUR-TUNNEL-HOSTNAME --out ./static`, which
-  exports them again: republish them, and see `../hygiene/README.md` for
-  the full runbook.
+  The peer serves the new documents when it restarts. If a static host
+  serves them, run
+  `python ../hygiene/rotate.py --state ./state --pds https://YOUR-TUNNEL-HOSTNAME --out ./static`
+  instead, which exports them again, and republish `./static/`. See
+  `../hygiene/README.md` for the full runbook.
 
 ## What is deliberately absent
 
