@@ -1,34 +1,34 @@
-"""A backend hosts its devices' DIDs and repos, privately, from shipped parts.
+"""A fleet of devices as a mesh: each serves its own repo, one backend serves their DIDs.
 
 A fleet of native devices (field units, service peers in containers) each
-mints its own identity and pen; one backend serves their DID documents and
-hosts their repos, on a network only the fleet reaches. The backend never
-holds a device's pen and never signs for one: it serves what each device
-signed, and refuses what does not verify.
+mints its own identity and pen, and serves its own repo, on a network only
+the fleet reaches. One backend serves every device's DID document under its
+own name, and nothing else: it holds no device's pen, keeps no device's
+repo, and signs for nobody.
 
 - The **shelf** (``DIDServer`` with the shelf intake on) takes each
-  device's self-certifying chain and serves its twin-only DID,
+  device's self-certifying chain and serves its DID,
   ``did:web:<backend's private name>:<slug>``, and the chain beside it.
-- The **host** (``PeerServer``) hosts each device's repo, frozen (no pen on
-  this host), from the full CAR the device pushes to its ``RepoIntake``,
-  which checks it against the device's current chain head on the shelf and
-  refuses a replayed, older checkpoint.
-- A **device** mints its chain (twin-only: no pretty DID), shelves it,
-  writes its repo with its own pen, pushes it, and rotates by adding a page
-  and shelving the longer chain.
-- Any **follower** on the fleet's network resolves a device's DID, checked
-  against its chain, and follows its repo at the backend.
+- A **device** is a shelved ``Identity``: its chain names where its own
+  repo is served (an ``#atproto_pds`` service), it shelves the chain, serves
+  its repo itself, and rotates by turning a page and shelving the longer
+  chain.
+- Devices find **each other** from a DID alone: the document, checked
+  against its chain, says where the repo is. Here the valve follows the
+  pump that way.
+- The backend's **hub** delegates to each device (a record in its own
+  repo) and follows every device it delegates to with
+  ``follow_delegates``: adding a device is writing that record, and
+  dropping it is deleting it.
 
 The private network is a carrier only. Nothing here trusts its addresses:
 every document is checked against its chain, and every repo against the
 pen its chain names. Its name resolves only inside the network and has a
 real certificate there (``WebResolver`` resolves a ``did:web`` on a
-private name over HTTPS like any other). The device repos here are hosted
-public to the fleet's network, which keeps the example short; for a repo
-that must stay confidential inside the fleet too, gate it as
+private name over HTTPS like any other). The device repos here are public
+to the fleet's network, which keeps the example short; for a repo that
+must stay confidential inside the fleet too, gate it as
 ``examples/hosted_peer`` does (capability records and the doorman).
-
-What this example still writes by hand is listed in the README.
 
 Run ``python fleet.py`` for a local demo on 127.0.0.1, which stands in for
 the fleet's network.
@@ -38,23 +38,21 @@ from __future__ import annotations
 
 import asyncio
 import socket
-import urllib.parse
 from dataclasses import dataclass
 
 import httpx
 import uvicorn
 from starlette.applications import Starlette
 
-from fastatp import Peer, PeerServer, RepoIntake, build_did_document, crypto
+from fastatp import Identity, Peer, PeerApp, PeerServer, crypto
+from fastatp.authz import Delegation
 from fastatp.crypto import AnyPrivateKey
-from fastatp.did.continuity import ContinuityChain, rotation_key_hash
-from fastatp.did.document import DIDDocument
+from fastatp.did.continuity import ContinuityChain
+from fastatp.did.document import DIDDocument, Service
 from fastatp.did.resolver import ContinuityResolver, WebResolver
 from fastatp.lexicon import Lexicon
 from fastatp.peerapp import Envelope
-from fastatp.repo.repo import Repo
 from fastatp.server.did_server import DIDServer
-from fastatp.server.repo_intake import DEFAULT_PATH as PUSH_PATH
 
 
 class Reading(Lexicon):
@@ -64,33 +62,41 @@ class Reading(Lexicon):
     text: str
 
 
+def _bind() -> tuple[socket.socket, int]:
+    """A port bound here and kept, so no other process can take it between
+    naming it and serving on it."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    return sock, sock.getsockname()[1]
+
+
+async def _serve(app: Starlette, sock: socket.socket) -> tuple[uvicorn.Server, asyncio.Task[None]]:
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+    task = asyncio.create_task(server.serve(sockets=[sock]))
+    while not server.started:
+        await asyncio.sleep(0.01)
+    return server, task
+
+
 # --- the backend ----------------------------------------------------------------
 
 
 @dataclass
 class Backend:
-    """The fleet's backend: the shelf and the host, one app on one name."""
+    """The fleet's backend: the shelf of its devices' DIDs."""
 
     domain: str
     shelf: DIDServer
-    host: PeerServer
-    app: Starlette
+    chains: dict[str, dict]
 
-    def hosted(self) -> list[str]:
-        """The devices whose repos the backend hosts (not its own)."""
-        return sorted(did for did in self.host.hosts() if did != self.host.repo.did)
-
-    def firehose_url(self, base: str, did: str) -> str:
-        """Where a device's repo is followed. Its DID document does not say
-        (a twin-only document names no service), so a follower knows it by
-        the fleet's convention: the backend that shelves a DID hosts it."""
-        query = urllib.parse.quote(did, safe=":")  # a did:web may hold a %
-        return f"{base.replace('http', 'ws', 1)}/xrpc/com.atproto.sync.subscribeRepos?did={query}"
+    def shelved(self) -> list[str]:
+        """The DIDs whose documents the backend serves."""
+        return sorted(ContinuityChain.from_json(entry).twin_did for entry in self.chains.values())
 
 
-async def make_backend(domain: str) -> Backend:
+def make_backend(domain: str) -> Backend:
     """A backend for ``domain``, its name on the fleet's network, as a
-    ``did:web`` writes it."""
+    ``did:web`` writes it. It serves documents and chains, and no repo."""
     chains: dict[str, dict] = {}
 
     async def document(slug: str) -> DIDDocument | None:
@@ -104,15 +110,17 @@ async def make_backend(domain: str) -> Backend:
         chains[slug] = taken.to_json()
 
     shelf = DIDServer(domain, document, chain_resolver=chain, shelf_store=keep)
-    # the backend is a peer too, with its own DID and pen; it signs only its
-    # own repo
-    own = f"did:web:{domain}"
-    host = await PeerServer.create(Peer(did=own, signing_key=crypto.generate_keypair()))
-    # each device pushes its whole repo here, checked against its chain on
-    # the shelf; the repos are public to the fleet's network
-    RepoIntake(chain, public=True).install(host)
-    app = Starlette(routes=[*shelf.app.routes, *host.app.routes])
-    return Backend(domain=domain, shelf=shelf, host=host, app=app)
+    return Backend(domain=domain, shelf=shelf, chains=chains)
+
+
+def checking_resolver(web: WebResolver) -> ContinuityResolver:
+    """Every peer's resolver here. A device's DID is self-certifying (its
+    slug is a hash of its chain's first page), so the continuity resolver
+    fetches the chain beside the document and refuses a document that is
+    not that chain's head. ``web`` fetches the document and is the
+    caller's to close; the chain is fetched by the continuity resolver
+    itself."""
+    return ContinuityResolver(web)  # strict, the default
 
 
 # --- a device -------------------------------------------------------------------
@@ -120,155 +128,144 @@ async def make_backend(domain: str) -> Backend:
 
 @dataclass
 class Device:
-    """A native device: its own pen, its own chain, its own repo."""
+    """A native device: its own pen, its own chain, its own repo, served
+    by itself."""
 
-    pen: AnyPrivateKey
-    rotation_key: AnyPrivateKey
-    chain: ContinuityChain
-    repo: Repo
+    identity: Identity
+    server: PeerServer
+    sock: socket.socket
+    rotation_key: AnyPrivateKey  # cold: a real device keeps it off the box
 
     @property
     def did(self) -> str:
-        return self.chain.twin_did
+        return self.identity.did
 
     @classmethod
     async def mint(cls, domain: str) -> Device:
-        """Mint a twin-only identity under the backend's name: the slug DID is
-        the identity, and nothing binds a pretty DID to it."""
-        pen = crypto.generate_keypair()
-        rotation_key = crypto.generate_key(crypto.ROTATION_ALGORITHM)
-        chain = ContinuityChain.create(
-            domain,
-            pen.public_key(),
-            [rotation_key_hash(rotation_key.public_key())],
-            bind_pretty=False,
+        """Mint a shelved identity under the backend's name, whose chain
+        names where this device serves its repo."""
+        sock, port = _bind()
+        identity = await Identity.bootstrap(
+            domain=domain,
+            ephemeral_ok=True,  # a demo: a real device keeps a state_dir
+            shelved=True,
+            services=[
+                Service(
+                    id="#atproto_pds",
+                    type="AtprotoPersonalDataServer",
+                    service_endpoint=f"http://localhost:{port}",
+                )
+            ],
         )
-        return cls(pen, rotation_key, chain, await Repo.create(chain.twin_did, pen))
+        assert identity.rotation_private_key is not None  # minted here, so held
+        return cls(identity, identity.create_server(), sock, identity.rotation_private_key)
 
-    async def shelve(self, client: httpx.AsyncClient) -> None:
-        """Hand the backend this device's chain (again after a rotation)."""
-        await self.chain.shelve_to(str(client.base_url))
+    async def report(self, rkey: str, text: str) -> None:
+        await self.server.put_record(Reading.nsid, rkey, Reading(text=text))
 
-    async def push(self, client: httpx.AsyncClient) -> None:
-        """Hand the backend this device's whole repo, signed by its pen."""
-        answer = await client.post(
-            PUSH_PATH, params={"did": self.did}, content=self.repo.export_car()
-        )
-        answer.raise_for_status()
-
-    async def rotate(self, client: httpx.AsyncClient) -> None:
-        """A new pen: a page naming it, signed by the rotation key, shelved;
-        then the repo head re-signed under it and pushed."""
-        pen = crypto.generate_keypair()
+    async def rotate(self, shelf: str) -> None:
+        """A new pen: a page naming it, signed by the rotation key, and the
+        longer chain shelved. The identity re-signs its repo head itself."""
         following = crypto.generate_key(crypto.ROTATION_ALGORITHM)
-        page = build_did_document(
-            did=self.did,
-            signing_key=pen.public_key(),
-            next_rotation_key_hashes=[rotation_key_hash(following.public_key())],
+        await self.identity.rotate(
+            crypto.generate_keypair(),
+            self.rotation_key,
+            next_rotation_keys=[crypto.encode_did_key(following.public_key())],
         )
-        self.chain.append(page, self.rotation_key)
-        self.pen, self.rotation_key = pen, following
-        await self.shelve(client)
-        self.repo.signer = crypto.as_signer(pen)
-        await self.repo.recommit()
-        await self.push(client)
-
-
-# --- a follower ------------------------------------------------------------------
-
-
-def checking_resolver(web: WebResolver) -> ContinuityResolver:
-    """A follower's resolver. A device's DID is self-certifying (its slug is
-    a hash of its chain's first page), so the continuity resolver fetches
-    the chain beside the document and refuses a document that is not that
-    chain's head. ``web`` fetches the document and is the caller's to
-    close; the chain is fetched by the continuity resolver itself."""
-    return ContinuityResolver(web)  # strict, the default
+        self.rotation_key = following
+        await self.identity.shelve_to(shelf)
 
 
 # --- the demo -------------------------------------------------------------------
 
 
 async def run_demo() -> dict[str, object]:
-    """Two devices on one backend; a follower hears one, through a rotation."""
-    from fastatp import PeerApp
-
-    # bound here and kept, so no other process can take the port between
-    # naming the backend after it and serving on it
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
+    """Two devices on one backend's shelf. The valve follows the pump by its
+    DID alone, through a rotation; the hub follows both by delegation."""
+    sock, port = _bind()
     domain = f"localhost%3A{port}"  # as a did:web writes localhost:<port>
-    backend = await make_backend(domain)
-    server = uvicorn.Server(uvicorn.Config(backend.app, log_level="error"))
-    task = asyncio.create_task(server.serve(sockets=[sock]))
-    while not server.started:
-        await asyncio.sleep(0.01)
-    base = f"http://localhost:{port}"
+    shelf_at = f"http://localhost:{port}"
+    backend = make_backend(domain)
+    serving = [await _serve(backend.shelf.app, sock)]
 
-    # uncached, so the demo sees a rotation at once
-    web = WebResolver(cache_size=0)
+    web = WebResolver(cache_size=0)  # uncached, so the demo sees a rotation at once
     resolver = checking_resolver(web)
-    follower = PeerApp(
-        await PeerServer.create(
-            Peer(did="did:web:follower.test", signing_key=crypto.generate_keypair())
-        ),
-        resolver=resolver,
-    )
-    heard: list[str] = []
+    apps: list[PeerApp] = []
     try:
-        async with httpx.AsyncClient(base_url=base) as client:
-            pump, valve = await Device.mint(domain), await Device.mint(domain)
-            for device in (pump, valve):
-                await device.repo.put_record(Reading.nsid, "boot", Reading(text="up"))
-                await device.shelve(client)
-                await device.push(client)
+        pump, valve = await Device.mint(domain), await Device.mint(domain)
+        for device in (pump, valve):
+            await device.identity.shelve_to(shelf_at)
+            await device.report("boot", "up")
+            serving.append(await _serve(device.server.app, device.sock))
 
-            # a follower resolves the pump, checked against its chain, and
-            # follows it at the backend
-            await resolver(pump.did)
+        # the valve hears the pump: a mesh peer finds another from its DID
+        valve_app = PeerApp(valve.server, resolver=resolver)
+        apps.append(valve_app)
+        valve_heard: list[str] = []
 
-            @follower.on(Reading)
-            async def reading(record: Lexicon, mail: Envelope) -> None:
-                assert isinstance(record, Reading)
-                heard.append(record.text)
+        @valve_app.on(Reading)
+        async def at_the_valve(record: Lexicon, mail: Envelope) -> None:
+            assert isinstance(record, Reading)
+            if mail.issuer_did == pump.did:
+                valve_heard.append(record.text)
 
-            await follower.follow(pump.did, firehose_url=backend.firehose_url(base, pump.did))
-            async with asyncio.timeout(10):
-                while not heard:
-                    await pump.repo.put_record(Reading.nsid, "t1", Reading(text="1 bar"))
-                    await pump.push(client)
-                    await asyncio.sleep(0.1)
+        await valve_app.follow(pump.did)  # no address given: the DID says where
 
-            # the pump rotates: a new pen, the longer chain shelved, the head
-            # re-signed and pushed; the follower carries on, checked again
-            old_pen = pump.pen.public_key()
-            await pump.rotate(client)
-            rotated = await resolver(pump.did)
-            assert rotated is not None
-            new_key = rotated.get_verification_method().public_key()
-            await pump.repo.put_record(Reading.nsid, "t2", Reading(text="2 bar"))
-            await pump.push(client)
-            async with asyncio.timeout(10):
-                while "2 bar" not in heard:
-                    await asyncio.sleep(0.05)
+        # the hub is the backend's own peer: it signs only its own repo, where
+        # a delegation names each device, and it follows every one of them
+        hub = PeerApp(
+            await PeerServer.create(
+                Peer(did=f"did:web:{domain}", signing_key=crypto.generate_keypair())
+            ),
+            resolver=resolver,
+        )
+        apps.append(hub)
+        hub_heard: set[str] = set()
 
-            # another device's checkpoint does not verify under the pump's pen
-            replay = await client.post(
-                PUSH_PATH, params={"did": pump.did}, content=valve.repo.export_car()
-            )
-            return {
-                "devices": [pump.did, valve.did],
-                "hosted": backend.hosted(),
-                "heard": heard,
-                "rotated": crypto.encode_multikey(new_key) != crypto.encode_multikey(old_pen),
-                "foreign_push": replay.status_code,
-            }
+        @hub.on(Reading)
+        async def at_the_hub(record: Lexicon, mail: Envelope) -> None:
+            hub_heard.add(mail.issuer_did)
+
+        await hub.follow_delegates()
+        for name, device in (("pump", pump), ("valve", valve)):
+            await hub.emit(Delegation.nsid, name, Delegation(issuer=hub.did, subject=device.did))
+
+        async with asyncio.timeout(10):
+            while not valve_heard or hub_heard != {pump.did, valve.did}:
+                await pump.report("t1", "1 bar")
+                await valve.report("v1", "open")
+                await asyncio.sleep(0.1)
+
+        # the pump rotates: a new pen, the longer chain shelved; the valve
+        # carries on, the pump's document checked again against its chain
+        old_pen = pump.identity.signer.public_key
+        await pump.rotate(shelf_at)
+        await pump.report("t2", "2 bar")
+        async with asyncio.timeout(10):
+            while "2 bar" not in valve_heard:
+                await asyncio.sleep(0.05)
+        rotated = await resolver(pump.did)
+        assert rotated is not None
+        new_pen = rotated.get_verification_method().public_key()
+
+        # the backend serves documents and chains, and takes in no repo
+        async with httpx.AsyncClient(base_url=shelf_at) as client:
+            push = await client.post("/push-car", params={"did": pump.did}, content=b"")
+        return {
+            "devices": [pump.did, valve.did],
+            "shelved": backend.shelved(),
+            "valve_heard": valve_heard,
+            "hub_heard": sorted(hub_heard),
+            "rotated": crypto.encode_multikey(new_pen) != crypto.encode_multikey(old_pen),
+            "push": push.status_code,
+        }
     finally:
-        await follower.aclose()
+        for app in apps:
+            await app.aclose()
         await web.aclose()
-        server.should_exit = True
-        await task
+        for server, task in serving:
+            server.should_exit = True
+            await task
 
 
 if __name__ == "__main__":  # pragma: no cover - runnable demo

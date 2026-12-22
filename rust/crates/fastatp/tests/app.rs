@@ -2513,3 +2513,83 @@ async fn a_delegated_shelved_device_is_followed_where_its_chain_says() {
     hub.close().await;
     serving.abort();
 }
+
+// a mesh peer finds another from nothing but its DID: the document, the
+// head of its chain, names where its repo is served
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn a_shelved_peer_is_followed_from_its_did_alone() {
+    use fastatp::app::AppError;
+    use fastatp::did::Service;
+    use fastatp::identity::Identity;
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let repo_at = Service::new(
+        "#atproto_pds",
+        "AtprotoPersonalDataServer",
+        format!("http://127.0.0.1:{port}"),
+    );
+    let shelved = || {
+        Identity::builder()
+            .domain("fleet.example")
+            .ephemeral_ok(true)
+            .shelved(true)
+    };
+    let device = shelved().services([repo_at]).bootstrap().await.unwrap();
+    let silent = shelved().bootstrap().await.unwrap(); // names no services
+    let did = device.did().to_owned();
+    let documents = Documents::default();
+    for identity in [&device, &silent] {
+        let head = identity.twin_document().unwrap().clone();
+        documents
+            .0
+            .lock()
+            .unwrap()
+            .insert(identity.did().to_owned(), head);
+    }
+    let repo = Repo::open(
+        did.clone(),
+        Some(device.signer().clone()),
+        device.storage().clone(),
+    )
+    .await
+    .unwrap();
+    let served = PeerServer::new(repo);
+    let router = served.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let peer = PeerApp::new(server().await, documents.clone());
+    let mut heard = collect(&peer, NOTE);
+    peer.follow_resolved(&did).await.unwrap(); // no firehose given: the DID says where
+    let mut said = None;
+    for attempt in 0..100 {
+        let rkey = format!("reading-{attempt}");
+        served
+            .primary()
+            .put_record(NOTE, &rkey, note("a reading"))
+            .await
+            .unwrap();
+        if let Ok(mail) = tokio::time::timeout(Duration::from_millis(100), heard.recv()).await {
+            said = mail;
+            break;
+        }
+    }
+    assert_eq!(said.expect("the reading was heard").issuer_did, did);
+    // followed already: nothing is resolved again, so a document gone
+    // missing meanwhile does not fail it
+    documents.0.lock().unwrap().remove(&did);
+    peer.follow_resolved(&did).await.unwrap();
+    assert!(matches!(
+        peer.follow_resolved(silent.did()).await,
+        Err(AppError::NoRepoHost(_))
+    ));
+    assert!(matches!(
+        peer.follow_resolved("did:web:nobody.example").await,
+        Err(AppError::NoDocument { .. })
+    ));
+    peer.close().await;
+    serving.abort();
+}

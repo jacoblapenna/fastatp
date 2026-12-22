@@ -1434,3 +1434,59 @@ fn a_shelved_identity_names_its_services_on_its_chain() {
         ));
     });
 }
+
+/// The server an identity makes is kept in step with it: after a rotation
+/// the server signs with the new pen and announces the re-signed head,
+/// with nothing for the caller to hand it.
+#[test]
+fn a_served_identity_rotates_into_its_server() {
+    use fastatp::server::Request;
+
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let mut identity = web(state.path()).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let server = identity.create_server().await.unwrap();
+        server
+            .primary()
+            .put_record(NOTE, "before", note("old pen"))
+            .await
+            .unwrap();
+        let mut feed = server.subscribe(&Request::get("/")).await;
+
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let (_next, named) = cold_key();
+        identity.rotate(pen.clone(), &cold, &[named]).await.unwrap();
+        // the re-signed head reaches the server's subscribers
+        assert!(feed.next().await.is_some());
+        {
+            let served = server.primary();
+            let repo = served.repo().await;
+            assert!(repo.commit().verify(&pen.public_key()));
+        }
+
+        // a write through the server is signed by the new pen, and asking
+        // again answers with the same server
+        server
+            .primary()
+            .put_record(NOTE, "after", note("new pen"))
+            .await
+            .unwrap();
+        let again = identity.create_server().await.unwrap();
+        let repo = again.primary();
+        let repo = repo.repo().await;
+        assert!(repo.commit().verify(&pen.public_key()));
+        assert_eq!(
+            repo.get_record(NOTE, "before").unwrap(),
+            Some(note("old pen"))
+        );
+        assert!(repo.get_record(NOTE, "after").unwrap().is_some());
+
+        // a CAR taken in after the server wrote starts from the head the
+        // server left, not the one the identity last saw
+        let car = repo.export_car().unwrap();
+        drop(repo);
+        identity.import_repo_car(&car, true).await.unwrap();
+        assert!(identity.repo().get_record(NOTE, "after").unwrap().is_some());
+    });
+}

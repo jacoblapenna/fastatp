@@ -80,6 +80,7 @@ use thiserror::Error;
 
 use crate::json;
 use crate::repo::{Import, Repo, RepoError};
+use crate::server::{PeerServer, PeerServerBuilder};
 use crate::signer::Signer;
 use crate::storage::{Head, Storage, StorageError};
 
@@ -236,6 +237,9 @@ pub enum IdentityError {
     /// The storage failed.
     #[error(transparent)]
     Storage(#[from] StorageError),
+    /// The server this identity made could not be brought up to date.
+    #[error(transparent)]
+    Server(#[from] crate::server::PeerServerError),
 }
 
 /// The signing key a chain page names.
@@ -721,6 +725,7 @@ impl IdentityBuilder {
             chain: Some(chain),
             state_dir: Some(sdir),
             rotation_private_key: None,
+            served: None,
         })
     }
 
@@ -807,6 +812,7 @@ impl IdentityBuilder {
             chain: None,
             state_dir: sdir,
             rotation_private_key: None,
+            served: None,
         })
     }
 
@@ -892,6 +898,7 @@ impl IdentityBuilder {
             chain: Some(chain),
             state_dir: sdir.map(Path::to_owned),
             rotation_private_key: rotation_private,
+            served: None,
         })
     }
 }
@@ -1081,6 +1088,7 @@ async fn load(
         chain,
         state_dir: Some(sdir.to_owned()),
         rotation_private_key: None,
+        served: None,
     })
 }
 
@@ -1094,6 +1102,9 @@ pub struct Identity {
     chain: Option<Chain>,
     state_dir: Option<PathBuf>,
     rotation_private_key: Option<AnyPrivateKey>,
+    /// The server [`create_server`](Self::create_server) made, kept so a
+    /// rotation reaches the repo it serves.
+    served: Option<PeerServer>,
 }
 
 impl Identity {
@@ -1273,6 +1284,7 @@ impl Identity {
         self.signer = new_signer.clone();
         self.repo.set_signer(Some(new_signer));
         self.repo.recommit().await?; // re-sign the head under the new key
+        self.sync_served().await?;
         Ok(())
     }
 
@@ -1335,16 +1347,90 @@ impl Identity {
         data: &[u8],
         verify: bool,
     ) -> Result<(), IdentityError> {
-        if !verify {
-            self.repo.import_car(data, Import::default()).await?;
-            return Ok(());
+        if self.served.is_some() {
+            // the server writes over the same storage: start from the head
+            // it left, or the swap below finds the head moved
+            self.repo.reload().await?;
         }
-        let key = self.signer.public_key();
-        let signed = Import {
-            verify_key: Some(&key),
-            ..Import::default()
+        if verify {
+            let key = self.signer.public_key();
+            let signed = Import {
+                verify_key: Some(&key),
+                ..Import::default()
+            };
+            self.repo.import_car(data, signed).await?;
+        } else {
+            self.repo.import_car(data, Import::default()).await?;
+        }
+        self.sync_served().await
+    }
+
+    // --- serving -------------------------------------------------------------
+
+    /// A [`PeerServer`] hosting this identity's repo, signing with its pen.
+    ///
+    /// The identity keeps the server, so what changes the repo through the
+    /// identity reaches it: after [`rotate`](Self::rotate) the server signs
+    /// with the new pen and announces the re-signed head, and a CAR taken
+    /// in by [`import_repo_car`](Self::import_repo_car) is served at once.
+    /// Asked again, it answers with the same server. Write records through
+    /// the server once there is one: a write through
+    /// [`repo_mut`](Self::repo_mut) is kept, but the server's subscribers
+    /// hear of it only at the next change.
+    pub async fn create_server(&mut self) -> Result<PeerServer, IdentityError> {
+        self.create_server_with(|server| server).await
+    }
+
+    /// [`create_server`](Self::create_server), with the server's builder
+    /// handed to `configure` first: a browser gate, a caller resolver, a
+    /// repo intake.
+    ///
+    /// ```
+    /// use fastatp::identity::Identity;
+    /// use fastatp::server::BrowserGate;
+    ///
+    /// # pollster::block_on(async {
+    /// let mut me = Identity::builder().bootstrap().await?;
+    /// let server = me
+    ///     .create_server_with(|server| server.browser_gate(BrowserGate::new()))
+    ///     .await?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// # }).unwrap();
+    /// ```
+    ///
+    /// The identity keeps one server: asked again, it answers with that
+    /// one and `configure` is not called.
+    pub async fn create_server_with(
+        &mut self,
+        configure: impl FnOnce(PeerServerBuilder) -> PeerServerBuilder,
+    ) -> Result<PeerServer, IdentityError> {
+        if let Some(server) = &self.served {
+            return Ok(server.clone());
+        }
+        let repo = Repo::open(
+            self.did.clone(),
+            Some(self.signer.clone()),
+            self.repo.storage().clone(),
+        )
+        .await?;
+        let server = configure(PeerServer::builder(repo)).build();
+        self.served = Some(server.clone());
+        Ok(server)
+    }
+
+    /// Bring the served repo to what this identity's repo holds: its pen
+    /// and its head, announced to the server's subscribers.
+    async fn sync_served(&self) -> Result<(), IdentityError> {
+        let Some(server) = &self.served else {
+            return Ok(());
         };
-        self.repo.import_car(data, signed).await?;
+        let handle = server.primary();
+        {
+            let mut repo = handle.repo_mut().await;
+            repo.set_signer(Some(self.signer.clone()));
+            repo.reload().await?;
+        }
+        handle.emit_sync().await?;
         Ok(())
     }
 }
