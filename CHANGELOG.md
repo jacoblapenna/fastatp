@@ -31,6 +31,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `docs/HOSTED-PEERS.md` says how to move a peer to new metal, and now
   says what "the pen never leaves" means: FastATP offers no path that
   moves it off the device (no call sends it, backs it up or migrates it).
+- The device-fleet example (`examples/device_fleet/`, and
+  `examples/device_fleet.rs` in the `fastatp` crate) is a backend that
+  privately hosts its native devices' DIDs and repos from shipped parts:
+  a shelf serves each device's twin-only `did:web`, a frozen host serves
+  its repo, and a follower checks each document against its chain and
+  keeps hearing a device across a rotation. The backend never holds a
+  device's pen. Its README lists what it still writes by hand.
 - A handler can ask whether a record's writer speaks for an identity:
   Rust `PeerApp::speaks_for` and Python `PeerApp.speaks_for(writer, did)`
   walk the delegation records in the repos the app holds, the ones its
