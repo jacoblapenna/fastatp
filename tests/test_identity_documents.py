@@ -106,3 +106,19 @@ def test_the_bytes_match_the_rust_servers():
     """Served bytes are the core's: compact JSON with its keys in order."""
     written = _core.shelf_document_json({"id": "did:web:a.test", "alsoKnownAs": ["at://a.test"]})
     assert written == b'{"alsoKnownAs":["at://a.test"],"id":"did:web:a.test"}'
+
+
+async def test_an_export_drops_a_handle_the_document_no_longer_claims(tmp_path):
+    alice = await Identity.bootstrap(domain=DOMAIN, ephemeral_ok=True)
+    documents = IdentityDocuments()
+    pds = f"https://{DOMAIN}"
+    documents.publish(alice, alice.pretty_document(handle=DOMAIN, pds_endpoint=pds))
+    handle_file = tmp_path / ".well-known" / "atproto-did"
+    documents.export(tmp_path)
+    assert handle_file.read_text() == alice.did
+
+    # the live server stops answering the handle, and so does the export
+    documents.publish(alice, alice.pretty_document(pds_endpoint=pds))
+    assert documents.answer("/.well-known/atproto-did") is None
+    assert handle_file not in documents.export(tmp_path)
+    assert not handle_file.exists()

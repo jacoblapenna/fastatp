@@ -377,3 +377,35 @@ fn a_peer_serves_its_identity_documents_and_exports_the_same_bytes() {
         }
     });
 }
+
+#[test]
+fn an_export_drops_a_handle_the_document_no_longer_claims() {
+    run(async {
+        let (alice, _rotation) = identity("alice.test").await;
+        let documents = Documents::new();
+        let claimed = alice
+            .document_builder()
+            .unwrap()
+            .handle("alice.test")
+            .pds_endpoint("https://alice.test")
+            .build()
+            .unwrap();
+        documents.publish_with(&alice, claimed).unwrap();
+        let exported = tempfile::tempdir().unwrap();
+        let handle_file = exported.path().join(".well-known/atproto-did");
+        documents.export(exported.path()).unwrap();
+        assert_eq!(fs::read(&handle_file).unwrap(), alice.did().as_bytes());
+
+        // the live server stops answering the handle, and so does the export
+        let unclaimed = alice
+            .document_builder()
+            .unwrap()
+            .pds_endpoint("https://alice.test")
+            .build()
+            .unwrap();
+        documents.publish_with(&alice, unclaimed).unwrap();
+        let written = documents.export(exported.path()).unwrap();
+        assert!(!written.contains(&handle_file));
+        assert!(!handle_file.exists());
+    });
+}
