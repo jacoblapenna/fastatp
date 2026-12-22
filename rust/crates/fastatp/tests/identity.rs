@@ -1084,3 +1084,156 @@ fn what_cannot_be_recovered_is_refused() {
         ));
     });
 }
+
+/// Every file in a directory, by name, with its bytes.
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = match fs::read_dir(dir) {
+        Ok(entries) => entries
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                (name, fs::read(entry.path()).unwrap())
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    files.sort();
+    files
+}
+
+#[test]
+fn a_refused_recovery_leaves_the_state_directory_as_it_was() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (cold, next) = cold_key();
+
+        // no identity, and a did:key
+        let empty = dir.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let err = web(&empty)
+            .recover(&cold, std::slice::from_ref(&next))
+            .await;
+        assert!(matches!(err.unwrap_err(), IdentityError::NoIdentity(_)));
+        assert!(snapshot(&empty).is_empty());
+        let key = dir.path().join("key");
+        Identity::builder()
+            .state_dir(&key)
+            .bootstrap()
+            .await
+            .unwrap();
+        let before = snapshot(&key);
+        let err = Identity::builder()
+            .state_dir(&key)
+            .recover(&cold, std::slice::from_ref(&next))
+            .await;
+        assert!(matches!(err.unwrap_err(), IdentityError::NotDidWeb));
+        assert_eq!(snapshot(&key), before);
+
+        // a repo that was not brought
+        let old = dir.path().join("old");
+        let mut identity = web(&old).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        drop(identity);
+        let bare = dir.path().join("bare");
+        fs::create_dir_all(&bare).unwrap();
+        for file in ["identity.json", "chain.json"] {
+            fs::copy(old.join(file), bare.join(file)).unwrap();
+        }
+        let before = snapshot(&bare);
+        let err = web(&bare).recover(&cold, std::slice::from_ref(&next)).await;
+        assert!(matches!(err.unwrap_err(), IdentityError::NoRepo(_)));
+        assert_eq!(snapshot(&bare), before);
+    });
+}
+
+#[test]
+fn a_repo_the_old_pen_did_not_sign_is_not_recovered() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let mut identity = web(&old).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let did = identity.did().to_owned();
+        drop(identity);
+        bring_without_pen(&old, &new);
+        // the brought repo is replaced by one a stranger signed as this DID
+        for file in ["blocks.sqlite", "blocks.sqlite-wal", "blocks.sqlite-shm"] {
+            let _ = fs::remove_file(new.join(file));
+        }
+        let stranger = Signer::generate(SIGNING_ALGORITHM);
+        let mut forged =
+            fastatp::repo::Repo::create(&*did, stranger, Storage::sqlite(&new).unwrap())
+                .await
+                .unwrap();
+        forged.put_record(NOTE, "a", note("forged")).await.unwrap();
+        drop(forged);
+        let chain = fs::read(new.join("chain.json")).unwrap();
+
+        let (_, next) = cold_key();
+        let err = web(&new).recover(&cold, &[next]).await.unwrap_err();
+        assert!(matches!(err, IdentityError::RepoUnverified { .. }), "{err}");
+        assert_eq!(fs::read(new.join("chain.json")).unwrap(), chain);
+        assert!(!new.join("signing.key").exists());
+    });
+}
+
+#[test]
+fn a_persisted_rotation_key_is_removed_only_when_it_signed_the_recovery() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        for spent in [true, false] {
+            let (old, new) = (
+                dir.path().join(format!("old-{spent}")),
+                dir.path().join(format!("new-{spent}")),
+            );
+            let mut identity = web(&old)
+                .persist_rotation_key(true)
+                .bootstrap()
+                .await
+                .unwrap();
+            let cold = identity.take_rotation_private_key().unwrap();
+            drop(identity);
+            bring_without_pen(&old, &new);
+            let other = AnyPrivateKey::generate(ROTATION_ALGORITHM);
+            if !spent {
+                // a key that did not sign this recovery stays where it is
+                fs::write(new.join("rotation.key"), other.secret_bytes().as_slice()).unwrap();
+            }
+            let (_, next) = cold_key();
+            web(&new).recover(&cold, &[next]).await.unwrap();
+            assert_eq!(new.join("rotation.key").exists(), !spent, "spent: {spent}");
+        }
+    });
+}
+
+#[test]
+fn a_recovery_interrupted_before_the_head_was_re_signed_is_finished_by_load() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let mut identity = web(&old).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let old_pen = identity.signer().public_key();
+        drop(identity);
+        bring_without_pen(&old, &new);
+        let saved = dir.path().join("saved");
+        copy_dir(&new, &saved);
+
+        let (_, next) = cold_key();
+        let recovered = web(&new).recover(&cold, &[next]).await.unwrap();
+        let new_pen = recovered.signer().public_key();
+        drop(recovered);
+        // the crash: the chain and the pen were written, the repo was not
+        for file in ["blocks.sqlite", "blocks.sqlite-wal", "blocks.sqlite-shm"] {
+            let _ = fs::remove_file(new.join(file));
+            if saved.join(file).exists() {
+                fs::copy(saved.join(file), new.join(file)).unwrap();
+            }
+        }
+
+        let loaded = web(&new).load().await.unwrap();
+        assert!(loaded.repo().commit().verify(&new_pen));
+        assert!(!loaded.repo().commit().verify(&old_pen));
+    });
+}

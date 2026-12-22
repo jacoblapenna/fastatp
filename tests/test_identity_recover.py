@@ -15,6 +15,8 @@ import pytest
 from fastatp import Identity, SoftwareSigner, crypto
 from fastatp.did.continuity import ContinuityChain
 from fastatp.exceptions import DIDDocumentInvalid, IdentityError
+from fastatp.repo.repo import Repo
+from fastatp.repo.storage import SqliteStorage
 
 DOMAIN = "alice.example"
 NOTE = "com.example.note"
@@ -178,3 +180,82 @@ async def test_a_refused_recovery_leaves_the_state_as_it_was(tmp_path):
     with pytest.raises(IdentityError, match="rotation key"):
         await Identity.recover(state_dir=new, rotation_private_key=cold, next_rotation_keys=[])
     assert _snapshot(new) == before
+
+
+async def test_what_was_not_brought_is_refused_with_the_state_as_it_was(tmp_path):
+    old, bare = tmp_path / "old", tmp_path / "bare"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    cold = identity.rotation_private_key
+    assert cold is not None
+    bare.mkdir()
+    shutil.copy(old / "identity.json", bare / "identity.json")
+    # no chain
+    with pytest.raises(IdentityError, match=r"chain\.json"):
+        await Identity.recover(
+            state_dir=bare, rotation_private_key=cold, next_rotation_keys=_next()
+        )
+    # a chain and no repo: refused before a database is created
+    shutil.copy(old / "chain.json", bare / "chain.json")
+    before = _snapshot(bare)
+    with pytest.raises(IdentityError, match="no repo"):
+        await Identity.recover(
+            state_dir=bare, rotation_private_key=cold, next_rotation_keys=_next()
+        )
+    assert _snapshot(bare) == before
+
+
+async def test_a_repo_the_old_pen_did_not_sign_is_not_recovered(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    cold = identity.rotation_private_key
+    assert cold is not None
+    new.mkdir()
+    for name in ("identity.json", "chain.json"):
+        shutil.copy(old / name, new / name)
+    # the repo brought is one a stranger signed as this DID
+    storage = SqliteStorage(new)
+    forged = await Repo.create(identity.did, crypto.generate_keypair(), storage=storage)
+    await forged.put_record(NOTE, "a", {"text": "forged"})
+    storage.close()
+    chain = (new / "chain.json").read_bytes()
+    with pytest.raises(IdentityError, match="does not verify"):
+        await Identity.recover(state_dir=new, rotation_private_key=cold, next_rotation_keys=_next())
+    assert (new / "chain.json").read_bytes() == chain
+    assert not (new / "signing.key").exists()
+
+
+async def test_a_rotation_key_that_did_not_sign_the_recovery_stays(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    cold = identity.rotation_private_key
+    assert cold is not None
+    shutil.copytree(old, new)
+    (new / "signing.key").unlink()
+    other = crypto.private_key_bytes(_cold_key())
+    (new / "rotation.key").write_bytes(other)
+    await Identity.recover(state_dir=new, rotation_private_key=cold, next_rotation_keys=_next())
+    assert (new / "rotation.key").read_bytes() == other
+
+
+async def test_a_recovery_interrupted_before_the_head_was_re_signed_is_finished_by_load(tmp_path):
+    old, new, saved = tmp_path / "old", tmp_path / "new", tmp_path / "saved"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    cold = identity.rotation_private_key
+    old_pen = identity.signer.public_key
+    assert cold is not None
+    shutil.copytree(old, new)
+    (new / "signing.key").unlink()
+    shutil.copytree(new, saved)
+    recovered = await Identity.recover(
+        state_dir=new, rotation_private_key=cold, next_rotation_keys=_next()
+    )
+    new_pen = recovered.signer.public_key
+    # the crash: the chain and the pen were written, the repo was not
+    for name in ("blocks.sqlite", "blocks.sqlite-wal", "blocks.sqlite-shm"):
+        (new / name).unlink(missing_ok=True)
+        if (saved / name).exists():
+            shutil.copy(saved / name, new / name)
+    with pytest.warns(UserWarning, match="re-signed"):
+        loaded = await Identity.load(state_dir=new)
+    assert loaded.repo.commit.verify(new_pen)
+    assert not loaded.repo.commit.verify(old_pen)
