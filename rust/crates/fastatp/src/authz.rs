@@ -373,8 +373,7 @@ pub struct Delegation {
     pub note: Option<String>,
     /// Where the subject's repo is served, as an origin
     /// (`https://host`, `http://host:port`), when the issuer says:
-    /// [`PeerApp::follow_delegates`](crate::app::PeerApp::follow_delegates)
-    /// follows the subject there. It is where to connect and nothing
+    /// `PeerApp::follow_delegates` follows the subject there. It is where to connect and nothing
     /// more: it vouches for nothing, and anyone who can read the issuer's
     /// repo can read it.
     pub served_at: Option<String>,
@@ -426,19 +425,21 @@ impl Delegation {
         if !is_a(value, DELEGATION_COLLECTION) {
             return None;
         }
-        // an expiry that is there and is not text is not "no expiry": the
-        // record is not a delegation, and so speaks for nobody
-        let expires_at = match value.get("expires_at") {
-            None | Some(Value::Null) => None,
-            Some(expiry) => Some(expiry.as_str()?.to_owned()),
+        // an optional field that is there and is not text (a null
+        // included) is not the lexicon's, so the record is not a
+        // delegation and speaks for nobody: an expiry that cannot be read
+        // is never "no expiry". Both languages read a record alike.
+        let optional = |field: &str| match value.get(field) {
+            None => Some(None),
+            Some(found) => found.as_str().map(|text| Some(text.to_owned())),
         };
         Some(Delegation {
             subject: text(value, "subject")?,
             issuer: text(value, "issuer")?,
-            expires_at,
-            scope: text(value, "scope"),
-            note: text(value, "note"),
-            served_at: text(value, "served_at"),
+            expires_at: optional("expires_at")?,
+            scope: optional("scope")?,
+            note: optional("note")?,
+            served_at: optional("served_at")?,
         })
     }
 }
