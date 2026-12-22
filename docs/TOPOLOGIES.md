@@ -1,8 +1,23 @@
-# Topologies: which shape you are building, and what it needs
+# Topologies: when there is a shape to pick, and what each needs
 
-FastATP peers can be wired together in more than one shape, and the shape
-decides what kind of identity each peer needs and what has to be served
-for it. Pick the shape first. Two questions settle it.
+Most FastATP networks have nothing to choose here. Each peer is its own
+`did:web`, at its own name, and serves its own document and repo. Anyone
+who resolves its DID learns its key and where its repo is, and follows it
+from there. Who follows whom can then take any shape, and nothing about
+the identities or the hosting changes with it.
+
+A shape matters only when you want a peer to skip something that plain
+case asks of it:
+
+- **A DID that resolves.** A peer with no name of its own, such as a
+  device a hub runs, can be a `did:key`. Its name is its key, so nothing
+  is served for it, but nobody can learn from it where its repo is. That
+  is the hub-and-spoke shape.
+- **Hosting of its own.** A peer that can't, or shouldn't, serve its own
+  document, its repo, or both, has a host serve them for it. That is the
+  mesh under one domain, and the hosted peer.
+
+When one of those applies, two questions settle the shape.
 
 1. **Who has to look at whose DID?** This decides which DIDs must
    *resolve*, meaning a stranger can fetch a document for them.
@@ -88,9 +103,9 @@ Either topology can be built either way. It depends on who the peers are.
 | **Hub and spoke** | `did:key` spokes; nothing hosted; the hub's delegation says where each spoke is. Example: [`hub_and_spoke`](../examples/hub_and_spoke/README.md). | The hub, or a host beside it, takes in each spoke's signed repo and serves it. Example: [`hosted_peer`](../examples/hosted_peer/README.md), with one peer the others talk to. |
 | **Mesh** | `did:web` slugs under one domain; the host serves only the documents and their continuity chains, not the repos. Example: [`device_fleet`](../examples/device_fleet/README.md). | `did:web` slugs under one domain; the host serves the documents and the repos. Example: [`hosted_peer`](../examples/hosted_peer/README.md). |
 
-A peer with its own domain, such as a person's site, is the plain case
-under all of this: a `did:web` at its own name, serving its own document
-and repo. It can be a hub, a spoke, or a peer in a mesh.
+The plain case from the top, a peer at its own name serving its own
+document and repo, sits under all of this: it can be a hub, a spoke, or a
+peer in a mesh.
 
 ## Strict by default: which identities a peer talks to
 
