@@ -27,6 +27,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- The Lexicon `at-uri` format reads atproto's space form too:
+  `at:space/<space DID>/<space type>/<space key>`, and the same followed by
+  `/<author DID>/<collection>/<record key>` for a record in a space
+  (atproto #6031), as both references do. A record a non-strict peer
+  follows can hold one. Reading it is syntax only: FastATP does not join
+  spaces. A space URI that stops between the two forms is refused, as the
+  TypeScript reference and the spaces spec have it (the Go reference takes
+  it); vectors from indigo until `atproto-interop-tests` has its own.
 - A delegation can say where its device's repo is served: `served_at`
   on the delegation record (Python `Delegation(served_at=...)`, Rust
   `Delegation::new(..).served_at(..)`), an origin such as

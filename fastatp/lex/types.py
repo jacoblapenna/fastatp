@@ -239,6 +239,9 @@ def validate_cid(v: str) -> str:
 
 
 def validate_at_uri(v: str, strict: bool = True) -> str:
+    """An AT URI in either form: ``at://`` for a public repo, or
+    ``at:space/`` for a space or a whole record in one (atproto's spaces).
+    Reading the space form is syntax only: FastATP does not join spaces."""
     _core.syntax_at_uri(v, strict)
     return v
 
