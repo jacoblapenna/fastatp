@@ -484,20 +484,22 @@ impl IdentityBuilder {
     /// Open the identity already in the state directory, and never mint
     /// one.
     ///
-    /// [`bootstrap`](Self::bootstrap) mints when the directory is empty,
-    /// so a command pointed at the wrong one (a typo, an unmounted volume,
-    /// a container without its volume) would stand up a new identity and
-    /// hand its rotation key back where nobody is looking. A peer that
-    /// must already exist opens itself with this instead: an empty or
-    /// missing directory is refused and left as it was. The builder's
-    /// [`signer`](Self::signer) and [`storage`](Self::storage) are used as
-    /// a load by `bootstrap` uses them; its domain and minting settings
-    /// play no part.
+    /// [`bootstrap`](Self::bootstrap) mints when the directory holds no
+    /// identity (no `identity.json`), so a command pointed at the wrong
+    /// one (a typo, an unmounted volume, a container without its volume)
+    /// would stand up a new identity. A peer that must already exist opens
+    /// itself with this instead: a directory that holds no identity, or
+    /// does not exist, is refused and left as it was, and one that cannot
+    /// be read says why.
+    ///
+    /// Loading uses the builder's [`signer`](Self::signer) and
+    /// [`storage`](Self::storage), as `bootstrap` does when it loads. The
+    /// builder's domain and its minting settings are ignored.
     pub async fn load(self) -> Result<Identity, IdentityError> {
         let sdir = self
             .state_dir
             .ok_or(IdentityError::Missing("load needs a state_dir"))?;
-        if !sdir.join(META).exists() {
+        if !sdir.join(META).try_exists()? {
             return Err(IdentityError::NoIdentity(sdir));
         }
         load(&sdir, self.signer, self.storage).await

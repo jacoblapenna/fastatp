@@ -19,10 +19,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 - An identity can be opened without any chance of minting one: Rust
   `IdentityBuilder::load` and Python `Identity.load(state_dir=)` open the
-  identity in the state directory and refuse an empty or missing one
-  (`IdentityError::NoIdentity`, `IdentityError`), leaving it as it was.
-  `bootstrap` mints into an empty directory, so a serve command pointed at
-  the wrong path stood up a new identity and lost its rotation key unseen.
+  identity in the state directory and refuse one that holds no identity
+  (Rust `IdentityError::NoIdentity`, Python `IdentityError`), leaving it
+  as it was. `bootstrap` mints when the directory holds no identity, so a
+  serve command pointed at the wrong path stood up a new identity, and
+  unless its next rotation keys were given, handed back its rotation key
+  where nobody was looking.
 - A peer server answers the two routes a relay asks a host for. Every
   repo answers `com.atproto.sync.getRepoStatus`: whether it is active
   here, as its last `#account` frame said, the reason when not, and its

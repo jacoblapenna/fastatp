@@ -24,6 +24,7 @@ import argparse
 import asyncio
 from pathlib import Path
 
+from fastatp.exceptions import IdentityError
 from fastatp.identity import Identity
 from fastatp.repo.blobs import SqliteBlobStore
 
@@ -47,6 +48,10 @@ async def build_server(
         identity = await Identity.bootstrap(domain=domain, state_dir=state)
     else:
         identity = await Identity.load(state_dir=state)
+        if identity.domain != domain:
+            raise IdentityError(
+                f"{state} holds the identity of {identity.domain or identity.did}, not {domain}"
+            )
     # the media capability is optional wiring — a persona posts
     # images, so this peer wires a durable blob store into its repo
     identity.repo.blobs = SqliteBlobStore(state / "blobs.sqlite")

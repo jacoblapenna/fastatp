@@ -64,7 +64,7 @@ async def main() -> None:
         # dir where bootstrap would mint a fresh one
         identity = await Identity.load(state_dir=state)
     except IdentityError as exc:
-        sys.exit(f"nothing to rotate: {exc} Restore it first.")
+        sys.exit(f"cannot open the identity in {state} to rotate it: {exc}")
     if identity.chain is None or identity.domain is None:
         sys.exit(f"{identity.did} is a did:key — a did:key's name IS its key; nothing rotates")
 

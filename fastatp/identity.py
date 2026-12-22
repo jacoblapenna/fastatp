@@ -475,15 +475,22 @@ class Identity:
     ) -> Identity:
         """Open the identity already in ``state_dir``, and never mint one.
 
-        :meth:`bootstrap` mints when the directory is empty, so a command
-        pointed at the wrong one (a typo, an unmounted volume, a container
-        without its volume) would stand up a new identity and hand its
-        rotation key back where nobody is looking. A peer that must already
-        exist opens itself with this instead: an empty or missing directory
-        raises :class:`IdentityError` and is left as it was. ``signer`` and
-        ``storage`` are as for a load by :meth:`bootstrap`."""
+        :meth:`bootstrap` mints when the directory holds no identity (no
+        ``identity.json``), so a command pointed at the wrong one (a typo,
+        an unmounted volume, a container without its volume) would stand up
+        a new identity. A peer that must already exist opens itself with
+        this instead: a directory that holds no identity, or does not
+        exist, raises :class:`IdentityError` and is left as it was, and one
+        that cannot be read raises the ``OSError`` that says why.
+        ``signer`` and ``storage`` are used as :meth:`bootstrap` uses them
+        when it loads."""
         sdir = Path(state_dir)
-        if not (sdir / _META).exists():
+        try:
+            (sdir / _META).stat()
+            held = True
+        except (FileNotFoundError, NotADirectoryError):
+            held = False
+        if not held:
             raise IdentityError(
                 f"state_dir {sdir} holds no identity; refusing to mint one. Check the path "
                 "(a typo, an unmounted volume), or bootstrap() to mint a new identity on "
