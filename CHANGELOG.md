@@ -17,6 +17,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- The Lexicon string format `space-ref`, which atproto added on
+  2026-11-30 for references to its permissioned spaces
+  (`at:space/<did>/<nsid>/<key>`): `fastatp.lex.types.SpaceRef` and
+  `validate_space_ref` in Python, `syntax::space_ref` in the Rust core,
+  and `format: "space-ref"` in a lexicon document. Without it the
+  protocol's own newer lexicons (`com.atproto.space.*`) could not be
+  read. This is the string's syntax only; FastATP does not implement
+  spaces.
 - An app follows the devices it delegates to, for as long as it does:
   Rust `PeerApp::follow_delegates` and Python
   `PeerApp.follow_delegates()`. Adding a device is writing a delegation
