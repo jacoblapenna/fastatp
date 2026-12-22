@@ -18,9 +18,10 @@ import asyncio
 import inspect
 import json
 import os
+import re
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from starlette.applications import Starlette
@@ -49,6 +50,7 @@ substrate; default accepts everything that self-certifies."""
 
 SHELF_INTAKE_PATH = "/xrpc/dev.fastatp.shelf.putChain"
 
+_PLAIN_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 _CACHE_CONTROL = "max-age=60"
 _MAX_INTAKE_LOCKS = 4096  # LRU cap on per-slug intake locks (spam bound)
 
@@ -102,13 +104,19 @@ class IdentityDocuments:
         """Write every file into ``directory``, at the paths a server answers
         them under and with the same bytes, and removes a handle file this
         publication no longer claims. Returns the files written. Raises
-        ``ValueError``, writing nothing, for a path outside ``directory``."""
+        ``ValueError``, writing nothing, when a path is not plain name
+        segments (letters, digits, ``.``, ``_``, ``-``; never ``.`` or
+        ``..``). Links already inside ``directory`` are the operator's own
+        layout, and are followed."""
         root = Path(directory)
-        # every path is plain segments, so nothing is written outside root
+        # every path is plain name segments, so no slug can name a parent,
+        # a root or a drive on any platform
         for path in self._files:
-            parts = PurePosixPath(path.lstrip("/")).parts
-            if not parts or any(part in ("", ".", "..") for part in parts):
-                raise ValueError(f"{path} is not a path inside the export directory")
+            parts = path.lstrip("/").split("/")
+            if not all(
+                _PLAIN_SEGMENT.fullmatch(part) and part not in (".", "..") for part in parts
+            ):
+                raise ValueError(f"{path} is not plain name segments")
         written = []
         for path, (body, _type) in self._files.items():
             file = root / path.lstrip("/")

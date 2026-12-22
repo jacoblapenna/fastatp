@@ -128,8 +128,10 @@ impl Documents {
     /// would, so a peer behind something private can keep its DID lookups
     /// off its own network. Export again after a rotation. Answers the
     /// files written, and removes a handle file the domain's DID no
-    /// longer claims. A path that is not plain segments inside `dir` is
-    /// [`std::io::ErrorKind::InvalidInput`], and nothing is written.
+    /// longer claims. A path that is not plain name segments (ASCII
+    /// letters, digits, `.`, `_`, `-`; never `.` or `..`) is
+    /// [`std::io::ErrorKind::InvalidInput`], and nothing is written. Links
+    /// already inside `dir` are the operator's own layout, and are followed.
     pub fn export(&self, dir: impl AsRef<std::path::Path>) -> std::io::Result<Vec<PathBuf>> {
         let files: Vec<(String, Vec<u8>)> = {
             let held = self.read();
@@ -148,18 +150,23 @@ impl Documents {
             documents.chain(chains).chain(handle).collect()
         };
         let dir = dir.as_ref();
-        // a slug the shelf took in is one path segment, but nothing is
-        // written outside `dir` on that word alone
-        let outside = files.iter().find(|(path, _)| {
-            let relative = std::path::Path::new(path.trim_start_matches('/'));
-            !relative
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_)))
-        });
-        if let Some((path, _)) = outside {
+        // every path is plain name segments, so no slug can name a parent,
+        // a root or a drive on any platform
+        let plain = |segment: &str| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        };
+        let crooked = files
+            .iter()
+            .find(|(path, _)| !path.trim_start_matches('/').split('/').all(plain));
+        if let Some((path, _)) = crooked {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                format!("{path} is not a path inside the export directory"),
+                format!("{path} is not plain name segments"),
             ));
         }
         let mut written = Vec::with_capacity(files.len());
