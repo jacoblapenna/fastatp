@@ -55,14 +55,20 @@ arrives through the browser knock anyway, which needs no global map.
 A "login system" fuses three things FastATP keeps apart:
 
 1. **The pen** — the private signing key. The only true secret. FastATP
-   offers no path that moves it off the device it was minted on: no call
-   sends it anywhere, backs it up or migrates it to another machine. (A
-   software pen is a key in the process and a file on the machine, so its
-   owner can still read it out, with `crypto.private_key_bytes` (the
-   serializer that prints a rotation key once at mint) or by copying the
-   file. That is the operator's own act on their machine, not a path
-   FastATP offers for moving a peer.)
-   The strongest form of that is a pen that cannot leave even if asked: a
+   has no call that sends it anywhere, backs it up or migrates it to
+   another machine, and it recommends the architecture where the pen
+   cannot leave even if asked: a hardware key. Not every machine has one.
+   A bare Raspberry Pi and other IoT boards, many laptops, and most cloud
+   instances have no key storage of their own, and a cloud instance cannot
+   take a YubiKey, so FastATP also ships a software pen, and it is the
+   quickstart and today's default. A software pen works like any other
+   secret on disk (an `.env` file, say): it is a key in the process and a
+   file on the machine, so an administrator of that machine can read it
+   out, with `crypto.private_key_bytes` or by copying the file, and file
+   permissions are theirs to set. Whether that is a feature (a backup) or
+   an exposure is the builder's call; it is the operator's own act on
+   their machine, never a path FastATP offers.
+   The hardware form, recommended wherever the machine has it, is a
    key minted inside a TPM, a secure element or a YubiKey, which signs on
    request and never shows its bytes (see
    [Hardware-held pens](#hardware-held-pens)). A pen that is lost is
@@ -91,7 +97,8 @@ Chosen model:
 
 - **Each device mints its own pen**, locally, non-extractable (WebCrypto
   `extractable: false`; browser peers default to **p256** since WebCrypto has
-  no secp256k1). FastATP offers no path that takes the pen off the device.
+  no secp256k1). FastATP has no call that takes the pen off the device,
+  and the browser itself refuses to export it.
 - **Device pens are bound by delegation records** (`dev.fastatp.auth.delegation`),
   NOT DID-document verification methods and NOT the `attestation` record (which
   is a WG channel-location pointer and does not cover pen binding). The durable
@@ -169,7 +176,8 @@ design. The ladder, cheapest rung first:
 ## Moving a peer to new metal
 
 A native peer (a `did:web` identity in a state directory) moves to a new
-machine in one of two ways, and neither moves the pen through FastATP.
+machine in one of two ways, and neither moves the pen through a FastATP
+call.
 
 **The pen is a software key, and the old machine still works.** The
 operator copies the whole state directory, as they would copy any
