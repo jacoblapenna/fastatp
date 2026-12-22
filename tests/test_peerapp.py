@@ -936,3 +936,63 @@ async def test_a_device_is_followed_while_it_is_delegated() -> None:
         await pi.aclose()
         serving.should_exit = True
         await task
+
+
+async def test_a_delegated_shelved_device_is_followed_where_its_chain_says() -> None:
+    """A device whose only DID is its slug DID names its repo on its chain,
+    so its document, the chain's head, is all an app needs to follow it."""
+    from fastatp import Identity
+    from fastatp.authz import Delegation
+    from fastatp.did.document import Service
+
+    sock, port = _bind()
+    device = await Identity.bootstrap(
+        domain="fleet.example",
+        ephemeral_ok=True,
+        shelved=True,
+        services=[
+            Service(
+                id="#atproto_pds",
+                type="AtprotoPersonalDataServer",
+                service_endpoint=f"http://127.0.0.1:{port}",
+            )
+        ],
+    )
+    hub_key = crypto.generate_keypair()
+    hub_did = "did:web:hub.example"
+    documents: dict[str, object] = {
+        # what the device's shelf serves: the head of its chain
+        device.did: device.twin_document(),
+        hub_did: build_did_document(did=hub_did, signing_key=hub_key.public_key()),
+    }
+
+    async def resolver(did: str) -> object:
+        return documents.get(did)
+
+    served = device.create_server()
+    serving = uvicorn.Server(uvicorn.Config(served.app, log_level="error"))
+    task = asyncio.create_task(serving.serve(sockets=[sock]))
+    hub = PeerApp(
+        await PeerServer.create(Peer(did=hub_did, signing_key=hub_key)), resolver=resolver
+    )
+    heard: list[str] = []
+
+    @hub.on(QuoteRequest)
+    async def handle(request: QuoteRequest, mail: Envelope) -> None:
+        heard.append(mail.issuer_did)
+
+    try:
+        while not serving.started:
+            await asyncio.sleep(0.01)
+        await hub.follow_delegates()
+        await hub.emit(Delegation.nsid, "pump", Delegation(issuer=hub_did, subject=device.did))
+        async with asyncio.timeout(5):
+            while not heard:
+                ask = QuoteRequest(context_id=generate_tid(), pair="a reading")
+                await served.put_record(QuoteRequest.nsid, generate_tid(), ask)
+                await asyncio.sleep(0.05)
+        assert set(heard) == {device.did}
+    finally:
+        await hub.aclose()
+        serving.should_exit = True
+        await task
