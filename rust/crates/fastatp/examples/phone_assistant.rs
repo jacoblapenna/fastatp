@@ -4,13 +4,19 @@
 //! The Pi holds the assistant's pen and never hands it out. A device asks by
 //! writing a request in its own repo, signed with its own pen; the Pi acts
 //! only when the device speaks for it, which is a delegation record in the
-//! Pi's own repo. Deleting that record removes the device: absence is
+//! Pi's own repo. Deleting that record revokes the device: absence is
 //! revocation.
 //!
 //! - A **phone** serves nothing: a `did:key` with a repo in memory, which
 //!   pushes each request's proof to the Pi (push intake).
 //! - A **laptop** serves its repo: a `did:web` on the home network, which
-//!   the Pi follows for as long as it is delegated (`follow_delegates`).
+//!   the Pi follows while it is delegated (`follow_delegates`).
+//!
+//! Following decides only what the Pi hears, and `speaks_for` decides what
+//! it acts on, at the moment each request arrives. Deleting a delegation
+//! ends the laptop's follow at once; one that expires without being
+//! deleted ends it at the next change to the delegations, but `speaks_for`
+//! refuses the laptop from the moment it expires.
 //!
 //! The Pi's handler is the same for both: one `on` and one `if`. The
 //! records (`com.example.assistant.*`) are the example's own schema.
@@ -215,9 +221,12 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
         !answered(&pi, &phone.did()).await.is_empty()
     })
     .await?;
-    for _ in 0..100 {
+    for attempt in 0.. {
         if !answered(&pi, &computer).await.is_empty() {
             break;
+        }
+        if attempt == 100 {
+            return Err("the laptop's request was never answered".into());
         }
         let request = ask("lights off");
         computer_server

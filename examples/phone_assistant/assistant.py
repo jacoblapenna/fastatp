@@ -3,14 +3,20 @@
 The Pi holds the assistant's pen and never hands it out. A device asks by
 writing a request in its own repo, signed with its own pen; the Pi acts only
 when the device speaks for it, which is a delegation record in the Pi's own
-repo. Deleting that record removes the device: absence is revocation.
+repo. Deleting that record revokes the device: absence is revocation.
 
 Two kinds of device reach the Pi, and both are here:
 
 - A **phone** serves nothing. It is a ``did:key`` with a repo in memory, and
   it pushes each request's proof to the Pi (push intake).
 - A **laptop** serves its repo. It is a ``did:web`` on the home network, and
-  the Pi follows it for as long as it is delegated (``follow_delegates``).
+  the Pi follows it while it is delegated (``follow_delegates``).
+
+Following decides only what the Pi hears, and ``speaks_for`` decides what it
+acts on, at the moment each request arrives. Deleting a delegation ends the
+laptop's follow at once; one that expires without being deleted ends it at
+the next change to the delegations, but ``speaks_for`` refuses the laptop
+from the moment it expires.
 
 The Pi's handler is the same for both: one ``on`` and one ``if``. What a
 request means and what to write back are the example's own; its records

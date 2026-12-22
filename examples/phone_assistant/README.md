@@ -5,7 +5,7 @@ operate it. The Pi holds the assistant's pen and never hands it out. A
 device asks by writing a request record in its own repo, signed with its
 own pen. The Pi acts only when the device speaks for it, which means a
 delegation record in the Pi's own repo names it. Adding a device is writing
-that record, and removing the device is deleting it: absence is revocation.
+that record, and revoking the device is deleting it: absence is revocation.
 
 The same example is written in both languages:
 
@@ -29,10 +29,20 @@ one `speaks_for` check. A request from a device that speaks for the Pi gets
 a `done` record in the Pi's repo; any other request is refused, and the
 demo keeps a list of who was refused.
 
-The demo delegates both devices, and each asks once and is answered. Then
-it deletes the phone's delegation. The phone asks again, the request still
+The demo delegates both devices, and each is answered. The phone asks
+once. The laptop writes its request again until the Pi, which has just
+begun to follow it, hears one. Then the demo deletes the phone's
+delegation. The phone asks again, the request still
 reaches the Pi, and the Pi refuses it. Last, it deletes the laptop's
 delegation, and the Pi stops following the laptop.
+
+Following and acting are two separate decisions. Following decides only
+what the Pi hears. `speaks_for` decides what it acts on, at the moment each
+request arrives, so a revoked phone can still push but is refused. Deleting
+a delegation ends the laptop's follow at once. A delegation that expires
+without being deleted ends the follow only at the next change to the
+delegations, but `speaks_for` refuses the laptop from the moment it
+expires.
 
 ## How a device reads the answer
 
@@ -48,9 +58,14 @@ has to be reachable from wherever the phone is, and there are two ways to
 do that:
 
 - **Plain HTTPS.** The Pi's push intake and repo are served at a public
-  name with a real certificate. That is safe to expose: a pushed request is
-  acted on only if its proof verifies and its writer speaks for the Pi, and
-  everything else is refused. The laptop, if it is followed from outside
+  name with a real certificate. That keeps the assistant's actions safe: a
+  pushed request is acted on only if its proof verifies and its writer
+  speaks for the Pi, and everything else is refused. It does not keep the
+  records secret. The Pi's repo, with every answer in it, is readable by
+  anyone who reaches the name, and so is a laptop's repo with its requests.
+  If those records are private, gate the repos as
+  [`hosted_peer`](../hosted_peer/README.md) does, with capability records
+  and the doorman. The laptop, if it is followed from outside
   the home, needs a public name for its DID document and repo too.
 - **The FastATP overlay.** The devices and the Pi reach each other over
   WireGuard and nothing is public. A `did:web` device names its WireGuard
@@ -70,9 +85,10 @@ because of the address it came from.
    serves an identity's repo and documents in one call. Rust has no such
    helper, so the example opens a `Repo` on the identity's storage and
    builds a `PeerServer` from it, as `two_peers.rs` does.
-2. **Waiting for the answer.** The laptop's request is heard only once the
-   Pi has followed it, so the demo writes the request again until the Pi
-   answers. A real device writes once and reads the answer later.
+2. **Waiting for the answer.** A follow that has just begun hears what is
+   written next, so the demo writes the laptop's request again until the
+   Pi answers, and fails if it never does. A device the Pi has long
+   followed writes once and reads the answer later.
 
 ## A limit this found
 

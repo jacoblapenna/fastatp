@@ -67,8 +67,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - The phone-assistant example (`examples/phone_assistant/`, and
   `examples/phone_assistant.rs` in the `fastatp` crate) is an assistant on
   a Pi that a phone and a laptop operate while it delegates to them: the
-  phone pushes its requests, the Pi follows the laptop, one handler checks
-  `speaks_for` for both, and deleting a delegation removes the device.
+  phone pushes its requests, the Pi follows the laptop, and one handler
+  checks `speaks_for` for both. Deleting a delegation revokes the device:
+  the Pi refuses the phone's next pushed request and stops following the
+  laptop.
 - The device-fleet example (`examples/device_fleet/`, and
   `examples/device_fleet.rs` in the `fastatp` crate) is a backend that
   privately hosts its native devices' DIDs and repos from shipped parts:
