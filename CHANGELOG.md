@@ -28,9 +28,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `IdentityDocuments.publish`, again after a rotation, and the server
   answers the new ones without a restart. `export` writes the same files,
   byte for byte, into a directory for a static host, keeping DID lookups
-  off a peer behind something private. Every server and export writes
-  documents as the core does (compact JSON, keys in order), so a resolver
-  sees no difference. Python `Identity.pretty_document` takes
+  off a peer behind something private, and removes a handle file the
+  document no longer claims. A peer's served identity documents, the Rust
+  `DidServer` and both exports write documents as the core does (compact
+  JSON, keys in order), so a resolver sees no difference between a peer
+  and its static host. (The Python `DIDServer` given lookups of its own
+  answers as before.) Python `Identity.pretty_document` takes
   `pds_endpoint=`. The `bluesky_peer` example serves them from the peer
   by default, and its scripts export them instead of writing paths.
 - An identity can be opened without any chance of minting one: Rust

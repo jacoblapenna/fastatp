@@ -20,7 +20,7 @@ import json
 import os
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from starlette.applications import Starlette
@@ -100,8 +100,15 @@ class IdentityDocuments:
 
     def export(self, directory: str | os.PathLike[str]) -> list[Path]:
         """Write every file into ``directory``, at the paths a server answers
-        them under and with the same bytes. Returns the files written."""
+        them under and with the same bytes, and removes a handle file this
+        publication no longer claims. Returns the files written. Raises
+        ``ValueError``, writing nothing, for a path outside ``directory``."""
         root = Path(directory)
+        # every path is plain segments, so nothing is written outside root
+        for path in self._files:
+            parts = PurePosixPath(path.lstrip("/")).parts
+            if not parts or any(part in ("", ".", "..") for part in parts):
+                raise ValueError(f"{path} is not a path inside the export directory")
         written = []
         for path, (body, _type) in self._files.items():
             file = root / path.lstrip("/")
@@ -112,6 +119,11 @@ class IdentityDocuments:
             partial.write_bytes(body)
             partial.replace(file)
             written.append(file)
+        # a handle no longer claimed must not go on being answered by a
+        # static host, as the live server stops answering it
+        handle_file = root / _core.shelf_route_path("handle", "").lstrip("/")
+        if handle_file not in written:
+            handle_file.unlink(missing_ok=True)
         return sorted(written)
 
     async def serve(self, request: Request) -> Response:

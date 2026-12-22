@@ -127,7 +127,9 @@ impl Documents {
     /// static host serving `dir` answers every identity lookup as the peer
     /// would, so a peer behind something private can keep its DID lookups
     /// off its own network. Export again after a rotation. Answers the
-    /// files written.
+    /// files written, and removes a handle file the domain's DID no
+    /// longer claims. A path that is not plain segments inside `dir` is
+    /// [`std::io::ErrorKind::InvalidInput`], and nothing is written.
     pub fn export(&self, dir: impl AsRef<std::path::Path>) -> std::io::Result<Vec<PathBuf>> {
         let files: Vec<(String, Vec<u8>)> = {
             let held = self.read();
@@ -146,6 +148,20 @@ impl Documents {
             documents.chain(chains).chain(handle).collect()
         };
         let dir = dir.as_ref();
+        // a slug the shelf took in is one path segment, but nothing is
+        // written outside `dir` on that word alone
+        let outside = files.iter().find(|(path, _)| {
+            let relative = std::path::Path::new(path.trim_start_matches('/'));
+            !relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+        });
+        if let Some((path, _)) = outside {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{path} is not a path inside the export directory"),
+            ));
+        }
         let mut written = Vec::with_capacity(files.len());
         for (path, bytes) in files {
             let file = dir.join(path.trim_start_matches('/'));
@@ -158,6 +174,16 @@ impl Documents {
             std::fs::write(&partial, bytes)?;
             std::fs::rename(&partial, &file)?;
             written.push(file);
+        }
+        // a handle no longer claimed must not go on being answered by a
+        // static host, as the live server stops answering it
+        let handle_path = shelf::route_path(&DidRoute::Handle);
+        let handle_file = dir.join(handle_path.trim_start_matches('/'));
+        if !written.contains(&handle_file) {
+            match std::fs::remove_file(&handle_file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
         }
         written.sort();
         Ok(written)
