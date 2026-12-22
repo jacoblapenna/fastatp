@@ -529,7 +529,7 @@ impl Repo {
     }
 
     /// Take the head the store holds now (after a lost swap).
-    async fn reload(&mut self) -> Result<(), RepoError> {
+    pub(crate) async fn reload(&mut self) -> Result<(), RepoError> {
         let head = self
             .storage
             .heads

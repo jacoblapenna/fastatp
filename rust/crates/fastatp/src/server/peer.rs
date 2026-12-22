@@ -772,13 +772,11 @@ impl PeerServerBuilder {
 /// ```
 /// use fastatp::dagcbor::Value;
 /// use fastatp::identity::Identity;
-/// use fastatp::repo::Repo;
-/// use fastatp::server::{PeerServer, Request};
+/// use fastatp::server::Request;
 ///
 /// # pollster::block_on(async {
-/// let alice = Identity::builder().bootstrap().await?;
-/// let repo = Repo::open(alice.did(), Some(alice.signer().clone()), alice.storage().clone()).await?;
-/// let server = PeerServer::new(repo);
+/// let mut alice = Identity::builder().bootstrap().await?;
+/// let server = alice.create_server().await?;
 ///
 /// let mut feed = server.subscribe(&Request::get("/")).await;
 /// let note = Value::map(vec![("text", Value::from("hello"))]);

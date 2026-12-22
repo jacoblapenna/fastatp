@@ -1,307 +1,281 @@
-//! A backend hosts its devices' DIDs and repos, privately, from shipped
-//! parts: the Rust twin of `examples/device_fleet/fleet.py`.
+//! A fleet of devices as a mesh: each serves its own repo, one backend
+//! serves their DIDs. The Rust twin of `examples/device_fleet/fleet.py`.
 //!
-//! A fleet of native devices each mints its own identity and pen; one
-//! backend serves their DID documents and hosts their repos, on a network
-//! only the fleet reaches. The backend never holds a device's pen and never
-//! signs for one.
+//! A fleet of native devices each mints its own identity and pen, and
+//! serves its own repo, on a network only the fleet reaches. One backend
+//! serves every device's DID document under its own name, and nothing
+//! else: it holds no device's pen, keeps no device's repo, and signs for
+//! nobody.
 //!
 //! - The **shelf** ([`DidServer`] with the shelf intake on) takes each
-//!   device's self-certifying chain and serves its twin-only DID,
+//!   device's self-certifying chain and serves its DID,
 //!   `did:web:<backend's private name>:<slug>`, and the chain beside it.
-//! - The **host** ([`PeerServer`]) hosts each device's repo, frozen, from
-//!   the full CAR the device pushes to its [`RepoIntake`], which checks it
-//!   against the device's current chain head on the shelf and refuses an
-//!   older checkpoint.
-//! - A **device** mints its chain (twin-only), shelves it, writes its repo
-//!   with its own pen, pushes it, and rotates by adding a page and shelving
+//! - A **device** is a shelved [`Identity`]: its chain names where its own
+//!   repo is served (an `#atproto_pds` service), it shelves the chain,
+//!   serves its repo itself, and rotates by turning a page and shelving
 //!   the longer chain.
-//! - A **follower** resolves a device's DID, checked against its chain, and
-//!   follows its repo at the backend.
+//! - Devices find **each other** from a DID alone
+//!   ([`PeerApp::follow_resolved`]): the document, checked against its
+//!   chain, says where the repo is. Here the valve follows the pump.
+//! - The backend's **hub** delegates to each device (a record in its own
+//!   repo) and follows every device it delegates to
+//!   ([`PeerApp::follow_delegates`]).
 //!
 //! The private network is a carrier only: every document is checked
-//! against its chain, and every repo against the pen its chain names. What
-//! this still writes by hand is listed in `examples/device_fleet/README.md`.
+//! against its chain, and every repo against the pen its chain names.
 //!
 //! `cargo run --example device_fleet --features http,axum` runs the demo on
 //! 127.0.0.1, which stands in for the fleet's network; `cargo test` runs it
 //! too.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
 use fastatp::app::PeerApp;
-use fastatp::crypto::{AnyPrivateKey, Signer, ROTATION_ALGORITHM, SIGNING_ALGORITHM};
+use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+use fastatp::axum;
+use fastatp::crypto::{
+    encode_did_key, AnyPrivateKey, Signer, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
+};
 use fastatp::dagcbor::Value;
-use fastatp::did::{rotation_key_hash, shelve_chain, Chain, DocumentBuilder};
+use fastatp::did::Service;
+use fastatp::identity::Identity;
 use fastatp::repo::Repo;
 use fastatp::resolver::{signing_key, ContinuityResolver, HttpFetch, Resolver, WebResolver};
-use fastatp::server::{
-    DidServer, Documents, PeerServer, RepoIntake, REPO_INTAKE_PATH, SHELF_INTAKE_PATH,
-};
-use fastatp::source::WebSocketSource;
+use fastatp::server::{DidServer, DidSource, Documents, PeerServer, Serving};
 use fastatp::storage::Storage;
 use tokio::net::TcpListener;
 
-const PUSH_PATH: &str = REPO_INTAKE_PATH;
 const READING: &str = "com.example.fleet.reading";
 
-/// The fleet's backend: the host of its devices' repos.
-#[derive(Clone)]
-struct Backend {
-    host: PeerServer,
-}
-
-impl Backend {
-    /// The devices whose repos the backend hosts (not its own).
-    fn hosted(&self) -> Vec<String> {
-        let own = self.host.primary().did().to_owned();
-        let hosts = self.host.hosts().into_iter();
-        hosts.filter(|did| *did != own).collect()
-    }
-}
-
-/// The `?did=` value for `did`: a `did:web` may hold a `%`.
-fn query_did(did: &str) -> String {
-    form_urlencoded::byte_serialize(did.as_bytes()).collect()
-}
-
-/// A backend for `domain`, its name on the fleet's network as a `did:web`
-/// writes it, and the router that serves it.
-async fn backend(domain: &str) -> Result<(Backend, axum::Router), Box<dyn Error>> {
+/// The fleet's backend: the shelf of its devices' DIDs, and the router
+/// that serves it. It serves documents and chains, and no repo.
+fn backend(domain: &str) -> (Arc<Documents>, axum::Router) {
     let shelved = Arc::new(Documents::new());
-    let shelf = Arc::new(DidServer::new(domain, shelved.clone()).shelf(shelved.clone()));
-    // the backend is a peer too, with its own DID and pen: it signs only
-    // its own repo
-    let pen = Signer::generate(SIGNING_ALGORITHM);
-    let own = Repo::create(format!("did:web:{domain}"), pen, Storage::memory()).await?;
-    // each device pushes its whole repo here, checked against its chain on
-    // the shelf; the repos are public to the fleet's network
-    let intake = RepoIntake::new(shelved).public();
-    let host = PeerServer::builder(own).repo_intake(intake).build();
-    let backend = Backend { host: host.clone() };
-    // the shelf answers its own paths; the host answers everything else
-    let router = axum::Router::new()
-        .route("/{slug}/did.json", shelf_route(&shelf))
-        .route("/{slug}/chain.json", shelf_route(&shelf))
-        .route(SHELF_INTAKE_PATH, shelf_route(&shelf))
-        .fallback_service(host.router());
-    Ok((backend, router))
+    let shelf = DidServer::new(domain, shelved.clone()).shelf(shelved.clone());
+    (shelved, shelf.router())
 }
 
-/// The shelf as a route of the backend's one router.
-fn shelf_route(shelf: &Arc<DidServer>) -> axum::routing::MethodRouter {
-    let shelf = shelf.clone();
-    axum::routing::any(move |incoming: axum::extract::Request| {
-        let shelf = shelf.clone();
-        async move {
-            let uri = incoming.uri().clone();
-            let method = incoming.method().clone();
-            let body = axum::body::to_bytes(incoming.into_body(), 1 << 20)
-                .await
-                .unwrap_or_default();
-            let mut request = match method {
-                axum::http::Method::POST => {
-                    fastatp::server::Request::post(uri.path(), body.to_vec())
-                }
-                _ => fastatp::server::Request::get(uri.path()),
-            };
-            // the shelf answers any other method with its own 405
-            if !matches!(method, axum::http::Method::GET | axum::http::Method::POST) {
-                request.method = fastatp::server::Method::Other;
-            }
-            let answer = shelf.handle(request).await;
-            let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY);
-            let mut response = (status, answer.body).into_response();
-            for (name, value) in answer.headers {
-                if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
-                    response.headers_mut().insert(name, value);
-                }
-            }
-            response
-        }
-    })
-}
-
-/// A native device: its own pen, its own chain, its own repo.
-struct Device {
-    rotation_key: AnyPrivateKey,
-    chain: Chain,
-    repo: Repo,
-}
-
-impl Device {
-    /// Mint a twin-only identity under the backend's name.
-    async fn mint(domain: &str) -> Result<Device, Box<dyn Error>> {
-        let pen = Signer::generate(SIGNING_ALGORITHM);
-        let rotation_key = AnyPrivateKey::generate(ROTATION_ALGORITHM);
-        let next = [rotation_key_hash(&rotation_key.public_key())];
-        let chain = Chain::create(domain, &pen.multikey(), &next, false)?;
-        let repo = Repo::create(chain.twin_did()?, pen, Storage::memory()).await?;
-        Ok(Device {
-            rotation_key,
-            chain,
-            repo,
-        })
-    }
-
-    fn did(&self) -> String {
-        self.repo.did().to_owned()
-    }
-
-    /// Hand the backend this device's chain (again after a rotation).
-    async fn shelve(&self, base: &str) -> Result<(), Box<dyn Error>> {
-        shelve_chain(base, &self.chain).await?;
-        Ok(())
-    }
-
-    /// Hand the backend this device's whole repo, signed by its pen.
-    async fn push(&self, base: &str) -> Result<(), Box<dyn Error>> {
-        let url = format!("{base}{PUSH_PATH}?did={}", query_did(&self.did()));
-        let car = self.repo.export_car()?;
-        let answer = reqwest::Client::new().post(url).body(car).send().await?;
-        answer.error_for_status()?;
-        Ok(())
-    }
-
-    /// A new pen: a page naming it, signed by the rotation key, shelved;
-    /// then the head re-signed under it and pushed.
-    async fn rotate(&mut self, base: &str) -> Result<(), Box<dyn Error>> {
-        let pen = Signer::generate(SIGNING_ALGORITHM);
-        let following = AnyPrivateKey::generate(ROTATION_ALGORITHM);
-        let page = DocumentBuilder::with_multikey(self.did(), pen.multikey())
-            .next_rotation_key_hashes([rotation_key_hash(&following.public_key())])
-            .build()?;
-        self.chain.append(page, &self.rotation_key)?;
-        self.rotation_key = following;
-        self.shelve(base).await?;
-        self.repo.set_signer(Some(pen));
-        self.repo.recommit().await?;
-        self.push(base).await?;
-        Ok(())
-    }
-}
-
-/// A reading as a record: its `$type` is what a follower's handler is
-/// registered under.
-fn reading(text: &str) -> Value {
-    Value::map(vec![
-        ("$type", Value::from(READING)),
-        ("text", Value::from(text)),
-    ])
-}
-
-/// A follower's resolver. A device's DID is self-certifying (its slug is a
-/// hash of its chain's first page), so the continuity resolver fetches the
-/// chain beside the document and refuses a document that is not that
-/// chain's head. Uncached here, so the demo sees a rotation at once.
+/// Every peer's resolver here. A device's DID is self-certifying (its slug
+/// is a hash of its chain's first page), so the continuity resolver
+/// fetches the chain beside the document and refuses a document that is
+/// not that chain's head. Uncached, so the demo sees a rotation at once.
 fn checking() -> Result<ContinuityResolver, Box<dyn Error>> {
     let documents = WebResolver::new(HttpFetch::new()?).cache_size(0);
     Ok(ContinuityResolver::new(documents, HttpFetch::new()?)) // strict, the default
 }
 
+/// A native device: its own pen, its own chain, its own repo, served by
+/// itself.
+struct Device {
+    identity: Identity,
+    rotation_key: AnyPrivateKey, // cold: a real device keeps it off the box
+    server: PeerServer,
+    listener: Option<TcpListener>,
+}
+
+impl Device {
+    /// Mint a shelved identity under the backend's name, whose chain names
+    /// where this device serves its repo.
+    async fn mint(domain: &str) -> Result<Device, Box<dyn Error>> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        let repo_at = Service::new(
+            "#atproto_pds",
+            "AtprotoPersonalDataServer",
+            format!("http://localhost:{port}"),
+        );
+        let mut identity = Identity::builder()
+            .domain(domain)
+            .ephemeral_ok(true) // a demo: a real device keeps a state_dir
+            .shelved(true)
+            .services([repo_at])
+            .bootstrap()
+            .await?;
+        let rotation_key = identity
+            .take_rotation_private_key()
+            .ok_or("a minted identity holds its rotation key")?;
+        let server = identity.create_server().await?;
+        Ok(Device {
+            identity,
+            rotation_key,
+            server,
+            listener: Some(listener),
+        })
+    }
+
+    fn did(&self) -> String {
+        self.identity.did().to_owned()
+    }
+
+    /// Serve this device's repo on the port its chain already names.
+    fn serve(&mut self) -> std::io::Result<Serving> {
+        let listener = self.listener.take().expect("served once");
+        Serving::on(listener, self.server.clone().router())
+    }
+
+    async fn report(&self, rkey: &str, text: &str) -> Result<(), Box<dyn Error>> {
+        let reading = Value::map(vec![
+            ("$type", Value::from(READING)),
+            ("text", Value::from(text)),
+        ]);
+        self.server
+            .primary()
+            .put_record(READING, rkey, reading)
+            .await?;
+        Ok(())
+    }
+
+    /// A new pen: a page naming it, signed by the rotation key, and the
+    /// longer chain shelved. The identity re-signs its repo head, and the
+    /// server it made signs with the new pen from then on.
+    async fn rotate(&mut self, shelf: &str) -> Result<(), Box<dyn Error>> {
+        let following = AnyPrivateKey::generate(ROTATION_ALGORITHM);
+        let next = [encode_did_key(&following.public_key())];
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        self.identity.rotate(pen, &self.rotation_key, &next).await?;
+        self.rotation_key = following;
+        self.identity.shelve_to(shelf).await?;
+        Ok(())
+    }
+}
+
+/// A peer app that keeps the text of each reading it hears, by device.
+fn hearing(app: &PeerApp) -> Arc<Mutex<Vec<(String, String)>>> {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let seen = heard.clone();
+    app.on(READING, move |mail| {
+        let seen = seen.clone();
+        async move {
+            if let Some(text) = mail.record.get("text").and_then(Value::as_str) {
+                seen.lock()
+                    .unwrap()
+                    .push((mail.issuer_did.clone(), text.to_owned()));
+            }
+            Ok(())
+        }
+    });
+    heard
+}
+
 /// What the demo saw.
 struct Summary {
     devices: Vec<String>,
-    hosted: Vec<String>,
-    heard: Vec<String>,
+    shelved: Vec<String>,
+    valve_heard: Vec<String>,
+    hub_heard: Vec<String>,
     rotated: bool,
-    foreign_push: u16,
+    push: u16,
 }
 
 async fn run() -> Result<Summary, Box<dyn Error>> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
     let domain = format!("localhost%3A{port}");
-    let base = format!("http://localhost:{port}");
-    let (backend, router) = backend(&domain).await?;
-    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+    let shelf_at = format!("http://localhost:{port}");
+    let (shelved, router) = backend(&domain);
+    let mut serving = vec![Serving::on(listener, router)?];
 
     let mut pump = Device::mint(&domain).await?;
-    let valve = Device::mint(&domain).await?;
-    for device in [&mut pump] {
-        let up = reading("up");
-        device.repo.put_record(READING, "boot", up).await?;
-    }
-    for device in [&pump, &valve] {
-        device.shelve(&base).await?;
-        device.push(&base).await?;
+    let mut valve = Device::mint(&domain).await?;
+    for device in [&mut pump, &mut valve] {
+        device.identity.shelve_to(&shelf_at).await?;
+        device.report("boot", "up").await?;
+        serving.push(device.serve()?);
     }
 
-    // a follower resolves the pump, checked against its chain, and follows
-    // it at the backend: the document names no service (a twin-only
-    // document cannot), so the backend's firehose is the fleet's convention
+    // the valve hears the pump: a mesh peer finds another from its DID
+    let valve_app = PeerApp::new(valve.server.clone(), checking()?);
+    let at_the_valve = hearing(&valve_app);
+    valve_app.follow_resolved(&pump.did()).await?; // no address given: the DID says where
+
+    // the hub is the backend's own peer: it signs only its own repo, where a
+    // delegation names each device, and it follows every one of them
     let pen = Signer::generate(SIGNING_ALGORITHM);
-    let own = Repo::create("did:web:follower.test", pen, Storage::memory()).await?;
-    let follower = PeerApp::new(PeerServer::new(own), checking()?);
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let seen = heard.clone();
-    follower.on(READING, move |mail| {
-        let seen = seen.clone();
-        async move {
-            if let Some(text) = mail.record.get("text").and_then(Value::as_str) {
-                seen.lock().unwrap().push(text.to_owned());
-            }
-            Ok(())
-        }
-    });
-    let firehose = format!(
-        "ws://localhost:{port}/xrpc/com.atproto.sync.subscribeRepos?did={}",
-        query_did(&pump.did())
-    );
-    follower
-        .follow(&pump.did(), WebSocketSource::new(firehose))
-        .await?;
-    let heard_it = |text: &'static str| {
-        let heard = heard.clone();
-        move || heard.lock().unwrap().iter().any(|held| held == text)
+    let own = Repo::create(format!("did:web:{domain}"), pen, Storage::memory()).await?;
+    let hub = PeerApp::new(PeerServer::new(own), checking()?);
+    let at_the_hub = hearing(&hub);
+    hub.follow_delegates().await?;
+    for (name, device) in [("pump", &pump), ("valve", &valve)] {
+        let vouch = Delegation::new(hub.did(), device.did());
+        hub.emit(DELEGATION_COLLECTION, name, vouch.to_value())
+            .await?;
+    }
+
+    let devices: BTreeSet<String> = [pump.did(), valve.did()].into();
+    let texts = |heard: &Arc<Mutex<Vec<(String, String)>>>, from: &str| -> Vec<String> {
+        let heard = heard.lock().unwrap();
+        heard
+            .iter()
+            .filter(|(did, _)| did == from)
+            .map(|(_, text)| text.clone())
+            .collect()
     };
-    for attempt in 0.. {
-        let reading = reading("1 bar");
-        pump.repo.put_record(READING, "t1", reading).await?;
-        pump.push(&base).await?;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        if heard_it("1 bar")() || attempt == 100 {
+    let issuers = |heard: &Arc<Mutex<Vec<(String, String)>>>| -> BTreeSet<String> {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(did, _)| did.clone())
+            .collect()
+    };
+    for _ in 0..100 {
+        if !texts(&at_the_valve, &pump.did()).is_empty() && issuers(&at_the_hub) == devices {
             break;
         }
+        pump.report("t1", "1 bar").await?;
+        valve.report("v1", "open").await?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    // the pump rotates; the follower carries on, checked again
+    // the pump rotates: a new pen, the longer chain shelved; the valve
+    // carries on, the pump's document checked again against its chain
     let old_pen = signing_key(&checking()?.resolve(&pump.did()).await?)?;
-    pump.rotate(&base).await?;
-    let new_pen = signing_key(&checking()?.resolve(&pump.did()).await?)?;
-    let reading = reading("2 bar");
-    pump.repo.put_record(READING, "t2", reading).await?;
-    pump.push(&base).await?;
-    let after = heard_it("2 bar");
+    pump.rotate(&shelf_at).await?;
+    pump.report("t2", "2 bar").await?;
     for _ in 0..200 {
-        if after() {
+        if texts(&at_the_valve, &pump.did())
+            .iter()
+            .any(|text| text == "2 bar")
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let new_pen = signing_key(&checking()?.resolve(&pump.did()).await?)?;
 
-    // another device's checkpoint does not verify under the pump's pen
-    let url = format!("{base}{PUSH_PATH}?did={}", query_did(&pump.did()));
-    let foreign = reqwest::Client::new()
-        .post(url)
-        .body(valve.repo.export_car()?)
+    // the backend serves documents and chains, and takes in no repo
+    let push = reqwest::Client::new()
+        .post(format!("{shelf_at}/push-car"))
+        .body(Vec::new())
         .send()
-        .await?;
+        .await?
+        .status()
+        .as_u16();
 
-    let hosted = backend.hosted();
+    // the shelf serves each device's chain, under the slug its DID ends in
+    let mut on_shelf = Vec::new();
+    for did in &devices {
+        let slug = did.rsplit(':').next().unwrap_or_default();
+        if let Some(chain) = shelved.chain(slug).await? {
+            on_shelf.push(chain.twin_did()?);
+        }
+    }
     let summary = Summary {
         devices: vec![pump.did(), valve.did()],
-        hosted,
-        heard: heard.lock().unwrap().clone(),
+        shelved: on_shelf,
+        valve_heard: texts(&at_the_valve, &pump.did()),
+        hub_heard: issuers(&at_the_hub).into_iter().collect(),
         rotated: old_pen != new_pen,
-        foreign_push: foreign.status().as_u16(),
+        push,
     };
-    follower.close().await;
-    serving.abort();
+    valve_app.close().await;
+    hub.close().await;
+    for served in serving {
+        served.stop().await;
+    }
     Ok(summary)
 }
 
@@ -309,17 +283,18 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
 async fn main() -> Result<(), Box<dyn Error>> {
     let summary = run().await?;
     println!("devices: {:?}", summary.devices);
-    println!("hosted: {:?}", summary.hosted);
-    println!("heard: {:?}", summary.heard);
+    println!("shelved: {:?}", summary.shelved);
+    println!("the valve heard the pump: {:?}", summary.valve_heard);
+    println!("the hub heard: {:?}", summary.hub_heard);
     println!("rotated: {}", summary.rotated);
-    println!("foreign push: {}", summary.foreign_push);
+    println!("a pushed repo: {}", summary.push);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_backend_hosts_its_devices_dids_and_repos() {
+    async fn a_fleet_of_devices_finds_each_other_by_did() {
         let summary = super::run().await.unwrap();
         let mut devices = summary.devices.clone();
         devices.sort();
@@ -327,14 +302,18 @@ mod tests {
             .devices
             .iter()
             .all(|did| did.starts_with("did:web:localhost%3A")));
-        assert_eq!(summary.hosted, devices);
+        assert_eq!(summary.shelved, devices);
         // what one #sync brings reaches the handlers in no set order; the
         // reading written after the rotation comes last
         assert!(["up", "1 bar"]
             .iter()
-            .all(|text| summary.heard.iter().any(|heard| heard == text)));
-        assert_eq!(summary.heard.last().map(String::as_str), Some("2 bar"));
+            .all(|text| summary.valve_heard.iter().any(|heard| heard == text)));
+        assert_eq!(
+            summary.valve_heard.last().map(String::as_str),
+            Some("2 bar")
+        );
         assert!(summary.rotated);
-        assert_eq!(summary.foreign_push, 400);
+        assert_eq!(summary.hub_heard, devices);
+        assert_eq!(summary.push, 404);
     }
 }

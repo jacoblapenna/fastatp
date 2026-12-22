@@ -12,14 +12,11 @@
 //! use fastatp::app::PeerApp;
 //! use fastatp::dagcbor::Value;
 //! use fastatp::identity::Identity;
-//! use fastatp::repo::Repo;
 //! use fastatp::resolver::KeyResolver;
-//! use fastatp::server::PeerServer;
 //!
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-//! let me = Identity::builder().state_dir("state").bootstrap().await?;
-//! let repo = Repo::open(me.did(), Some(me.signer().clone()), me.storage().clone()).await?;
-//! let app = PeerApp::new(PeerServer::new(repo), KeyResolver);
+//! let mut me = Identity::builder().state_dir("state").bootstrap().await?;
+//! let app = PeerApp::new(me.create_server().await?, KeyResolver);
 //!
 //! // every verified note from a peer this app follows
 //! let replies = app.clone();
@@ -271,6 +268,20 @@ pub enum AppError {
     /// answered that it did not take it.
     #[error("the proof was not taken: {0}")]
     PushFailed(String),
+    /// The DID document of a producer followed by its DID alone could not
+    /// be had.
+    #[error("{did}'s DID document: {error}")]
+    NoDocument {
+        /// The producer.
+        did: String,
+        /// Why the resolver could not answer.
+        error: ResolveError,
+    },
+    /// A producer followed by its DID alone has a document that names no
+    /// repo host (no `#atproto_pds` service): a `did:key`, or a document
+    /// that says nothing of where its repo is. Give the firehose instead.
+    #[error("{0}'s DID document names no repo host: give its firehose")]
+    NoRepoHost(String),
 }
 
 /// Why a pushed proof was not taken in.
@@ -2012,6 +2023,29 @@ impl PeerApp {
         url: impl Into<String>,
     ) -> Result<(), AppError> {
         self.follow(producer_did, WebSocketSource::new(url)).await
+    }
+
+    /// Follow `producer_did` from its DID alone, at the firehose its DID
+    /// document's `#atproto_pds` service points to: a mesh peer finds
+    /// another this way, from nothing but the DID. The document is read
+    /// with this app's resolver, so a strict one checks it against its
+    /// chain first. See [`follow`](Self::follow).
+    pub async fn follow_resolved(&self, producer_did: &str) -> Result<(), AppError> {
+        if lock(&self.inner.followed).live.contains_key(producer_did) {
+            return Ok(()); // followed already: nothing to resolve
+        }
+        let document = self
+            .inner
+            .resolver
+            .resolve(producer_did)
+            .await
+            .map_err(|error| AppError::NoDocument {
+                did: producer_did.to_owned(),
+                error,
+            })?;
+        let url = fastatp_core::resolve::firehose_url(&document, producer_did)
+            .ok_or_else(|| AppError::NoRepoHost(producer_did.to_owned()))?;
+        self.follow_url(producer_did, url).await
     }
 
     /// Follow `producer_did`, reading its firehose from `source`.

@@ -17,9 +17,7 @@ use std::error::Error;
 use fastatp::app::PeerApp;
 use fastatp::dagcbor::Value;
 use fastatp::identity::Identity;
-use fastatp::repo::Repo;
 use fastatp::resolver::KeyResolver;
-use fastatp::server::PeerServer;
 use tokio::sync::mpsc;
 
 const TASK: &str = "com.example.agent.task";
@@ -30,15 +28,9 @@ const RESULT: &str = "com.example.agent.taskResult";
 async fn peer() -> Result<(PeerApp, String), Box<dyn Error>> {
     // an identity that lasts as long as the process; give `state_dir` (and
     // a domain, for a did:web) to keep one
-    let identity = Identity::builder().bootstrap().await?;
-    let repo = Repo::open(
-        identity.did(),
-        Some(identity.signer().clone()),
-        identity.storage().clone(),
-    )
-    .await?;
+    let mut identity = Identity::builder().bootstrap().await?;
     // a did:key names its own key, so resolving one fetches nothing
-    let app = PeerApp::new(PeerServer::new(repo), KeyResolver);
+    let app = PeerApp::new(identity.create_server().await?, KeyResolver);
 
     // served in the background on any free port, until the program ends
     let serving = app.start("127.0.0.1:0").await?;

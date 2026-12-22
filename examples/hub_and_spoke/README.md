@@ -80,7 +80,7 @@ hear but does not delegate to, such as a service it starts.
 
 When devices must find *each other*, with no hub in between, each one
 needs a DID that resolves. That is a different shape, a mesh, and
-[`device_fleet`](../device_fleet/README.md) is the start of it.
+[`device_fleet`](../device_fleet/README.md) shows it.
 
 ## Hearing and acting are separate
 
