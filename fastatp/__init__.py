@@ -13,6 +13,7 @@ from fastatp.did.resolver import (
     DIDResolver,
     WebResolver,
     chain,
+    default_resolver,
     web_resolver,
 )
 from fastatp.exceptions import (
@@ -100,6 +101,7 @@ __all__ = [
     "WriteOp",
     "build_did_document",
     "chain",
+    "default_resolver",
     "exceptions",
     "parse_record",
     "web_resolver",

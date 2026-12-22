@@ -120,9 +120,9 @@ async def test_missing_chain_log_fails_closed():
             await ContinuityResolver(WebResolver())(f"did:web:{domain}")
 
 
-async def test_absent_twin_is_plain_did_web_and_strict_requires_it():
-    """A did:web with no twin alias: default returns it plainly (adoption is
-    opt-in, never punished); strict refuses it."""
+async def test_absent_twin_is_refused_unless_strict_is_turned_off():
+    """A did:web with no twin alias: strict, the default (ADR 0014), refuses
+    it; strict=False returns it plainly."""
     sock, port = _bind()
     domain = f"127.0.0.1%3A{port}"
     # a non-continuity identity: build a bare pretty doc with NO twin alias
@@ -135,11 +135,34 @@ async def test_absent_twin_is_plain_did_web_and_strict_requires_it():
         return bare if s == "" else None
 
     async with _serve(sock, slug_resolver):
-        default = await ContinuityResolver(WebResolver())(f"did:web:{domain}")
-        assert default is not None
-        assert default.id == f"did:web:{domain}"  # graceful degradation
-        with pytest.raises(DIDDocumentInvalid, match="no twin"):
-            await ContinuityResolver(WebResolver(), strict=True)(f"did:web:{domain}")
+        with pytest.raises(DIDDocumentInvalid, match="has no continuity chain"):
+            await ContinuityResolver(WebResolver())(f"did:web:{domain}")
+        plain = await ContinuityResolver(WebResolver(), strict=False)(f"did:web:{domain}")
+        assert plain is not None
+        assert plain.id == f"did:web:{domain}"
+
+
+async def test_a_did_key_passes_the_strict_default():
+    """A did:key's key is its name: the default resolver takes it, chain or
+    none, and fetches nothing."""
+    from fastatp import default_resolver
+
+    key = crypto.generate_keypair("k256")
+    did = crypto.encode_did_key(key.public_key())
+    doc = await default_resolver(did)
+    assert doc is not None and doc.id == did
+    assert default_resolver.strict
+
+
+async def test_a_peer_with_no_resolver_named_checks_continuity_strictly():
+    """ADR 0014: Peer and PeerApp default to the strict resolver."""
+    from fastatp import Peer, PeerApp, PeerServer, default_resolver
+
+    assert Peer().resolver is default_resolver
+    server = await PeerServer.create(
+        Peer(did="did:web:peer.example", signing_key=crypto.generate_keypair())
+    )
+    assert PeerApp(server).resolver is default_resolver
 
 
 async def test_late_adoption_the_alias_appears_and_verifies():
@@ -310,6 +333,31 @@ async def test_a_shelved_identity_resolves_against_its_own_chain():
     # the page that names the services is the head, and what is resolved
     assert len(identity.chain.pages) == 2
     assert doc.service == [repo_at]
+
+
+def test_a_chain_passes_invalidate_to_each_member_that_caches():
+    """An ``#identity`` event reaches every cache a composed resolver holds,
+    through a ContinuityResolver wrapped around it too."""
+    from fastatp import chain
+
+    dropped: list[tuple[str, str]] = []
+
+    class Caching:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def __call__(self, did: str):
+            return None
+
+        def invalidate(self, did: str) -> None:
+            dropped.append((self.name, did))
+
+    async def plain(did: str):
+        return None
+
+    composed = chain(Caching("a"), plain, Caching("b"))
+    ContinuityResolver(composed).invalidate("did:web:x.example")
+    assert dropped == [("a", "did:web:x.example"), ("b", "did:web:x.example")]
 
 
 async def test_a_self_certifying_document_is_compared_as_served():

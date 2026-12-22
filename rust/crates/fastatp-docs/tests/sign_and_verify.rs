@@ -18,7 +18,9 @@ struct PressureReading {
     timestamp: String,
 }
 
-/// In production the verifier resolves DIDs over HTTPS (`WebResolver`).
+/// A stand-in that knows one document, so this runs offline and checks no
+/// chain. In production the verifier uses `resolver::default_resolver()`,
+/// which resolves over HTTPS and checks continuity chains strictly.
 struct OneDocument(String, Value);
 
 impl Resolver for OneDocument {

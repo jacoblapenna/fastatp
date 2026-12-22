@@ -304,7 +304,7 @@ fn reading(text: &str) -> Value {
 /// chain's head. Uncached here, so the demo sees a rotation at once.
 fn checking() -> Result<ContinuityResolver, Box<dyn Error>> {
     let documents = WebResolver::new(HttpFetch::new()?).cache_size(0);
-    Ok(ContinuityResolver::new(documents, HttpFetch::new()?).strict(true))
+    Ok(ContinuityResolver::new(documents, HttpFetch::new()?)) // strict, the default
 }
 
 /// What the demo saw.
