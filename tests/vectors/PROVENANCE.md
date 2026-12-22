@@ -16,16 +16,24 @@ Subset vendored (only the vector files the suite reads): `syntax/`, `mst/`,
 Checked against upstream on 2026-12-22: `056e5741` is still its newest
 commit, so these are current.
 
-### `syntax/spaceref_syntax_{valid,invalid}.txt`: from indigo, for now
+### `syntax/spaceref_syntax_*.txt` and `syntax/spaceuri_syntax_*.txt`: from indigo, for now
 
-The Lexicon string format `space-ref` (atproto #6031, 2026-11-30) has no
-vectors in `atproto-interop-tests` yet. These two files are copied from
+The Lexicon string format `space-ref`, and the space form of `at-uri`
+(`at:space/...`; atproto #6031, 2026-11-30), have no vectors in
+`atproto-interop-tests` yet. These four files are copied verbatim from
 <https://github.com/bluesky-social/indigo>
 (`atproto/syntax/testdata/`), commit
 `dfe75de24545a67970a36858d9bc452dead9eb0c` (2026-12-21), dual MIT /
 Apache-2.0 (Bluesky Social PBC, @whyrusleeping, and Contributors); the
 licence texts are beside them in `syntax/indigo-license/`. Replace the
 files with the interop repo's own when it has them.
+
+Two lines of `spaceuri_syntax_valid.txt` are refused here on purpose: a
+space URI that stops after the author DID, or after the collection. The
+Go reference takes them; the TypeScript reference and the spaces spec
+name only a space and a whole record in it, and FastATP follows those.
+Both suites list the two as known conflicts and check that they are
+refused.
 
 ## `plc/` — did:plc audit-log conformance vectors
 
