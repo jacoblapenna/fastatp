@@ -199,6 +199,202 @@ pub const PDS_SERVICE_ID: &str = "#atproto_pds";
 /// The type of the service entry that says where a DID's repo is served.
 pub const PDS_SERVICE_TYPE: &str = "AtprotoPersonalDataServer";
 
+/// One entry of a DID document's `verificationMethod` list: a key the DID
+/// signs with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VerificationMethod {
+    /// The entry's id, such as `did:web:example.com#atproto`.
+    pub id: String,
+    /// How the key is written (the document's `type`), `Multikey` in
+    /// every document FastATP writes.
+    pub kind: String,
+    /// The DID that controls the key.
+    pub controller: String,
+    /// The key, as the document writes it.
+    pub public_key_multibase: String,
+}
+
+impl VerificationMethod {
+    /// The key this entry names, whatever its algorithm. A method of one of
+    /// the 2019 key types carries the bare curve point and is read as that.
+    pub fn public_key(&self) -> Result<AnyPublicKey, ContinuityError> {
+        // FASTATP-CONFLICT: atproto's signing key is k256 or p256. A builder
+        // may have chosen another algorithm the core implements (ADR 0009),
+        // so the key is read as whatever its multicodec says it is.
+        Ok(
+            match decode_legacy_2019_key(&self.kind, &self.public_key_multibase) {
+                Some(key) => AnyPublicKey::Ecdsa(key?),
+                None => decode_multikey(&self.public_key_multibase)?,
+            },
+        )
+    }
+}
+
+/// A DID document, read: what a resolver hands back as a
+/// [`Value`](crate::dagcbor::Value), with its fields typed.
+///
+/// It is a view, not a second copy of the document: the [`Value`] is still
+/// what is served, signed and compared, and reading one never changes it.
+/// A list the document leaves out reads as empty, `@context` included:
+/// the view says what the document holds, and fills nothing in. A
+/// `service` entry whose endpoint is not a string (the DID spec allows a
+/// map) is skipped rather than refused, because a document is read for
+/// the services its reader knows; its id and type must still be strings,
+/// and every other field must have the shape atproto gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Document {
+    /// The JSON-LD contexts (`@context`).
+    pub context: Vec<String>,
+    /// The DID the document is for.
+    pub id: String,
+    /// The names the DID also goes by (`alsoKnownAs`), its handle among
+    /// them as `at://handle`.
+    pub also_known_as: Vec<String>,
+    /// The keys the DID signs with, the first being its signing key.
+    pub verification_method: Vec<VerificationMethod>,
+    /// The `rotationKeys` a `did:plc` document lists.
+    pub rotation_keys: Vec<String>,
+    /// The hashes of the keys that may sign a continuity chain's next page
+    /// (ADR 0004).
+    pub next_rotation_key_hashes: Vec<String>,
+    /// Where the DID's owner can be reached.
+    pub service: Vec<Service>,
+}
+
+impl Document {
+    /// The document `value` is, or why it is not one.
+    pub fn from_value(value: &Value) -> Result<Self, ContinuityError> {
+        let id = doc_str(value, "id")?;
+        crate::syntax::did(&id)
+            .map_err(|error| ContinuityError::BadDocument(format!("id {id:?}: {error}")))?;
+        let context = match value.get("@context") {
+            None => Vec::new(),
+            Some(Value::String(one)) => vec![one.clone()],
+            Some(_) => doc_str_list(value, "@context")?,
+        };
+        let verification_method = match value.get("verificationMethod") {
+            None => Vec::new(),
+            Some(methods) => methods
+                .as_array()
+                .ok_or_else(|| bad("verificationMethod is not a list"))?
+                .iter()
+                .map(|method| {
+                    Ok(VerificationMethod {
+                        id: doc_str(method, "id")?,
+                        kind: method
+                            .get("type")
+                            .map(|kind| kind.as_str().map(str::to_owned))
+                            .unwrap_or(Some("Multikey".into()))
+                            .ok_or_else(|| bad("verificationMethod type is not a string"))?,
+                        controller: doc_str(method, "controller")?,
+                        public_key_multibase: doc_str(method, "publicKeyMultibase")?,
+                    })
+                })
+                .collect::<Result<_, ContinuityError>>()?,
+        };
+        let service = match value.get("service") {
+            None => Vec::new(),
+            Some(entries) => entries
+                .as_array()
+                .ok_or_else(|| bad("service is not a list"))?
+                .iter()
+                .filter_map(|entry| {
+                    let text = |name: &str| {
+                        entry
+                            .get(name)
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| bad(&format!("a service's {name} is not a string")))
+                    };
+                    let (id, kind) = match (text("id"), text("type")) {
+                        (Ok(id), Ok(kind)) => (id, kind),
+                        (Err(error), _) | (_, Err(error)) => return Some(Err(error)),
+                    };
+                    // an endpoint the DID spec allows as a map or a list is
+                    // a service this view does not read: skipped
+                    let endpoint = entry.get("serviceEndpoint")?.as_str()?;
+                    Some(Ok(Service::new(id, kind, endpoint)))
+                })
+                .collect::<Result<_, ContinuityError>>()?,
+        };
+        Ok(Document {
+            context,
+            id,
+            also_known_as: doc_optional_str_list(value, "alsoKnownAs")?,
+            verification_method,
+            rotation_keys: doc_optional_str_list(value, "rotationKeys")?,
+            next_rotation_key_hashes: next_rotation_key_hashes(value)?,
+            service,
+        })
+    }
+
+    /// The key the DID signs with: its first verification method's.
+    pub fn signing_key(&self) -> Result<AnyPublicKey, ContinuityError> {
+        self.verification_method
+            .first()
+            .ok_or_else(|| ContinuityError::NoVerificationMethod(self.id.clone()))?
+            .public_key()
+    }
+
+    /// The verification method whose id is `id`, written in full, as the
+    /// fragment after the DID (`#atproto`), or as the bare fragment
+    /// (`atproto`).
+    pub fn verification_method(&self, id: &str) -> Option<&VerificationMethod> {
+        self.verification_method
+            .iter()
+            .find(|method| self.same_entry(&method.id, id))
+    }
+
+    /// The service entry whose id is `id`, written in full, as the
+    /// fragment after the DID (`#atproto_pds`), or as the bare fragment
+    /// (`atproto_pds`).
+    pub fn service(&self, id: &str) -> Option<&Service> {
+        self.service
+            .iter()
+            .find(|service| self.same_entry(&service.id, id))
+    }
+
+    /// Where the DID's repo is served: its `#atproto_pds` service's
+    /// endpoint, if it names one.
+    pub fn pds_endpoint(&self) -> Option<&str> {
+        self.service(PDS_SERVICE_ID)
+            .map(|service| service.endpoint.as_str())
+    }
+
+    /// The handle the document claims: its first `at://` name that is a
+    /// valid handle, normalized (the DID spec ignores the rest). A claim
+    /// only: a handle is the DID's when the handle's own domain says so
+    /// too ([`crate::handle`]).
+    pub fn handle(&self) -> Option<String> {
+        crate::handle::claimed_handle_among(self.also_known_as.iter().map(String::as_str))
+    }
+
+    fn same_entry(&self, written: &str, asked: &str) -> bool {
+        let fragment = |id: &'_ str| -> String {
+            match id.strip_prefix(self.id.as_str()) {
+                Some(rest) if rest.starts_with('#') => rest.to_owned(),
+                // a bare fragment: no `#`, and not a DID or a URL
+                _ if !id.contains(['#', ':']) => format!("#{id}"),
+                _ => id.to_owned(),
+            }
+        };
+        fragment(written) == fragment(asked)
+    }
+}
+
+impl TryFrom<&Value> for Document {
+    type Error = ContinuityError;
+
+    fn try_from(value: &Value) -> Result<Self, Self::Error> {
+        Document::from_value(value)
+    }
+}
+
+fn bad(reason: &str) -> ContinuityError {
+    ContinuityError::BadDocument(reason.into())
+}
+
 /// Builds an atproto-shaped DID document: the DID, the public key that
 /// signs for it, and whatever else its owner publishes. The caller stores
 /// and serves the result; nothing here opens a socket.
