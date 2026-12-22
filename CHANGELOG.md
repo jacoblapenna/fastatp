@@ -36,6 +36,19 @@ To upgrade safely within one minor line, pin with `~=`, for example
   answers as before.) Python `Identity.pretty_document` takes
   `pds_endpoint=`. The `bluesky_peer` example serves them from the peer
   by default, and its scripts export them instead of writing paths.
+- A handler can ask whether a record's writer speaks for an identity:
+  Rust `PeerApp::speaks_for` and Python `PeerApp.speaks_for(writer, did)`
+  walk the delegation records in the repos the app holds, the ones its
+  server hosts and the copies it follows, as they stand there now. So
+  "the phone asks, the Pi signs" is one `on` and one `if`: the Pi's
+  handler writes what a delegated device asks into the Pi's own repo,
+  and deleting the delegation shuts the device out at its first request
+  after the deletion reaches the app (at once when the Pi's own repo
+  holds the delegation; once its copy has the deleting commit when a
+  followed repo does). `docs/PEERAPP.md` shows it in both languages. A
+  followed copy lists a collection's records as a repo does: Rust
+  `RepoMirror::list_records`, and Python `RepoMirror.list_records` and
+  `MirrorView.list_records`.
 - An identity can be opened without any chance of minting one: Rust
   `IdentityBuilder::load` and Python `Identity.load(state_dir=)` open the
   identity in the state directory and refuse one that holds no identity
@@ -112,6 +125,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A Python delegation walk that reached a `RepoMirror` failed with
+  `AttributeError`: the mirror had no `list_records`, though the walk's
+  docs said one could stand in for a repo. It has one now.
 - A Python `WebSocketFrameSource` that failed to reach its producer
   more than about a thousand times in a row (some eighteen hours at the
   default 64 s ceiling) crashed with `OverflowError` working out its
