@@ -17,6 +17,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Breaking
 
+- Peers check continuity chains strictly by default (ADR 0014). A Python
+  `Peer` or `PeerApp` with no resolver named resolves through the new
+  `default_resolver`, a strict `ContinuityResolver`, where it used the
+  plain `web_resolver`; a `PeerApp` with none named now resolves as its
+  peer does. `ContinuityResolver` is strict unless given `strict=False`
+  (Rust `.strict(false)`), and Rust gains `resolver::default_resolver()`.
+  Strict refuses every DID with no continuity chain: every `did:web`
+  FastATP did not mint and every `did:plc`. A `did:key` is still taken,
+  and now passes a strict resolver too. To read the wider atproto network,
+  name `ContinuityResolver(strict=False)` or `web_resolver`. The refusal
+  says so.
 - Rust: `authz::Delegation` is `#[non_exhaustive]`, so code outside the
   crate no longer builds one as a struct literal (`Delegation { .. }`,
   `..Delegation::new(..)` included). Adding `served_at` would have broken

@@ -31,7 +31,7 @@ from collections.abc import Awaitable, Callable
 
 import uvicorn
 
-from fastatp import ContinuityResolver, Peer, PeerApp, PeerServer, crypto
+from fastatp import Peer, PeerApp, PeerServer, crypto
 from fastatp.authz import Delegation
 from fastatp.lexicon import Lexicon
 from fastatp.peerapp import Envelope
@@ -61,7 +61,8 @@ async def _peer() -> PeerApp:
     server = await PeerServer.create(
         Peer(did=crypto.encode_did_key(key.public_key()), signing_key=key)
     )
-    return PeerApp(server, resolver=ContinuityResolver(strict=True))
+    # no resolver named: the app checks continuity strictly (ADR 0014)
+    return PeerApp(server)
 
 
 class Hub:

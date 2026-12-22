@@ -469,18 +469,34 @@ fn a_shelved_identity_resolves_against_its_own_chain() {
 }
 
 #[test]
-fn a_plain_did_web_passes_unless_continuity_is_required() {
+fn a_plain_did_web_is_refused_unless_strict_is_turned_off() {
     run(async {
         let pen = Signer::generate(SIGNING_ALGORITHM);
         let net = Arc::new(Net::default());
         net.serve(URL, 200, None, &document(DID, &pen));
-        continuity(&net).resolve(DID).await.unwrap();
-        let strict = continuity(&net)
-            .strict(true)
-            .resolve(DID)
+        // strict is the default: a did:web with no chain is refused
+        let refused = continuity(&net).resolve(DID).await.unwrap_err();
+        assert!(refused.to_string().contains("has no continuity chain"));
+        continuity(&net).strict(false).resolve(DID).await.unwrap();
+    });
+}
+
+#[test]
+fn a_did_key_passes_the_strict_default() {
+    run(async {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let net = Arc::new(Net::default());
+        let did = pen.did_key();
+        // the base serves nothing: a did:key's document is made from its
+        // name, never asked of the base
+        let resolved = ContinuityResolver::new(WebResolver::new(net.clone()), net.clone())
+            .resolve(&did)
             .await
-            .unwrap_err();
-        assert!(strict.to_string().contains("advertises no twin"));
+            .unwrap();
+        assert_eq!(
+            resolved.get("id").and_then(|id| id.as_str()),
+            Some(did.as_str())
+        );
     });
 }
 
