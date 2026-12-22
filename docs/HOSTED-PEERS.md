@@ -771,8 +771,8 @@ the identity's published keys without ever being admitted to the repo.
 Gating decides who gets the record from you; it does not bind what they
 do with it afterwards.
 
-That is a choice, and atproto's own proposal for non-public data makes the
-other one. There a commit in a permissioned space is deliberately left
+That is a choice, and atproto's own permissioned data, the spaces it
+shipped in December 2026, makes the other one. There a commit in a permissioned space is deliberately left
 unsigned and each request is authenticated on its own, so a member who
 leaks a record cannot prove where it came from. FastATP keeps the
 signature, because a record that proves who wrote it is the point of the

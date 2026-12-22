@@ -106,8 +106,9 @@ generates client SDKs in five languages; the others are Rust only.
 The audit also looked for anyone using atproto for something other than a
 person using an app through a PDS login. Few projects fit.
 
-- **atproto Spaces**, the official proposal for non-public data, and the
-  libraries implementing its drafts (in rsky, atproto-crates and umbrae).
+- **atproto Spaces**, atproto's permissioned data, has been live on the
+  network since December 2026. Libraries implemented its drafts before
+  then, in rsky, atproto-crates and umbrae.
   A space has an authority and a host; a reader exchanges short-lived
   tokens for access and signs each request. It is access control, not
   confidentiality, and its commits are deliberately deniable: unsigned,
