@@ -2502,6 +2502,11 @@ impl PeerApp {
             if known || device == me {
                 continue;
             }
+            if device.starts_with("did:key:") {
+                // no document, so no repo host to follow: it can push
+                log::debug!("not following delegated {device}: a did:key serves no repo");
+                continue;
+            }
             let document = match self.inner.resolver.resolve(&device).await {
                 Ok(document) => document,
                 Err(error) => {
