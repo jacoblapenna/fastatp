@@ -460,10 +460,7 @@ impl Records for RepoMirror {
     }
 
     fn record_keys(&self, collection: &str) -> Vec<(String, Cid)> {
-        let prefix = format!("{collection}/");
-        let held = self.entries().iter();
-        held.filter_map(|(path, cid)| Some((path.strip_prefix(&prefix)?.to_owned(), cid.clone())))
-            .collect()
+        self.list_records(collection)
     }
 
     fn record(&self, collection: &str, rkey: &str) -> Option<Value> {
