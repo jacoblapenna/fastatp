@@ -27,6 +27,19 @@ To upgrade safely within one minor line, pin with `~=`, for example
   is never needed. `docs/HOSTED-PEERS.md` says how to move a peer to new
   metal, and now says what "the pen never leaves" means: FastATP offers
   no path that takes it off the device.
+- A handler can ask whether a record's writer speaks for an identity:
+  Rust `PeerApp::speaks_for` and Python `PeerApp.speaks_for(writer, did)`
+  walk the delegation records in the repos the app holds, the ones its
+  server hosts and the copies it follows, as they stand there now. So
+  "the phone asks, the Pi signs" is one `on` and one `if`: the Pi's
+  handler writes what a delegated device asks into the Pi's own repo,
+  and deleting the delegation shuts the device out at its first request
+  after the deletion reaches the app (at once when the Pi's own repo
+  holds the delegation; once its copy has the deleting commit when a
+  followed repo does). `docs/PEERAPP.md` shows it in both languages. A
+  followed copy lists a collection's records as a repo does: Rust
+  `RepoMirror::list_records`, and Python `RepoMirror.list_records` and
+  `MirrorView.list_records`.
 - An identity can be opened without any chance of minting one: Rust
   `IdentityBuilder::load` and Python `Identity.load(state_dir=)` open the
   identity in the state directory and refuse one that holds no identity
@@ -35,6 +48,19 @@ To upgrade safely within one minor line, pin with `~=`, for example
   serve command pointed at the wrong path stood up a new identity, and
   unless its next rotation keys were given, handed back its rotation key
   where nobody was looking.
+- A handle resolves to a DID, checked both ways: Rust
+  `handle::HandleResolver` and Python `HandleResolver` resolve a domain to
+  the DID it names (a `did=` DNS TXT record at `_atproto.<handle>`, or
+  `https://<handle>/.well-known/atproto-did`) only when that DID's document
+  claims `at://<handle>` back, and `handle_of` gives the handle a DID goes
+  by. DNS is asked of the servers the system is configured with, never
+  one the package names: Python asks it by default (dnspython, now a
+  dependency), and Rust when given `.dns(handle::SystemDns::new()?)` (the
+  `http` feature, on hickory-resolver). Either lookup can be replaced, and
+  the resolver's `host_policy` keeps its HTTPS GET from the hosts it
+  refuses by name. An
+  identity claims a handle with Rust `DocumentBuilder::handle` or Python
+  `Identity.pretty_document(handle=)`.
 - A peer server answers the two routes a relay asks a host for. Every
   repo answers `com.atproto.sync.getRepoStatus`: whether it is active
   here, as its last `#account` frame said, the reason when not, and its
@@ -90,6 +116,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A Python delegation walk that reached a `RepoMirror` failed with
+  `AttributeError`: the mirror had no `list_records`, though the walk's
+  docs said one could stand in for a repo. It has one now.
 - A Python `WebSocketFrameSource` that failed to reach its producer
   more than about a thousand times in a row (some eighteen hours at the
   default 64 s ceiling) crashed with `OverflowError` working out its

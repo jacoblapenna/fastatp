@@ -551,6 +551,15 @@ class RepoMirror:
         self._tree = (root, self.entries, tree)
         return tree
 
+    def list_records(self, collection: str) -> list[tuple[str, CID]]:
+        """The keys and CIDs of the records held in ``collection``, in key
+        order, as ``Repo.list_records`` gives a repo's own. With it a mirror
+        is a repo to a delegation walk or ``live_capabilities``."""
+        prefix = collection + "/"
+        return sorted(
+            (key[len(prefix) :], cid) for key, cid in self.entries.items() if key.startswith(prefix)
+        )
+
     def get_record(self, collection: str, rkey: str) -> dict[str, Any] | None:
         cid = self.entries.get(f"{collection}/{rkey}")
         if cid is None:

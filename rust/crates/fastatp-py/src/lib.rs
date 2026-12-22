@@ -17,6 +17,7 @@ mod dagcbor;
 mod did;
 mod doorman;
 mod errors;
+mod handle;
 mod mst;
 mod policy;
 mod resolve;
@@ -78,6 +79,17 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(did::plc_derive_did, module)?)?;
     module.add_function(wrap_pyfunction!(did::plc_verify_audit_log, module)?)?;
     module.add_function(wrap_pyfunction!(did::plc_document_from_op, module)?)?;
+    module.add_function(wrap_pyfunction!(handle::handle_normalize, module)?)?;
+    module.add_function(wrap_pyfunction!(handle::handle_dns_name, module)?)?;
+    module.add_function(wrap_pyfunction!(handle::handle_well_known_url, module)?)?;
+    module.add_function(wrap_pyfunction!(handle::handle_did_from_txt, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        handle::handle_did_from_well_known,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(handle::handle_claimed_handle, module)?)?;
+    module.add_function(wrap_pyfunction!(handle::handle_lookup_failed, module)?)?;
+    module.add_function(wrap_pyfunction!(handle::handle_check_claim, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_did_web_url, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_chain_url, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_document_status, module)?)?;
