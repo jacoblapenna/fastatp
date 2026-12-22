@@ -7,7 +7,7 @@
 
 use fastatp_core::cid::Cid;
 use fastatp_core::dagcbor::Value;
-use fastatp_core::serve::{self, Listing, Refusal as ServeRefusal};
+use fastatp_core::serve::{self, Hosted, Listing, Refusal as ServeRefusal};
 use fastatp_core::sync::{self, CommitFrame};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -39,6 +39,8 @@ pub fn serve_constants(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         ("GET_REPO_PATH", serve::GET_REPO_PATH),
         ("LIST_REPOS_PATH", serve::LIST_REPOS_PATH),
         ("GET_LATEST_COMMIT_PATH", serve::GET_LATEST_COMMIT_PATH),
+        ("GET_REPO_STATUS_PATH", serve::GET_REPO_STATUS_PATH),
+        ("DESCRIBE_SERVER_PATH", serve::DESCRIBE_SERVER_PATH),
         ("GET_RECORD_PATH", serve::GET_RECORD_PATH),
         ("GET_BLOB_PATH", serve::GET_BLOB_PATH),
         ("LIST_BLOBS_PATH", serve::LIST_BLOBS_PATH),
@@ -138,19 +140,50 @@ pub fn serve_blobs_since(blobs: Vec<(String, Option<String>)>, since: Option<&st
     serve::blobs_since(blobs, since)
 }
 
-/// The body of a `listRepos` answer, from each repo's DID, head and rev.
+/// The body of a `listRepos` answer, from each repo's DID, head, rev,
+/// and the hosting status its last `#account` frame announced.
 #[pyfunction]
 #[pyo3(signature = (repos, cursor))]
 pub fn serve_list_repos_body(
     py: Python<'_>,
-    repos: Vec<(String, String, String)>,
+    repos: Vec<(String, String, String, bool, Option<String>)>,
     cursor: Option<String>,
 ) -> PyResult<Bound<'_, PyAny>> {
     let repos = repos
         .into_iter()
-        .map(|(did, head, rev)| Listing { did, head, rev })
+        .map(|(did, head, rev, active, reason)| Listing {
+            did,
+            head,
+            rev,
+            status: Hosted { active, reason },
+        })
         .collect();
     to_python(py, serve::list_repos_body(repos, cursor))
+}
+
+/// The body of a `getRepoStatus` answer.
+#[pyfunction]
+#[pyo3(signature = (did, active, reason, rev))]
+pub fn serve_repo_status_body<'py>(
+    py: Python<'py>,
+    did: &str,
+    active: bool,
+    reason: Option<String>,
+    rev: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    to_python(
+        py,
+        serve::repo_status_body(did, &Hosted { active, reason }, rev),
+    )
+}
+
+/// The body of a `describeServer` answer.
+#[pyfunction]
+pub fn serve_describe_server_body<'py>(
+    py: Python<'py>,
+    host_did: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    to_python(py, serve::describe_server_body(host_did))
 }
 
 /// The body of a `getLatestCommit` answer.
