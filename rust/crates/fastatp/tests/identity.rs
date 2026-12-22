@@ -938,3 +938,302 @@ fn load_opens_an_identity_and_never_mints_one() {
         }
     });
 }
+
+/// The new metal: the identity's public state, brought without its pen.
+fn bring_without_pen(from: &Path, to: &Path) {
+    copy_dir(from, to);
+    let _ = fs::remove_file(to.join("signing.key"));
+}
+
+/// A follower's check of a recovery: the chain certifies itself, keeps
+/// its twin, and extends the one the follower held.
+fn extends(held: &fastatp::did::Chain, now: &fastatp::did::Chain) {
+    now.verify().unwrap();
+    assert_eq!(now.twin_did().unwrap(), held.twin_did().unwrap());
+    let pages = |chain: &fastatp::did::Chain| match chain.to_value().get("chain") {
+        Some(Value::Array(pages)) => pages.clone(),
+        other => panic!("a chain log holds a list of pages, not {other:?}"),
+    };
+    let (held, now) = (pages(held), pages(now));
+    assert_eq!(now[..held.len()], held[..]);
+}
+
+#[test]
+fn an_identity_whose_software_pen_is_gone_recovers_with_its_rotation_key() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let mut identity = web(&old).bootstrap().await.unwrap();
+        identity
+            .repo_mut()
+            .put_record(NOTE, "a", note("before"))
+            .await
+            .unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let old_pen = identity.signer().clone();
+        let held = identity.chain().unwrap().clone();
+        let did = identity.did().to_owned();
+        drop(identity);
+        bring_without_pen(&old, &new);
+        assert!(web(&new).load().await.is_err());
+
+        // a wrong rotation key is refused, and nothing is written
+        let (stranger, next) = cold_key();
+        let before = fs::read(new.join("chain.json")).unwrap();
+        let wrong = web(&new)
+            .recover(&stranger, std::slice::from_ref(&next))
+            .await;
+        assert!(matches!(wrong.unwrap_err(), IdentityError::Continuity(_)));
+        assert!(matches!(
+            web(&new).recover(&cold, &[]).await.unwrap_err(),
+            IdentityError::NoRotationKeys
+        ));
+        assert_eq!(fs::read(new.join("chain.json")).unwrap(), before);
+        assert!(!new.join("signing.key").exists());
+
+        let recovered = web(&new).recover(&cold, &[next]).await.unwrap();
+        assert_eq!(recovered.did(), did);
+        let pen = recovered.signer().clone();
+        assert_ne!(pen.multikey(), old_pen.multikey());
+        extends(&held, recovered.chain().unwrap());
+        assert_eq!(recovered.chain().unwrap().pages.len(), 2);
+        // the head is signed by the new pen, and the old one signs for nothing
+        assert!(recovered.repo().commit().verify(&pen.public_key()));
+        assert!(!recovered.repo().commit().verify(&old_pen.public_key()));
+        assert_eq!(
+            recovered.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("before"))
+        );
+        drop(recovered);
+
+        // the rotation key is spent, and the recovered identity loads
+        let (_, again) = cold_key();
+        let spent = web(&new).recover(&cold, &[again]).await;
+        assert!(matches!(spent.unwrap_err(), IdentityError::Continuity(_)));
+        let mut loaded = web(&new).load().await.unwrap();
+        assert_eq!(loaded.signer().multikey(), pen.multikey());
+        loaded
+            .repo_mut()
+            .put_record(NOTE, "b", note("after"))
+            .await
+            .unwrap();
+    });
+}
+
+#[test]
+fn an_identity_whose_hardware_pen_is_gone_recovers_onto_a_new_one() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let (bricked, bricked_key) = device();
+        let mut identity = web(&old).signer(bricked).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let held = identity.chain().unwrap().clone();
+        drop(identity);
+        copy_dir(&old, &new);
+
+        let (fresh, fresh_key) = device();
+        let (_, next) = cold_key();
+        let recovered = web(&new)
+            .signer(fresh.clone())
+            .recover(&cold, &[next])
+            .await
+            .unwrap();
+        extends(&held, recovered.chain().unwrap());
+        assert!(recovered.repo().commit().verify(&fresh_key.public_key()));
+        assert!(!recovered.repo().commit().verify(&bricked_key.public_key()));
+        let recorded = meta(&new);
+        assert_eq!(recorded["pen"], "external");
+        assert_eq!(recorded["public_key"], fresh.multikey());
+        assert!(!new.join("signing.key").exists());
+        drop(recovered);
+        assert!(matches!(
+            web(&new).load().await.unwrap_err(),
+            IdentityError::PenNeeded { .. }
+        ));
+        web(&new).signer(fresh).load().await.unwrap();
+    });
+}
+
+#[test]
+fn what_cannot_be_recovered_is_refused() {
+    run(async {
+        let (cold, next) = cold_key();
+        let empty = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            web(empty.path())
+                .recover(&cold, std::slice::from_ref(&next))
+                .await
+                .unwrap_err(),
+            IdentityError::NoIdentity(_)
+        ));
+        // a did:key's name is its key: there is nothing to recover it to
+        let state = tempfile::tempdir().unwrap();
+        Identity::builder()
+            .state_dir(state.path())
+            .bootstrap()
+            .await
+            .unwrap();
+        assert!(matches!(
+            Identity::builder()
+                .state_dir(state.path())
+                .recover(&cold, &[next])
+                .await
+                .unwrap_err(),
+            IdentityError::NotDidWeb
+        ));
+    });
+}
+
+/// Every file in a directory, by name, with its bytes.
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = match fs::read_dir(dir) {
+        Ok(entries) => entries
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                (name, fs::read(entry.path()).unwrap())
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    files.sort();
+    files
+}
+
+#[test]
+fn a_refused_recovery_leaves_the_state_directory_as_it_was() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (cold, next) = cold_key();
+
+        // no identity, and a did:key
+        let empty = dir.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let err = web(&empty)
+            .recover(&cold, std::slice::from_ref(&next))
+            .await;
+        assert!(matches!(err.unwrap_err(), IdentityError::NoIdentity(_)));
+        assert!(snapshot(&empty).is_empty());
+        let key = dir.path().join("key");
+        Identity::builder()
+            .state_dir(&key)
+            .bootstrap()
+            .await
+            .unwrap();
+        let before = snapshot(&key);
+        let err = Identity::builder()
+            .state_dir(&key)
+            .recover(&cold, std::slice::from_ref(&next))
+            .await;
+        assert!(matches!(err.unwrap_err(), IdentityError::NotDidWeb));
+        assert_eq!(snapshot(&key), before);
+
+        // a repo that was not brought
+        let old = dir.path().join("old");
+        let mut identity = web(&old).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        drop(identity);
+        let bare = dir.path().join("bare");
+        fs::create_dir_all(&bare).unwrap();
+        for file in ["identity.json", "chain.json"] {
+            fs::copy(old.join(file), bare.join(file)).unwrap();
+        }
+        let before = snapshot(&bare);
+        let err = web(&bare).recover(&cold, std::slice::from_ref(&next)).await;
+        assert!(matches!(err.unwrap_err(), IdentityError::NoRepo(_)));
+        assert_eq!(snapshot(&bare), before);
+    });
+}
+
+#[test]
+fn a_repo_the_old_pen_did_not_sign_is_not_recovered() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let mut identity = web(&old).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let did = identity.did().to_owned();
+        drop(identity);
+        bring_without_pen(&old, &new);
+        // the brought repo is replaced by one a stranger signed as this DID
+        for file in ["blocks.sqlite", "blocks.sqlite-wal", "blocks.sqlite-shm"] {
+            let _ = fs::remove_file(new.join(file));
+        }
+        let stranger = Signer::generate(SIGNING_ALGORITHM);
+        let mut forged =
+            fastatp::repo::Repo::create(&*did, stranger, Storage::sqlite(&new).unwrap())
+                .await
+                .unwrap();
+        forged.put_record(NOTE, "a", note("forged")).await.unwrap();
+        drop(forged);
+        let chain = fs::read(new.join("chain.json")).unwrap();
+
+        let (_, next) = cold_key();
+        let err = web(&new).recover(&cold, &[next]).await.unwrap_err();
+        assert!(matches!(err, IdentityError::RepoUnverified { .. }), "{err}");
+        assert_eq!(fs::read(new.join("chain.json")).unwrap(), chain);
+        assert!(!new.join("signing.key").exists());
+    });
+}
+
+#[test]
+fn a_persisted_rotation_key_is_removed_only_when_it_signed_the_recovery() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        for spent in [true, false] {
+            let (old, new) = (
+                dir.path().join(format!("old-{spent}")),
+                dir.path().join(format!("new-{spent}")),
+            );
+            let mut identity = web(&old)
+                .persist_rotation_key(true)
+                .bootstrap()
+                .await
+                .unwrap();
+            let cold = identity.take_rotation_private_key().unwrap();
+            drop(identity);
+            bring_without_pen(&old, &new);
+            let other = AnyPrivateKey::generate(ROTATION_ALGORITHM);
+            if !spent {
+                // a key that did not sign this recovery stays where it is
+                fs::write(new.join("rotation.key"), other.secret_bytes().as_slice()).unwrap();
+            }
+            let (_, next) = cold_key();
+            web(&new).recover(&cold, &[next]).await.unwrap();
+            assert_eq!(new.join("rotation.key").exists(), !spent, "spent: {spent}");
+        }
+    });
+}
+
+#[test]
+fn a_recovery_interrupted_before_the_head_was_re_signed_is_finished_by_load() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let mut identity = web(&old).bootstrap().await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let old_pen = identity.signer().public_key();
+        drop(identity);
+        bring_without_pen(&old, &new);
+        let saved = dir.path().join("saved");
+        copy_dir(&new, &saved);
+
+        let (_, next) = cold_key();
+        let recovered = web(&new).recover(&cold, &[next]).await.unwrap();
+        let new_pen = recovered.signer().public_key();
+        drop(recovered);
+        // the crash: the chain and the pen were written, the repo was not
+        for file in ["blocks.sqlite", "blocks.sqlite-wal", "blocks.sqlite-shm"] {
+            let _ = fs::remove_file(new.join(file));
+            if saved.join(file).exists() {
+                fs::copy(saved.join(file), new.join(file)).unwrap();
+            }
+        }
+
+        let loaded = web(&new).load().await.unwrap();
+        assert!(loaded.repo().commit().verify(&new_pen));
+        assert!(!loaded.repo().commit().verify(&old_pen));
+    });
+}
