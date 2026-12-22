@@ -25,14 +25,26 @@ import asyncio
 from pathlib import Path
 
 from fastatp import IdentityDocuments
+from fastatp.exceptions import IdentityError
 from fastatp.identity import Identity
 from fastatp.repo.blobs import SqliteBlobStore
 
 
 async def build_server(
-    domain: str, state: str | Path, *, identity_resolver=None, pds: str | None = None, **kwargs
+    domain: str,
+    state: str | Path,
+    *,
+    identity_resolver=None,
+    mint: bool = False,
+    pds: str | None = None,
+    **kwargs,
 ):
     """The composed server: persona identity + blob store, ready to host.
+
+    The identity must already be in ``state`` (``bootstrap_identity.py``
+    made it): a serve command pointed at the wrong directory is refused
+    rather than minting a stranger. ``mint=True`` is for a demo that starts
+    from nothing.
 
     The server answers the identity's own documents beside its repo
     (``/.well-known/did.json``, the handle file, the twin's document and
@@ -46,7 +58,14 @@ async def build_server(
     internal agents hosts just the public persona repo.
     """
     state = Path(state)
-    identity = await Identity.bootstrap(domain=domain, state_dir=state)
+    if mint:
+        identity = await Identity.bootstrap(domain=domain, state_dir=state)
+    else:
+        identity = await Identity.load(state_dir=state)
+        if identity.domain != domain:
+            raise IdentityError(
+                f"{state} holds the identity of {identity.domain or identity.did}, not {domain}"
+            )
     # the media capability is optional wiring — a persona posts
     # images, so this peer wires a durable blob store into its repo
     identity.repo.blobs = SqliteBlobStore(state / "blobs.sqlite")

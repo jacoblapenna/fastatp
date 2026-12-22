@@ -44,7 +44,7 @@ from fastatp.crypto import (
     private_key_bytes,
 )
 from fastatp.did.continuity import rotation_key_hash
-from fastatp.exceptions import CryptoError, DIDDocumentInvalid
+from fastatp.exceptions import CryptoError, DIDDocumentInvalid, IdentityError
 from fastatp.identity import Identity
 
 
@@ -61,12 +61,12 @@ async def main() -> None:
     args = ap.parse_args()
 
     state = Path(args.state)
-    if not (state / "identity.json").exists():
-        # never fall through to bootstrap-as-mint: rotating requires the
-        # existing identity, and a bare state dir would mint a fresh one
-        sys.exit(f"{state} has no identity.json — nothing to rotate. Restore it first.")
-
-    identity = await Identity.bootstrap(state_dir=state)
+    try:
+        # rotating needs the existing identity: load refuses a bare state
+        # dir where bootstrap would mint a fresh one
+        identity = await Identity.load(state_dir=state)
+    except IdentityError as exc:
+        sys.exit(f"cannot open the identity in {state} to rotate it: {exc}")
     if identity.chain is None or identity.domain is None:
         sys.exit(f"{identity.did} is a did:key — a did:key's name IS its key; nothing rotates")
 

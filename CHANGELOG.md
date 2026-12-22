@@ -33,6 +33,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   sees no difference. Python `Identity.pretty_document` takes
   `pds_endpoint=`. The `bluesky_peer` example serves them from the peer
   by default, and its scripts export them instead of writing paths.
+- An identity can be opened without any chance of minting one: Rust
+  `IdentityBuilder::load` and Python `Identity.load(state_dir=)` open the
+  identity in the state directory and refuse one that holds no identity
+  (Rust `IdentityError::NoIdentity`, Python `IdentityError`), leaving it
+  as it was. `bootstrap` mints when the directory holds no identity, so a
+  serve command pointed at the wrong path stood up a new identity, and
+  unless its next rotation keys were given, handed back its rotation key
+  where nobody was looking.
 - A handle resolves to a DID, checked both ways: Rust
   `handle::HandleResolver` and Python `HandleResolver` resolve a domain to
   the DID it names (a `did=` DNS TXT record at `_atproto.<handle>`, or
