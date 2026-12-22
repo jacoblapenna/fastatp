@@ -8,8 +8,9 @@ for it, which is a delegation record in the hub's own repo. The hub writes
 what it did into its own repo, and the device follows the hub to see it.
 
 Every identity here is a ``did:key``. Only the hub ever looks at a device's
-DID, and a ``did:key`` carries its own public key, so nothing is resolved
-and nothing is hosted. Where to connect is the builder's to say: each
+DID, and a ``did:key`` carries its own public key: its DID document is made
+from the key, so no document is fetched and none is served for a device.
+Each device serves its own repo. Where to connect is the builder's to say: each
 device's delegation record names the address its repo is served at, and the
 hub follows it there.
 

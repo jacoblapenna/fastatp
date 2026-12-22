@@ -9,8 +9,9 @@
 //! into its own repo, and the device follows the hub to see it.
 //!
 //! Every identity here is a `did:key`. Only the hub ever looks at a
-//! device's DID, and a `did:key` carries its own public key, so nothing is
-//! resolved and nothing is hosted. Where to connect is the builder's to
+//! device's DID, and a `did:key` carries its own public key: its DID
+//! document is made from the key, so no document is fetched and none is
+//! served for a device. Each device serves its own repo. Where to connect is the builder's to
 //! say: each device's delegation record names the address its repo is
 //! served at, and the hub follows it there.
 //!
@@ -210,9 +211,12 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
         .primary()
         .delete_record(DELEGATION_COLLECTION, "handheld")
         .await?;
-    for _ in 0..500 {
+    for attempt in 0.. {
         if !hub.following().contains(&handheld_did) {
             break;
+        }
+        if attempt == 500 {
+            return Err("the hub still follows the handheld it revoked".into());
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -263,8 +267,10 @@ mod tests {
         let summary = super::run().await.unwrap();
         assert_eq!(summary.laptop, ["done: lights off"]);
         assert_eq!(summary.handheld, ["done: water the plants"]);
-        // a peer the hub follows but never delegated to was heard and refused
-        assert_eq!(summary.refused, std::slice::from_ref(&summary.stranger_did));
+        // a peer the hub follows but never delegated to was heard and
+        // refused (a request of the handheld's still waiting when it was
+        // revoked may be refused too)
+        assert!(summary.refused.contains(&summary.stranger_did));
         // deleting its delegation was all it took to stop following the handheld
         assert_eq!(summary.followed, std::slice::from_ref(&summary.laptop_did));
     }

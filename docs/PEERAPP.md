@@ -602,7 +602,8 @@ A delegation can also say where its device's repo is served: `served_at`,
 an origin such as `http://100.64.0.5:8000` (Rust
 `Delegation::new(..).served_at(..)`). When it does, the app follows the
 device there and reads no document for it. That is how a `did:key` device
-is followed, since a `did:key` has no document to name a repo host, and
+is followed, since a `did:key`'s document is made from its key and names
+no repo host, and
 writing the record again with a new address moves the follow. The address
 is only where to connect: it vouches for nothing, and anyone who can read
 the app's repo can read it. A device with no repo to follow (a `did:key`

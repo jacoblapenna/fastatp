@@ -21,8 +21,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   on the delegation record (Python `Delegation(served_at=...)`, Rust
   `Delegation::new(..).served_at(..)`), an origin such as
   `http://100.64.0.5:8000`. `follow_delegates` follows the device there
-  and reads no document for it, so a `did:key` device, which has no
-  document to name a repo host, is followed by one record; the record
+  and reads no document for it, so a `did:key` device, whose document is
+  made from its key and names no repo host, is followed by one record; the
+  record
   written again with a new address moves the follow, and deleting it ends
   the follow. The record is the app's own, so plain `http` is taken at
   that address on any host. The field is optional and older readers
@@ -31,6 +32,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `authz::Delegation` gains the public field `served_at`, so code that
   builds one as a struct literal must name it; `Delegation::new` is
   unchanged.
+- Rust reads a delegation record's optional fields as Python does: one
+  that is there and is not text (`expires_at`, `scope`, `note` or
+  `served_at` as a null or a number) makes the record no delegation, so it
+  speaks for nobody. Rust used to take a null as the field being absent,
+  and a wrong-typed `scope` or `note` as absent too, so the two languages
+  could disagree on whether a pen was vouched for.
 - An app follows the devices it delegates to, for as long as it does:
   Rust `PeerApp::follow_delegates` and Python
   `PeerApp.follow_delegates()`. Adding a device is writing a delegation
