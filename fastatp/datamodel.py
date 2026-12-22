@@ -15,6 +15,10 @@ from typing import Any
 from fastatp.cid import CID
 from fastatp.exceptions import DataModelError
 
+#: How many arrays and maps may sit inside one another: the core's
+#: ``dagcbor::MAX_DEPTH``, the atproto reference's ``MAX_CBOR_NESTED_LEVELS``.
+MAX_DEPTH = 256
+
 __all__ = ["blob_refs", "from_json", "to_json"]
 
 
@@ -40,15 +44,22 @@ def _validate_blob(obj: dict[str, Any]) -> None:
     for key in ("ref", "mimeType", "size"):
         if key not in obj:
             raise DataModelError(f"blob is missing required field {key!r}")
-    if not isinstance(obj["mimeType"], str):
-        raise DataModelError("blob mimeType must be a string")
+    if not isinstance(obj["mimeType"], str) or not obj["mimeType"]:
+        raise DataModelError("blob mimeType must be a non-empty string")
     if not isinstance(obj["size"], int) or isinstance(obj["size"], bool):
         raise DataModelError("blob size must be an integer")
+    if obj["size"] < 0:
+        raise DataModelError("blob size may not be negative")
+
+
+def _too_deep(depth: int) -> None:
+    """Refuse a list or an object at ``depth``. Only those are levels, as
+    the reference counts: a scalar, bytes or a link at the bottom adds none."""
+    if depth > MAX_DEPTH:
+        raise DataModelError("data is nested too deeply")
 
 
 def _from_json(obj: Any, depth: int) -> Any:
-    if depth > 128:
-        raise DataModelError("data is nested too deeply")
     if obj is None or isinstance(obj, (bool, str)):
         return obj
     if isinstance(obj, int):
@@ -58,6 +69,7 @@ def _from_json(obj: Any, depth: int) -> Any:
             return int(obj)
         raise DataModelError(f"float {obj} is not allowed (integers only)")
     if isinstance(obj, list):
+        _too_deep(depth)
         return [_from_json(item, depth + 1) for item in obj]
     if isinstance(obj, dict):
         keys = set(obj.keys())
@@ -75,6 +87,7 @@ def _from_json(obj: Any, depth: int) -> Any:
                 raise DataModelError("$type must be a non-empty string")
             if type_value == "blob":
                 _validate_blob(obj)
+        _too_deep(depth)
         return {key: _from_json(value, depth + 1) for key, value in obj.items()}
     raise DataModelError(f"{type(obj).__name__} is not part of the data model")
 
@@ -93,15 +106,15 @@ def from_json(obj: Any) -> Any:
 
 
 def _to_json(obj: Any, depth: int) -> Any:
-    if depth > 128:
-        raise DataModelError("data is nested too deeply")
     if isinstance(obj, CID):
         return {"$link": obj.encode()}
     if isinstance(obj, (bytes, bytearray, memoryview)):
         return {"$bytes": base64.b64encode(bytes(obj)).decode("ascii").rstrip("=")}
     if isinstance(obj, list):
+        _too_deep(depth)
         return [_to_json(item, depth + 1) for item in obj]
     if isinstance(obj, dict):
+        _too_deep(depth)
         return {key: _to_json(value, depth + 1) for key, value in obj.items()}
     return obj
 

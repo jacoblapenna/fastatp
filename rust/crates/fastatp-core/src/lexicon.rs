@@ -811,6 +811,12 @@ fn check_blob(schema: &Value, value: &Value, path: &str) -> Check {
         if fields.len() != 4 {
             return fail(path, "a blob holds nothing but its ref, mimeType and size");
         }
+        if size < 0 {
+            return fail(path, "a blob's size may not be negative");
+        }
+        if mime.is_empty() {
+            return fail(path, "a blob's mimeType may not be empty");
+        }
         (mime, Some(size))
     };
     if let (Some(size), Some(max)) = (size, schema.get("maxSize").and_then(Value::as_integer)) {
