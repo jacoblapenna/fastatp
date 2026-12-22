@@ -39,7 +39,7 @@ use axum::routing::post;
 use fastatp::app::PeerApp;
 use fastatp::crypto::{AnyPrivateKey, AnyPublicKey, Signer, ROTATION_ALGORITHM, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
-use fastatp::did::{rotation_key_hash, Chain, DocumentBuilder};
+use fastatp::did::{rotation_key_hash, shelve_chain, Chain, DocumentBuilder};
 use fastatp::json;
 use fastatp::repo::{Import, Repo, RepoError};
 use fastatp::resolver::{signing_key, ResolveError, Resolver};
@@ -260,14 +260,7 @@ impl Device {
 
     /// Hand the backend this device's chain (again after a rotation).
     async fn shelve(&self, base: &str) -> Result<(), Box<dyn Error>> {
-        let body = json::from_value(&self.chain.to_value()).to_string();
-        let client = reqwest::Client::new();
-        let answer = client
-            .post(format!("{base}{SHELF_INTAKE_PATH}"))
-            .body(body)
-            .send()
-            .await?;
-        answer.error_for_status()?;
+        shelve_chain(base, &self.chain).await?;
         Ok(())
     }
 

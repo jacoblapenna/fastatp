@@ -24,7 +24,7 @@ both run as tests: `tests/test_device_fleet.py` and
 | Shelf | `DIDServer` / `DidServer` with the shelf intake on | takes each device's self-certifying chain and serves its DID, `did:web:<backend's private name>:<slug>`, with the chain beside it |
 | Host | `PeerServer` | hosts each device's repo, frozen (the backend holds no pen for it), from the full CAR the device pushes |
 | Push route | example code, `/push-car` | checks a pushed CAR against the device's current chain head on the shelf, and refuses an older checkpoint; a push and a shelved chain wait for each other |
-| Device | a chain, a pen and a repo | mints its chain, shelves it, writes its repo with its own pen, pushes it, and rotates by adding a page and shelving the longer chain |
+| Device | a chain, a pen and a repo, `shelve_to` / `shelve_chain` | mints its chain, shelves it, writes its repo with its own pen, pushes it, and rotates by adding a page and shelving the longer chain |
 | Follower | `Peer` / `PeerApp` | resolves a device's DID, checks it against the chain, and follows the device's repo at the backend |
 
 The demo shelves two devices and pushes both repos. A follower hears the
@@ -52,23 +52,20 @@ capability records and the doorman.
 Each of these is something the library has no call for yet. Each one is a
 limit the library may close.
 
-1. **Shelving a chain.** No client sends a chain to a shelf, so the device
-   POSTs it to the shelf's intake path by hand. It has to do this again
-   after every rotation.
-2. **A device's identity.** `Identity` mints only an identity bound to a
+1. **A device's identity.** `Identity` mints only an identity bound to a
    pretty DID. A device whose slug DID *is* its identity is built from the
    low-level parts instead: a twin-only chain (`ContinuityChain.create` /
    `Chain::create` with no pretty DID), a pen and a repo. Rotation is also
    done by hand.
-3. **Where a device's repo is.** A twin-only DID's document is its chain
+2. **Where a device's repo is.** A twin-only DID's document is its chain
    head, and chain pages carry no services. The document therefore names
    no repo endpoint, and followers find the repo by convention: at the
    backend. For the same reason, `follow_delegates` cannot find a delegated
    device's repo, and admission cannot read a WireGuard service for it.
-4. **Taking in a repo.** The push route is example code, as it is in
+3. **Taking in a repo.** The push route is example code, as it is in
    `hosted_peer`'s builder. It checks the CAR against the shelved chain
    head, refuses an older one, and hands the repo to the host.
-5. **Checking a twin-only DID.** The continuity resolver checks a chain
+4. **Checking a twin-only DID.** The continuity resolver checks a chain
    only when a pretty DID names it as its twin. It refuses a twin-only DID
    in strict mode and accepts one unchecked otherwise. The follower
    therefore checks the served document against the chain itself.
