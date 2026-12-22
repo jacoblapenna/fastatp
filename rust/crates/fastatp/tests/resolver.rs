@@ -427,6 +427,11 @@ fn a_shelved_identity_resolves_against_its_own_chain() {
             .domain("fleet.example")
             .ephemeral_ok(true)
             .shelved(true)
+            .services([fastatp::did::Service::new(
+                "#atproto_pds",
+                "AtprotoPersonalDataServer",
+                "https://pump.example",
+            )])
             .bootstrap()
             .await
             .unwrap();
@@ -447,6 +452,9 @@ fn a_shelved_identity_resolves_against_its_own_chain() {
             signing_key(&resolved).unwrap(),
             identity.signer().public_key()
         );
+        // the page that names the services is the head, and what is resolved
+        assert_eq!(chain.pages.len(), 2);
+        assert_eq!(&resolved, chain.head());
     });
 }
 

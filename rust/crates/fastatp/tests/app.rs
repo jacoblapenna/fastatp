@@ -2442,3 +2442,74 @@ impl fastatp::resolver::Resolver for Asking {
         self.0.resolve(did)
     }
 }
+
+// a device whose only DID is its slug DID names its repo on its chain, so
+// its document, the chain's head, is all an app needs to follow it
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn a_delegated_shelved_device_is_followed_where_its_chain_says() {
+    use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+    use fastatp::did::Service;
+    use fastatp::identity::Identity;
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let repo_at = Service::new(
+        "#atproto_pds",
+        "AtprotoPersonalDataServer",
+        format!("http://127.0.0.1:{port}"),
+    );
+    let device = Identity::builder()
+        .domain("fleet.example")
+        .ephemeral_ok(true)
+        .shelved(true)
+        .services([repo_at])
+        .bootstrap()
+        .await
+        .unwrap();
+    let did = device.did().to_owned();
+    let documents = Documents::default();
+    // what the device's shelf serves: the head of its chain
+    let head = device.twin_document().unwrap().clone();
+    documents.0.lock().unwrap().insert(did.clone(), head);
+    let repo = Repo::open(
+        did.clone(),
+        Some(device.signer().clone()),
+        device.storage().clone(),
+    )
+    .await
+    .unwrap();
+    let served = PeerServer::new(repo);
+    let router = served.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let hub = PeerApp::new(server().await, documents.clone());
+    let mut heard = collect(&hub, NOTE);
+    hub.follow_delegates().await.unwrap();
+    let vouch = Delegation::new(hub.did(), did.clone());
+    hub.emit(DELEGATION_COLLECTION, "pump", vouch.to_value())
+        .await
+        .unwrap();
+    until("the device to be followed", || {
+        hub.following() == [did.clone()]
+    })
+    .await;
+    let mut said = None;
+    for attempt in 0..100 {
+        let rkey = format!("reading-{attempt}");
+        served
+            .primary()
+            .put_record(NOTE, &rkey, note("a reading"))
+            .await
+            .unwrap();
+        if let Ok(mail) = tokio::time::timeout(Duration::from_millis(100), heard.recv()).await {
+            said = mail;
+            break;
+        }
+    }
+    assert_eq!(said.expect("the reading was heard").issuer_did, did);
+    hub.close().await;
+    serving.abort();
+}

@@ -1316,3 +1316,121 @@ fn a_shelved_identity_mints_reopens_rotates_and_recovers() {
         assert_eq!(opened.bootstrap().await.unwrap().did(), did);
     });
 }
+
+// services sit on a page after the first, signed by a rotation key, and
+// every later page keeps them
+#[test]
+fn a_shelved_identity_names_its_services_on_its_chain() {
+    use fastatp::did::Service;
+
+    fn repo_at(endpoint: &str) -> Service {
+        Service::new("#atproto_pds", "AtprotoPersonalDataServer", endpoint)
+    }
+    fn named(identity: &Identity) -> Vec<String> {
+        let head = identity.twin_document().unwrap();
+        let entries = head.get("service").and_then(Value::as_array);
+        entries
+            .unwrap_or_default()
+            .iter()
+            .map(|entry| {
+                let entry = Service::from_value(entry).expect("a whole service entry");
+                assert_eq!(
+                    (entry.id.as_str(), entry.kind.as_str()),
+                    ("#atproto_pds", "AtprotoPersonalDataServer")
+                );
+                entry.endpoint
+            })
+            .collect()
+    }
+
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let shelved = |state: &Path| web(state).shelved(true);
+        let mut identity = shelved(&old)
+            .services([repo_at("https://pump.example")])
+            .bootstrap()
+            .await
+            .unwrap();
+        // two pages: the DID, then the page that names the services
+        let chain = identity.chain().unwrap();
+        chain.verify().unwrap();
+        assert_eq!(chain.pages.len(), 2);
+        assert_eq!(identity.did(), chain.twin_did().unwrap());
+        assert_eq!(named(&identity), ["https://pump.example"]);
+        let second_cold = identity.take_rotation_private_key().unwrap();
+
+        // a rotation keeps them; the key handed back at the mint signs it
+        let (third_cold, third) = cold_key();
+        identity
+            .rotate(Signer::generate(SIGNING_ALGORITHM), &second_cold, &[third])
+            .await
+            .unwrap();
+        assert_eq!(named(&identity), ["https://pump.example"]);
+
+        // naming them again replaces them, keeps the pen, and spends a key
+        let pen = identity.signer().multikey();
+        let (fourth_cold, fourth) = cold_key();
+        let next = std::slice::from_ref(&fourth);
+        assert!(matches!(
+            identity.name_services(&[], &third_cold, &[]).unwrap_err(),
+            IdentityError::NoRotationKeys
+        ));
+        let (stranger, _) = cold_key();
+        assert!(matches!(
+            identity.name_services(&[], &stranger, next).unwrap_err(),
+            IdentityError::Continuity(_)
+        ));
+        assert_eq!(identity.chain().unwrap().pages.len(), 3);
+        identity
+            .name_services(&[repo_at("https://moved.example")], &third_cold, next)
+            .unwrap();
+        identity.chain().unwrap().verify().unwrap();
+        assert_eq!(identity.chain().unwrap().pages.len(), 4);
+        assert_eq!(named(&identity), ["https://moved.example"]);
+        assert_eq!(identity.signer().multikey(), pen);
+        drop(identity);
+        let loaded = web(&old).load().await.unwrap();
+        assert_eq!(named(&loaded), ["https://moved.example"]);
+        drop(loaded);
+
+        // a recovery keeps them too
+        bring_without_pen(&old, &new);
+        let (_, after) = cold_key();
+        let recovered = web(&new).recover(&fourth_cold, &[after]).await.unwrap();
+        assert_eq!(named(&recovered), ["https://moved.example"]);
+
+        // only a shelved identity, and only with the rotation key minted here
+        let fresh = || {
+            Identity::builder()
+                .domain("alice.example")
+                .ephemeral_ok(true)
+        };
+        let bare = Identity::builder()
+            .state_dir(dir.path().join("bare"))
+            .services([])
+            .bootstrap()
+            .await;
+        assert!(matches!(bare.unwrap_err(), IdentityError::Missing(_)));
+        let unshelved = fresh().services([]).bootstrap().await;
+        assert!(matches!(
+            unshelved.unwrap_err(),
+            IdentityError::NotShelved(_)
+        ));
+        let (_, off_box) = cold_key();
+        let brought = fresh()
+            .shelved(true)
+            .services([])
+            .next_rotation_keys([off_box])
+            .bootstrap()
+            .await;
+        assert!(matches!(brought.unwrap_err(), IdentityError::Missing(_)));
+        let mut pretty = fresh().bootstrap().await.unwrap();
+        let cold = pretty.take_rotation_private_key().unwrap();
+        let (_, after) = cold_key();
+        assert!(matches!(
+            pretty.name_services(&[], &cold, &[after]).unwrap_err(),
+            IdentityError::NotShelved(_)
+        ));
+    });
+}
