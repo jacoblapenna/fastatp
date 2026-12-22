@@ -924,9 +924,14 @@ async def test_a_device_is_followed_while_it_is_delegated() -> None:
         # the pass that let the phone go held the did:key's delegation too
         assert bare in live_delegations(pi.server.repo, issuer=pi_did)
         assert pi.mirror(bare) is None and bare not in pi._delegated
-        # and skipped it without asking the resolver for a document
-        assert bare not in asked
         assert pi._followed == {}
+        # a pass takes the delegated devices in order, and a did:web sorts
+        # after a did:key: once the resolver is asked for one delegated
+        # after the did:key, a pass has gone by it without asking for it
+        marker = "did:web:zz.example"
+        await pi.emit(Delegation.nsid, "marker", Delegation(issuer=pi_did, subject=marker))
+        await until(lambda: marker in asked)
+        assert bare not in asked
     finally:
         await pi.aclose()
         serving.should_exit = True

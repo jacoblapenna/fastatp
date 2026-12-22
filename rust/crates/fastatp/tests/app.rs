@@ -2339,8 +2339,18 @@ async fn a_device_is_followed_while_it_is_delegated() {
         .await
         .unwrap();
     until("the phone to be unfollowed", || pi.following().is_empty()).await;
-    // the pass that let the phone go skipped the did:key without asking
-    // the resolver for a document
+    // a pass takes the delegated devices in order, and a did:web sorts
+    // after a did:key: once the resolver is asked for one delegated after
+    // the did:key, a pass has gone by the did:key without asking for it
+    let marker = "did:web:zz.example".to_owned();
+    let vouch = Delegation::new(pi.did(), marker.clone());
+    pi.emit(DELEGATION_COLLECTION, "marker", vouch.to_value())
+        .await
+        .unwrap();
+    until("a pass to reach the marker", || {
+        asked.1.lock().unwrap().contains(&marker)
+    })
+    .await;
     assert!(asked.1.lock().unwrap().contains(&phone_did));
     assert!(!asked.1.lock().unwrap().contains(&bare));
 
