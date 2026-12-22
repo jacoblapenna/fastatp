@@ -13,6 +13,18 @@ skipping it. They are the public repo's verifiability.
 Subset vendored (only the vector files the suite reads): `syntax/`, `mst/`,
 `crypto/`, `data-model/`, `firehose/`, `lexicon/`.
 
+Checked against upstream on 2026-12-22: `056e5741` is still its newest
+commit, so these are current.
+
+### `syntax/spaceref_syntax_{valid,invalid}.txt`: from indigo, for now
+
+The Lexicon string format `space-ref` (atproto #6031, 2026-11-30) has no
+vectors in `atproto-interop-tests` yet. These two files are copied from
+<https://github.com/bluesky-social/indigo>
+(`atproto/syntax/testdata/`), commit
+`dfe75de24545a67970a36858d9bc452dead9eb0c` (2026-12-21), dual MIT /
+Apache-2.0. Replace them with the interop repo's own when it has them.
+
 ## `plc/` — did:plc audit-log conformance vectors
 
 - **Source:** <https://github.com/did-method-plc/did-method-plc>
@@ -31,9 +43,11 @@ honestly from the source, never fudge it.
 
 - **Source:** <https://github.com/bluesky-social/atproto>
   (`lexicons/com/atproto/`, copied verbatim with its folder layout)
-- **Commit:** `ba75afad9fab6d1f5c207b1b5d12a7ecfc5b379d` (2026-11-04). The
+- **Commit:** `3cacbcf2f13de246d727586d9dd5f89976b14e0c` (2026-12-21). The
   newest upstream change to `lexicons/com/atproto/` at that point was
-  `9537a659a` ("Label record Lexicon", 2026-11-04).
+  `209184efa` ("Atproto spaces", 2026-11-30), which added
+  `com.atproto.space.*`, `memberspace.*`, `managedspace.*`,
+  `personalspace.*` and `server.reserveKemKey`.
 - **License:** dual MIT / Apache-2.0 (Bluesky Social PBC); see
   `lexicons/LICENSE.txt`, `LICENSE-MIT.txt` and `LICENSE-APACHE.txt`.
 
