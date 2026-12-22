@@ -861,6 +861,7 @@ async def test_a_writer_speaks_for_a_did_through_the_delegations_the_app_holds_n
 
 async def test_a_device_is_followed_while_it_is_delegated() -> None:
     from fastatp.authz import Delegation
+    from fastatp.authz.delegation import live_delegations
 
     documents: dict[str, object] = {}
 
@@ -918,6 +919,9 @@ async def test_a_device_is_followed_while_it_is_delegated() -> None:
         # leaving nothing followed: the did:key never was
         await pi.server.delete_record(Delegation.nsid, "phone")
         await until(lambda: pi.mirror(phone_did) is None)
+        # the pass that let the phone go held the did:key's delegation too
+        assert bare in live_delegations(pi.server.repo, issuer=pi_did)
+        assert pi.mirror(bare) is None and bare not in pi._delegated
         assert pi._followed == {}
     finally:
         await pi.aclose()
