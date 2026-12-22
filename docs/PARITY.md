@@ -427,7 +427,7 @@ Python to Rust.
 | `PeerApp.enable_push_intake(path=)` | `app::PeerApp::take_pushed` | A builder with a route of its own hands the body to `take_pushed`. |
 | `PeerApp.evict` | `app::PeerApp::evict` |  |
 | `PeerApp.evict(reason=)` | `authz::Reconciler::revoke` | `evict` gives no reason; the app's reconciler (`PeerApp::reconciler`) revokes with one. |
-| `PeerApp.follow` | `app::PeerApp::follow` |  |
+| `PeerApp.follow` | `app::PeerApp::follow` | Given neither `source` nor `firehose_url`, Python follows the producer from its DID alone, at its document's `#atproto_pds`; Rust names that `app::PeerApp::follow_resolved`, and answers `AppError::NoDocument` or `AppError::NoRepoHost` where Python raises the resolver's `DIDError` or `ValueError`. |
 | `PeerApp.follow(source=)` | `app::PeerApp::follow` |  |
 | `PeerApp.follow(firehose_url=)` | `app::PeerApp::follow_url` |  |
 | `PeerApp.follow(start_cursor=)` | `source::WebSocketSource::start_cursor` |  |

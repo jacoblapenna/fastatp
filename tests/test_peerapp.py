@@ -540,8 +540,9 @@ async def test_admit_evict_and_follow_require_config():
         await app.admit("did:web:y.example")
     with pytest.raises(ValueError, match="reconciler"):
         await app.evict("did:web:y.example")
+    bare = crypto.encode_did_key(crypto.generate_keypair("k256").public_key())
     with pytest.raises(ValueError, match="firehose_url"):
-        await app.follow("did:web:y.example")  # no source and no url
+        await app.follow(bare)  # no source and no url, and its document names no host
     await app.aclose()
 
 
@@ -1103,5 +1104,66 @@ async def test_a_delegated_shelved_device_is_followed_where_its_chain_says() -> 
         assert set(heard) == {device.did}
     finally:
         await hub.aclose()
+        serving.should_exit = True
+        await task
+
+
+async def test_a_shelved_peer_is_followed_from_its_did_alone() -> None:
+    """A mesh peer finds another from nothing but its DID: the document,
+    the head of its chain, names where its repo is served."""
+    from fastatp import Identity
+    from fastatp.did.document import Service
+    from fastatp.did.resolver import did_key_resolver
+
+    sock, port = _bind()
+    device = await Identity.bootstrap(
+        domain="fleet.example",
+        ephemeral_ok=True,
+        shelved=True,
+        services=[
+            Service(
+                id="#atproto_pds",
+                type="AtprotoPersonalDataServer",
+                service_endpoint=f"http://127.0.0.1:{port}",
+            )
+        ],
+    )
+    bare = crypto.encode_did_key(crypto.generate_keypair().public_key())
+    documents: dict[str, object] = {device.did: device.twin_document()}
+
+    async def resolver(did: str) -> object:
+        if did.startswith("did:key:"):
+            return await did_key_resolver(did)
+        return documents.get(did)
+
+    served = device.create_server()
+    serving = uvicorn.Server(uvicorn.Config(served.app, log_level="error"))
+    task = asyncio.create_task(serving.serve(sockets=[sock]))
+    peer = PeerApp(
+        await PeerServer.create(
+            Peer(did="did:web:peer.example", signing_key=crypto.generate_keypair())
+        ),
+        resolver=resolver,
+    )
+    heard: list[str] = []
+
+    @peer.on(QuoteRequest)
+    async def handle(request: QuoteRequest, mail: Envelope) -> None:
+        heard.append(mail.issuer_did)
+
+    try:
+        while not serving.started:
+            await asyncio.sleep(0.01)
+        await peer.follow(device.did)  # no firehose given: the DID says where
+        async with asyncio.timeout(5):
+            while not heard:
+                ask = QuoteRequest(context_id=generate_tid(), pair="a reading")
+                await served.put_record(QuoteRequest.nsid, generate_tid(), ask)
+                await asyncio.sleep(0.05)
+        assert set(heard) == {device.did}
+        with pytest.raises(ValueError, match="names no repo host"):
+            await peer.follow(bare)  # a did:key's document says nothing of where
+    finally:
+        await peer.aclose()
         serving.should_exit = True
         await task

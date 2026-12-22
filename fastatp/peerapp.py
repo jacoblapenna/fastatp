@@ -1414,6 +1414,25 @@ class PeerApp:
             return att
         return None
 
+    async def _firehose_of(self, producer_did: str) -> str:
+        """Where ``producer_did``'s repo is followed, from its DID alone: the
+        firehose its document's ``#atproto_pds`` service points to, the
+        document read with this app's resolver (a strict one checks it
+        against its chain first)."""
+        from fastatp import _core
+        from fastatp.did.document import DIDDocument
+
+        document = await self._channel_resolver()(producer_did)
+        if isinstance(document, DIDDocument):
+            document = document._served_json()
+        url = _core.resolve_firehose_url(document, producer_did) if document else None
+        if url is None:
+            raise ValueError(
+                f"{producer_did}'s DID document names no repo host (no #atproto_pds "
+                "service): give its firehose_url or a source"
+            )
+        return url
+
     def _channel_resolver(self) -> Any:
         if self.resolver is not None:
             return self.resolver
@@ -1521,6 +1540,14 @@ class PeerApp:
         so a caller can safely emit immediately after and not race the reply.
         Idempotent: following an already-followed producer is a no-op.
 
+        With neither ``source`` nor ``firehose_url``, the producer is found
+        from its DID alone: its DID document, read with this app's resolver
+        (a strict one checks it against its chain first), names its repo
+        host as an ``#atproto_pds`` service, and the follow reads the
+        firehose there. A document that cannot be had raises the
+        resolver's :class:`DIDError`; one that names no repo host (a
+        ``did:key``) raises ``ValueError``: give its firehose then.
+
         ``newer_than`` refuses any state of the producer's repo older than
         it, from the first event on. A follow keeps what it holds in
         memory, so one begun after a restart holds nothing and would take
@@ -1596,10 +1623,7 @@ class PeerApp:
             )
         if source is None:
             if firehose_url is None:
-                raise ValueError(
-                    "follow needs a source or a firehose_url (DID-document firehose "
-                    "discovery is not implemented; pass firehose_url explicitly)"
-                )
+                firehose_url = await self._firehose_of(producer_did)
             source = WebSocketFrameSource(firehose_url, start_cursor)
         mirror = RepoMirror(
             producer_did,
