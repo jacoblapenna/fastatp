@@ -70,6 +70,8 @@ resolver.
   into its own repo, which the strict peers follow. A personal peer on a
   home network is its own host and can reasonably be that peer; strict
   app peers hang off it by delegation.
-- Examples that read wider atproto (`examples/bluesky_peer`) name a
-  non-strict resolver and say why. The README and `docs/TOPOLOGIES.md`
-  say the default out loud.
+- An example that reads wider atproto names a non-strict resolver and
+  says why. None does today: `examples/bluesky_peer` publishes and
+  resolves nobody else, and the hub-and-spoke and device fleet examples
+  now rely on the strict default. The README says the default out loud,
+  and so will `docs/TOPOLOGIES.md` when it lands.

@@ -724,11 +724,11 @@ class PeerApp:
         self.reconciler = reconciler
         # with none named, the app resolves as its peer does: by default a
         # strict continuity resolver (ADR 0014)
-        self.resolver = (
-            resolver
-            or (reconciler.resolver if reconciler else None)
-            or getattr(self.peer, "resolver", None)
-        )
+        if resolver is None and reconciler is not None:
+            resolver = reconciler.resolver
+        if resolver is None:
+            resolver = getattr(self.peer, "resolver", None)
+        self.resolver = resolver
         # shared WireGuard enforcement interface for private channels:
         # one interface, per-peer allowed-ips — never an interface per channel.
         # None when the app was given neither an interface nor a reconciler:

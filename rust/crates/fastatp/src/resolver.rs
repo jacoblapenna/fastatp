@@ -779,8 +779,10 @@ pub use http::HttpFetch;
 /// FastATP identities it meets, or a [`WebResolver`] to check none.
 #[cfg(feature = "http")]
 pub fn default_resolver() -> Result<ContinuityResolver, FetchError> {
+    // one client for documents and chains, so their connections are shared
+    let fetch = HttpFetch::new()?;
     Ok(ContinuityResolver::new(
-        WebResolver::new(HttpFetch::new()?),
-        HttpFetch::new()?,
+        WebResolver::new(fetch.clone()),
+        fetch,
     ))
 }
