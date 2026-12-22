@@ -39,7 +39,7 @@ async def main() -> None:
     args = ap.parse_args()
 
     state = Path(args.state)
-    identity = await Identity.bootstrap(domain=args.domain, state_dir=state)
+    identity = await Identity.load(state_dir=state)  # made by bootstrap_identity.py
     identity.repo.blobs = SqliteBlobStore(state / "blobs.sqlite")
 
     if args.profile:
