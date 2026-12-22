@@ -7,19 +7,20 @@
 //!
 //! - a neutral **shelf** ([`DidServer`] with shelf intake) that serves
 //!   each user's DID document and continuity chain;
-//! - a [`PeerServer`] with a [`BrowserGate`], hosting each user's repo
-//!   gated with owner pull: the pen that writes it (read from the chain
-//!   head on every knock) and the identity itself (a device speaking for
-//!   it through a delegation record) read it back with no capability
-//!   record, and everyone else is refused;
-//! - two routes of the builder's own:
-//!   - `POST /signup?did=` takes a genesis repo CAR, checks it against
-//!     the chain head's key **from the shelf**, and hosts it;
-//!   - `POST /push-car?did=` takes a pen-signed CAR, checks it against
-//!     the current chain head (a `did:web` repo) or the DID's own key (a
-//!     `did:key` device repo, hosted on its first push), refuses one
-//!     that is not newer than what is held, and replaces the hosted
-//!     state.
+//! - a [`PeerServer`] with a [`BrowserGate`], so a browser's pen is named
+//!   by a signed knock and never a login;
+//! - a [`RepoIntake`] on that server: `POST /push-car?did=` takes a
+//!   peer's whole pen-signed repo as a CAR. The library checks every push
+//!   (signed by the key the shelved chain head names now, or the key a
+//!   `did:key` is; for the right DID; newer than what is held, so a
+//!   replay never rolls the repo back), hosts the repo on its first push,
+//!   frozen and gated with owner pull, and announces every landed push.
+//!   The first push of an identity's genesis repo is its sign-up.
+//!
+//! The one thing the builder writes is its rule, which says which DIDs
+//! this host keeps repos for: its own shelf's identities, and the devices
+//! those identities delegate to. Anything else is refused, so the host is
+//! nobody's free storage.
 //!
 //! The host never holds a user's pen and never signs for one: every
 //! user's repo it hosts is frozen, and every byte of one it serves was
@@ -37,175 +38,47 @@
 //! A fourth argument is a built browser peer bundle (the directory
 //! `scripts/build-wasm.sh` fills) to serve under `/fastatp`.
 
-use std::collections::HashMap;
 use std::error::Error;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::body::Bytes;
-use axum::http::{StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
-use axum::routing::post;
-use fastatp::crypto::{decode_did_key, encode_did_key, AnyPublicKey, Signer, SIGNING_ALGORITHM};
-use fastatp::repo::{Import, Repo, RepoError};
-use fastatp::resolver::signing_key;
+use fastatp::authz::live_delegations;
+use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
+use fastatp::repo::Repo;
 use fastatp::server::{
-    BrowserAssets, BrowserGate, DidServer, DidSource, Documents, Hosting, PeerServer, RepoHandle,
+    AcceptPush, BrowserAssets, BrowserGate, DidServer, Documents, PeerServer, Push, RepoIntake,
 };
 use fastatp::storage::Storage;
+use fastatp::BoxFuture;
 use tokio::net::TcpListener;
 
-/// What the builder runs, and the repos it hosts.
-#[derive(Clone)]
-struct Builder {
-    /// The shelf's documents and chains.
-    shelved: Arc<Documents>,
-    peers: PeerServer,
-    hosted: Arc<Mutex<HashMap<String, RepoHandle>>>,
-}
+/// The builder's rule: an identity on this shelf, or a device that an
+/// identity hosted here delegates to.
+struct Ours(Arc<OnceLock<PeerServer>>);
 
-/// The identity's signing key right now, from the head of its shelved
-/// chain. It is read again on every use, so a rotation (a longer chain put
-/// on the shelf) counts at once and the host never holds on to an old pen.
-///
-/// The chain is found by the DID's last part, so its head must also be the
-/// document of that very DID: a DID of another domain that only ends the
-/// same way is not shelved here, and gets no key.
-fn head_key(shelved: &Documents, twin_did: &str) -> Option<AnyPublicKey> {
-    let slug = twin_did.rsplit(':').next()?;
-    // the table is in memory: this future is ready when it is made
-    let chain = pollster::block_on(shelved.chain(slug)).ok()??;
-    let head = chain.head();
-    let named = head.get("id").and_then(|id| id.as_str());
-    (named == Some(twin_did)).then(|| signing_key(head).ok())?
-}
-
-fn answer(status: StatusCode, body: serde_json::Value) -> Response {
-    let mut response = (status, body.to_string()).into_response();
-    let json = axum::http::HeaderValue::from_static("application/json");
-    response
-        .headers_mut()
-        .insert(axum::http::header::CONTENT_TYPE, json);
-    response
-}
-
-fn refused(status: StatusCode, error: &str) -> Response {
-    answer(status, serde_json::json!({ "error": error }))
-}
-
-fn bad_car(error: &RepoError) -> Response {
-    let body = serde_json::json!({ "error": "BadCar", "message": error.to_string() });
-    answer(StatusCode::BAD_REQUEST, body)
-}
-
-/// The `did` a request names in its query, or nothing.
-fn did_of(uri: &Uri) -> String {
-    let query = uri.query().unwrap_or_default();
-    let mut asked = form_urlencoded::parse(query.as_bytes());
-    let did = asked.find(|(name, _)| name == "did");
-    did.map(|(_, did)| did.into_owned()).unwrap_or_default()
-}
-
-impl Builder {
-    fn handle(&self, did: &str) -> Option<RepoHandle> {
-        let hosted = self.hosted.lock().unwrap_or_else(|p| p.into_inner());
-        hosted.get(did).cloned()
-    }
-
-    /// Host a repo from the first checkpoint its owner pushed, frozen:
-    /// this host never holds the pen.
-    async fn host(&self, did: &str, car: &[u8], key: &AnyPublicKey, hosting: Hosting) -> Response {
-        let repo = match Repo::from_car(did, car, key, Storage::memory()).await {
-            Ok(repo) => repo,
-            Err(error) => return bad_car(&error),
-        };
-        // the server refuses a second repo for one DID: it, and not the
-        // look in `hosted` before this, is what makes a repo hosted once
-        let Ok(handle) = self.peers.register(repo, hosting).await else {
-            return refused(StatusCode::CONFLICT, "AlreadyHosted");
-        };
-        // the first state is announced like every later one
-        if handle.emit_sync().await.is_err() {
-            return refused(StatusCode::SERVICE_UNAVAILABLE, "Unavailable");
-        }
-        let mut hosted = self.hosted.lock().unwrap_or_else(|p| p.into_inner());
-        hosted.insert(did.to_owned(), handle);
-        answer(StatusCode::CREATED, serde_json::json!({ "hosting": did }))
-    }
-
-    /// Connection zero, the host's half: "host this repo I give you".
-    async fn signup(&self, twin_did: &str, car: Bytes) -> Response {
-        if twin_did.is_empty() {
-            return refused(StatusCode::BAD_REQUEST, "MissingDid");
-        }
-        if self.handle(twin_did).is_some() {
-            return refused(StatusCode::CONFLICT, "AlreadyHosted");
-        }
-        // the chain must be on the shelf first
-        let Some(key) = head_key(&self.shelved, twin_did) else {
-            return refused(StatusCode::NOT_FOUND, "NotShelved");
-        };
-        // gated, with owner pull by the chain head's pen: that pen, and
-        // the identity through its delegations, read it back; nobody else
-        let shelved = self.shelved.clone();
-        let hosting = Hosting::gated()
-            .owner_rule(move |repo| head_key(&shelved, repo.did()).map(|key| encode_did_key(&key)));
-        self.host(twin_did, &car, &key, hosting).await
-    }
-
-    /// The example router: pen-signed state in, verified, hosted again.
-    async fn push_car(&self, did: &str, car: Bytes) -> Response {
-        let held = self.handle(did);
-        let key = if did.starts_with("did:key:") {
-            // a device's own repo: the DID is its pen
-            let Ok(key) = decode_did_key(did) else {
-                return refused(StatusCode::BAD_REQUEST, "BadDid");
-            };
-            if held.is_none() {
-                // hosted on its first push, read back by that pen alone
-                let hosting = Hosting::gated().owner_pull();
-                return self.host(did, &car, &key, hosting).await;
+impl AcceptPush for Ours {
+    fn accept<'a>(&'a self, push: &'a Push) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            if push.shelved {
+                return true;
             }
-            key
-        } else {
-            if held.is_none() {
-                return refused(StatusCode::NOT_FOUND, "NotHosted");
-            }
-            let Some(key) = head_key(&self.shelved, did) else {
-                return refused(StatusCode::NOT_FOUND, "NotShelved");
+            let Some(server) = self.0.get() else {
+                return false;
             };
-            key
-        };
-        let Some(handle) = held else {
-            return refused(StatusCode::NOT_FOUND, "NotHosted");
-        };
-        // a signed checkpoint can be replayed, and an older one must never
-        // roll the hosted state back: the head only moves forward
-        let landed = {
-            let mut repo = handle.repo_mut().await;
-            let held_rev = repo.rev().to_owned();
-            let import = Import {
-                verify_key: Some(&key),
-                newer_than: Some(&held_rev),
-                ..Import::default()
-            };
-            repo.import_car(&car, import)
-                .await
-                .map(|()| repo.rev().to_owned())
-        };
-        match landed {
-            Ok(rev) => {
-                // subscribers learn the new head
-                if handle.emit_sync().await.is_err() {
-                    return refused(StatusCode::SERVICE_UNAVAILABLE, "Unavailable");
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_micros() as i64);
+            for did in server.hosts() {
+                let Some(handle) = server.hosted(&did).await else {
+                    continue;
+                };
+                let repo = handle.repo().await;
+                if live_delegations(&repo, now, Some(&did)).contains_key(&push.did) {
+                    return true;
                 }
-                answer(StatusCode::OK, serde_json::json!({ "accepted": rev }))
             }
-            Err(error @ RepoError::StaleCheckpoint { .. }) => {
-                let body = serde_json::json!({ "error": "Stale", "message": error.to_string() });
-                answer(StatusCode::CONFLICT, body)
-            }
-            Err(error) => bad_car(&error),
-        }
+            false
+        })
     }
 }
 
@@ -220,34 +93,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let shelved = Arc::new(Documents::new());
     let shelf = DidServer::new(domain.as_str(), shelved.clone()).shelf(shelved.clone());
 
+    // the rule reads the server it is installed on, made just below
+    let server = Arc::new(OnceLock::new());
+    let intake = RepoIntake::new(shelved).accept(Ours(server.clone()));
+
     // the peer server's own repo is the builder's, signed by the builder
     let pen = Signer::generate(SIGNING_ALGORITHM);
     let own = Repo::create(format!("did:web:{domain}"), pen, Storage::memory()).await?;
     let peers = PeerServer::builder(own)
         .browser_gate(BrowserGate::new())
+        .repo_intake(intake)
         .build();
+    let _ = server.set(peers.clone());
 
-    let builder = Builder {
-        shelved,
-        peers: peers.clone(),
-        hosted: Arc::default(),
-    };
-    let (signing_up, pushing) = (builder.clone(), builder);
-    let mut peer_routes =
-        peers
-            .router()
-            .route(
-                "/signup",
-                post(move |uri: Uri, car: Bytes| async move {
-                    signing_up.signup(&did_of(&uri), car).await
-                }),
-            )
-            .route(
-                "/push-car",
-                post(move |uri: Uri, car: Bytes| async move {
-                    pushing.push_car(&did_of(&uri), car).await
-                }),
-            );
+    let mut peer_routes = peers.router();
     // the page loads the browser peer from the host it talks to: a bundle
     // built from another release than this crate is refused here, at start
     if let Some(bundle) = args.next() {

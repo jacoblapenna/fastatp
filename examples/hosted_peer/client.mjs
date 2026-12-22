@@ -7,7 +7,8 @@
 // copy of EVERY http body it ever sent (the no-secret audit trail):
 //   1. connection zero (client-side): a pen the app minted and keeps, the
 //      paper root, a twin-only genesis
-//   2. shelf the chain; sign up (POST the genesis CAR)
+//   2. shelf the chain; sign up (push the genesis CAR: the host's repo
+//      intake hosts a shelved identity's repo on its first push)
 //   3. write records client-side: content and a delegation for each enrolled
 //      device — then push the pen-signed CAR (the router); device 1 reads its
 //      own repo back as its owner, with no record admitting it; device 2
@@ -105,7 +106,7 @@ await send("shelf-put-chain", `${shelfUrl}/xrpc/dev.fastatp.shelf.putChain`, {
   body: d1.chain_json,
   headers: { "content-type": "application/json" },
 });
-await send("signup", `${peerUrl}/signup?did=${encodeURIComponent(twin)}`, {
+await send("signup", `${peerUrl}/push-car?did=${encodeURIComponent(twin)}`, {
   body: d1.genesis_car,
   headers: CAR,
 });
@@ -142,8 +143,9 @@ await knock("owner-pull-device1", pen1, d1.pen_did);
 
 // each device writes its OWN repo (its DID is its pen); the identity's repo
 // only names it. device 2 creates one, pushes it (the host verifies the CAR
-// against the DID itself and hosts it on first push), reads it back as its
-// owner, and device 1's pen — the identity's main pen — is refused it
+// against the DID itself, and its rule takes a device the identity's repo
+// delegates to, hosting it on first push), reads it back as its owner, and
+// device 1's pen — the identity's main pen — is refused it
 const device2 = await BrowserPeer.create(pen2Did, pen2);
 await device2.put_record(
   "com.example.hosted.note",
