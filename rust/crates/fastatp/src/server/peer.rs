@@ -14,7 +14,7 @@ use fastatp_core::cid::Cid;
 use fastatp_core::crypto::decode_ecdsa_did_key;
 use fastatp_core::dagcbor::{DagCborError, Value};
 use fastatp_core::doorman::{self, Caller, CatchUp, OwnerClaim, Standing, Verdict};
-use fastatp_core::serve::{self, Listing, Refusal, SyncRoute};
+use fastatp_core::serve::{self, Hosted, Listing, Refusal, SyncRoute};
 use fastatp_core::sync::{self, CommitFrame};
 use thiserror::Error;
 
@@ -55,6 +55,9 @@ pub enum PeerServerError {
     /// The primary repo is the peer's own and stays hosted.
     #[error("cannot unregister the primary repo")]
     PrimaryStays,
+    /// The host's DID given to describe the server is not a DID.
+    #[error("the host's DID {0:?} is not a DID")]
+    NotADid(String),
 }
 
 /// Who is asking, and what proved it.
@@ -276,6 +279,8 @@ struct Host {
     expires_at: Option<SystemTime>,
     window: usize,
     stream: Mutex<Stream>,
+    /// The hosting status the last `#account` frame announced.
+    hosted: Mutex<Hosted>,
     announced: async_lock::Mutex<bool>,
     /// Held across a grant or a revocation in this repo: each reads the
     /// live capabilities and then writes, and two must not interleave.
@@ -298,6 +303,7 @@ impl Host {
             expires_at: hosting.expires_at,
             window: hosting.backfill_window.unwrap_or(window),
             stream: Mutex::new(Stream::default()),
+            hosted: Mutex::new(Hosted::active()),
             announced: async_lock::Mutex::new(false),
             authz: async_lock::Mutex::new(()),
             grants,
@@ -314,6 +320,15 @@ impl Host {
         self.stream
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The hosting status the last `#account` frame announced: active
+    /// until one says otherwise.
+    fn hosted(&self) -> Hosted {
+        self.hosted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     fn is_expired(&self, now: SystemTime) -> bool {
@@ -398,6 +413,14 @@ impl Host {
         let seq = repo.advance_seq().await?;
         let body = sync::account_frame_body(&self.did, seq as i64, &now_iso(), active, status);
         self.emit_frame(seq, sync::encode_frame("#account", &body)?);
+        // what getRepoStatus and listRepos answer is what was announced
+        *self
+            .hosted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Hosted {
+            active,
+            reason: status.map(str::to_owned),
+        };
         Ok(())
     }
 
@@ -462,6 +485,8 @@ struct Inner {
     on_refused_read: RwLock<Option<Arc<dyn RefusedReadHandler>>>,
     /// The count every hosted repo moves when who is admitted may change.
     grants: Arc<AtomicU64>,
+    /// The host's own DID, when its operator turned `describeServer` on.
+    host_did: Option<String>,
 }
 
 impl Inner {
@@ -528,6 +553,7 @@ pub struct PeerServerBuilder {
     resolver: Callers,
     tunnel_lookup: Option<Arc<dyn AddressLookup>>,
     gate: Option<BrowserGate>,
+    host_did: Option<String>,
 }
 
 impl PeerServerBuilder {
@@ -597,6 +623,22 @@ impl PeerServerBuilder {
         self
     }
 
+    /// Answer `com.atproto.server.describeServer` with `host_did`, the
+    /// host's own DID, and no domains to make an account under.
+    ///
+    /// A relay asks a host this before it crawls one, and refuses a host
+    /// that does not answer. It is off unless turned on, so a peer that
+    /// never asks a relay to crawl it says nothing about itself; and only
+    /// the operator knows which DID is the host's, so turning it on is
+    /// giving it. The answer is an open read with no login behind it.
+    pub fn describe_server(mut self, host_did: &str) -> Result<Self, PeerServerError> {
+        if fastatp_core::syntax::did(host_did).is_err() {
+            return Err(PeerServerError::NotADid(host_did.to_owned()));
+        }
+        self.host_did = Some(host_did.to_owned());
+        Ok(self)
+    }
+
     /// The server.
     pub fn build(self) -> PeerServer {
         let grants = Arc::new(AtomicU64::new(0));
@@ -617,6 +659,7 @@ impl PeerServerBuilder {
                 gate: self.gate,
                 on_refused_read: RwLock::new(None),
                 grants,
+                host_did: self.host_did,
             }),
         }
     }
@@ -684,6 +727,7 @@ impl PeerServer {
             resolver: Callers::Nobody,
             tunnel_lookup: None,
             gate: None,
+            host_did: None,
         }
     }
 
@@ -1150,10 +1194,16 @@ impl PeerServer {
                 return gate.challenge();
             }
         }
+        if request.path == serve::DESCRIBE_SERVER_PATH {
+            if let Some(host_did) = &self.inner.host_did {
+                return json_answer(&serve::describe_server_body(host_did));
+            }
+        }
         let answer = match serve::sync_route(&request.path) {
             Some(SyncRoute::GetRepo) => self.get_repo(&request).await,
             Some(SyncRoute::ListRepos) => self.list_repos(&request).await,
             Some(SyncRoute::GetLatestCommit) => self.get_latest_commit(&request).await,
+            Some(SyncRoute::GetRepoStatus) => self.get_repo_status(&request).await,
             Some(SyncRoute::GetRecord) => self.get_record(&request).await,
             Some(SyncRoute::GetBlob) => self.get_blob(&request).await,
             Some(SyncRoute::ListBlobs) => self.list_blobs(&request).await,
@@ -1221,6 +1271,7 @@ impl PeerServer {
                 did: did.clone(),
                 head: repo.commit_cid().to_string(),
                 rev: repo.rev().to_owned(),
+                status: host.hosted(),
             };
             visible.insert(did.clone(), listing);
             dids.push(did);
@@ -1236,6 +1287,20 @@ impl PeerServer {
         let repo = host.repo.read().await;
         Ok(json_answer(&serve::latest_commit_body(
             &repo.commit_cid().to_string(),
+            repo.rev(),
+        )))
+    }
+
+    /// Whether the repo is active here, as its last `#account` frame said,
+    /// and its rev while it is. Read through the doorman like the repo's
+    /// other routes: a gated repo's status is its readers' business.
+    async fn get_repo_status(&self, request: &Request) -> Result<Response, Answer> {
+        serve::require(&[("did", request.param("did").is_some())])?;
+        let host = self.readable(request).await?;
+        let repo = host.repo.read().await;
+        Ok(json_answer(&serve::repo_status_body(
+            &host.did,
+            &host.hosted(),
             repo.rev(),
         )))
     }

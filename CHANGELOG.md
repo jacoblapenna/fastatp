@@ -30,6 +30,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
   refuses by name. An
   identity claims a handle with Rust `DocumentBuilder::handle` or Python
   `Identity.pretty_document(handle=)`.
+- A peer server answers the two routes a relay asks a host for. Every
+  repo answers `com.atproto.sync.getRepoStatus`: whether it is active
+  here, as its last `#account` frame said, the reason when not, and its
+  rev while active, read through the doorman like the repo's other
+  routes. `com.atproto.server.describeServer` answers with the host's own
+  DID and no account domains, and only when the operator gives that DID:
+  Rust `PeerServerBuilder::describe_server`, Python
+  `PeerServer(describe_server=)`. A relay running the reference code
+  refuses `requestCrawl` for a host that does not answer it, so the
+  `bluesky_peer` example now turns it on. `listRepos` now says each
+  repo's status the same way, where it always said active.
 
 - A driver can wait for a followed copy to change instead of reading it
   on a timer: Rust `PeerApp::follow_changed` and Python

@@ -14,8 +14,9 @@ use fastatp::dagcbor::Value;
 use fastatp::repo::{Import, Repo, WriteOp};
 use fastatp::server::{
     CallerResolver, Hosting, PeerServer, PeerServerError, Request, ResolvedCaller, Response,
-    Subscription, CAPABILITY_COLLECTION, FIREHOSE_PATH, GET_BLOB_PATH, GET_LATEST_COMMIT_PATH,
-    GET_RECORD_PATH, GET_REPO_PATH, LIST_BLOBS_PATH, LIST_REPOS_PATH,
+    Subscription, CAPABILITY_COLLECTION, DESCRIBE_SERVER_PATH, FIREHOSE_PATH, GET_BLOB_PATH,
+    GET_LATEST_COMMIT_PATH, GET_RECORD_PATH, GET_REPO_PATH, GET_REPO_STATUS_PATH, LIST_BLOBS_PATH,
+    LIST_REPOS_PATH,
 };
 use fastatp::storage::Storage;
 use fastatp::BoxFuture;
@@ -1158,6 +1159,128 @@ fn a_repo_hosted_for_a_time_is_retired_and_its_subscribers_cut() {
             .unwrap();
         assert!(server.hosted(&late_did).await.is_none());
         assert_eq!(server.hosts(), vec![did]);
+    });
+}
+
+#[test]
+fn a_repo_status_says_what_its_account_frame_last_announced() {
+    run(async {
+        let (server, did) = server().await;
+        let primary = server.primary();
+        primary
+            .put_record(NOTE, "one", note("hello"))
+            .await
+            .unwrap();
+        let status = |did: &str| Request::get(GET_REPO_STATUS_PATH).with_query("did", did);
+        let rev = primary.repo().await.rev().to_owned();
+
+        // active, with its rev: what a relay checking the account reads
+        let answer = server.handle(status(&did)).await;
+        assert_eq!(answer.status, 200);
+        assert_eq!(
+            json_body(&answer),
+            serde_json::json!({"did": did, "active": true, "rev": rev})
+        );
+
+        // the host says it is not hosting the account now: the status
+        // follows the frame, with the reason and without the rev, and
+        // listRepos says the same
+        primary
+            .emit_account(false, Some("takendown"))
+            .await
+            .unwrap();
+        assert_eq!(
+            json_body(&server.handle(status(&did)).await),
+            serde_json::json!({"did": did, "active": false, "status": "takendown"})
+        );
+        let listed = json_body(&server.handle(Request::get(LIST_REPOS_PATH)).await);
+        assert_eq!(listed["repos"][0]["active"], false);
+        assert_eq!(listed["repos"][0]["status"], "takendown");
+        primary.emit_account(true, None).await.unwrap();
+        assert_eq!(
+            json_body(&server.handle(status(&did)).await)["active"],
+            true
+        );
+
+        // a DID not hosted, and no DID at all, are refused as on every route
+        assert_eq!(
+            refusal(&server.handle(status("did:web:absent.example")).await),
+            (
+                404,
+                "RepoNotFound".to_owned(),
+                "no repo 'did:web:absent.example' is served to this caller".to_owned()
+            )
+        );
+        assert_eq!(
+            refusal(&server.handle(Request::get(GET_REPO_STATUS_PATH)).await),
+            (
+                400,
+                "InvalidRequest".to_owned(),
+                "did is required".to_owned()
+            )
+        );
+    });
+}
+
+#[test]
+fn a_gated_repos_status_is_told_only_to_whom_it_admits() {
+    run(async {
+        let (primary, _pen, _storage) = repo().await;
+        let door = Door::default();
+        let server = PeerServer::builder(primary)
+            .caller_resolver(door.clone())
+            .build();
+        let (private, _pen, _storage) = repo().await;
+        let private_did = private.did().to_owned();
+        let handle = server.register(private, Hosting::gated()).await.unwrap();
+        let status = Request::get(GET_REPO_STATUS_PATH).with_query("did", &private_did);
+
+        // a stranger hears what it would hear of a repo not hosted here
+        assert_eq!(server.handle(status.clone()).await.status, 404);
+
+        let bob = "did:web:bob.example";
+        handle
+            .put_record(
+                CAPABILITY_COLLECTION,
+                "bob",
+                capability(bob, &["subscribe"], None),
+            )
+            .await
+            .unwrap();
+        door.is(Some(ResolvedCaller::unscoped(bob)));
+        let answer = server.handle(status).await;
+        assert_eq!(answer.status, 200);
+        assert_eq!(json_body(&answer)["active"], true);
+    });
+}
+
+#[test]
+fn a_host_describes_itself_only_when_its_operator_gives_its_did() {
+    run(async {
+        // off: nothing is served there, as for any path not served
+        let (server, _did) = server().await;
+        let quiet = server.handle(Request::get(DESCRIBE_SERVER_PATH)).await;
+        assert_eq!(quiet.status, 404);
+
+        // on: the host's own DID, and no domains to make an account under
+        let (described, _pen, _storage) = repo().await;
+        let server = PeerServer::builder(described)
+            .describe_server("did:web:host.example")
+            .unwrap()
+            .build();
+        let answer = server.handle(Request::get(DESCRIBE_SERVER_PATH)).await;
+        assert_eq!(answer.status, 200);
+        assert_eq!(
+            json_body(&answer),
+            serde_json::json!({"did": "did:web:host.example", "availableUserDomains": []})
+        );
+
+        // a DID that is not one is refused when it is given
+        let (refused, _pen, _storage) = repo().await;
+        assert!(matches!(
+            PeerServer::builder(refused).describe_server("host.example"),
+            Err(PeerServerError::NotADid(given)) if given == "host.example"
+        ));
     });
 }
 

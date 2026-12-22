@@ -2,10 +2,15 @@
 
 A FastATP peer as a readable, indexable member of the live atproto network:
 crawled by a Relay, indexed by the AppView, rendered by bsky.app as an
-ordinary account — with **zero custodial machinery**. No
-`com.atproto.server.*`, no OAuth, no sessions, no shared secrets. The
-relay's read path is unauthenticated by design; membership needs no auth
-substrate, only a sync surface that actually conforms (Gates 14–15).
+ordinary account — with **zero custodial machinery**. No account
+creation, no OAuth, no sessions, no shared secrets. The relay's read path
+is unauthenticated by design; membership needs no auth substrate, only a
+sync surface that actually conforms (Gates 14–15) and one open read about
+the host: `com.atproto.server.describeServer`, which a relay asks before it
+crawls a host and which answers with the host's DID and an empty
+`availableUserDomains` list (no account can be made here). A `PeerServer`
+leaves it off unless given the host's DID; this example asks a relay to
+crawl it, so `peer.py` turns it on (`describe_server=` the persona's DID).
 
 The demo sentence this example makes true:
 
@@ -90,6 +95,10 @@ python request_crawl.py --relay <the-relay-you-chose> --hostname YOUR-TUNNEL-HOS
 ```
 
 An unauthenticated POST of your hostname. That is the entire "signup".
+The relay first asks your host `describeServer` (answered because
+`peer.py` turned it on) and refuses the crawl if it gets no answer; later
+it may ask `com.atproto.sync.getRepoStatus` about the account, which every
+FastATP peer answers.
 
 ### 5. Post
 
