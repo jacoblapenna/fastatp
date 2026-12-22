@@ -82,7 +82,10 @@ pub enum HandleError {
         reason: String,
     },
     /// The document resolved for a DID is another DID's.
-    #[error("the document resolved for {did} is {found:?}'s")]
+    #[error(
+        "the document resolved for {did} has id {}, not {did}",
+        found.as_deref().unwrap_or("none")
+    )]
     NotTheDocument {
         /// The DID resolved.
         did: String,

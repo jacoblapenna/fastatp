@@ -18,6 +18,7 @@ the Rust crate's ``handle::HandleResolver``.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 
 import dns.asyncresolver
@@ -77,10 +78,14 @@ class HandleResolver:
 
     A handle is a name somebody else chose, and resolving it is a DNS
     question and an HTTPS GET to the host it names. ``timeout`` bounds the
-    GET, and at most 8 KiB of its answer is read; a DNS lookup takes as long
-    as the system's resolver configuration allows (pass your own ``dns`` to
-    bound it otherwise). ``host_policy`` (host -> bool) says which handles
-    may be asked over HTTPS; one it refuses is asked of DNS alone.
+    whole GET, its body included, and at most 8 KiB of the answer is read; a
+    DNS lookup takes as long as the system's resolver configuration allows
+    (pass your own ``dns`` to bound it otherwise). ``host_policy`` (host ->
+    bool) says which handles may be asked over HTTPS; one it refuses is
+    asked of DNS alone. It sees the handle, a name, and not the address the
+    name points at, which can be anywhere, a private one included: refuse
+    names with it, and keep the GET from private addresses at the network
+    if it matters.
     """
 
     def __init__(
@@ -110,8 +115,12 @@ class HandleResolver:
             self._client = None
 
     async def _well_known(self, url: str) -> tuple[int, bytes]:
-        """The status and body of a GET, reading at most ``_MAX_BODY`` bytes."""
-        async with self._get_client().stream("GET", url, timeout=self._timeout) as response:
+        """The status and body of a GET, reading at most ``_MAX_BODY`` bytes,
+        all within ``timeout``: a server that trickles its answer is cut off."""
+        async with (
+            asyncio.timeout(self._timeout),
+            self._get_client().stream("GET", url, timeout=self._timeout) as response,
+        ):
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 body += chunk
@@ -144,6 +153,9 @@ class HandleResolver:
         else:
             try:
                 status, body = await self._well_known(url)
+            except TimeoutError:
+                unreachable = True
+                tried.append(f"{url}: no answer within {self._timeout} s")
             except (httpx.HTTPError, _TooLong) as exc:
                 unreachable = True
                 tried.append(f"{url}: {exc}")

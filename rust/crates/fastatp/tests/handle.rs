@@ -256,13 +256,15 @@ async fn a_lookup_that_could_not_ask_is_unreachable_not_absent() {
 #[tokio::test]
 async fn a_host_the_policy_refuses_is_asked_of_dns_alone() {
     let fetch = web(&[(WELL_KNOWN, 200, "did:web:alice.com")]);
+    let lookup = dns(&[]);
     let handles = HandleResolver::new(documents(&[(ALICE, &["alice.com"])]), fetch.clone())
-        .dns(dns(&[]))
+        .dns(lookup.clone())
         .host_policy(|host| host != "alice.com");
     let error = handles.resolve("alice.com").await.unwrap_err();
     assert!(error.is_not_found(), "{error}");
     assert!(error.to_string().contains("host policy"), "{error}");
     assert!(fetch.asked.lock().unwrap().is_empty());
+    assert_eq!(*lookup.asked.lock().unwrap(), vec!["_atproto.alice.com"]);
 }
 
 #[tokio::test]

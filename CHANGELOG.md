@@ -26,7 +26,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   one the package names: Python asks it by default (dnspython, now a
   dependency), and Rust when given `.dns(handle::SystemDns::new()?)` (the
   `http` feature, on hickory-resolver). Either lookup can be replaced, and
-  a host policy can keep the HTTPS GET from hosts a builder refuses. An
+  the resolver's `host_policy` keeps its HTTPS GET from the hosts it
+  refuses by name. An
   identity claims a handle with Rust `DocumentBuilder::handle` or Python
   `Identity.pretty_document(handle=)`.
 

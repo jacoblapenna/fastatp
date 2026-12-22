@@ -143,8 +143,8 @@ type HostPolicy = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 /// bounded by the [`Fetch`] (`HttpFetch` gives a request ten seconds and
 /// reads at most eight megabytes; `HttpFetch::with_timeout` and
 /// `max_body` tighten it) and by the [`TxtLookup`] (`SystemDns` keeps to
-/// the system's resolver configuration). To refuse some hosts, a private
-/// address or this machine, give a [`host_policy`](Self::host_policy).
+/// the system's resolver configuration). To refuse some hosts by name,
+/// give a [`host_policy`](Self::host_policy).
 #[derive(Clone)]
 pub struct HandleResolver {
     resolver: Arc<dyn Resolver>,
@@ -178,6 +178,11 @@ impl HandleResolver {
     /// Ask HTTPS only of the handles `allowed` says yes to; a handle it
     /// refuses is asked of DNS alone. DNS is asked of the system's own
     /// servers, so the policy does not cover it.
+    ///
+    /// The policy sees the handle, a name, and not the address that name
+    /// points at: a name can point anywhere, a private address included.
+    /// Refuse names here (`localhost`, a name of your own network), and
+    /// keep the GET from private addresses at the network if it matters.
     pub fn host_policy(mut self, allowed: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
         self.host_policy = Some(Arc::new(allowed));
         self

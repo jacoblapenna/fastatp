@@ -3,6 +3,8 @@ DID's document claims the handle back (fastatp.did.handle)."""
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -193,15 +195,34 @@ async def test_an_answer_too_long_to_be_a_did_is_not_read_whole() -> None:
 
 async def test_a_host_the_policy_refuses_is_asked_of_dns_alone() -> None:
     client, asked = web({WELL_KNOWN: (200, "did:web:alice.com")})
+    dns = Dns()
     handles = HandleResolver(
         documents({ALICE: ["alice.com"]}),
-        dns=Dns(),
+        dns=dns,
         client=client,
         host_policy=lambda host: host != "alice.com",
     )
     with pytest.raises(HandleNotFound, match="host policy"):
         await handles.resolve("alice.com")
     assert asked == []
+    assert dns.asked == ["_atproto.alice.com"]
+
+
+async def test_an_answer_that_trickles_past_the_timeout_is_cut_off() -> None:
+    async def slowly():
+        yield b"did:web:"
+        await asyncio.sleep(5)
+        yield b"alice.com"
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=slowly())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    handles = HandleResolver(
+        documents({ALICE: ["alice.com"]}), dns=None, client=client, timeout=0.2
+    )
+    with pytest.raises(HandleUnreachable, match="no answer within"):
+        await handles.resolve("alice.com")
 
 
 async def test_a_document_for_another_did_claims_nothing() -> None:
