@@ -68,6 +68,9 @@ def test_a_legacy_blob_is_written_back_as_it_was_read():
         assert written == read
         datamodel.from_json({"blob": written})
         assert Blob.model_validate(legacy).size == -1
+    legacy = Blob.model_validate({"cid": LINK, "mimeType": "a/b"})
+    assert legacy.model_dump(by_alias=True, exclude={"ref"}) == {"mimeType": "a/b"}
+    assert legacy.model_dump(include={"mime_type"}) == {"mime_type": "a/b"}
 
 
 @pytest.mark.parametrize("size", [-1.0, "-1"], ids=["float", "string"])

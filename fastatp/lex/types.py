@@ -509,7 +509,15 @@ class Blob(BaseModel):
         written = handler(self)
         if not self._legacy:
             return written
-        return {"cid": self.ref.ref, "mimeType": self.mime_type}
+        # the legacy shape, keeping what the caller asked for: the fields
+        # it included and the names (alias or not) it chose
+        legacy: dict[str, Any] = {}
+        for name, value in written.items():
+            if name == "ref":
+                legacy["cid"] = self.ref.ref
+            elif name in ("mimeType", "mime_type"):
+                legacy[name] = value
+        return legacy
 
     def model_post_init(self, __context: Any) -> None:
         if self.type != "blob":

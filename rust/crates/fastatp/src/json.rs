@@ -47,9 +47,15 @@ pub fn to_value(json: &serde_json::Value) -> Result<Value, JsonError> {
 }
 
 fn read(json: &serde_json::Value, depth: usize) -> Result<Value, JsonError> {
-    if depth > MAX_DEPTH {
-        return Err(JsonError::TooDeep);
-    }
+    // only an array or an object is a level, as the reference counts: a
+    // scalar, or a `$bytes` or `$link` object, at the bottom adds none
+    let too_deep = || {
+        if depth > MAX_DEPTH {
+            Err(JsonError::TooDeep)
+        } else {
+            Ok(())
+        }
+    };
     let to_value = |json: &serde_json::Value| read(json, depth + 1);
     Ok(match json {
         serde_json::Value::Null => Value::Null,
@@ -60,6 +66,7 @@ fn read(json: &serde_json::Value, depth: usize) -> Result<Value, JsonError> {
         ),
         serde_json::Value::String(s) => Value::from(s.as_str()),
         serde_json::Value::Array(items) => {
+            too_deep()?;
             Value::Array(items.iter().map(to_value).collect::<Result<_, _>>()?)
         }
         serde_json::Value::Object(entries) => {
@@ -93,6 +100,7 @@ fn read(json: &serde_json::Value, depth: usize) -> Result<Value, JsonError> {
                     Some(_) => {}
                 }
             }
+            too_deep()?;
             let mut fields = Vec::with_capacity(entries.len());
             for (key, item) in entries {
                 fields.push((key.clone(), to_value(item)?));
@@ -188,14 +196,20 @@ mod tests {
 
     #[test]
     fn nesting_past_the_data_models_limit_is_refused() {
-        let nested = |levels: usize| {
-            (0..levels).fold(serde_json::json!(1), |inner, _| serde_json::json!([inner]))
+        // `levels` arrays around `leaf`: the outermost is at depth 0
+        let nested = |levels: usize, leaf: serde_json::Value| {
+            (0..levels).fold(leaf, |inner, _| serde_json::json!([inner]))
         };
-        assert!(to_value(&nested(MAX_DEPTH)).is_ok());
-        assert!(matches!(
-            to_value(&nested(MAX_DEPTH + 1)),
-            Err(JsonError::TooDeep)
-        ));
+        let link = serde_json::json!({"$link": Cid::from_raw(b"x").to_string()});
+        let bytes = serde_json::json!({"$bytes": "AQ"});
+        // a leaf at the bottom adds no level, as the reference counts
+        for leaf in [serde_json::json!(1), link, bytes] {
+            assert!(to_value(&nested(MAX_DEPTH + 1, leaf.clone())).is_ok());
+            assert!(matches!(
+                to_value(&nested(MAX_DEPTH + 2, leaf)),
+                Err(JsonError::TooDeep)
+            ));
+        }
     }
 
     #[test]
