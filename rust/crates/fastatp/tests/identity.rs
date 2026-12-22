@@ -1237,3 +1237,77 @@ fn a_recovery_interrupted_before_the_head_was_re_signed_is_finished_by_load() {
         assert!(!loaded.repo().commit().verify(&old_pen));
     });
 }
+
+// an identity minted under its slug alone: the slug DID is the DID, and
+// the state directory, rotation and recovery work as for any other
+#[test]
+fn a_shelved_identity_mints_reopens_rotates_and_recovers() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let mut identity = web(&old).shelved(true).bootstrap().await.unwrap();
+        let did = identity.did().to_owned();
+        let chain = identity.chain().unwrap();
+        assert_eq!(did, chain.twin_did().unwrap());
+        assert!(did.starts_with("did:web:alice.example:"));
+        // one DID, one document: the head of its chain
+        let head = identity.twin_document().unwrap();
+        assert_eq!(head.get("id").and_then(Value::as_str), Some(did.as_str()));
+        assert!(matches!(
+            identity.pretty_document().unwrap_err(),
+            IdentityError::Shelved(_)
+        ));
+        assert_eq!(identity.repo().did(), did);
+        identity
+            .repo_mut()
+            .put_record(NOTE, "a", note("before"))
+            .await
+            .unwrap();
+        let first_cold = identity.take_rotation_private_key().unwrap();
+        drop(identity);
+
+        // reopened: bootstrap loads what is there, whatever it is asked to mint
+        for shelved in [false, true] {
+            let again = web(&old).shelved(shelved).bootstrap().await.unwrap();
+            assert_eq!(again.did(), did);
+        }
+
+        // rotated: the page is the same DID under a new pen
+        let mut again = web(&old).load().await.unwrap();
+        let (second_cold, second_did) = cold_key();
+        again
+            .rotate(
+                Signer::generate(SIGNING_ALGORITHM),
+                &first_cold,
+                &[second_did],
+            )
+            .await
+            .unwrap();
+        assert_eq!(again.did(), did);
+        let held = again.chain().unwrap().clone();
+        held.verify().unwrap();
+        assert_eq!(held.twin_did().unwrap(), did);
+        drop(again);
+
+        // recovered onto a new pen, with the pen gone
+        bring_without_pen(&old, &new);
+        let (_, next) = cold_key();
+        let recovered = web(&new).recover(&second_cold, &[next]).await.unwrap();
+        assert_eq!(recovered.did(), did);
+        extends(&held, recovered.chain().unwrap());
+        assert_eq!(recovered.chain().unwrap().pages.len(), 3);
+        assert_eq!(
+            recovered.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("before"))
+        );
+        drop(recovered);
+        assert_eq!(web(&new).load().await.unwrap().did(), did);
+
+        let none = Identity::builder()
+            .state_dir(dir.path().join("none"))
+            .shelved(true)
+            .bootstrap()
+            .await;
+        assert!(matches!(none.unwrap_err(), IdentityError::Missing(_)));
+    });
+}
