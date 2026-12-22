@@ -24,7 +24,7 @@ from fastatp.crypto import (
     as_signer,
 )
 from fastatp.did.document import DIDDocument
-from fastatp.did.resolver import DIDResolver, chain, web_resolver
+from fastatp.did.resolver import DIDResolver, chain, default_resolver
 from fastatp.exceptions import (
     DIDNotFound,
     LexiconValidationError,
@@ -93,8 +93,8 @@ class Peer:
     """Symmetric participant: a DID, optionally a signing key, a resolver.
 
     ``did`` + ``signing_key`` let the peer own repos (``PeerServer`` hosts
-    them); ``resolver`` (default: ``web_resolver``) lets it verify other
-    peers' records. Either side can be omitted.
+    them); ``resolver`` (default: ``default_resolver``, strict continuity, ADR
+    0014) lets it verify other peers' records. Either side can be omitted.
 
     ``accept_algorithms`` names the record-signing algorithms this peer
     accepts when it verifies (:func:`fastatp.crypto.accepted_algorithms`):
@@ -118,7 +118,7 @@ class Peer:
         # a private key or any Signer (a TPM, an HSM, a secure element): the
         # pen is a handle, and where it lives is a deployment property
         self.signer: Signer | None = as_signer(signing_key) if signing_key is not None else None
-        self.resolver: DIDResolver = resolver if resolver is not None else web_resolver
+        self.resolver: DIDResolver = resolver if resolver is not None else default_resolver
         self.authorize = authorize
 
     # --- producing ------------------------------------------------------------
