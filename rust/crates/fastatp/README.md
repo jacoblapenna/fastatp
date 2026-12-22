@@ -15,7 +15,9 @@ DID publishes, and storage for it: SQLite built in, memory for tests, or
 your own database behind three small traits. Resolvers turn a DID into
 the document that names its keys (`did:key`, `did:plc` and `did:web`;
 wrap a resolver in `ContinuityResolver` to have a `did:web`'s continuity
-chain checked), and a DID server serves a peer's documents and chain. A
+chain checked), a handle resolver turns a name such as `alice.com` into
+its DID only when the domain and the DID's document agree, and a DID
+server serves a peer's documents and chain. A
 peer server hosts repos and serves them over the `com.atproto.sync`
 routes and a firehose, with the doorman deciding who reads a gated one.
 A mirror keeps a verified copy of another peer's repo from the frames
@@ -122,7 +124,7 @@ resolves, serves and has typed records with nothing else to choose:
 | --- | --- |
 | `derive` | `#[derive(Lexicon)]`, `LexiconObject` and `LexiconUnion`: a struct as a record type. Compiles the macro crate, which is Rust alone |
 | `sqlite` | `Storage::sqlite`, the built-in durable storage, with SQLite compiled in |
-| `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls; `source::WebSocketSource`, a WebSocket client to follow a firehose, on tokio-tungstenite; `app::PeerApp`, which follows with it |
+| `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls; `handle::SystemDns`, a DNS TXT lookup for handles over the system's own resolver, on hickory-resolver; `source::WebSocketSource`, a WebSocket client to follow a firehose, on tokio-tungstenite; `app::PeerApp`, which follows with it |
 | `axum` | `DidServer::router()`, `PeerServer::router()` and `BrowserAssets::router()`: a server as an `axum::Router`, the firehose a WebSocket |
 
 `http` and `axum` run on tokio. The application still starts the runtime

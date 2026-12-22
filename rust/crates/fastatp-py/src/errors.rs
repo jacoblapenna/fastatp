@@ -13,6 +13,7 @@ use fastatp_core::continuity::ContinuityError;
 use fastatp_core::crypto::CryptoError as CoreCryptoError;
 use fastatp_core::dagcbor::DagCborError;
 use fastatp_core::dagcbor::Value;
+use fastatp_core::handle::HandleError as CoreHandleError;
 use fastatp_core::mst::MstError;
 use fastatp_core::plc::PlcError;
 use fastatp_core::repo::ProofError;
@@ -41,6 +42,9 @@ import_exception!(fastatp.exceptions, CommitTooLarge);
 import_exception!(fastatp.exceptions, MalformedTree);
 import_exception!(fastatp.exceptions, SignatureInvalid);
 import_exception!(fastatp.exceptions, FirehoseErrorFrame);
+import_exception!(fastatp.exceptions, HandleError);
+import_exception!(fastatp.exceptions, HandleNotFound);
+import_exception!(fastatp.exceptions, HandleNotClaimed);
 
 /// A core error on its way to Python.
 pub enum Error {
@@ -59,6 +63,13 @@ pub enum Error {
     Sync(SyncError),
     Proof(ProofError),
     Resolve(ResolveError),
+    Handle(CoreHandleError),
+}
+
+impl From<CoreHandleError> for Error {
+    fn from(error: CoreHandleError) -> Self {
+        Error::Handle(error)
+    }
 }
 
 impl From<ResolveError> for Error {
@@ -519,6 +530,11 @@ impl From<Error> for PyErr {
             Error::Sync(error) => sync_error(error),
             Error::Proof(error) => proof_error(error),
             Error::Resolve(error) => resolve_error(error),
+            Error::Handle(error) => match error {
+                CoreHandleError::NotFound { .. } => HandleNotFound::new_err(error.to_string()),
+                CoreHandleError::NotClaimed { .. } => HandleNotClaimed::new_err(error.to_string()),
+                _ => HandleError::new_err(error.to_string()),
+            },
         }
     }
 }

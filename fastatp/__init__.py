@@ -6,6 +6,7 @@ from fastatp import exceptions
 from fastatp.authz.attestation import Attestation
 from fastatp.crypto import Signer, SoftwareSigner
 from fastatp.did.document import DIDDocument, build_did_document
+from fastatp.did.handle import HandleResolver
 from fastatp.did.plc import PLCResolver
 from fastatp.did.resolver import (
     ContinuityResolver,
@@ -20,6 +21,7 @@ from fastatp.exceptions import (
     DIDNotFound,
     DIDResolutionTimeout,
     FastATPError,
+    HandleError,
     HeadMoved,
     LexiconError,
     LexiconExportError,
@@ -59,6 +61,8 @@ __all__ = [
     "Envelope",
     "FastATPError",
     "FollowStatus",
+    "HandleError",
+    "HandleResolver",
     "HeadMoved",
     "Identity",
     "Lexicon",

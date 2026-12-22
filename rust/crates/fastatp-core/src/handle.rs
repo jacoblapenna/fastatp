@@ -1,0 +1,320 @@
+//! What a handle resolver decides: which name to look up, which answers
+//! count, and whether a DID document claims the handle back.
+//!
+//! A handle is a domain name that points at a DID, two ways: a DNS TXT
+//! record at `_atproto.<handle>` holding `did=<did>`, or an HTTPS answer at
+//! `https://<handle>/.well-known/atproto-did` whose body is the DID. Either
+//! direction alone proves nothing. The name says which DID; the DID's own
+//! document must list `at://<handle>` in `alsoKnownAs` before the handle is
+//! that DID's. Anyone can point their domain at someone's DID, so only the
+//! claim back from the document makes it so.
+//!
+//! This module never looks anything up: the lookups are the caller's, and
+//! it reads what came back.
+
+use crate::dagcbor::Value;
+use crate::syntax;
+
+/// The top-level domains a handle may never end in: they are reserved,
+/// local or not reachable from the public internet. `.test` is allowed,
+/// for development.
+pub const DISALLOWED_TLDS: &[&str] = &[
+    "alt",
+    "arpa",
+    "example",
+    "internal",
+    "invalid",
+    "local",
+    "localhost",
+    "onion",
+];
+
+/// Why a handle did not resolve to a DID.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HandleError {
+    /// Not the syntax of a handle.
+    #[error("{handle:?} is not a handle: {reason}")]
+    Syntax {
+        /// The handle as given.
+        handle: String,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// A top-level domain no handle may use.
+    #[error("{handle:?} ends in .{tld}, which no handle may use")]
+    DisallowedTld {
+        /// The handle, normalized.
+        handle: String,
+        /// The top-level domain.
+        tld: String,
+    },
+    /// The DNS records name more than one DID.
+    #[error("the TXT records at {name} name more than one DID")]
+    Ambiguous {
+        /// The name looked up.
+        name: String,
+    },
+    /// An answer that names something other than a DID.
+    #[error("{at} answered {answer:?}, which is not a DID")]
+    NotADid {
+        /// Where the answer came from: a DNS name or a URL.
+        at: String,
+        /// What it answered.
+        answer: String,
+    },
+    /// Neither DNS nor HTTPS named a DID for the handle.
+    #[error("no DID is named for {handle}: {reason}")]
+    NotFound {
+        /// The handle, normalized.
+        handle: String,
+        /// What each lookup answered.
+        reason: String,
+    },
+    /// The handle names a DID whose document does not claim it back.
+    #[error("{handle} names {did}, but its document does not claim at://{handle}")]
+    NotClaimed {
+        /// The handle, normalized.
+        handle: String,
+        /// The DID the handle named.
+        did: String,
+    },
+}
+
+/// The handle in the form it is compared in: surrounding space and one
+/// leading `@` dropped, lower-cased, of handle syntax and not on a
+/// disallowed top-level domain.
+pub fn normalize(handle: &str) -> Result<String, HandleError> {
+    let trimmed = handle.trim();
+    let bare = trimmed.strip_prefix('@').unwrap_or(trimmed);
+    let lowered = bare.to_ascii_lowercase();
+    syntax::handle(&lowered).map_err(|error| HandleError::Syntax {
+        handle: handle.to_owned(),
+        reason: error.0,
+    })?;
+    let tld = lowered.rsplit('.').next().unwrap_or_default();
+    if DISALLOWED_TLDS.contains(&tld) {
+        return Err(HandleError::DisallowedTld {
+            tld: tld.to_owned(),
+            handle: lowered,
+        });
+    }
+    Ok(lowered)
+}
+
+/// The DNS name whose TXT records point a handle at a DID.
+pub fn dns_name(handle: &str) -> String {
+    format!("_atproto.{handle}")
+}
+
+/// The URL whose body points a handle at a DID.
+pub fn well_known_url(handle: &str) -> String {
+    format!("https://{handle}/.well-known/atproto-did")
+}
+
+/// The DID the TXT records at `name` point at, if they point at one.
+///
+/// Only records starting `did=` count, and others are ignored. Several
+/// records naming the same DID are one answer; naming two is
+/// [`HandleError::Ambiguous`].
+pub fn did_from_txt(name: &str, records: &[String]) -> Result<Option<String>, HandleError> {
+    let mut found: Option<String> = None;
+    for record in records {
+        let Some(did) = record.strip_prefix("did=") else {
+            continue;
+        };
+        let did = did.trim();
+        if syntax::did(did).is_err() {
+            return Err(HandleError::NotADid {
+                at: name.to_owned(),
+                answer: did.to_owned(),
+            });
+        }
+        match &found {
+            Some(seen) if seen != did => {
+                return Err(HandleError::Ambiguous {
+                    name: name.to_owned(),
+                })
+            }
+            _ => found = Some(did.to_owned()),
+        }
+    }
+    Ok(found)
+}
+
+/// The DID an HTTPS answer at `url` points at: `None` unless the status is
+/// 2xx; the body, with surrounding whitespace dropped, must be a DID.
+pub fn did_from_well_known(
+    url: &str,
+    status: u16,
+    body: &[u8],
+) -> Result<Option<String>, HandleError> {
+    if !(200..300).contains(&status) {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(body);
+    let did = text.trim();
+    if syntax::did(did).is_err() {
+        return Err(HandleError::NotADid {
+            at: url.to_owned(),
+            answer: did.chars().take(256).collect(),
+        });
+    }
+    Ok(Some(did.to_owned()))
+}
+
+/// The handles a DID document claims: each `alsoKnownAs` entry of the form
+/// `at://<handle>`, normalized. An entry that is not a handle is skipped.
+pub fn claimed_handles(document: &Value) -> Vec<String> {
+    let Value::Map(fields) = document else {
+        return Vec::new();
+    };
+    let Some((_, Value::Array(names))) = fields.iter().find(|(key, _)| key == "alsoKnownAs") else {
+        return Vec::new();
+    };
+    names
+        .iter()
+        .filter_map(|name| match name {
+            Value::String(text) => text.strip_prefix("at://"),
+            _ => None,
+        })
+        .filter_map(|handle| normalize(handle).ok())
+        .collect()
+}
+
+/// Whether a DID document claims `handle` (normalized) back.
+pub fn document_claims(document: &Value, handle: &str) -> bool {
+    claimed_handles(document)
+        .iter()
+        .any(|claimed| claimed == handle)
+}
+
+/// Check that `document`, the document of `did`, claims `handle` back:
+/// the last step of resolving a handle.
+pub fn check_claim(document: &Value, handle: &str, did: &str) -> Result<(), HandleError> {
+    if document_claims(document, handle) {
+        Ok(())
+    } else {
+        Err(HandleError::NotClaimed {
+            handle: handle.to_owned(),
+            did: did.to_owned(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(aka: &[&str]) -> Value {
+        Value::map(vec![(
+            "alsoKnownAs",
+            Value::Array(aka.iter().map(|s| Value::String((*s).to_owned())).collect()),
+        )])
+    }
+
+    #[test]
+    fn a_handle_is_compared_lower_cased_and_without_its_at() {
+        assert_eq!(
+            normalize(" @Alice.Example.COM ").unwrap(),
+            "alice.example.com"
+        );
+        assert_eq!(normalize("bob.test").unwrap(), "bob.test");
+    }
+
+    #[test]
+    fn a_reserved_top_level_domain_is_never_a_handle() {
+        for tld in DISALLOWED_TLDS {
+            let error = normalize(&format!("alice.{tld}")).unwrap_err();
+            assert!(matches!(error, HandleError::DisallowedTld { .. }), "{tld}");
+        }
+        assert!(matches!(
+            normalize("not a handle").unwrap_err(),
+            HandleError::Syntax { .. }
+        ));
+    }
+
+    #[test]
+    fn only_did_records_count_and_two_dids_are_ambiguous() {
+        let name = dns_name("alice.com");
+        assert_eq!(name, "_atproto.alice.com");
+        let records = vec![
+            "v=spf1 -all".to_owned(),
+            "did=did:web:alice.com".to_owned(),
+            "did=did:web:alice.com".to_owned(),
+        ];
+        assert_eq!(
+            did_from_txt(&name, &records).unwrap().as_deref(),
+            Some("did:web:alice.com")
+        );
+        assert_eq!(did_from_txt(&name, &["other".to_owned()]).unwrap(), None);
+        let two = vec![
+            "did=did:web:a.com".to_owned(),
+            "did=did:web:b.com".to_owned(),
+        ];
+        assert!(matches!(
+            did_from_txt(&name, &two).unwrap_err(),
+            HandleError::Ambiguous { .. }
+        ));
+        assert!(matches!(
+            did_from_txt(&name, &["did=nope".to_owned()]).unwrap_err(),
+            HandleError::NotADid { .. }
+        ));
+    }
+
+    #[test]
+    fn a_well_known_answer_counts_only_when_it_succeeds_and_is_a_did() {
+        let url = well_known_url("alice.com");
+        assert_eq!(url, "https://alice.com/.well-known/atproto-did");
+        assert_eq!(
+            did_from_well_known(&url, 200, b"did:web:alice.com\n")
+                .unwrap()
+                .as_deref(),
+            Some("did:web:alice.com")
+        );
+        assert_eq!(
+            did_from_well_known(&url, 404, b"did:web:alice.com").unwrap(),
+            None
+        );
+        assert!(matches!(
+            did_from_well_known(&url, 200, b"<html>").unwrap_err(),
+            HandleError::NotADid { .. }
+        ));
+    }
+
+    #[test]
+    fn a_document_claims_a_handle_only_through_an_at_uri() {
+        let document = doc(&["at://Alice.com", "https://alice.com", "did:web:x.com"]);
+        assert_eq!(claimed_handles(&document), vec!["alice.com".to_owned()]);
+        assert!(document_claims(&document, "alice.com"));
+        assert!(!document_claims(&document, "bob.com"));
+        assert!(check_claim(&doc(&[]), "alice.com", "did:web:alice.com").is_err());
+        assert!(claimed_handles(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn a_document_built_with_a_handle_claims_it_first() {
+        use crate::continuity::DocumentBuilder;
+        let built = DocumentBuilder::with_multikey("did:web:alice.com", "zKey")
+            .also_known_as(["did:web:alice.com:twin"])
+            .handle("Alice.COM")
+            .build()
+            .unwrap();
+        let names = match built.get("alsoKnownAs") {
+            Some(Value::Array(names)) => names.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            names,
+            vec![
+                Value::from("at://alice.com"),
+                Value::from("did:web:alice.com:twin")
+            ]
+        );
+        assert!(document_claims(&built, "alice.com"));
+        assert!(DocumentBuilder::with_multikey("did:web:alice.com", "zKey")
+            .handle("alice.local")
+            .build()
+            .is_err());
+    }
+}

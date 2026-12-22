@@ -17,6 +17,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A handle resolves to a DID, checked both ways: Rust
+  `handle::HandleResolver` and Python `HandleResolver` answer the DID a
+  domain names (a `did=` DNS TXT record at `_atproto.<handle>`, or
+  `https://<handle>/.well-known/atproto-did`) only when that DID's document
+  claims `at://<handle>` back, and `handle_of` gives the handle a DID goes
+  by. DNS is asked of the servers the system is configured with
+  (`handle::SystemDns` with the `http` feature, built on hickory-resolver;
+  Python adds dnspython as a dependency), never one the package names, and
+  either lookup can be replaced. An identity claims a handle with Rust
+  `DocumentBuilder::handle` or Python `Identity.pretty_document(handle=)`.
+
 - A driver can wait for a followed copy to change instead of reading it
   on a timer: Rust `PeerApp::follow_changed` and Python
   `PeerApp.follow_changed` answer with the rev held once it is no
