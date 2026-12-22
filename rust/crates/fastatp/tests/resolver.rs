@@ -400,6 +400,16 @@ fn a_self_certifying_did_is_checked_against_its_own_chain() {
             let refused = resolver.resolve(&did).await.unwrap_err();
             assert!(refused.to_string().contains("is not the head"), "{refused}");
 
+            // or a field no document model knows: compared as served, so
+            // refused here as in Python
+            let mut noted = chain.head().clone();
+            if let Value::Map(fields) = &mut noted {
+                fields.push(("note".into(), Value::from("added by the host")));
+            }
+            net.serve(&at("did.json"), 200, None, &noted);
+            let refused = resolver.resolve(&did).await.unwrap_err();
+            assert!(refused.to_string().contains("is not the head"), "{refused}");
+
             // a host that withholds the chain
             serve(&chain);
             net.serve(&at("chain.json"), 404, None, &Value::Null);

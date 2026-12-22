@@ -1932,7 +1932,7 @@ class PeerApp:
                     )
                     continue
                 if isinstance(document, DIDDocument):
-                    document = document.to_json_dict()
+                    document = document._served_json()
                 url = _core.resolve_firehose_url(document, device) if document else None
                 if url is None:
                     log.info("not following delegated %s: its document names no repo host", device)

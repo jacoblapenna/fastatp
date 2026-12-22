@@ -86,7 +86,7 @@ class IdentityDocuments:
         files = {root: (_core.shelf_document_json(pretty), json_type)}
         if chain is not None:
             slug = chain.slug
-            head = _core.shelf_document_json(chain.head.to_json_dict())
+            head = _core.shelf_document_json(chain.head._served_json())
             log = _core.shelf_document_json(chain.to_json())
             files[_core.shelf_route_path("document", slug)] = (head, json_type)
             files[_core.shelf_route_path("chain", slug)] = (log, json_type)
@@ -209,7 +209,7 @@ class DIDServer:
                 headers={"Cache-Control": _CACHE_CONTROL},
             )
         return JSONResponse(
-            doc.to_json_dict(),
+            doc._served_json(),
             media_type="application/json",
             headers={"Cache-Control": _CACHE_CONTROL},
         )

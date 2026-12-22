@@ -215,7 +215,8 @@ So the host that serves a `did:web` document cannot swap the key in it and
 become the user.
 
 **Out of the box, that refuses the rest of atproto**: every `did:web`
-FastATP did not mint, and every `did:plc`, which is every Bluesky account.
+FastATP did not mint (a Bluesky account on a `did:web` among them), and
+every `did:plc`, which is nearly every Bluesky account.
 A `did:key` is taken, because its key is its name. This is deliberate:
 Bluesky is to `did:plc` as FastATP is to `did:web`. A peer that should read
 the wider network names its resolver, so the choice shows in its code:

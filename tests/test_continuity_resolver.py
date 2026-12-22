@@ -156,9 +156,13 @@ async def test_a_did_key_passes_the_strict_default():
 
 async def test_a_peer_with_no_resolver_named_checks_continuity_strictly():
     """ADR 0014: Peer and PeerApp default to the strict resolver."""
-    from fastatp import Peer, default_resolver
+    from fastatp import Peer, PeerApp, PeerServer, default_resolver
 
     assert Peer().resolver is default_resolver
+    server = await PeerServer.create(
+        Peer(did="did:web:peer.example", signing_key=crypto.generate_keypair())
+    )
+    assert PeerApp(server).resolver is default_resolver
 
 
 async def test_late_adoption_the_alias_appears_and_verifies():
@@ -354,3 +358,69 @@ def test_a_chain_passes_invalidate_to_each_member_that_caches():
     composed = chain(Caching("a"), plain, Caching("b"))
     ContinuityResolver(composed).invalidate("did:web:x.example")
     assert dropped == [("a", "did:web:x.example"), ("b", "did:web:x.example")]
+
+
+async def test_a_self_certifying_document_is_compared_as_served():
+    """A host that pads a self-certifying DID's document with a field the
+    document model does not know is refused, as in Rust: the check compares
+    the JSON as served, not the parsed model, which would drop the field."""
+    from fastatp.did.continuity import ContinuityChain, rotation_key_hash
+    from fastatp.did.document import DIDDocument
+
+    pen = crypto.generate_keypair()
+    rotation = crypto.generate_key(crypto.ROTATION_ALGORITHM)
+    chain = ContinuityChain.create(
+        "a.example", pen.public_key(), [rotation_key_hash(rotation.public_key())], bind_pretty=False
+    )
+    did = chain.twin_did
+    served: dict[str, object] = {"doc": chain.head.to_json_dict()}
+
+    async def base(asked: str) -> DIDDocument | None:
+        return DIDDocument.from_json_dict(served["doc"]) if asked == did else None
+
+    async def fetch(twin: str) -> dict | None:
+        return chain.to_json() if twin == did else None
+
+    for strict in (False, True):
+        resolver = ContinuityResolver(base, strict=strict, chain_fetch=fetch)
+        served["doc"] = chain.head.to_json_dict()
+        assert (await resolver(did)).id == did
+        served["doc"] = chain.head.to_json_dict() | {"note": "added by the host"}
+        with pytest.raises(DIDDocumentInvalid, match="is not the head"):
+            await resolver(did)
+
+
+def test_a_parsed_document_keeps_what_was_served():
+    """``from_json_dict`` keeps the JSON it was given, unknown fields
+    included, and a change to that dict afterwards does not reach it."""
+    from fastatp.did.document import DIDDocument, build_did_document
+
+    key = crypto.generate_keypair()
+    data = build_did_document("did:web:a.example", key.public_key()).to_json_dict()
+    data["extra"] = {"kept": True}
+    doc = DIDDocument.from_json_dict(data)
+    data["extra"]["kept"] = False
+    assert doc._served_json()["extra"] == {"kept": True}
+    assert "extra" not in doc.to_json_dict()
+    built = build_did_document("did:web:a.example", key.public_key())
+    assert built._served_json() == built.to_json_dict()
+
+
+def test_a_chain_keeps_a_field_python_does_not_know():
+    """A chain page holding a field Python's document model does not know
+    (one a newer peer might write) reaches the core, and is served on, as it
+    was served: dropping it would change what the page's signature and the
+    slug cover, and a Python shelf would serve another chain."""
+    from fastatp.did.continuity import ContinuityChain, rotation_key_hash
+
+    pen = crypto.generate_keypair()
+    rotation = crypto.generate_key(crypto.ROTATION_ALGORITHM)
+    made = ContinuityChain.create(
+        "a.example", pen.public_key(), [rotation_key_hash(rotation.public_key())], bind_pretty=False
+    )
+    data = made.to_json()
+    data["chain"][0]["document"]["note"] = "a field from a newer peer"
+    chain = ContinuityChain.from_json(data)
+    assert chain.to_json() == data
+    assert chain._pages()[0][0]["note"] == "a field from a newer peer"
+    assert chain.head._served_json()["note"] == "a field from a newer peer"

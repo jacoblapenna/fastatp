@@ -32,8 +32,9 @@ A peer checks continuity strictly unless its builder says otherwise.
   `ContinuityResolver(strict=False)` and Rust
   `ContinuityResolver::new(..).strict(false)` opt out.
 - **What strict refuses.** Every DID with no continuity chain: every
-  `did:web` FastATP did not mint, and every `did:plc`, which means every
-  Bluesky account. A `did:key` is still taken: its key is its name, so
+  `did:web` FastATP did not mint, and every `did:plc`, which is nearly every
+  Bluesky account (a Bluesky account on a `did:web` is refused too,
+  unless it has a chain). A `did:key` is still taken: its key is its name, so
   there is nothing for a host to swap.
 - **How a builder opts out.** By naming a resolver: `web_resolver` (no
   check), a non-strict `ContinuityResolver` (checks the FastATP

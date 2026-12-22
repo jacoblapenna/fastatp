@@ -770,7 +770,8 @@ pub use http::HttpFetch;
 
 /// The resolver a peer uses unless its builder chooses another (ADR
 /// 0014): a strict [`ContinuityResolver`] over `did:key`s, read from
-/// their names, and `did:web`s, fetched over HTTPS with [`HttpFetch`].
+/// their names, and `did:web`s, fetched with [`HttpFetch`] (over HTTPS,
+/// except plain HTTP for a loopback host in development).
 ///
 /// It refuses every DID with no continuity chain other than a `did:key`,
 /// which means every `did:web` FastATP did not mint and every `did:plc`.

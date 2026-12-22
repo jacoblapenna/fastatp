@@ -7,10 +7,11 @@ callers store and serve them.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterable
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from fastatp import _core
 from fastatp.crypto import (
@@ -93,6 +94,18 @@ class DIDDocument(BaseModel):
     #: every other document is byte-for-byte what it was.
     next_rotation_key_hashes: list[str] = Field(alias="nextRotationKeyHashes", default_factory=list)
     service: list[Service] = Field(default_factory=list)
+    # the JSON this document was read from, exactly as served: a check that
+    # must compare what was served (a self-certifying DID's document against
+    # its chain's head) compares this, not the model, which drops fields it
+    # does not know and fills in ones that were missing
+    _served: dict[str, Any] | None = PrivateAttr(default=None)
+
+    def __eq__(self, other: object) -> bool:
+        # two documents are equal by their fields; where each was read from
+        # is not part of the document
+        if not isinstance(other, DIDDocument):
+            return NotImplemented
+        return self.to_json_dict() == other.to_json_dict()
 
     @model_validator(mode="after")
     def _check_id(self) -> DIDDocument:
@@ -130,9 +143,17 @@ class DIDDocument(BaseModel):
     @classmethod
     def from_json_dict(cls, data: Any) -> DIDDocument:
         try:
-            return cls.model_validate(data)
+            doc = cls.model_validate(data)
         except Exception as e:
             raise DIDDocumentInvalid(str(e)) from None
+        if isinstance(data, dict):
+            doc._served = copy.deepcopy(data)
+        return doc
+
+    def _served_json(self) -> dict[str, Any]:
+        """The JSON this document was read from, exactly as served, or
+        :meth:`to_json_dict` for one built in code."""
+        return copy.deepcopy(self._served) if self._served is not None else self.to_json_dict()
 
 
 def build_did_document(
