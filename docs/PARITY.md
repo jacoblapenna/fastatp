@@ -252,6 +252,7 @@ Python to Rust.
 | `RepoMirror.export_car` | `mirror::RepoMirror::export_car` |  |
 | `RepoMirror.get_record` | `mirror::RepoMirror::get_record` |  |
 | `RepoMirror.handle_frame` | `mirror::RepoMirror::handle_frame` |  |
+| `RepoMirror.list_records` | `mirror::RepoMirror::list_records` |  |
 | `RepoMirror.load_checkpoint` | `mirror::RepoMirror::load_checkpoint` |  |
 | `RepoMirror.prove` | `mirror::RepoMirror::prove` |  |
 | `RepoMirror.prove_absent` | `mirror::RepoMirror::prove_absent` |  |
@@ -402,6 +403,7 @@ Python to Rust.
 | `PeerApp.follow_health` | `app::PeerApp::follow_health` | Python answers a `SourceHealth` (`state` as text); Rust a `source::Health` enum. |
 | `PeerApp.follow_health_changed` | `app::PeerApp::follow_health_changed` | Both wait until the health is no longer the one given, answer None at once for a producer not followed or a source that keeps no health, and wake with closed when the follow ends. Python takes and answers a `SourceHealth`, Rust a `source::Health`. The source's own wait is Python `FrameSource.health_changed_from`, Rust `source::HealthWatch::changed_from`. |
 | `PeerApp.follow_changed` | `app::PeerApp::follow_changed` | Both wait until the copy held is at another rev than the one given, answer with the rev held then, and answer None for a producer not followed and when the follow ends. |
+| `PeerApp.speaks_for` | `app::PeerApp::speaks_for` |  |
 | `PeerApp.mirror` | `app::PeerApp::mirror` | Python answers a read-only `MirrorView` at once; Rust awaits a `MirrorRead` that holds the next frame back while it is kept. |
 | `PeerApp.follow_attested` | `app::PeerApp::follow_attested` |  |
 | `PeerApp.follow_attested(firehose_url=)` | `app::PeerApp::follow_attested_url` |  |
