@@ -1,0 +1,168 @@
+# Topologies: which shape you are building, and what it needs
+
+FastATP peers can be wired together in more than one shape, and the shape
+decides what kind of identity each peer needs and what has to be served
+for it. Pick the shape first. Two questions settle it.
+
+1. **Who has to look at whose DID?** This decides which DIDs must
+   *resolve*, meaning a stranger can fetch a document for them.
+2. **Who serves each peer's repo?** The peer itself, or a host on its
+   behalf.
+
+Every shape keeps the same rules. Each peer has its own pen, the key that
+signs its records, and the pen never leaves the device it was made on. A
+host serves what a peer signed and never signs for it. Every reader checks
+signatures itself.
+
+## The two topologies
+
+### Hub and spoke
+
+One hub, and many spokes that talk only to the hub. A spoke never talks
+to another spoke.
+
+- Examples: your own devices operating an assistant at home; service
+  peers that each report to one central peer.
+- **Only the hub looks at a spoke's DID.** So a spoke's DID does not have
+  to resolve. A `did:key` is enough: it *is* the spoke's public key, so
+  the hub can check everything the spoke signs with nothing to fetch.
+- **Nothing is hosted for a spoke.** There is no document to serve.
+- **The hub says where each spoke is.** A `did:key` cannot say where its
+  repo is served, so the hub writes it down: the delegation record that
+  adds a spoke also names its address (`served_at`), and
+  `follow_delegates` follows the spoke there. A peer the hub wants to
+  hear but does not delegate to (a service it starts) is followed with
+  one `follow` call.
+
+### Mesh
+
+Peers that find and talk to *each other*, with nothing in the middle.
+
+- Examples: the users of a dating app, each on a native app, talking to
+  one another; a field of devices that coordinate without a central
+  controller.
+- **Any peer may need to look at any other peer's DID, and find its repo
+  from the DID alone.** A `did:key` resolves from itself but cannot say
+  where its repo is, so a mesh of `did:key` peers works only when the app
+  tells every peer where the others are. A `did:web` says both, so each
+  peer here gets one.
+- **One domain can serve all of them.** Nobody hands a domain to each of
+  a thousand peers. The app's servers serve every peer's document under
+  one name: `did:web:<app's domain>:<slug>`. The slug is a hash of the
+  peer's genesis document, the first page of its chain, so the host
+  cannot swap in a different key: a reader checks the document against
+  the peer's chain and would see the change.
+- **The document says where the peer's repo is**, so another peer that
+  resolves the DID also learns where to follow it. A shelved identity
+  names its services on its chain (`services=` when it is made, or
+  `name_services` later; Rust `services` and `name_services`), and the
+  shelf serves them in its document. `device_fleet` has not moved onto
+  this yet: its peers find each other's repos by an agreed layout on the
+  host.
+
+## Who serves the repo
+
+Either topology can be built either way. It depends on who the peers are.
+
+- **The peer serves its own repo.** The peer is on metal that can stay
+  reachable: a server, a container, a device on a private network, a
+  native app while it is open. Only its DID document, if it needs one, is
+  served for it. Machines do not mind this.
+- **A host serves the repo too (a hosted peer).** The user keeps nothing
+  but a pen, in a browser or a native app, often a hardware key, and the
+  paper rotation root that recovers the identity if every device is lost. The peer
+  writes and signs its repo locally and sends the signed copy to a host,
+  which serves it and cannot change it unnoticed: the host holds no pen,
+  and a reader checks every commit against the peer's own. People often
+  want this: nothing to keep running. The host takes the pushes in with
+  `RepoIntake`, which checks each against the peer's chain.
+
+  This is what makes an app a true hardware-key app. The key signs the
+  records themselves. It is not used once to log in and fetch a token
+  that stands in for it on every request after.
+
+## Pick from the table
+
+| | The peer serves its own repo | A host serves the repo |
+| --- | --- | --- |
+| **Hub and spoke** | `did:key` spokes; nothing hosted; the hub's delegation says where each spoke is. Example: [`hub_and_spoke`](../examples/hub_and_spoke/README.md). | The hub, or a host beside it, takes in each spoke's signed repo and serves it. Example: [`hosted_peer`](../examples/hosted_peer/README.md), with one peer the others talk to. |
+| **Mesh** | `did:web` slugs under one domain; the host serves only the documents. Example: [`device_fleet`](../examples/device_fleet/README.md), which today also has the backend serve the repos. | `did:web` slugs under one domain; the host serves the documents and the repos. Example: [`hosted_peer`](../examples/hosted_peer/README.md). |
+
+A peer with its own domain, such as a person's site, is the plain case
+under all of this: a `did:web` at its own name, serving its own document
+and repo. It can be a hub, a spoke, or a peer in a mesh.
+
+## Strict by default: which identities a peer talks to
+
+Out of the box, every peer checks each DID it resolves against that DID's
+continuity chain, and refuses a DID that has none
+([ADR 0014](decisions/0014-peers-check-continuity-strictly-by-default.md)).
+**That refuses the rest of atproto**: every `did:web` FastATP did not
+mint, and every `did:plc`, which is nearly every Bluesky account. A
+`did:key` is still taken, because its key is its name.
+
+This is the reason. A `did:web` document is whatever its host serves.
+A host that is evil or broken into can put a key of its own in the
+document and become the user, and a reader that only fetches the document
+sees an ordinary key rotation. A continuity chain is signed by keys the
+host never holds, so a strict reader catches the swap. Without one, the
+user has to trust the host, and that trust never goes away: a rotation
+the user makes to take the identity back can be swapped the same way.
+
+So whether a peer stays strict is part of choosing the shape.
+
+- **Hub and spoke with `did:key` spokes** costs nothing: no spoke has a
+  document to swap.
+- **A mesh of FastATP peers** stays strict: every peer's slug DID has a
+  chain.
+- **A mesh that also wants the wider atproto network** (a dating app
+  whose users bring Bluesky accounts, an enterprise with existing
+  identities) keeps the mesh strict and runs one FastATP peer of its own
+  that reads regular atproto, with a resolver that is not strict, and
+  re-signs what it brings in. The mesh then trusts one peer it runs, in
+  place of trusting every outside host not to take over its users.
+- **A peer that must read atproto directly** names a resolver that is not
+  strict and takes on that trust. `ContinuityResolver(strict=False)`
+  (Rust `.strict(false)`) still checks a slug DID against its chain, and
+  a DID whose document names one, but cannot notice a host that drops
+  the chain from a document. `web_resolver` checks no chain at all.
+
+## What each shape shows to others
+
+Say this out loud when you design: **the shape decides what other peers
+can learn.**
+
+- **Hub and spoke with `did:key` spokes: privacy comes from the network.**
+  What others can see is decided by who can reach a spoke, and who that
+  spoke lets in. Nothing else hides it. A `did:key` is its public key, so
+  anyone who can read a spoke's repo can verify it. The hub's delegation
+  records hold each spoke's key and address, so anyone who can read the
+  hub's repo learns both. Run this shape on a network only its peers can
+  reach (a tailnet, a WireGuard overlay, one LAN), or gate the repos, the
+  hub's included.
+- **Mesh: the documents are public to whoever can reach the host.** That
+  is the point of a DID that resolves. A document names the peer's key
+  and where its repo is. What is in the repo is still the peer's to gate.
+- **Either way, gating is by records, not secrets.** A repo that must
+  stay private is gated with capability records and the doorman
+  ([`docs/HOSTED-PEERS.md`](HOSTED-PEERS.md)): the doorman of whoever
+  serves the repo reads the records on every request, and lets a reader
+  in because a record names it. Seeing a record grants nothing; removing
+  it removes the reader.
+- **An address is only where to connect.** No peer is trusted because of
+  the address it came from or was found at.
+
+What nobody can do in any shape is write as another peer, or have a peer
+act for them. That takes the peer's pen, or a delegation record the peer
+wrote.
+
+## Who may ask for what
+
+A delegation record says one thing: this other identity speaks for this
+one. It does not list what the delegate may do.
+
+What a delegate may do is decided by the handlers of the peer that hears
+it. A peer acts on a request only where it has an `on` for that record
+type, and only after that handler asks `speaks_for` and gets a yes. A
+request of any other type reaches no handler. The record is the thing the
+handler checks. The handler is the rule.

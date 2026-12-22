@@ -7,6 +7,11 @@ fleet can reach. The backend is a peer too, with its own pen for its own
 repo, but it never holds a device's pen and never signs for one. It serves
 what each device signed and refuses anything that does not verify.
 
+This is the start of the mesh shape: every device has a DID that resolves,
+a slug under one shared domain. Here the backend serves the devices' repos
+as well. [`docs/TOPOLOGIES.md`](../../docs/TOPOLOGIES.md) says when to pick
+which shape.
+
 The same example is written in both languages:
 
 - Python: [`fleet.py`](fleet.py). Run `python fleet.py`.
