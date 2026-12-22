@@ -82,6 +82,9 @@ Python to Rust.
 | `Identity.bootstrap(signer=)` | `identity::IdentityBuilder::signer` |  |
 | `Identity.bootstrap(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.bootstrap(algorithm=)` | `identity::IdentityBuilder::algorithm` |  |
+| `Identity.load` | `identity::IdentityBuilder::load`, `identity::Identity::builder` | An empty directory is refused: Python raises `IdentityError`, Rust returns `IdentityError::NoIdentity`. |
+| `Identity.load(signer=)` | `identity::IdentityBuilder::signer` |  |
+| `Identity.load(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.chain` | `identity::Identity::chain` |  |
 | `Identity.create_server` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
 | `Identity.create_server(resolver=)` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
@@ -96,6 +99,7 @@ Python to Rust.
 | `Identity.peer(authorize=)` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
 | `Identity.peer(accept_algorithms=)` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
 | `Identity.pretty_document` | `identity::Identity::pretty_document` |  |
+| `Identity.pretty_document(handle=)` | `did::DocumentBuilder::handle` | On `Identity::document_builder`. |
 | `Identity.repo` | `identity::Identity::repo`, `identity::Identity::repo_mut` |  |
 | `Identity.rotate` | `identity::Identity::rotate` |  |
 | `Identity.rotation_private_key` | `identity::Identity::take_rotation_private_key` | Taken once in Rust, so the key is not left in memory. |
@@ -160,6 +164,15 @@ Python to Rust.
 | `WebResolver.invalidate` | `resolver::WebResolver::invalidate` |  |
 | `web_resolver` | `resolver::ContinuityResolver::new`, `resolver::WebResolver::new` | The two it puts together. |
 | `chain` | `resolver::chain` |  |
+| `HandleResolver` | `handle::HandleResolver` |  |
+| `HandleResolver(dns=)` | `handle::HandleResolver::dns` | Python asks the system's DNS (`fastatp.did.handle.system_txt`) unless given another lookup or `None`; Rust asks DNS only when given a `handle::TxtLookup`, and `handle::SystemDns` (the `http` feature) is the system's. |
+| `HandleResolver(client=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
+| `HandleResolver(timeout=)` | `resolver::HttpFetch::with_timeout` | Bounds the HTTPS request in both; a DNS lookup keeps to the system's resolver configuration. |
+| `HandleResolver(host_policy=)` | `handle::HandleResolver::host_policy` |  |
+| `HandleResolver.aclose` | none | Nothing to close: it is released when dropped. |
+| `HandleResolver.lookup` | `handle::HandleResolver::lookup` |  |
+| `HandleResolver.resolve` | `handle::HandleResolver::resolve` |  |
+| `HandleResolver.handle_of` | `handle::HandleResolver::handle_of` |  |
 
 ## Repos and storage
 
@@ -239,6 +252,7 @@ Python to Rust.
 | `RepoMirror.export_car` | `mirror::RepoMirror::export_car` |  |
 | `RepoMirror.get_record` | `mirror::RepoMirror::get_record` |  |
 | `RepoMirror.handle_frame` | `mirror::RepoMirror::handle_frame` |  |
+| `RepoMirror.list_records` | `mirror::RepoMirror::list_records` |  |
 | `RepoMirror.load_checkpoint` | `mirror::RepoMirror::load_checkpoint` |  |
 | `RepoMirror.prove` | `mirror::RepoMirror::prove` |  |
 | `RepoMirror.prove_absent` | `mirror::RepoMirror::prove_absent` |  |
@@ -390,6 +404,7 @@ Python to Rust.
 | `PeerApp.follow_health` | `app::PeerApp::follow_health` | Python answers a `SourceHealth` (`state` as text); Rust a `source::Health` enum. |
 | `PeerApp.follow_health_changed` | `app::PeerApp::follow_health_changed` | Both wait until the health is no longer the one given, answer None at once for a producer not followed or a source that keeps no health, and wake with closed when the follow ends. Python takes and answers a `SourceHealth`, Rust a `source::Health`. The source's own wait is Python `FrameSource.health_changed_from`, Rust `source::HealthWatch::changed_from`. |
 | `PeerApp.follow_changed` | `app::PeerApp::follow_changed` | Both wait until the copy held is at another rev than the one given, answer with the rev held then, and answer None for a producer not followed and when the follow ends. |
+| `PeerApp.speaks_for` | `app::PeerApp::speaks_for` |  |
 | `PeerApp.mirror` | `app::PeerApp::mirror` | Python answers a read-only `MirrorView` at once; Rust awaits a `MirrorRead` that holds the next frame back while it is kept. |
 | `PeerApp.follow_attested` | `app::PeerApp::follow_attested` |  |
 | `PeerApp.follow_attested(firehose_url=)` | `app::PeerApp::follow_attested_url` |  |
@@ -440,6 +455,10 @@ Python to Rust.
 | `CryptoError` | `crypto::CryptoError` |  |
 | `DIDDocumentInvalid` | `resolver::ResolveError::BadDocument` |  |
 | `DIDNotFound` | `resolver::ResolveError::is_not_found` |  |
+| `HandleError` | `handle::HandleError` |  |
+| `HandleNotClaimed` | `handle::HandleError::is_not_claimed` |  |
+| `HandleNotFound` | `handle::HandleError::is_not_found` |  |
+| `HandleUnreachable` | `handle::HandleError::is_unreachable` |  |
 | `DIDResolutionTimeout` | `resolver::ResolveError::Timeout` |  |
 | `HeadMoved` | `repo::RepoError::HeadMoved` |  |
 | `LexiconError` | `lexicon::LexiconError` |  |

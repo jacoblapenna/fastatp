@@ -30,11 +30,13 @@ derive = ["dep:fastatp-macros"]
 # so nothing has to be installed. Leave it out to bring your own database.
 sqlite = ["dep:rusqlite"]
 # `http` is the network a peer reaches out over: an HTTP client for the
-# resolvers (`resolver::HttpFetch`, built on reqwest with rustls) and a
+# resolvers (`resolver::HttpFetch`, built on reqwest with rustls), a DNS
+# TXT lookup for handles (`handle::SystemDns`, built on hickory-resolver
+# over the system's own resolver configuration) and a
 # WebSocket client to follow a firehose (`source::WebSocketSource`, built
 # on tokio-tungstenite). A resolver takes any `Fetch` and a follower any
 # `FrameSource`, so an application with its own clients implements those
-# and leaves this out. Both run on tokio.
+# and leaves this out. All three run on tokio.
 http = [
     "dep:reqwest",
     "dep:tokio",
@@ -49,6 +51,7 @@ http = [
     "dep:rustls",
     "dep:rustls-native-certs",
     "dep:tokio-rustls",
+    "dep:hickory-resolver",
 ]
 # `axum` turns a server into an `axum::Router` (`DidServer::router`,
 # `PeerServer::router`), the firehose included, as a WebSocket. A server
@@ -92,6 +95,9 @@ tokio-rustls = { version = "0.26", default-features = false, optional = true }
 # what async-lock waits with, named to let a task wait for a server's
 # admission records to change: no crate is compiled that was not already
 event-listener = "5"
+# a handle's DNS TXT record, asked of the servers the system is configured
+# with (/etc/resolv.conf, or the registry on Windows): never a named one
+hickory-resolver = { version = "0.26", default-features = false, features = ["system-config", "tokio"], optional = true }
 
 [[example]]
 name = "two_peers"

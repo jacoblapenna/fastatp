@@ -1,11 +1,12 @@
 """Restore a ``backup.py`` snapshot into a state dir — refusing the footgun.
 
 The footgun: ``await Identity.bootstrap()`` decides "does this identity exist?" by
-the presence of ``identity.json``. Point a peer at an incompletely restored
-state dir and bootstrap does not error — it silently mints a brand-new
-identity (new keys, new genesis, new twin) under your durable domain, which
-every continuity verifier then sees as an unauthorized key swap. This script
-therefore hard-refuses a backup without ``identity.json``, and refuses to
+the presence of ``identity.json``. Point it at an incompletely restored state
+dir and it does not error — it silently mints a brand-new identity (new keys,
+new genesis, new twin) under your durable domain, which every continuity
+verifier then sees as an unauthorized key swap. A peer that must already
+exist opens itself with ``Identity.load``, which refuses instead. This script
+also hard-refuses a backup without ``identity.json``, and refuses to
 overwrite an existing identity without ``--force``.
 
 After copying, it verifies the restore by actually loading the identity
@@ -87,7 +88,7 @@ async def main() -> None:
 
     # the real test: load it. _load fail-closes on a head that doesn't hash
     # or a tampered chain, so surviving this means the restore is coherent.
-    identity = await Identity.bootstrap(state_dir=state)
+    identity = await Identity.load(state_dir=state)
     print(f"verified: {identity.did} loads from {state}")
 
 

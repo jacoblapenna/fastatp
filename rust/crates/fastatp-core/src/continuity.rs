@@ -200,6 +200,7 @@ pub struct DocumentBuilder {
     signing_multikey: String,
     fragment: String,
     also_known_as: Vec<String>,
+    handles: Vec<String>,
     rotation_keys: Vec<String>,
     next_rotation_key_hashes: Vec<String>,
     pds_endpoint: Option<String>,
@@ -220,6 +221,7 @@ impl DocumentBuilder {
             signing_multikey: signing_multikey.into(),
             fragment: "atproto".to_owned(),
             also_known_as: Vec::new(),
+            handles: Vec::new(),
             rotation_keys: Vec::new(),
             next_rotation_key_hashes: Vec::new(),
             pds_endpoint: None,
@@ -241,6 +243,16 @@ impl DocumentBuilder {
         S: Into<String>,
     {
         self.also_known_as = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// A handle this DID claims, listed as `at://<handle>` ahead of the
+    /// other names in `alsoKnownAs`. The claim is half of a handle: the
+    /// domain must also point at this DID (a DNS TXT record or
+    /// `/.well-known/atproto-did`). [`build`](Self::build) refuses one that
+    /// is not a handle, and writes it lower-cased.
+    pub fn handle(mut self, handle: impl Into<String>) -> Self {
+        self.handles.push(handle.into());
         self
     }
 
@@ -282,7 +294,19 @@ impl DocumentBuilder {
     pub fn build(self) -> Result<Value, ContinuityError> {
         crate::syntax::did(&self.did)
             .map_err(|e| ContinuityError::BadDocument(format!("DID document id: {e}")))?;
-        Ok(self.document())
+        let mut names = Vec::with_capacity(self.handles.len() + self.also_known_as.len());
+        for handle in &self.handles {
+            let handle = crate::handle::normalize(handle)
+                .map_err(|e| ContinuityError::BadDocument(format!("alsoKnownAs: {e}")))?;
+            names.push(format!("at://{handle}"));
+        }
+        names.extend(self.also_known_as.iter().cloned());
+        Ok(DocumentBuilder {
+            also_known_as: names,
+            handles: Vec::new(),
+            ..self
+        }
+        .document())
     }
 
     fn document(&self) -> Value {

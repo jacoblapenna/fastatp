@@ -824,6 +824,41 @@ async def test_a_followed_attestation_survives_a_reconcile_and_a_failed_one_leav
     assert wg_key in interface.peers()
 
 
+async def test_a_writer_speaks_for_a_did_through_the_delegations_the_app_holds_now(two_apps):
+    from fastatp.authz import Delegation
+
+    phone, pi = two_apps
+    watch, stranger = "did:web:watch.example", "did:web:stranger.example"
+    # the Pi vouches for the phone in its own repo, and the phone for the
+    # watch in the phone's, which the Pi holds only as a followed copy
+    await pi.app.emit(Delegation.nsid, "phone", Delegation(issuer=pi.did, subject=phone.did))
+    await phone.app.admit(pi.did)
+    await pi.app.follow(phone.did, source=_src(phone, pi))
+    await phone.app.emit(Delegation.nsid, "watch", Delegation(issuer=phone.did, subject=watch))
+    copy = pi.app.mirror(phone.did)
+    assert copy is not None
+    async with asyncio.timeout(5):
+        while not copy.list_records(Delegation.nsid):
+            await asyncio.sleep(0.01)
+    assert [rkey for rkey, _ in copy.list_records(Delegation.nsid)] == ["watch"]
+
+    assert await pi.app.speaks_for(pi.did, pi.did)
+    assert await pi.app.speaks_for(phone.did, pi.did)
+    assert await pi.app.speaks_for(watch, pi.did)
+    assert not await pi.app.speaks_for(stranger, pi.did)
+    # nobody speaks for the phone that the phone has not vouched for
+    assert not await pi.app.speaks_for(pi.did, phone.did)
+
+    # a delegator whose repo the app no longer holds breaks the chain
+    await pi.app.unfollow(phone.did)
+    assert not await pi.app.speaks_for(watch, pi.did)
+    assert await pi.app.speaks_for(phone.did, pi.did)
+
+    # and a deleted delegation is absent at the next ask
+    await pi.server.delete_record(Delegation.nsid, "phone")
+    assert not await pi.app.speaks_for(phone.did, pi.did)
+
+
 async def test_a_device_is_followed_while_it_is_delegated() -> None:
     from fastatp.authz import Delegation
 

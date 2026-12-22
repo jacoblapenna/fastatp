@@ -2200,6 +2200,67 @@ async fn a_follow_begun_again_with_its_saved_status_refuses_an_old_repo() {
 }
 
 #[tokio::test]
+async fn a_writer_speaks_for_a_did_through_the_delegations_the_app_holds_now() {
+    use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+
+    let (pi, phone, watch, stranger) = (app().await, app().await, app().await, app().await);
+    // the Pi vouches for the phone in its own repo, and the phone for the
+    // watch in the phone's, which the Pi holds only as a followed copy
+    let vouch = |issuer: &PeerApp, subject: &PeerApp| {
+        Delegation::new(issuer.did(), subject.did()).to_value()
+    };
+    pi.emit(DELEGATION_COLLECTION, "phone", vouch(&pi, &phone))
+        .await
+        .unwrap();
+    pi.follow(&phone.did(), Local::of(&phone)).await.unwrap();
+    phone
+        .emit(DELEGATION_COLLECTION, "watch", vouch(&phone, &watch))
+        .await
+        .unwrap();
+    for _ in 0..500 {
+        let copy = pi.mirror(&phone.did()).await.unwrap();
+        if !copy.list_records(DELEGATION_COLLECTION).is_empty() {
+            break;
+        }
+        drop(copy);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let held = pi.mirror(&phone.did()).await.unwrap();
+    let keys: Vec<String> = held
+        .list_records(DELEGATION_COLLECTION)
+        .into_iter()
+        .map(|(rkey, _)| rkey)
+        .collect();
+    assert_eq!(keys, ["watch"]);
+    drop(held);
+
+    let me = pi.did();
+    assert!(pi.speaks_for(&me, &me).await);
+    assert!(pi.speaks_for(&phone.did(), &me).await);
+    assert!(pi.speaks_for(&watch.did(), &me).await);
+    assert!(!pi.speaks_for(&stranger.did(), &me).await);
+    // nobody speaks for the phone that the phone has not vouched for
+    assert!(!pi.speaks_for(&me, &phone.did()).await);
+
+    // a delegator whose repo the app no longer holds breaks the chain
+    pi.unfollow(&phone.did()).await;
+    assert!(!pi.speaks_for(&watch.did(), &me).await);
+    assert!(pi.speaks_for(&phone.did(), &me).await);
+
+    // and a deleted delegation is absent at the next ask
+    pi.server()
+        .primary()
+        .delete_record(DELEGATION_COLLECTION, "phone")
+        .await
+        .unwrap();
+    assert!(!pi.speaks_for(&phone.did(), &me).await);
+
+    for each in [pi, phone, watch, stranger] {
+        each.close().await;
+    }
+}
+
+#[tokio::test]
 async fn a_device_is_followed_while_it_is_delegated() {
     use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
     use fastatp::did::DocumentBuilder;

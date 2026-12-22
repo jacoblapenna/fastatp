@@ -49,6 +49,7 @@ from fastatp import crypto as _crypto
 from fastatp import hooks
 from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.authz.capability import ACTION_SUBSCRIBE
+from fastatp.authz.delegation import walk_delegation_chain
 from fastatp.authz.reconciler import WireGuardReconciler
 from fastatp.authz.wireguard import _check_interface, overlay_address
 from fastatp.cid import CID
@@ -584,6 +585,11 @@ class MirrorView:
         live: a mapping kept from this shows each frame once it is applied.
         ``dict(view.entries)`` is a snapshot to compare against later."""
         return _LiveEntries(self._mirror)
+
+    def list_records(self, collection: str) -> list[tuple[str, CID]]:
+        """The keys and CIDs of the records held in ``collection``, in key
+        order."""
+        return self._mirror.list_records(collection)
 
     def get_record(self, collection: str, rkey: str) -> dict[str, Any] | None:
         """The record at ``collection/rkey``; None when the producer has no
@@ -1727,6 +1733,40 @@ class PeerApp:
         if producer_did not in self._followed:
             return None
         return MirrorView(self._mirrors[producer_did])
+
+    async def speaks_for(self, writer: str, did: str) -> bool:
+        """Whether ``writer`` speaks for ``did`` now: an unbroken chain of
+        delegation records, each in its delegator's repo as this app holds
+        it now, runs from ``did`` down to ``writer``. ``did`` speaks for itself.
+
+        The repos read are the ones this app holds: those its server hosts
+        and the copies of the producers it follows. A delegator whose repo
+        it holds neither way breaks the chain, as a deleted record does. A
+        delegation deleted from a hosted repo refuses its device at the next
+        ask; one deleted from a followed repo, once the copy has the deleting
+        commit, so a chain through a followed repo is as fresh as its follow.
+
+        Acting on a request from a delegated device is one ``on`` and one
+        ``if``; what a request means and what to write is the handler's::
+
+            from fastatp.tid import generate_tid
+
+            @app.on(Request)
+            async def on_request(request: Request, mail: Envelope) -> None:
+                if await app.speaks_for(mail.issuer_did, app.did):
+                    note = Note(text=request.text, asked_by=mail.issuer_did)
+                    await app.emit(Note.nsid, generate_tid(), note)
+        """
+        followed = self._followed
+        mirrors = self._mirrors
+
+        def held(issuer: str) -> Repo | RepoMirror | None:
+            repo = self.server.hosted_repo(issuer)
+            if repo is not None:
+                return repo
+            return mirrors[issuer] if issuer in followed else None
+
+        return await walk_delegation_chain(writer, did, held) is not None
 
     async def unfollow(self, producer_did: str) -> None:
         entry = self._followed.pop(producer_did, None)

@@ -17,6 +17,9 @@
 //!   `did:web`'s continuity chain. The
 //!   `http` feature (on by default) brings an HTTP client; without it you
 //!   bring yours.
+//! - [`handle`]: from a handle such as `alice.com` to the DID it stands
+//!   for, only when the domain and the DID's document agree. With the
+//!   `http` feature, DNS is asked through the system's own resolver.
 //! - [`server`]: a DID server for a peer's documents and chain (and a
 //!   shelf for other people's), and a peer server that hosts repos and
 //!   serves them over the sync routes and a firehose. A server answers
@@ -93,6 +96,7 @@ pub use fastatp_core::{car, cid, dagcbor, tid};
 #[cfg(feature = "http")]
 pub mod app;
 pub mod authz;
+pub mod handle;
 #[cfg(feature = "http")]
 mod http_client;
 pub mod identity;

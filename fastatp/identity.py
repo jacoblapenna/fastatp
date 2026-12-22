@@ -251,10 +251,14 @@ class Identity:
 
     # --- served documents (for DIDServer / the continuity resolver) -----------
 
-    def pretty_document(self) -> DIDDocument:
+    def pretty_document(self, *, handle: str | None = None) -> DIDDocument:
+        """The ``did:web:<domain>`` document: the signing key, and
+        ``alsoKnownAs`` naming the twin. ``handle`` claims a handle too, as
+        ``at://<handle>``: half of one, since the domain must also point at
+        this DID (a DNS TXT record or ``/.well-known/atproto-did``)."""
         if self.domain is None or self.chain is None:
             raise IdentityError("a did:key identity has no did:web pretty document")
-        return build_pretty(self.domain, self.signer.public_key, self.chain.twin_did)
+        return build_pretty(self.domain, self.signer.public_key, self.chain.twin_did, handle=handle)
 
     def twin_document(self) -> DIDDocument:
         if self.chain is None:
@@ -464,6 +468,39 @@ class Identity:
             signing_key=signer,
             storage=storage,
         )
+
+    @classmethod
+    async def load(
+        cls,
+        *,
+        state_dir: str | Path,
+        signer: Signer | None = None,
+        storage: Storage | None = None,
+    ) -> Identity:
+        """Open the identity already in ``state_dir``, and never mint one.
+
+        :meth:`bootstrap` mints when the directory holds no identity (no
+        ``identity.json``), so a command pointed at the wrong one (a typo,
+        an unmounted volume, a container without its volume) would stand up
+        a new identity. A peer that must already exist opens itself with
+        this instead: a directory that holds no identity, or does not
+        exist, raises :class:`IdentityError` and is left as it was, and one
+        that cannot be read raises the ``OSError`` that says why.
+        ``signer`` and ``storage`` are used as :meth:`bootstrap` uses them
+        when it loads."""
+        sdir = Path(state_dir)
+        try:
+            (sdir / _META).stat()
+            held = True
+        except (FileNotFoundError, NotADirectoryError):
+            held = False
+        if not held:
+            raise IdentityError(
+                f"state_dir {sdir} holds no identity; refusing to mint one. Check the path "
+                "(a typo, an unmounted volume), or bootstrap() to mint a new identity on "
+                "purpose."
+            )
+        return await cls._load(sdir, signer, storage)
 
     # --- bootstrap internals --------------------------------------------------
 

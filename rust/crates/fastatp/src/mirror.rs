@@ -353,6 +353,16 @@ impl RepoMirror {
         &self.entries
     }
 
+    /// The keys and CIDs of the records held in `collection`, in key
+    /// order, as [`Repo::list_records`](crate::repo::Repo::list_records)
+    /// gives a repo's own.
+    pub fn list_records(&self, collection: &str) -> Vec<(String, Cid)> {
+        let prefix = format!("{collection}/");
+        let held = self.entries.iter();
+        held.filter_map(|(path, cid)| Some((path.strip_prefix(&prefix)?.to_owned(), cid.clone())))
+            .collect()
+    }
+
     /// The record at `collection/rkey`; none when the producer has no
     /// such record.
     pub fn get_record(&self, collection: &str, rkey: &str) -> Result<Option<Value>, DagCborError> {
