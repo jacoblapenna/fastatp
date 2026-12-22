@@ -183,7 +183,7 @@ async def test_a_self_certifying_did_is_checked_against_its_own_chain():
     is its chain's head) is checked in both modes: strict no longer refuses
     it, and the default no longer takes it unchecked."""
     from fastatp.did.continuity import ContinuityChain, rotation_key_hash
-    from fastatp.did.document import DIDDocument
+    from fastatp.did.document import DIDDocument, build_did_document
 
     sock, port = _bind()
     domain = f"127.0.0.1%3A{port}"
@@ -215,6 +215,13 @@ async def test_a_self_certifying_did_is_checked_against_its_own_chain():
                 pen.public_key()
             )
 
+            # a host that adds an alias under the DID does not move the
+            # check to a chain of its own: the document is still not the head
+            aliased = chain.head.to_json_dict() | {"alsoKnownAs": [f"{did}:{slug}"]}
+            served["doc"] = DIDDocument.from_json_dict(aliased)
+            with pytest.raises(DIDDocumentInvalid, match="is not the head"):
+                await resolver(did)
+
             # a host that adds to the document: the key is right, the
             # document is not the head
             padded = chain.head.to_json_dict()
@@ -244,3 +251,21 @@ async def test_a_self_certifying_did_is_checked_against_its_own_chain():
             with pytest.raises(DIDDocumentInvalid):
                 await resolver(did)
             served["chain"] = chain.to_json()
+
+        # through a rotation: the longer chain's head is the document
+        new_pen = crypto.generate_keypair()
+        following = crypto.generate_key(crypto.ROTATION_ALGORITHM)
+        chain.append(
+            build_did_document(
+                did=did,
+                signing_key=new_pen.public_key(),
+                next_rotation_key_hashes=[rotation_key_hash(following.public_key())],
+            ),
+            rotation,
+        )
+        served["doc"], served["chain"] = chain.head, chain.to_json()
+        for strict in (False, True):
+            doc = await ContinuityResolver(WebResolver(cache_size=0), strict=strict)(did)
+            assert doc.get_verification_method().public_key_multibase == crypto.encode_multikey(
+                new_pen.public_key()
+            )

@@ -356,11 +356,26 @@ fn a_self_certifying_did_is_checked_against_its_own_chain() {
             .unwrap();
         chain.append(page, &rotation).unwrap();
         serve(&chain);
-        let resolved = continuity(&net).resolve(&did).await.unwrap();
-        assert_eq!(signing_key(&resolved).unwrap(), new_pen.public_key());
+        for strict in [false, true] {
+            let resolver = continuity(&net).strict(strict);
+            let resolved = resolver.resolve(&did).await.unwrap();
+            assert_eq!(signing_key(&resolved).unwrap(), new_pen.public_key());
+        }
 
         for strict in [false, true] {
             let resolver = continuity(&net).strict(strict);
+            // a host that adds an alias under the DID does not move the
+            // check to a chain of its own: the document is still not the head
+            let mut aliased = chain.head().clone();
+            if let Value::Map(fields) = &mut aliased {
+                fields.retain(|(name, _)| name != "alsoKnownAs");
+                let alias = Value::from(format!("{did}:{slug}"));
+                fields.push(("alsoKnownAs".into(), Value::Array(vec![alias])));
+            }
+            net.serve(&at("did.json"), 200, None, &aliased);
+            let refused = resolver.resolve(&did).await.unwrap_err();
+            assert!(refused.to_string().contains("is not the head"), "{refused}");
+
             // a host that swaps the key cannot extend the chain
             let thief = Signer::generate(SIGNING_ALGORITHM);
             net.serve(&at("did.json"), 200, None, &document(&did, &thief));
