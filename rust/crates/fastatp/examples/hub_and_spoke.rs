@@ -33,7 +33,7 @@ use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
 use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::repo::Repo;
-use fastatp::resolver::{ContinuityResolver, HttpFetch, WebResolver};
+use fastatp::resolver::default_resolver;
 use fastatp::server::PeerServer;
 use fastatp::source::WebSocketSource;
 use fastatp::storage::Storage;
@@ -50,9 +50,7 @@ type Seen = Arc<Mutex<Vec<String>>>;
 async fn peer() -> Result<PeerApp, Box<dyn Error>> {
     let pen = Signer::generate(SIGNING_ALGORITHM);
     let repo = Repo::create(pen.did_key(), pen, Storage::memory()).await?;
-    let resolver = ContinuityResolver::new(WebResolver::new(HttpFetch::new()?), HttpFetch::new()?)
-        .strict(true);
-    Ok(PeerApp::new(PeerServer::new(repo), resolver))
+    Ok(PeerApp::new(PeerServer::new(repo), default_resolver()?))
 }
 
 fn firehose(address: &str) -> WebSocketSource {

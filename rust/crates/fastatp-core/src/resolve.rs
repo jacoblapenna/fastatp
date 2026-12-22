@@ -63,7 +63,10 @@ pub enum ResolveError {
     #[error("{did}: document id mismatch ({found:?})")]
     IdMismatch { did: String, found: String },
     /// A continuity twin is required and the document advertises none.
-    #[error("{0}: strict continuity required but the document advertises no twin")]
+    #[error(
+        "{0}: has no continuity chain, and strict continuity (the default) requires one; \
+         name a resolver that is not strict to take identities with no chain"
+    )]
     NoTwin(String),
     /// The document advertises a twin whose chain could not be had.
     #[error("{did}: advertises twin {twin:?} but its chain log is unreachable (fail closed)")]
@@ -415,13 +418,17 @@ pub fn self_certifying(did: &str) -> bool {
 /// accepts it as a plain `did:web`, `Ok(Some(twin))` says fetch that twin's
 /// chain and call [`check_twin`]. A document served for a
 /// [`self_certifying`] DID is its own twin, whatever it advertises: the
-/// answer is the DID itself. With `strict`, any other document with no twin is
-/// refused.
+/// answer is the DID itself. A `did:key` is never checked, strict or not:
+/// its key is its name, so there is nothing a host could swap. With
+/// `strict`, any other document with no twin is refused.
 pub fn twin_to_check(
     did: &str,
     document: &Value,
     strict: bool,
 ) -> Result<Option<String>, ResolveError> {
+    if did.starts_with("did:key:") {
+        return Ok(None);
+    }
     // a self-certifying DID is asked first: an alias its host adds under
     // it must not send the check to some other chain
     if self_certifying(did) {
@@ -735,6 +742,20 @@ mod tests {
                 Some(did.clone())
             );
         }
+    }
+
+    #[test]
+    fn a_did_key_needs_no_chain_even_when_strict() {
+        let did = "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme";
+        let empty = Value::map(Vec::<(&str, Value)>::new());
+        for strict in [false, true] {
+            assert_eq!(twin_to_check(did, &empty, strict).unwrap(), None);
+        }
+        let plain = "did:web:a.example";
+        assert!(matches!(
+            twin_to_check(plain, &empty, true),
+            Err(ResolveError::NoTwin(_))
+        ));
     }
 
     #[test]
