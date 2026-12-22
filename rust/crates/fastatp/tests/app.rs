@@ -2260,6 +2260,8 @@ async fn a_writer_speaks_for_a_did_through_the_delegations_the_app_holds_now() {
     }
 }
 
+// the phone serves its repo on a real socket, through the axum router
+#[cfg(feature = "axum")]
 #[tokio::test]
 async fn a_device_is_followed_while_it_is_delegated() {
     use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
