@@ -17,12 +17,12 @@ import pytest
 
 from fastatp import dagcbor
 from fastatp.cid import CID
+from fastatp.datamodel import MAX_DEPTH
 from fastatp.exceptions import DataModelError, RepoError
 from fastatp.lex.types import Bytes, CidLink, read_varint
 from fastatp.repo.car import decode_car, encode_car
 
 CID_A = CID.for_dag_cbor(b"a")
-MAX_DEPTH = 128
 
 
 # --- what encode accepts --------------------------------------------------------

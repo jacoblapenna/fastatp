@@ -47,9 +47,15 @@ pub fn to_value(json: &serde_json::Value) -> Result<Value, JsonError> {
 }
 
 fn read(json: &serde_json::Value, depth: usize) -> Result<Value, JsonError> {
-    if depth > MAX_DEPTH {
-        return Err(JsonError::TooDeep);
-    }
+    // only an array or an object is a level, as the reference counts: a
+    // scalar, or a `$bytes` or `$link` object, at the bottom adds none
+    let too_deep = || {
+        if depth > MAX_DEPTH {
+            Err(JsonError::TooDeep)
+        } else {
+            Ok(())
+        }
+    };
     let to_value = |json: &serde_json::Value| read(json, depth + 1);
     Ok(match json {
         serde_json::Value::Null => Value::Null,
@@ -60,6 +66,7 @@ fn read(json: &serde_json::Value, depth: usize) -> Result<Value, JsonError> {
         ),
         serde_json::Value::String(s) => Value::from(s.as_str()),
         serde_json::Value::Array(items) => {
+            too_deep()?;
             Value::Array(items.iter().map(to_value).collect::<Result<_, _>>()?)
         }
         serde_json::Value::Object(entries) => {
@@ -93,6 +100,7 @@ fn read(json: &serde_json::Value, depth: usize) -> Result<Value, JsonError> {
                     Some(_) => {}
                 }
             }
+            too_deep()?;
             let mut fields = Vec::with_capacity(entries.len());
             for (key, item) in entries {
                 fields.push((key.clone(), to_value(item)?));
@@ -139,14 +147,22 @@ fn blob(entries: &serde_json::Map<String, serde_json::Value>) -> Result<(), Json
             return Err(JsonError::BadType(format!("a blob is missing {key:?}")));
         }
     }
-    if !entries["mimeType"].is_string() {
+    if !entries["mimeType"]
+        .as_str()
+        .is_some_and(|mime| !mime.is_empty())
+    {
         return Err(JsonError::BadType(
-            "a blob's mimeType must be a string".into(),
+            "a blob's mimeType must be a non-empty string".into(),
         ));
     }
     if !(entries["size"].is_i64() || entries["size"].is_u64()) {
         return Err(JsonError::BadType(
             "a blob's size must be an integer".into(),
+        ));
+    }
+    if entries["size"].as_i64().is_some_and(|size| size < 0) {
+        return Err(JsonError::BadType(
+            "a blob's size may not be negative".into(),
         ));
     }
     Ok(())
@@ -180,14 +196,20 @@ mod tests {
 
     #[test]
     fn nesting_past_the_data_models_limit_is_refused() {
-        let nested = |levels: usize| {
-            (0..levels).fold(serde_json::json!(1), |inner, _| serde_json::json!([inner]))
+        // `levels` arrays around `leaf`: the outermost is at depth 0
+        let nested = |levels: usize, leaf: serde_json::Value| {
+            (0..levels).fold(leaf, |inner, _| serde_json::json!([inner]))
         };
-        assert!(to_value(&nested(MAX_DEPTH)).is_ok());
-        assert!(matches!(
-            to_value(&nested(MAX_DEPTH + 1)),
-            Err(JsonError::TooDeep)
-        ));
+        let link = serde_json::json!({"$link": Cid::from_raw(b"x").to_string()});
+        let bytes = serde_json::json!({"$bytes": "AQ"});
+        // a leaf at the bottom adds no level, as the reference counts
+        for leaf in [serde_json::json!(1), link, bytes] {
+            assert!(to_value(&nested(MAX_DEPTH + 1, leaf.clone())).is_ok());
+            assert!(matches!(
+                to_value(&nested(MAX_DEPTH + 2, leaf)),
+                Err(JsonError::TooDeep)
+            ));
+        }
     }
 
     #[test]
@@ -233,6 +255,10 @@ mod tests {
             serde_json::json!({"$type": "blob", "mimeType": "text/plain", "size": 2}),
             serde_json::json!({"$type": "blob", "ref": {"$link": cid}, "mimeType": 1, "size": 2}),
             serde_json::json!({"$type": "blob", "ref": {"$link": cid}, "mimeType": "a/b", "size": "2"}),
+            // the data-model spec: a size is never negative, a mimeType
+            // never empty
+            serde_json::json!({"$type": "blob", "ref": {"$link": cid}, "mimeType": "a/b", "size": -1}),
+            serde_json::json!({"$type": "blob", "ref": {"$link": cid}, "mimeType": "", "size": 2}),
         ] {
             assert!(to_value(&bad).is_err(), "{bad} was read");
         }

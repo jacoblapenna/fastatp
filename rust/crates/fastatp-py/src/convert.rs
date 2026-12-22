@@ -90,10 +90,6 @@ fn too_deep() -> PyErr {
 
 /// A Python value as a data-model tree.
 pub fn to_value(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
-    // the core's own limit, held here too: this walk recurses first
-    if depth > MAX_DEPTH {
-        return Err(too_deep());
-    }
     if obj.is_none() {
         return Ok(Value::Null);
     }
@@ -115,6 +111,14 @@ pub fn to_value(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
     }
     if let Ok(cid) = obj.cast::<PyCid>() {
         return Ok(Value::Link(cid.get().inner.clone()));
+    }
+    // the core's own limit, held here too since this walk recurses first:
+    // only a list or a dict is a level, as the reference counts
+    // (a dict's check is in `map`, past the link and bytes forms, which
+    // are leaves)
+    let sequence = obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>();
+    if sequence && depth > MAX_DEPTH {
+        return Err(too_deep());
     }
     if let Ok(dict) = obj.cast::<PyDict>() {
         return map(dict, depth);
@@ -187,6 +191,9 @@ fn map(dict: &Bound<'_, PyDict>, depth: usize) -> PyResult<Value> {
                 }
             }
         }
+    }
+    if depth > MAX_DEPTH {
+        return Err(too_deep());
     }
     let mut entries = Vec::with_capacity(dict.len());
     for (key, value) in dict.iter() {

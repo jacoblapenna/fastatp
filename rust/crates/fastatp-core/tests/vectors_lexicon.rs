@@ -165,6 +165,37 @@ fn a_wildcard_mime_type_matches_by_its_prefix() {
 }
 
 #[test]
+fn a_blob_size_is_never_negative_and_its_mime_type_never_empty() {
+    // the data-model spec (2026-10-07) and the Go reference: size is a
+    // non-negative integer; the validation guide: mimeType is not empty
+    let mut catalog = Catalog::new();
+    catalog
+        .add(value(&serde_json::json!({
+            "lexicon": 1,
+            "id": "com.example.file",
+            "defs": {"main": {"type": "record", "key": "any", "record": {
+                "type": "object",
+                "properties": {"file": {"type": "blob"}}
+            }}}
+        })))
+        .unwrap();
+    let file = |mime: &str, size: i64| {
+        value(&serde_json::json!({
+            "$type": "com.example.file",
+            "file": {
+                "$type": "blob",
+                "ref": {"$link": "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy"},
+                "mimeType": mime,
+                "size": size
+            }
+        }))
+    };
+    assert!(catalog.validate_record(&file("text/plain", 0)).is_ok());
+    assert!(catalog.validate_record(&file("text/plain", -1)).is_err());
+    assert!(catalog.validate_record(&file("", 4)).is_err());
+}
+
+#[test]
 fn a_ref_names_one_definition() {
     // the reference: "fails validation when ref uri has multiple hash
     // segments" (lex-document, lexicon-schema-builder.test.ts)
