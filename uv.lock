@@ -616,6 +616,7 @@ name = "fastatp"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
+    { name = "dnspython" },
     { name = "h11" },
     { name = "httpx" },
     { name = "pydantic" },
@@ -650,6 +651,7 @@ interop = [
 requires-dist = [
     { name = "atproto-sensorthings", marker = "extra == 'interop'" },
     { name = "cryptography", specifier = ">=50" },
+    { name = "dnspython", specifier = ">=2.6" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.100" },
     { name = "griffe", marker = "extra == 'dev'", specifier = ">=1" },
     { name = "h11", specifier = ">=0.16" },
