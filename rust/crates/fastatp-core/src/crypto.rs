@@ -382,6 +382,12 @@ const COMPRESSED_POINT_LEN: usize = 33;
 /// never passes for one there (ADR 0009, decision 5). [`decode_multikey`]
 /// reads a key of any algorithm.
 pub fn decode_ecdsa_multikey(multikey: &str) -> Result<PublicKey, CryptoError> {
+    if multikey.len() > MAX_MULTIKEY_LEN {
+        return Err(CryptoError::BadMultikey(format!(
+            "a multikey is at most {MAX_MULTIKEY_LEN} characters, this is {}",
+            multikey.len()
+        )));
+    }
     let rest = multikey
         .strip_prefix('z')
         .ok_or_else(|| CryptoError::BadMultikey("must be base58btc ('z' prefix)".into()))?;
@@ -698,8 +704,20 @@ impl<'a> From<&'a PublicKey> for Cow<'a, AnyPublicKey> {
     }
 }
 
+/// The longest multikey string read, refused before it is decoded.
+pub const MAX_MULTIKEY_LEN: usize = 4096;
+
 /// Decode a Multikey of any algorithm FastATP knows.
 pub fn decode_multikey(multikey: &str) -> Result<AnyPublicKey, CryptoError> {
+    // FASTATP-CONFLICT: the TypeScript reference refuses a multikey over 128
+    // characters before decoding it, and Go over 4096. An ML-DSA-87 key
+    // (ADR 0009) is about 3,550 characters, so the Go limit is the one kept.
+    if multikey.len() > MAX_MULTIKEY_LEN {
+        return Err(CryptoError::BadMultikey(format!(
+            "a multikey is at most {MAX_MULTIKEY_LEN} characters, this is {}",
+            multikey.len()
+        )));
+    }
     let rest = multikey
         .strip_prefix('z')
         .ok_or_else(|| CryptoError::BadMultikey("must be base58btc ('z' prefix)".into()))?;
@@ -966,6 +984,17 @@ impl Signer for SoftwareSigner {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_multikey_over_the_limit_is_refused_before_it_is_decoded() {
+        let long = format!("z{}", "1".repeat(MAX_MULTIKEY_LEN));
+        for refused in [
+            decode_multikey(&long).err().map(|e| e.to_string()),
+            decode_ecdsa_multikey(&long).err().map(|e| e.to_string()),
+        ] {
+            assert!(refused.unwrap().contains("at most 4096"));
+        }
+    }
+
     use super::*;
 
     const K256: Algorithm = Algorithm::Ecdsa(Curve::K256);
