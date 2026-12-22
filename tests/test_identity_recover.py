@@ -326,7 +326,12 @@ async def test_a_shelved_identity_names_its_services_on_its_chain(tmp_path):
         )
 
     def named(identity: Identity) -> list[str]:
-        return [service.service_endpoint for service in identity.twin_document().service]
+        entries = identity.twin_document().service
+        assert all(
+            (entry.id, entry.type) == ("#atproto_pds", "AtprotoPersonalDataServer")
+            for entry in entries
+        )
+        return [entry.service_endpoint for entry in entries]
 
     old, new = tmp_path / "old", tmp_path / "new"
     identity = await Identity.bootstrap(
@@ -377,7 +382,24 @@ async def test_a_shelved_identity_names_its_services_on_its_chain(tmp_path):
     )
     assert named(recovered) == ["https://moved.example"]
 
+    # a persisted rotation key is removed only when it is the one spent
+    kept = tmp_path / "kept"
+    with pytest.warns(UserWarning, match="persist_rotation_key"):
+        holder = await Identity.bootstrap(
+            domain=DOMAIN, state_dir=kept, shelved=True, persist_rotation_key=True
+        )
+    first = holder.rotation_private_key
+    assert first is not None and (kept / "rotation.key").exists()
+    holder.name_services([], first, next_rotation_keys=_next())
+    assert not (kept / "rotation.key").exists()
+    (kept / "rotation.key").write_bytes(b"another key, not the one that signs")
+    with pytest.raises(DIDDocumentInvalid):
+        holder.name_services([], first, next_rotation_keys=_next())
+    assert (kept / "rotation.key").exists()
+
     # only a shelved identity, and only with the rotation key minted here
+    with pytest.raises(IdentityError, match="shelved identity"):
+        await Identity.bootstrap(state_dir=tmp_path / "bare", services=[])
     with pytest.raises(IdentityError, match="only a shelved"):
         await Identity.bootstrap(domain=DOMAIN, ephemeral_ok=True, services=[])
     with pytest.raises(IdentityError, match="minted here"):

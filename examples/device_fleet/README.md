@@ -49,14 +49,14 @@ capability records and the doorman.
 
 ## What this writes by hand
 
-Each of these is something the library has no call for yet. Each one is a
-limit the library may close.
+Each of these is something this example does itself. The library now has
+a call for the first two, and the example has yet to be rebuilt on them.
 
-1. **A device's identity.** `Identity` mints only an identity bound to a
-   pretty DID. A device whose slug DID *is* its identity is built from the
-   low-level parts instead: a twin-only chain (`ContinuityChain.create` /
-   `Chain::create` with no pretty DID), a pen and a repo. Rotation is also
-   done by hand.
+1. **A device's identity.** A device here is built from the low-level
+   parts: a twin-only chain (`ContinuityChain.create` / `Chain::create`
+   with no pretty DID), a pen and a repo, rotated by hand. `Identity`
+   mints the same shape with `shelved`, and keeps its state directory,
+   rotation and recovery.
 2. **Where a device's repo is.** This example's devices name no repo
    endpoint, so followers find the repo by convention: at the backend.
    The library no longer forces that: an identity minted with

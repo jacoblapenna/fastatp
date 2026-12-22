@@ -420,8 +420,12 @@ class Identity:
         self.chain.append(page, rotation_private_key)  # raises on a wrong or spent key
         if self.state_dir is not None:
             (self.state_dir / _CHAIN).write_text(json.dumps(self.chain.to_json()))
-            # a persisted rotation key just signed: it is spent
-            (self.state_dir / _ROTATION_KEY).unlink(missing_ok=True)
+            persisted = self.state_dir / _ROTATION_KEY
+            if persisted.exists() and persisted.read_bytes() == private_key_bytes(
+                rotation_private_key
+            ):
+                # the persisted rotation key is the one that just signed
+                persisted.unlink()
         self.rotation_private_key = None
 
     # --- repo migration ---------------------------------------------------------
@@ -552,9 +556,15 @@ class Identity:
             curve = algorithm
 
         if domain is None:
-            if shelved and not (sdir is not None and (sdir / _META).exists()):
-                # only a mint is refused: a load ignores it, as it does the domain
-                raise IdentityError("a shelved identity needs a domain")
+            if not (sdir is not None and (sdir / _META).exists()):
+                # only a mint is refused: a load ignores them, as it does the domain
+                if shelved:
+                    raise IdentityError("a shelved identity needs a domain")
+                if services is not None:
+                    raise IdentityError(
+                        "services are named on the chain of a shelved identity: a did:key "
+                        "has no document to name them in. Pass a domain and shelved=True"
+                    )
             return await cls._bootstrap_did_key(sdir, curve, signer, storage)
 
         if sdir is None:

@@ -1332,7 +1332,14 @@ fn a_shelved_identity_names_its_services_on_its_chain() {
         entries
             .unwrap_or_default()
             .iter()
-            .filter_map(|entry| entry.get("serviceEndpoint")?.as_str().map(str::to_owned))
+            .map(|entry| {
+                let entry = Service::from_value(entry).expect("a whole service entry");
+                assert_eq!(
+                    (entry.id.as_str(), entry.kind.as_str()),
+                    ("#atproto_pds", "AtprotoPersonalDataServer")
+                );
+                entry.endpoint
+            })
             .collect()
     }
 
@@ -1399,6 +1406,12 @@ fn a_shelved_identity_names_its_services_on_its_chain() {
                 .domain("alice.example")
                 .ephemeral_ok(true)
         };
+        let bare = Identity::builder()
+            .state_dir(dir.path().join("bare"))
+            .services([])
+            .bootstrap()
+            .await;
+        assert!(matches!(bare.unwrap_err(), IdentityError::Missing(_)));
         let unshelved = fresh().services([]).bootstrap().await;
         assert!(matches!(
             unshelved.unwrap_err(),

@@ -574,6 +574,12 @@ impl IdentityBuilder {
             if self.shelved && !loads {
                 return Err(IdentityError::Missing("a shelved identity needs a domain"));
             }
+            if self.services.is_some() && !loads {
+                return Err(IdentityError::Missing(
+                    "services are named on the chain of a shelved identity: a did:key has no \
+                     document to name them in. Give a domain, and shelved(true)",
+                ));
+            }
             return self.bootstrap_did_key().await;
         };
         let Some(sdir) = self.state_dir.clone() else {
@@ -1306,8 +1312,12 @@ impl Identity {
         chain.append(page, rotation_private_key)?; // refuses a wrong or spent key
         if let Some(sdir) = &self.state_dir {
             write_chain(sdir, &chain)?;
-            // a persisted rotation key just signed: it is spent
-            remove_if_there(&sdir.join(ROTATION_KEY))?;
+            let persisted = sdir.join(ROTATION_KEY);
+            let spent = rotation_private_key.secret_bytes();
+            if fs::read(&persisted).is_ok_and(|held| held.as_slice() == spent.as_slice()) {
+                // the persisted rotation key is the one that just signed
+                fs::remove_file(&persisted)?;
+            }
         }
         self.chain = Some(chain);
         self.rotation_private_key = None;
