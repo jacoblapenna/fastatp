@@ -1347,6 +1347,11 @@ impl Identity {
         data: &[u8],
         verify: bool,
     ) -> Result<(), IdentityError> {
+        if self.served.is_some() {
+            // the server writes over the same storage: start from the head
+            // it left, or the swap below finds the head moved
+            self.repo.reload().await?;
+        }
         if verify {
             let key = self.signer.public_key();
             let signed = Import {

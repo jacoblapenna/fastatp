@@ -1481,5 +1481,12 @@ fn a_served_identity_rotates_into_its_server() {
             Some(note("old pen"))
         );
         assert!(repo.get_record(NOTE, "after").unwrap().is_some());
+
+        // a CAR taken in after the server wrote starts from the head the
+        // server left, not the one the identity last saw
+        let car = repo.export_car().unwrap();
+        drop(repo);
+        identity.import_repo_car(&car, true).await.unwrap();
+        assert!(identity.repo().get_record(NOTE, "after").unwrap().is_some());
     });
 }
