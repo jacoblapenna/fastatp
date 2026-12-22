@@ -2358,6 +2358,75 @@ async fn a_device_is_followed_while_it_is_delegated() {
     serving.abort();
 }
 
+// a did:key names no repo host, so its delegation says where it is served
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn a_delegated_did_key_is_followed_where_its_delegation_says() {
+    use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let pen = Signer::generate(SIGNING_ALGORITHM);
+    let device_did = pen.did_key();
+    let repo = Repo::create(device_did.clone(), pen, Storage::memory())
+        .await
+        .unwrap();
+    let device = PeerServer::new(repo);
+    let router = device.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let asked = Asking(Documents::default(), Arc::default());
+    let hub = PeerApp::new(server().await, asked.clone());
+    let mut heard = collect(&hub, NOTE);
+    hub.follow_delegates().await.unwrap();
+
+    // one record adds the device and says where to follow it
+    let vouch = Delegation::new(hub.did(), device_did.clone()).served_at(origin.clone());
+    hub.emit(DELEGATION_COLLECTION, "device", vouch.to_value())
+        .await
+        .unwrap();
+    until("the device to be followed", || {
+        hub.following() == [device_did.clone()]
+    })
+    .await;
+    let mut said = None;
+    for attempt in 0..100 {
+        let rkey = format!("ask-{attempt}");
+        device
+            .primary()
+            .put_record(NOTE, &rkey, note("water the plants"))
+            .await
+            .unwrap();
+        if let Ok(mail) = tokio::time::timeout(Duration::from_millis(100), heard.recv()).await {
+            said = mail;
+            break;
+        }
+    }
+    assert_eq!(said.expect("the device was heard").issuer_did, device_did);
+    // the address was the record's: nothing was resolved to find it
+    assert!(asked.1.lock().unwrap().iter().all(|did| *did != device_did));
+
+    // an address that is not an origin follows nothing
+    let crooked = Signer::generate(SIGNING_ALGORITHM).did_key();
+    let vouch = Delegation::new(hub.did(), crooked.clone()).served_at(format!("{origin}/a/path"));
+    hub.emit(DELEGATION_COLLECTION, "crooked", vouch.to_value())
+        .await
+        .unwrap();
+
+    // deleting the record is all it takes to stop
+    hub.server()
+        .primary()
+        .delete_record(DELEGATION_COLLECTION, "device")
+        .await
+        .unwrap();
+    until("the device to be unfollowed", || hub.following().is_empty()).await;
+
+    hub.close().await;
+    serving.abort();
+}
+
 /// This test's documents, and every DID the app asked them for.
 #[cfg(feature = "axum")]
 #[derive(Clone)]

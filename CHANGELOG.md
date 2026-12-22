@@ -15,8 +15,38 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Breaking
+
+- Rust: `authz::Delegation` is `#[non_exhaustive]`, so code outside the
+  crate no longer builds one as a struct literal (`Delegation { .. }`,
+  `..Delegation::new(..)` included). Adding `served_at` would have broken
+  every such literal, and the record may gain optional fields again.
+  Build one with `Delegation::new(issuer, subject)` and the builder
+  methods `expires_at`, `note` and `served_at`; the fields stay public to
+  read and to set. Python is unchanged: its new field has a default.
+
 ### Added
 
+- A delegation can say where its device's repo is served: `served_at`
+  on the delegation record (Python `Delegation(served_at=...)`, Rust
+  `Delegation::new(..).served_at(..)`), an origin such as
+  `http://100.64.0.5:8000`. `follow_delegates` follows the device there
+  and reads no document for it, so a `did:key` device, whose document is
+  made from its key and names no repo host, is followed by one record; the
+  record
+  written again with a new address moves the follow, and deleting it ends
+  the follow. The record is the app's own, so plain `http` is taken at
+  that address on any host. The field is optional and older readers
+  ignore it. The address is only where to connect: it vouches for
+  nothing, and anyone who can read the app's repo can read it. Rust's
+  `authz::Delegation` gains the public field `served_at`; build one with
+  `Delegation::new` and its builder methods (see Breaking).
+- Rust reads a delegation record's optional fields as Python does: one
+  that is there and is not text (`expires_at`, `scope`, `note` or
+  `served_at` as a null or a number) makes the record no delegation, so it
+  speaks for nobody. Rust used to take a null as the field being absent,
+  and a wrong-typed `scope` or `note` as absent too, so the two languages
+  could disagree on whether a pen was vouched for.
 - A shelved identity names its services on its chain, so its document
   says where its repo is served: `Identity.bootstrap(..., shelved=True,
   services=[...])` and `Identity.name_services(...)` in Python,
@@ -65,7 +95,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   delegation that expires without being deleted ends its follow at the
   next change to the delegations. Following decides only what the app
   hears: `speaks_for` still decides what is acted on. A device with no
-  repo to follow, such as a `did:key` phone, is not followed; it can push
+  repo to follow, such as a `did:key` whose delegation names no address,
+  is not followed; it can push
   its records instead, to an app that turned on push intake
   (`enable_push_intake` in both languages). The firehose is plain
   `ws://` only for a local host, as a `did:web` is resolved.
@@ -105,10 +136,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - The hub-and-spoke example (`examples/hub_and_spoke/`, and
   `examples/hub_and_spoke.rs` in the `fastatp` crate) is a hub that its
   devices operate from their own repos. Every peer is a `did:key` with its
-  own pen and repo: a device writes a request in its repo, the hub follows
-  it and acts when `speaks_for` finds its delegation, and the device
-  follows the hub's repo for the answer. Deleting a delegation revokes the
-  device: the hub refuses what it still hears from it.
+  own pen and repo: one delegation record adds a device and says where
+  its repo is served, the device writes a request in its repo, the hub
+  follows it and acts when `speaks_for` finds its delegation, and the
+  device follows the hub's repo for the answer. Deleting the delegation
+  revokes the device and ends the follow.
 - The device-fleet example (`examples/device_fleet/`, and
   `examples/device_fleet.rs` in the `fastatp` crate) is a backend that
   privately hosts its native devices' DIDs and repos from shipped parts:

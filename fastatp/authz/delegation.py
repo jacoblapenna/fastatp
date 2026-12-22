@@ -42,6 +42,12 @@ class Delegation(Lexicon):
     name). ``scope`` is reserved (unused in v1). ``expires_at`` is
     belt-and-suspenders: an expired-but-present record is treated as absent —
     deletion, not expiry, is the revocation mechanism.
+
+    ``served_at`` says where the subject's repo is served, as an origin
+    (``https://host``, ``http://host:port``): ``PeerApp.follow_delegates``
+    follows the subject there. It is where to connect and nothing more: it
+    vouches for nothing, and anyone who can read the issuer's repo can read
+    it.
     """
 
     nsid = f"{AUTH_NAMESPACE}.delegation"
@@ -51,6 +57,7 @@ class Delegation(Lexicon):
     expires_at: Datetime | None = None
     scope: str | None = None  # reserved for future narrowing; ignored in v1
     note: str | None = None
+    served_at: str | None = None
 
     def is_expired(self, now: datetime | None = None) -> bool:
         if self.expires_at is None:

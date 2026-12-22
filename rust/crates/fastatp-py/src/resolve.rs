@@ -79,6 +79,14 @@ pub fn resolve_firehose_url(document: &Bound<'_, PyAny>, did: &str) -> PyResult<
     Ok(resolve::firehose_url(&document, did))
 }
 
+/// The firehose of `did`'s repo at `endpoint`, an origin its delegator
+/// wrote down. Plain HTTP is taken on any host: the address is the
+/// operator's own, on a network of its choosing.
+#[pyfunction]
+pub fn resolve_firehose_at(endpoint: &str, did: &str) -> Option<String> {
+    resolve::firehose_at(endpoint, did, true)
+}
+
 /// The bytes a document or chain log is served and exported as.
 #[pyfunction]
 pub fn shelf_document_json<'py>(

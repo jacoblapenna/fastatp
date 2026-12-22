@@ -27,7 +27,7 @@ from fastatp import (
 from fastatp.authz import MemoryWireGuardInterface, WireGuardReconciler, build_wireguard_service
 from fastatp.lex.types import Datetime, Tid
 from fastatp.lexicon import Lexicon
-from fastatp.peerapp import FrameSource
+from fastatp.peerapp import FrameSource, WebSocketFrameSource
 from fastatp.repo.repo import CommitEvent
 from fastatp.repo.sync import commit_frame_body, encode_frame, sync_frame_body
 from fastatp.tid import generate_tid
@@ -857,6 +857,115 @@ async def test_a_writer_speaks_for_a_did_through_the_delegations_the_app_holds_n
     # and a deleted delegation is absent at the next ask
     await pi.server.delete_record(Delegation.nsid, "phone")
     assert not await pi.app.speaks_for(phone.did, pi.did)
+
+
+def test_a_delegation_with_a_null_or_wrong_typed_field_is_not_one() -> None:
+    """Rust reads the record the same way (``a_delegation_with_a_null_or_
+    wrong_typed_field_is_not_one`` in its authz tests): an optional field
+    that is there and is not text makes the record no delegation."""
+    from fastatp.authz import Delegation
+    from fastatp.exceptions import LexiconValidationError
+
+    record = {
+        "$type": Delegation.nsid,
+        "subject": crypto.encode_did_key(crypto.generate_keypair().public_key()),
+        "issuer": "did:web:hub.example",
+    }
+    assert Delegation.from_json_dict(record).served_at is None
+    kept = Delegation.from_json_dict(record | {"served_at": "http://100.64.0.5:8000"})
+    assert kept.served_at == "http://100.64.0.5:8000"
+    for field in ("served_at", "note", "scope", "expires_at"):
+        for wrong in (None, 5):
+            with pytest.raises(LexiconValidationError):
+                Delegation.from_json_dict(record | {field: wrong})
+
+
+async def test_a_delegated_did_key_is_followed_where_its_delegation_says() -> None:
+    from fastatp.authz import Delegation
+
+    asked: list[str] = []
+
+    async def resolver(did: str) -> object:
+        asked.append(did)
+        return None
+
+    # the device: a did:key serving its own repo, on two addresses
+    socks = [_bind()[0], _bind()[0]]
+    first, second = (f"http://127.0.0.1:{sock.getsockname()[1]}" for sock in socks)
+    key = crypto.generate_keypair()
+    device_did = crypto.encode_did_key(key.public_key())
+    device = await PeerServer.create(Peer(did=device_did, signing_key=key))
+    serving = uvicorn.Server(uvicorn.Config(device.app, log_level="error"))
+    task = asyncio.create_task(serving.serve(sockets=socks))
+    hub_key = crypto.generate_keypair()
+    hub_did = crypto.encode_did_key(hub_key.public_key())
+    hub = PeerApp(
+        await PeerServer.create(Peer(did=hub_did, signing_key=hub_key)), resolver=resolver
+    )
+    heard: list[str] = []
+
+    @hub.on(QuoteRequest)
+    async def handle(request: QuoteRequest, mail: Envelope) -> None:
+        heard.append(mail.issuer_did)
+
+    async def until(done: Callable[[], bool]) -> None:
+        async with asyncio.timeout(5):
+            while not done():
+                await asyncio.sleep(0.01)
+
+    async def hear() -> None:
+        heard.clear()
+        async with asyncio.timeout(5):
+            while not heard:
+                ask = QuoteRequest(context_id=generate_tid(), pair="water the plants")
+                await device.put_record(QuoteRequest.nsid, generate_tid(), ask)
+                await asyncio.sleep(0.05)
+
+    def vouch(served_at: str | None) -> Delegation:
+        return Delegation(issuer=hub_did, subject=device_did, served_at=served_at)
+
+    try:
+        while not serving.started:
+            await asyncio.sleep(0.01)
+        await hub.follow_delegates()
+
+        # with no address, a did:key is not followed
+        await hub.emit(Delegation.nsid, "device", vouch(None))
+        await hub.emit(Delegation.nsid, "marker", Delegation(issuer=hub_did, subject="did:web:zz"))
+        await until(lambda: "did:web:zz" in asked)
+        assert hub.mirror(device_did) is None
+
+        # one record says where to follow it
+        await hub.emit(Delegation.nsid, "device", vouch(first))
+        await until(lambda: hub.mirror(device_did) is not None)
+        await hear()
+        assert hub._delegated[device_did] == first
+        # the address was the record's: nothing was resolved to find it
+        assert device_did not in asked
+
+        # a new address moves the follow
+        await hub.emit(Delegation.nsid, "device", vouch(second))
+        await until(lambda: hub._delegated.get(device_did) == second)
+        # the subscription itself moved, not only the bookkeeping
+        moved = hub._followed[device_did][1]
+        assert isinstance(moved, WebSocketFrameSource)
+        assert moved.url.startswith(second.replace("http", "ws", 1))
+        await hear()
+
+        # an address that is not an origin ends it, and follows nothing
+        await hub.emit(Delegation.nsid, "device", vouch(first + "/a/path"))
+        await until(lambda: hub.mirror(device_did) is None)
+
+        # and deleting the record is all it takes to stop
+        await hub.emit(Delegation.nsid, "device", vouch(first))
+        await until(lambda: hub.mirror(device_did) is not None)
+        await hub.server.delete_record(Delegation.nsid, "device")
+        await until(lambda: hub.mirror(device_did) is None)
+        assert device_did not in hub._delegated
+    finally:
+        await hub.aclose()
+        serving.should_exit = True
+        await task
 
 
 async def test_a_device_is_followed_while_it_is_delegated() -> None:

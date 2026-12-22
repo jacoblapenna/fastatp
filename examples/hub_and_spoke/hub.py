@@ -8,9 +8,11 @@ for it, which is a delegation record in the hub's own repo. The hub writes
 what it did into its own repo, and the device follows the hub to see it.
 
 Every identity here is a ``did:key``. Only the hub ever looks at a device's
-DID, and a ``did:key`` carries its own public key, so nothing is resolved
-and nothing is hosted. Where to connect is the builder's to track: here it
-is a table of addresses the hub keeps beside its delegations.
+DID, and a ``did:key`` carries its own public key: its DID document is made
+from the key, so no document is fetched and none is served for a device.
+Each device serves its own repo. Where to connect is the builder's to say: each
+device's delegation record names the address its repo is served at, and the
+hub follows it there.
 
 Privacy in this shape comes from the network: who can reach a device, and
 who that device lets in. A ``did:key`` is its public key, so anyone who can
@@ -80,15 +82,14 @@ class Hub:
                 self.refused.append(mail.issuer_did)
 
     async def add(self, name: str, device_did: str, address: str) -> None:
-        """Add a device: one delegation record, and a follow of its repo at
-        the address this hub was given for it."""
-        vouch = Delegation(issuer=self.app.did, subject=device_did)
+        """Add a device: one delegation record, which also says where the
+        device's repo is served. ``follow_delegates`` does the following."""
+        vouch = Delegation(issuer=self.app.did, subject=device_did, served_at=f"http://{address}")
         await self.app.emit(Delegation.nsid, name, vouch)
-        await self.app.follow(device_did, firehose_url=f"ws://{address}{FIREHOSE}")
 
     async def revoke(self, name: str) -> None:
-        """Revoke a device: delete its delegation. Absence is revocation;
-        whatever the hub still hears from it is refused."""
+        """Revoke a device: delete its delegation. Absence is revocation:
+        the hub stops following it, and refuses what it had still heard."""
         await self.app.server.delete_record(Delegation.nsid, name)
 
 
@@ -137,23 +138,26 @@ async def _until(
 
 
 async def run_demo() -> dict[str, object]:
-    """A hub and two devices: both ask and see their answers, and a revoked
-    device is refused, then no longer heard."""
+    """A hub and two devices: both ask and see their answers, a revoked
+    device is no longer followed, and a peer that was never delegated to is
+    heard and refused."""
     hub = Hub(await _peer())
-    laptop, handheld = Device(await _peer()), Device(await _peer())
-    apps = (hub.app, laptop.app, handheld.app)
+    laptop, handheld, stranger = [Device(await _peer()) for _ in range(3)]
+    apps = (hub.app, laptop.app, handheld.app, stranger.app)
     socks = [_bind() for _ in apps]  # bound here and kept
     servers = [uvicorn.Server(uvicorn.Config(a.server.app, log_level="error")) for a in apps]
     tasks = [
         asyncio.create_task(server.serve(sockets=[sock]))
         for server, sock in zip(servers, socks, strict=True)
     ]
-    hub_at, laptop_at, handheld_at = (f"127.0.0.1:{s.getsockname()[1]}" for s in socks)
+    hub_at, laptop_at, handheld_at, stranger_at = (f"127.0.0.1:{s.getsockname()[1]}" for s in socks)
 
     try:
         await _until(lambda: all(server.started for server in servers))
 
-        # the hub adds each device; each device follows the hub for results
+        # the hub follows whoever it delegates to, for as long as it does
+        await hub.app.follow_delegates()
+        # one record adds a device; each device follows the hub for results
         await hub.add("laptop", laptop.did, laptop_at)
         await hub.add("handheld", handheld.did, handheld_at)
         for device in (laptop, handheld):
@@ -163,17 +167,20 @@ async def run_demo() -> dict[str, object]:
         await _until(lambda: bool(laptop.results), lambda: laptop.ask("lights off"))
         await _until(lambda: bool(handheld.results), lambda: handheld.ask("water the plants"))
 
-        # revoked, the handheld is still heard, and refused
+        # deleting the record revokes the handheld: the hub lets it go
         await hub.revoke("handheld")
-        await _until(lambda: handheld.did in hub.refused, lambda: handheld.ask("unlock the door"))
-        # and the hub stops listening to it
-        await hub.app.unfollow(handheld.did)
+        await _until(lambda: hub.app.mirror(handheld.did) is None)
+
+        # hearing is not acting: a peer the hub follows but has not
+        # delegated to is heard, and refused
+        await hub.app.follow(stranger.did, firehose_url=f"ws://{stranger_at}{FIREHOSE}")
+        await _until(lambda: stranger.did in hub.refused, lambda: stranger.ask("unlock the door"))
 
         return {
             "laptop": laptop.results,
             "handheld": handheld.results,
             "refused": sorted(set(hub.refused)),
-            "handheld_did": handheld.did,
+            "stranger_did": stranger.did,
             "handheld_followed": hub.app.mirror(handheld.did) is not None,
             "laptop_followed": hub.app.mirror(laptop.did) is not None,
         }

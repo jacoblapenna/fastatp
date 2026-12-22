@@ -9,9 +9,11 @@
 //! into its own repo, and the device follows the hub to see it.
 //!
 //! Every identity here is a `did:key`. Only the hub ever looks at a
-//! device's DID, and a `did:key` carries its own public key, so nothing is
-//! resolved and nothing is hosted. Where to connect is the builder's to
-//! track: here the hub is handed each device's address when it adds it.
+//! device's DID, and a `did:key` carries its own public key: its DID
+//! document is made from the key, so no document is fetched and none is
+//! served for a device. Each device serves its own repo. Where to connect is the builder's to
+//! say: each device's delegation record names the address its repo is
+//! served at, and the hub follows it there.
 //!
 //! Privacy in this shape comes from the network: who can reach a device,
 //! and who that device lets in. A `did:key` is its public key, so anyone
@@ -87,13 +89,13 @@ async fn hub() -> Result<(PeerApp, Seen), Box<dyn Error>> {
     Ok((app, refused))
 }
 
-/// Add a device: one delegation record, and a follow of its repo at the
-/// address the hub was given for it.
+/// Add a device: one delegation record, which also says where the
+/// device's repo is served. `follow_delegates` does the following.
 async fn add(hub: &PeerApp, name: &str, device: &str, address: &str) -> Result<(), Box<dyn Error>> {
-    let vouch = Delegation::new(hub.did(), device.to_owned());
+    let vouch =
+        Delegation::new(hub.did(), device.to_owned()).served_at(format!("http://{address}"));
     hub.emit(DELEGATION_COLLECTION, name, vouch.to_value())
         .await?;
-    hub.follow(device, firehose(address)).await?;
     Ok(())
 }
 
@@ -151,16 +153,17 @@ struct Summary {
     laptop: Vec<String>,
     handheld: Vec<String>,
     refused: Vec<String>,
-    handheld_did: String,
+    stranger_did: String,
     followed: Vec<String>,
     laptop_did: String,
 }
 
-/// A hub and two devices: both ask and see their answers, and a revoked
-/// device is refused, then no longer heard.
+/// A hub and two devices: both ask and see their answers, a revoked
+/// device is no longer followed, and a peer that was never delegated to
+/// is heard and refused.
 async fn run() -> Result<Summary, Box<dyn Error>> {
     let mut listeners = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         listeners.push(TcpListener::bind("127.0.0.1:0").await?);
     }
     let at: Vec<String> = listeners
@@ -171,14 +174,21 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
     let (hub, refused) = hub().await?;
     let (laptop, laptop_results) = device().await?;
     let (handheld, handheld_results) = device().await?;
+    let (stranger, _) = device().await?;
     let serving: Vec<_> = listeners
         .into_iter()
-        .zip([hub.router(), laptop.router(), handheld.router()])
+        .zip([
+            hub.router(),
+            laptop.router(),
+            handheld.router(),
+            stranger.router(),
+        ])
         .map(|(listener, router)| tokio::spawn(async move { axum::serve(listener, router).await }))
         .collect();
 
-    // the hub adds each device, at the address it was given for it, and
-    // each device follows the hub for results
+    // the hub follows whoever it delegates to, for as long as it does
+    hub.follow_delegates().await?;
+    // one record adds a device; each device follows the hub for results
     add(&hub, "laptop", &laptop.did(), &at[1]).await?;
     add(&hub, "handheld", &handheld.did(), &at[2]).await?;
     for spoke in [&laptop, &handheld] {
@@ -195,18 +205,31 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
     })
     .await?;
 
-    // revoked, the handheld is still heard, and refused
+    // deleting the record revokes the handheld: the hub lets it go
     let handheld_did = handheld.did();
     hub.server()
         .primary()
         .delete_record(DELEGATION_COLLECTION, "handheld")
         .await?;
-    ask_until(&handheld, "unlock the door", || {
-        refused.lock().unwrap().contains(&handheld_did)
+    for attempt in 0.. {
+        if !hub.following().contains(&handheld_did) {
+            break;
+        }
+        if attempt == 500 {
+            return Err("the hub still follows the handheld it revoked".into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // hearing is not acting: a peer the hub follows but has not delegated
+    // to is heard, and refused
+    let stranger_did = stranger.did();
+    hub.follow(&stranger_did, firehose(&at[3])).await?;
+    ask_until(&stranger, "unlock the door", || {
+        refused.lock().unwrap().contains(&stranger_did)
     })
     .await?;
-    // and the hub stops listening to it
-    hub.unfollow(&handheld_did).await;
+    hub.unfollow(&stranger_did).await;
 
     let mut refused = refused.lock().unwrap().clone();
     refused.dedup();
@@ -214,11 +237,11 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
         laptop: laptop_results.lock().unwrap().clone(),
         handheld: handheld_results.lock().unwrap().clone(),
         refused,
-        handheld_did,
+        stranger_did,
         followed: hub.following(),
         laptop_did: laptop.did(),
     };
-    for app in [hub, laptop, handheld] {
+    for app in [hub, laptop, handheld, stranger] {
         app.close().await;
     }
     for task in serving {
@@ -231,8 +254,8 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
 async fn main() -> Result<(), Box<dyn Error>> {
     let summary = run().await?;
     println!("laptop {}: {:?}", summary.laptop_did, summary.laptop);
-    println!("handheld {}: {:?}", summary.handheld_did, summary.handheld);
-    println!("refused: {:?}", summary.refused);
+    println!("handheld: {:?}", summary.handheld);
+    println!("refused {}: {:?}", summary.stranger_did, summary.refused);
     println!("the hub still follows: {:?}", summary.followed);
     Ok(())
 }
@@ -240,11 +263,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     #[tokio::test(flavor = "multi_thread")]
-    async fn two_devices_operate_the_hub_until_one_is_revoked() {
+    async fn two_devices_operate_the_hub_until_one_is_revoked_and_a_stranger_is_refused() {
         let summary = super::run().await.unwrap();
         assert_eq!(summary.laptop, ["done: lights off"]);
         assert_eq!(summary.handheld, ["done: water the plants"]);
-        assert_eq!(summary.refused, std::slice::from_ref(&summary.handheld_did));
+        // a peer the hub follows but never delegated to was heard and
+        // refused (a request of the handheld's still waiting when it was
+        // revoked may be refused too)
+        assert!(summary.refused.contains(&summary.stranger_did));
+        // deleting its delegation was all it took to stop following the handheld
         assert_eq!(summary.followed, std::slice::from_ref(&summary.laptop_did));
     }
 }

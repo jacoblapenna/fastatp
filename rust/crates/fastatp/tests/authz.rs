@@ -979,10 +979,8 @@ fn the_doorman_names_a_caller_by_the_tunnel_address_a_capability_derives() {
 
 async fn vouch(repo: &mut Repo, subject: &str, expires_at: Option<&str>) -> String {
     let rkey = fastatp::tid::generate_tid();
-    let delegation = Delegation {
-        expires_at: expires_at.map(str::to_owned),
-        ..Delegation::new(repo.did(), subject)
-    };
+    let mut delegation = Delegation::new(repo.did(), subject);
+    delegation.expires_at = expires_at.map(str::to_owned);
     repo.put_record(DELEGATION_COLLECTION, &rkey, delegation.to_value())
         .await
         .unwrap();
@@ -1078,4 +1076,32 @@ fn where_two_chains_reach_a_pen_the_walk_takes_the_one_vouched_for_first() {
         let chain = walk_delegation_chain(&pen, &root_did, &ways, NOW).await;
         assert_eq!(chain.unwrap()[1].issuer, later_sorting);
     });
+}
+
+// Python reads the record the same way
+// (`test_a_delegation_with_a_null_or_wrong_typed_field_is_not_one`)
+#[test]
+fn a_delegation_with_a_null_or_wrong_typed_field_is_not_one() {
+    let record = |extra: Option<(&str, Value)>| {
+        let mut fields = vec![
+            ("$type", Value::from(DELEGATION_COLLECTION)),
+            ("subject", Value::from("did:key:zExample")),
+            ("issuer", Value::from("did:web:hub.example")),
+        ];
+        fields.extend(extra);
+        Value::map(fields)
+    };
+    let plain = Delegation::from_value(&record(None)).unwrap();
+    assert_eq!(plain.served_at, None);
+    let at = Value::from("http://100.64.0.5:8000");
+    let kept = Delegation::from_value(&record(Some(("served_at", at)))).unwrap();
+    assert_eq!(kept.served_at.as_deref(), Some("http://100.64.0.5:8000"));
+    // and it goes back out as it came in
+    assert_eq!(Delegation::from_value(&kept.to_value()), Some(kept));
+    for field in ["served_at", "note", "scope", "expires_at"] {
+        for wrong in [Value::Null, Value::Integer(5)] {
+            let read = Delegation::from_value(&record(Some((field, wrong))));
+            assert_eq!(read, None, "{field}");
+        }
+    }
 }
