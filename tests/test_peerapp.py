@@ -864,8 +864,10 @@ async def test_a_device_is_followed_while_it_is_delegated() -> None:
     from fastatp.authz.delegation import live_delegations
 
     documents: dict[str, object] = {}
+    asked: list[str] = []
 
     async def resolver(did: str) -> object:
+        asked.append(did)
         return documents.get(did)
 
     # the phone: a did:web whose document names where its repo is served
@@ -922,6 +924,8 @@ async def test_a_device_is_followed_while_it_is_delegated() -> None:
         # the pass that let the phone go held the did:key's delegation too
         assert bare in live_delegations(pi.server.repo, issuer=pi_did)
         assert pi.mirror(bare) is None and bare not in pi._delegated
+        # and skipped it without asking the resolver for a document
+        assert bare not in asked
         assert pi._followed == {}
     finally:
         await pi.aclose()
