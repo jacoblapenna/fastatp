@@ -1209,7 +1209,12 @@ class PeerServer:
             # a pen: is it the one that writes this repo? (a device repo's DID
             # is its own pen, so this covers a pen pulling its own repo too)
             if isinstance(host.owner_pull, _ChainOwner):
-                return await host.owner_pull.pen(host.did) == caller.did
+                try:
+                    pen = await host.owner_pull.pen(host.did)
+                except Exception:  # a shelf it cannot read names no owner
+                    log.warning("peerserver: the shelf could not name %s's pen", host.did)
+                    return False
+                return pen == caller.did
             if callable(host.owner_pull):
                 return host.owner_pull(host.repo) == caller.did
             try:

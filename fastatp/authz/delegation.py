@@ -28,6 +28,7 @@ from datetime import datetime
 
 from fastatp import _core
 from fastatp.authz.capability import AUTH_NAMESPACE, micros, newest_live
+from fastatp.exceptions import FastATPError
 from fastatp.lex.types import Datetime, Did
 from fastatp.lexicon import Lexicon
 
@@ -102,8 +103,12 @@ def live_delegations(
     found: list[tuple[str, Delegation]] = []
     for rkey, _cid in repo_like.list_records(Delegation.nsid):  # type: ignore[attr-defined]
         data = repo_like.get_record(Delegation.nsid, rkey)  # type: ignore[attr-defined]
-        if data is not None:
+        if data is None:
+            continue
+        try:
             found.append((rkey, Delegation.from_json_dict(data)))
+        except FastATPError:  # a record that is not a delegation grants nobody
+            continue
     grants = [(rkey, d.subject, d.issuer, d.expires_at) for rkey, d in found]
     return {found[at][1].subject: found[at] for at in newest_live(grants, now, issuer)}
 

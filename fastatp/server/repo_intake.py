@@ -24,7 +24,14 @@ off:
 Then the builder's rule (``accept``) says yes or no. By default it takes
 only DIDs on this host's shelf: a host that keeps any repo posted to it is
 free storage for strangers. A builder replaces the rule with any logic of
-its own; it is asked only about a push that passed the checks.
+its own; it is asked only about a push that passed the checks. (For a repo
+taken in before a restart and not hosted again yet, the rev is checked
+against storage just after the rule says yes: storage is opened only for a
+DID the builder takes.)
+
+Each repo is kept in a storage of its own: a ``Storage`` serves one repo.
+``state_dir`` keeps each in a SQLite directory under it, named for the
+DID; ``storage`` is a factory of the builder's own, called once per DID.
 
 A repo is hosted on its first accepted push: frozen (no pen on this host),
 gated, with owner pull (or public, when the builder says so). For a shelved
@@ -37,9 +44,12 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -50,12 +60,14 @@ from fastatp.crypto import AnyPublicKey
 from fastatp.did.document import DIDDocument
 from fastatp.exceptions import FastATPError, StaleCheckpoint
 from fastatp.repo.repo import Repo
-from fastatp.repo.storage import MemoryStorage, Storage
+from fastatp.repo.storage import MemoryStorage, SqliteStorage, Storage
 from fastatp.server.did_server import ChainResolver
 from fastatp.server.peer_server import RepoHandle, _ChainOwner
 
 if TYPE_CHECKING:
     from fastatp.server.peer_server import PeerServer
+
+log = logging.getLogger("fastatp.repo_intake")
 
 DEFAULT_PATH = "/push-car"
 """Where the intake route is served unless the builder names another."""
@@ -90,6 +102,13 @@ def shelved_only(push: Push) -> bool:
     return push.shelved
 
 
+def _repo_dir_name(did: str) -> str:
+    """The directory ``state_dir`` keeps ``did``'s repo in: the DID with
+    every character but letters, digits and ``-._~`` percent-encoded, so
+    two DIDs never share one and none climbs out of ``state_dir``."""
+    return quote(did, safe="")
+
+
 class _Refused(Exception):
     def __init__(self, status: int, error: str, message: str) -> None:
         super().__init__(message)
@@ -104,8 +123,13 @@ class RepoIntake:
 
     ``chains`` is where the host's shelf keeps continuity chains, by slug:
     the same ``chain_resolver`` a :class:`~fastatp.server.did_server.DIDServer`
-    serves them from. ``storage`` is where hosted repos are kept (process
-    memory unless given). ``public`` hosts what it takes in open to every
+    serves them from. Hosted repos are kept in process memory unless the
+    builder says otherwise: ``state_dir`` keeps each in a SQLite directory
+    of its own under it, named for the DID with every character but
+    letters, digits and ``-._~`` percent-encoded, which is what a restart
+    needs, and ``storage`` is a factory of the builder's own, ``storage(did)
+    -> Storage``, called once per DID (a ``Storage`` serves one repo, so
+    one shared by many would mix their blocks). ``public`` hosts what it takes in open to every
     reader, for a host whose network is the admission (a fleet's private
     network); by default each repo is gated with owner pull. Install it on
     the server that serves the repos::
@@ -119,7 +143,8 @@ class RepoIntake:
         chains: ChainResolver,
         *,
         accept: PushRule | None = None,
-        storage: Storage | None = None,
+        storage: Callable[[str], Storage] | None = None,
+        state_dir: str | Path | None = None,
         path: str = DEFAULT_PATH,
         max_bytes: int = DEFAULT_MAX_BYTES,
         public: bool = False,
@@ -128,7 +153,16 @@ class RepoIntake:
             raise ValueError("max_bytes must be at least 1")
         self.chains = chains
         self.accept = accept if accept is not None else shelved_only
-        self.storage = storage if storage is not None else MemoryStorage()
+        if storage is not None and state_dir is not None:
+            raise ValueError("give storage or state_dir, not both")
+        if state_dir is not None:
+            root = Path(state_dir)
+            self.storage: Callable[[str], Storage] = lambda did: SqliteStorage(
+                root / _repo_dir_name(did)
+            )
+        else:
+            self.storage = storage if storage is not None else (lambda _did: MemoryStorage())
+        self._storages: dict[str, Storage] = {}
         self.path = path
         self.max_bytes = max_bytes
         self.public = public
@@ -147,7 +181,7 @@ class RepoIntake:
         server.app.router.routes.append(Route(self.path, self._route, methods=["POST"]))
 
     async def restore(self, did: str) -> bool:
-        """Host again a repo taken in before a restart, from ``storage``:
+        """Host again a repo taken in before a restart, from its storage:
         True when it is hosted now, False when the storage holds nothing
         for ``did`` or its key can no longer be found."""
         server = self._installed()
@@ -160,9 +194,8 @@ class RepoIntake:
         async with self._lock(did):
             if server.hosted_repo(did) is not None:
                 return True
-            try:
-                repo = await Repo.open(did, None, storage=self.storage)
-            except FastATPError:
+            repo = await self._stored(did)
+            if repo is None:
                 return False
             await self._host(server, repo, shelved)
         return True
@@ -176,7 +209,7 @@ class RepoIntake:
         that only ends the same way is not shelved here."""
         if not did.startswith("did:web:"):
             return None
-        entry = await self.chains(did.rsplit(":", 1)[-1])
+        entry = await self.chains(did.rsplit(":", 1)[-1])  # a shelf outage raises
         if entry is None:
             return None
         try:
@@ -195,7 +228,11 @@ class RepoIntake:
     async def _key(self, did: str) -> tuple[AnyPublicKey, bool]:
         """The key a push for ``did`` must be signed by, and whether the
         DID is shelved here."""
-        key = await self._shelf_key(did)
+        try:
+            key = await self._shelf_key(did)
+        except Exception:
+            log.exception("repo intake: the shelf could not be read for %s", did)
+            raise _Refused(503, "Unavailable", "the host could not read its shelf") from None
         if key is not None:
             return key, True
         if did.startswith("did:key:"):
@@ -225,9 +262,9 @@ class RepoIntake:
             raise too_large
         body = bytearray()
         async for chunk in request.stream():
-            body.extend(chunk)
-            if len(body) > self.max_bytes:
+            if len(body) + len(chunk) > self.max_bytes:
                 raise too_large
+            body.extend(chunk)
         return bytes(body)
 
     async def _take(self, did: str, car: bytes) -> tuple[int, dict[str, Any]]:
@@ -235,51 +272,75 @@ class RepoIntake:
         async with self._lock(did):
             # read under the lock, as close to the import as it can be
             key, shelved = await self._key(did)
-            host_repo = server.hosted_repo(did)
-            repo = host_repo
-            if repo is None:
-                try:  # taken in before a restart, and not hosted again yet
-                    repo = await Repo.open(did, None, storage=self.storage)
-                except FastATPError:
-                    repo = None
-            elif not repo.frozen:
+            hosted = server.hosted_repo(did)
+            if hosted is not None and not hosted.frozen:
                 raise _Refused(403, "Refused", f"this host writes {did} itself")
-            # what is held binds a push only while the key that signed it
-            # still writes the repo: once a rotation takes that key back, the
-            # new pen's push replaces it whatever its rev, or a checkpoint the
-            # lost pen signed with a rev far ahead would shut the owner out
-            held = repo.rev if repo is not None and repo.commit.verify(key) else None
             try:
                 commit, _entries, _blocks = Repo.read_car(car, key)
             except FastATPError as exc:
                 raise _Refused(400, "BadCar", str(exc)) from None
             if commit.did != did:
                 raise _Refused(400, "BadCar", f"the CAR is for {commit.did}, not {did}")
-            if held is not None and commit.rev <= held:
-                raise _Refused(
-                    409, "Stale", f"checkpoint rev {commit.rev} is not newer than {held}"
-                )
-            push = Push(did, commit.rev, len(car), shelved, host_repo is not None)
+            if hosted is not None:
+                _stale(commit.rev, _binding(hosted, key))
+            push = Push(did, commit.rev, len(car), shelved, hosted is not None)
             verdict = self.accept(push)
             if inspect.isawaitable(verdict):
                 verdict = await verdict
             if not verdict:
                 raise _Refused(403, "Refused", f"this host does not take {did}")
-            if repo is None:
-                repo = Repo(did, None, storage=self.storage)  # frozen: never the pen
+            if hosted is not None:
+                await self._import(hosted, car, key, _binding(hosted, key))
+                host = server._resolve_host(did)
+                if host is not None:  # subscribers learn the new head
+                    await RepoHandle(server, host).emit_sync()
+                return 200, {"accepted": hosted.rev}
+            # taken in before a restart (or a first push whose hosting
+            # failed), and not hosted again yet
+            repo = await self._stored(did)
+            held = _binding(repo, key) if repo is not None else None
+            if repo is not None and held == commit.rev and repo.commit_cid == commit.cid():
+                pass  # this very push, retried: host what was stored
+            else:
+                _stale(commit.rev, held)
+                if repo is None:  # frozen: this host never holds the pen
+                    repo = Repo(did, None, storage=self._storage(did))
+                await self._import(repo, car, key, held)
             try:
-                await repo.import_car(car, verify_key=key, newer_than=held)
-            except StaleCheckpoint as exc:
-                raise _Refused(409, "Stale", str(exc)) from None
-            except FastATPError as exc:
-                raise _Refused(400, "BadCar", str(exc)) from None
-            if host_repo is None:
                 await self._host(server, repo, shelved)
-                return 201, {"hosting": did, "rev": repo.rev}
-            host = server._resolve_host(did)
-            if host is not None:  # subscribers learn the new head
-                await RepoHandle(server, host).emit_sync()
-            return 200, {"accepted": repo.rev}
+            except Exception:  # stored: the same push again hosts it
+                log.exception("repo intake: could not host %s", did)
+                raise _Refused(503, "Unavailable", "the host could not host the repo") from None
+            return 201, {"hosting": did, "rev": repo.rev}
+
+    async def _import(self, repo: Repo, car: bytes, key: AnyPublicKey, held: str | None) -> None:
+        try:
+            await repo.import_car(car, verify_key=key, newer_than=held)
+        except StaleCheckpoint as exc:
+            raise _Refused(409, "Stale", str(exc)) from None
+        except FastATPError as exc:
+            raise _Refused(400, "BadCar", str(exc)) from None
+        except Exception:
+            log.exception("repo intake: could not store %s", repo.did)
+            raise _Refused(503, "Unavailable", "the host could not use its storage") from None
+
+    def _storage(self, did: str) -> Storage:
+        """``did``'s own storage, made once."""
+        storage = self._storages.get(did)
+        if storage is None:
+            storage = self._storages[did] = self.storage(did)
+        return storage
+
+    async def _stored(self, did: str) -> Repo | None:
+        """The repo ``did``'s storage holds, or None when it holds none."""
+        try:
+            storage = self._storage(did)
+            if await storage.heads.load(did) is None:
+                return None
+            return await Repo.open(did, None, storage=storage)
+        except Exception:
+            log.exception("repo intake: could not read the stored repo of %s", did)
+            raise _Refused(503, "Unavailable", "the host could not use its storage") from None
 
     async def _host(self, server: PeerServer, repo: Repo, shelved: bool) -> None:
         """Host ``repo``, gated with owner pull unless the intake hosts in
@@ -311,15 +372,42 @@ class _DidLock:
     async def __aenter__(self) -> None:
         lock, users = self._locks.get(self._did, (asyncio.Lock(), 0))
         self._locks[self._did] = (lock, users + 1)
-        await lock.acquire()
+        try:
+            await lock.acquire()
+        except BaseException:  # cancelled while waiting: no longer a user
+            self._leave()
+            raise
 
     async def __aexit__(self, *_exc: object) -> None:
+        self._locks[self._did][0].release()
+        self._leave()
+
+    def _leave(self) -> None:
         lock, users = self._locks[self._did]
-        lock.release()
         if users == 1:
             del self._locks[self._did]
         else:
             self._locks[self._did] = (lock, users - 1)
 
 
-__all__ = ["DEFAULT_MAX_BYTES", "DEFAULT_PATH", "Push", "PushRule", "RepoIntake", "shelved_only"]
+def _binding(repo: Repo, key: AnyPublicKey) -> str | None:
+    """The rev a push must pass: what is held, while the key that signed it
+    still writes the repo. Once a rotation takes that key back, the new
+    pen's push replaces it whatever its rev, or a checkpoint the lost pen
+    signed with a rev far ahead would shut the owner out."""
+    return repo.rev if repo.commit.verify(key) else None
+
+
+def _stale(rev: str, held: str | None) -> None:
+    if held is not None and rev <= held:
+        raise _Refused(409, "Stale", f"checkpoint rev {rev} is not newer than {held}")
+
+
+__all__ = [
+    "DEFAULT_MAX_BYTES",
+    "DEFAULT_PATH",
+    "Push",
+    "PushRule",
+    "RepoIntake",
+    "shelved_only",
+]

@@ -199,20 +199,109 @@ async def test_a_stolen_pen_cannot_shut_the_owner_out_with_a_later_rev():
     assert hosted is not None and hosted.get_record(NOTE, "x") is None
 
 
-async def test_a_restart_with_durable_storage_still_refuses_a_replay():
-    shelf = Shelf()
-    storage = MemoryStorage()  # stands in for a durable store across the restart
-    server = await _server(RepoIntake(shelf.chains, storage=storage))
+async def test_a_restart_with_durable_storage_still_refuses_a_replay(tmp_path):
+    shelf, other = Shelf(), Shelf()
+    server = await _server(RepoIntake(shelf.chains, state_dir=tmp_path))
     _repo, cars = await _written(shelf.did, shelf.pen, "one", "two")
     assert (await _push(server, shelf.did, cars[0])).status_code == 201
     assert (await _push(server, shelf.did, cars[2])).status_code == 200
+    # each DID in a directory of its own, named so it stays under state_dir
+    assert [p.name for p in tmp_path.iterdir()] == [shelf.did.replace(":", "%3A")]
 
-    intake = RepoIntake(shelf.chains, storage=storage)
+    # a new process: new storage objects over the same directories
+    intake = RepoIntake(shelf.chains, state_dir=tmp_path)
     restarted = await _server(intake)
     assert (await _push(restarted, shelf.did, cars[1])).status_code == 409
     assert await intake.restore(shelf.did)
     assert restarted.hosted_repo(shelf.did).rev == server.hosted_repo(shelf.did).rev
-    assert not await intake.restore(Shelf().did)  # nothing stored for it
+    assert not await intake.restore(other.did)  # nothing stored for it
+    with pytest.raises(ValueError, match="not both"):
+        RepoIntake(shelf.chains, state_dir=tmp_path, storage=lambda _did: MemoryStorage())
+
+
+async def test_each_repo_gets_a_storage_of_its_own():
+    shelf = Shelf()
+    device = crypto.generate_keypair("p256")
+    device_did = crypto.encode_did_key(device.public_key())
+    made: dict[str, MemoryStorage] = {}
+
+    def storage(did: str) -> MemoryStorage:
+        assert did not in made  # asked once per DID
+        made[did] = MemoryStorage()
+        return made[did]
+
+    server = await _server(RepoIntake(shelf.chains, accept=lambda _p: True, storage=storage))
+    for did, pen in ((shelf.did, shelf.pen), (device_did, device)):
+        _repo, cars = await _written(did, pen, "one")
+        assert (await _push(server, did, cars[0])).status_code == 201
+        assert (await _push(server, did, cars[1])).status_code == 200
+    assert set(made) == {shelf.did, device_did}
+    assert made[shelf.did] is not made[device_did]
+
+
+async def test_storage_is_opened_only_for_a_did_the_rule_takes(tmp_path):
+    device = crypto.generate_keypair("p256")
+    device_did = crypto.encode_did_key(device.public_key())
+    server = await _server(RepoIntake(Shelf().chains, state_dir=tmp_path))
+    _repo, cars = await _written(device_did, device)
+    assert (await _push(server, device_did, cars[0])).status_code == 403
+    assert list(tmp_path.iterdir()) == []  # a stranger leaves nothing on disk
+
+
+async def test_a_first_push_whose_hosting_failed_is_taken_again():
+    shelf = Shelf()
+    intake = RepoIntake(shelf.chains)
+    server = await _server(intake)
+    _repo, cars = await _written(shelf.did, shelf.pen, "one")
+    host, failures = intake._host, [1]
+
+    async def flaky(*args):
+        if failures:
+            failures.pop()
+            raise OSError("the announcement could not be written")
+        await host(*args)
+
+    intake._host = flaky  # type: ignore[method-assign]
+    failed = await _push(server, shelf.did, cars[0])
+    assert failed.status_code == 503 and failed.json()["error"] == "Unavailable"
+    assert server.hosted_repo(shelf.did) is None
+    retried = await _push(server, shelf.did, cars[0])  # the same push again
+    assert retried.status_code == 201, retried.json()
+    assert (await _push(server, shelf.did, cars[0])).status_code == 409  # now a replay
+    assert (await _push(server, shelf.did, cars[1])).status_code == 200
+
+
+async def test_a_shelf_outage_is_unavailable_and_names_no_owner():
+    shelf = Shelf()
+    server = await _server(RepoIntake(shelf.chains))
+    _repo, cars = await _written(shelf.did, shelf.pen, "one")
+    assert (await _push(server, shelf.did, cars[0])).status_code == 201
+    host = server._resolve_host(shelf.did)
+
+    async def down(_slug: str) -> dict | None:
+        raise OSError("the shelf's database is down")
+
+    shelf.chains = down  # type: ignore[method-assign]
+    server_intake = RepoIntake(shelf.chains)
+    outage = await _push(await _server(server_intake), shelf.did, cars[1])
+    assert outage.status_code == 503 and outage.json()["error"] == "Unavailable"
+    host.owner_pull.pen = server_intake._pen  # the hosted repo's owner lookup fails too
+    pen = ResolvedCaller(crypto.encode_did_key(shelf.pen.public_key()), "signature")
+    assert not await PeerServer._is_owner(pen, host)  # not an owner, and not a 500
+
+
+async def test_a_waiter_cancelled_on_a_did_lock_leaves_no_entry():
+    import asyncio
+
+    intake = RepoIntake(Shelf().chains)
+    async with intake._lock("did:key:z"):
+        waiter = asyncio.ensure_future(intake._lock("did:key:z").__aenter__())
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert intake._locks["did:key:z"][1] == 1
+    assert intake._locks == {}
 
 
 async def test_a_push_over_the_size_limit_is_refused():

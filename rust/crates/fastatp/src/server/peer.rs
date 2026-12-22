@@ -1649,7 +1649,10 @@ fn json_answer(body: &Value) -> Response {
 /// Is `caller` the owner of `host`'s repo: the pen that writes it, or the
 /// identity itself? What its proof is worth is the core's rule; whether a
 /// pen is the one that writes this repo is checked here.
-async fn is_owner(caller: &ResolvedCaller, host: &Host, repo: &Repo) -> bool {
+/// Is `caller` the owner of `host`'s repo? A chain owner is looked up on
+/// the shelf with no lock on the repo held, so a slow shelf never holds up
+/// a write; the other rules read the repo under a short read lock.
+async fn is_owner(caller: &ResolvedCaller, host: &Host) -> bool {
     if matches!(host.owner, OwnerPull::Off) {
         return false;
     }
@@ -1662,7 +1665,9 @@ async fn is_owner(caller: &ResolvedCaller, host: &Host, repo: &Repo) -> bool {
         OwnerClaim::Stranger => false,
         OwnerClaim::Pen => match &host.owner {
             OwnerPull::Off => false,
-            OwnerPull::Rule(rule) => rule(repo).as_deref() == Some(caller.did.as_str()),
+            OwnerPull::Rule(rule) => {
+                rule(&*host.repo.read().await).as_deref() == Some(caller.did.as_str())
+            }
             OwnerPull::Chain(shelf) => {
                 super::intake::chain_pen(&**shelf, &host.did)
                     .await
@@ -1671,7 +1676,10 @@ async fn is_owner(caller: &ResolvedCaller, host: &Host, repo: &Repo) -> bool {
             }
             // not a key at all is not an owner, and not an error
             OwnerPull::HeadCommit => {
-                decode_ecdsa_did_key(&caller.did).is_ok_and(|key| repo.commit().verify(&key))
+                let Ok(key) = decode_ecdsa_did_key(&caller.did) else {
+                    return false;
+                };
+                host.repo.read().await.commit().verify(&key)
             }
         },
     }
@@ -1686,11 +1694,11 @@ async fn admits(caller: Option<&ResolvedCaller>, host: &Host) -> (Verdict, bool)
     if host.public {
         return (Verdict::Public, false);
     }
-    let repo = host.repo.read().await;
     let owner = match caller {
-        Some(caller) => is_owner(caller, host, &repo).await,
+        Some(caller) => is_owner(caller, host).await,
         None => false,
     };
+    let repo = host.repo.read().await;
     let granted = match caller {
         Some(caller) if !owner => granted_actions(&repo, &caller.did),
         _ => None,

@@ -42,6 +42,19 @@ def test_missing_record_is_skipped():
     assert live_capabilities(repo) == {}
 
 
+def test_a_malformed_record_grants_nobody_and_hides_no_other():
+    # as the Rust core reads them: a record that is not a capability, or a
+    # delegation, is skipped, never an error that refuses every reader
+    from fastatp.authz.delegation import Delegation, live_delegations
+
+    bad = {"$type": Capability.nsid, "subject": 5}
+    repo = _StubRepo({encode_tid(1000, 0): _cap(ALICE), encode_tid(2000, 0): bad})
+    assert set(live_capabilities(repo)) == {ALICE}
+    grant = Delegation(issuer=ALICE, subject=BOB).to_json_dict()
+    repo = _StubRepo({encode_tid(1000, 0): grant, encode_tid(2000, 0): {"$type": Delegation.nsid}})
+    assert set(live_delegations(repo, issuer=ALICE)) == {BOB}
+
+
 def test_expired_capability_is_skipped():
     repo = _StubRepo({encode_tid(1000, 0): _cap(ALICE, expires_at="2020-01-01T00:00:00Z")})
     assert live_capabilities(repo) == {}
