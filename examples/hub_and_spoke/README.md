@@ -92,9 +92,14 @@ carries on when the device is back. Three things to know:
   retried. A device that closes the connection as a normal closure ends
   the follow, and the hub must follow it again.
 - When the hub has missed commits, it fetches the device's repo as it is
-  now and hands its handlers the records that repo holds. A request
-  written and deleted while the hub was away is never seen, and the hub
-  does not replay each write in order.
+  now and hands its handlers the records that repo holds, as best it
+  can. This is not a promise that every record is delivered: a record
+  that finds the handler queue full is dropped (and reported to
+  `on_dropped`), a record already handed over is not handed over again,
+  a delete reaches no handler, and a request written and deleted while
+  the hub was away is never seen. A hub that needs a device's whole
+  state reads its copy of the repo (`mirror`) instead of counting on its
+  handlers.
 - So a handler may be handed a request it has already answered. The demo
   answers again and the device keeps one copy; a real hub should remember
   what it has answered.
