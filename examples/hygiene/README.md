@@ -13,7 +13,7 @@ Nothing here is Bluesky-specific — this is the custody story for any FastATP
 
 | Pen | File | Lives | Lost ⇒ |
 | --- | --- | --- | --- |
-| **Signing pen** | `state/signing.key` | on the box, `0600`, and nowhere else | recover onto a new one with the rotation pen |
+| **Signing pen** | `state/signing.key` (a software pen; a hardware pen stays in its device) | on the box, `0600`, and nowhere else | recover onto a new one with the rotation pen |
 | **Rotation pen** | *nowhere on the box* | password manager / cold | **recovery path 1 is gone forever** |
 
 The signing pen is everyday authority: it signs every record and commit. The

@@ -40,7 +40,10 @@ class Curator:
     async def create(cls, server: PeerServer, domain: str, state_dir: str | Path) -> Curator:
         """Mint the curator's slug identity in ``state_dir`` (or load it on a
         later run) and register its repo, gated, on ``server``."""
-        # shelved: the slug IS the identity, with no pretty did:web beside it
+        # shelved: the slug IS the identity, with no pretty did:web beside it.
+        # Its rotation key is not kept: an internal agent identity is
+        # replaceable, so a curator whose pen is lost is a new curator under
+        # a new slug, which is why slugs are unlimited and never announced
         identity = await Identity.bootstrap(domain=domain, state_dir=state_dir, shelved=True)
         handle = await server.register(identity.repo, public=False)  # gated
         return cls(identity, handle)

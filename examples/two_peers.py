@@ -14,7 +14,7 @@ The script then demonstrates:
 Peer B is written out by hand, frame by frame, to show what crosses the wire.
 An app does not do this itself: ``PeerApp.follow(did)`` finds the firehose
 from the DID document, verifies every commit, keeps the cursor, reconnects
-and recovers on its own, and hands each record to a handler
+and recovers on its own, and hands the records it verifies to your handlers
 (``workorder.py``, ``hub_and_spoke/`` and ``device_fleet/`` follow that way).
 
 Run: python examples/two_peers.py

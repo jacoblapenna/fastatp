@@ -12,7 +12,15 @@ single-writer discipline as ``post.py``.
 No pen is ever copied: not ``signing.key``, and not ``rotation.key``, which
 should not exist on the box at all. A pen is never restored; a lost one is
 replaced through the rotation pen (``recover.py``). So the archive holds
-no key, and losing it signs nothing in your name.
+no key, and losing it signs nothing in your name. It may still hold private
+records and blobs: keep it where your data may be, encrypted if that is
+anywhere you do not control.
+
+The repo must be in the state dir: a peer whose repo lives in storage of its
+own (``storage=``) backs that storage up by its own means, and this script
+refuses a state dir with no ``blocks.sqlite``. A ``did:key`` identity is
+backed up with a warning: its name is its key, so nothing can recover it
+onto a new pen.
 
 Usage:
   python backup.py --state ../bluesky_peer/state --dest /backups/alice-2026-07-19
@@ -21,6 +29,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sqlite3
 import sys
@@ -50,6 +59,18 @@ def main() -> None:
     dest = Path(args.dest)
     if not (state / "identity.json").exists():
         sys.exit(f"{state} has no identity.json — not a minted state dir; nothing to back up")
+    if not (state / "blocks.sqlite").exists():
+        sys.exit(
+            f"{state} holds no blocks.sqlite: this identity's repo is kept elsewhere "
+            "(storage=). Back that storage up by its own means; a snapshot without "
+            "the repo restores nothing to recover."
+        )
+    if json.loads((state / "identity.json").read_text()).get("kind") != "did:web":
+        print(
+            "WARNING: a did:key identity. Its name is its key, so with no pen in the "
+            "backup it cannot be recovered onto a new one: a lost pen is a new identity.",
+            file=sys.stderr,
+        )
     if dest.exists() and any(dest.iterdir()):
         sys.exit(f"{dest} already exists and is not empty — refusing to mix snapshots")
     dest.mkdir(parents=True, exist_ok=True)
@@ -74,6 +95,7 @@ def main() -> None:
     for name in copied:
         print(f"  {name}")
     print("no pen in it: a restore onto a machine without this pen recovers with recover.py")
+    print("it may hold private records: keep it where your data may be")
 
 
 if __name__ == "__main__":

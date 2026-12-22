@@ -326,7 +326,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
   board's proofs through push intake and reaps with `reap_expired(now=)`;
   `workorder` serves each peer's gated firehose for real, where it
   replaced a private method to fake one; the `bluesky_peer` curator and
-  the `sensorthings_interop` station mint with
+  the `sensorthings_interop` station are made by
   `Identity.bootstrap(shelved=True)`. `bluesky_signup` names the
   non-strict resolver its verifying backend needs, where a bare `Peer()`
   refuses every user it is for.

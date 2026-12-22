@@ -66,9 +66,13 @@ async def main() -> None:
             "it; recovering is for a pen that is gone. Move it aside to recover anyway."
         )
     try:
+        meta = json.loads((state / "identity.json").read_text())
         chain = ContinuityChain.from_json(json.loads((state / "chain.json").read_text()))
     except FileNotFoundError:
-        sys.exit(f"{state} holds no chain.json: restore.py a complete backup first")
+        sys.exit(f"{state} lacks identity.json or chain.json: restore.py a complete backup first")
+    if args.out and meta.get("did") != f"did:web:{meta.get('domain')}":
+        # a shelved identity has no did:web of its domain's own to export
+        ap.error("--out is for a did:web of its own domain; a shelved identity's shelf serves it")
 
     if args.pen_file:
         pen_hex = Path(args.pen_file).read_text().strip()
@@ -93,6 +97,7 @@ async def main() -> None:
             state_dir=state,
             rotation_private_key=rotation_pen,
             next_rotation_keys=[encode_did_key(next_pen.public_key())],
+            algorithm=meta.get("curve"),  # the new pen is of the curve the old one was
         )
     except FastATPError as exc:
         sys.exit(

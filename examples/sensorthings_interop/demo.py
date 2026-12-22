@@ -29,7 +29,6 @@ from pathlib import Path
 from typing import Any
 
 from fastatp.identity import Identity
-from fastatp.repo.repo import Repo
 
 NS = "dev.sensorthings"
 
@@ -38,9 +37,9 @@ def _uri(did: str, collection: str, rkey: str) -> str:
     return f"at://{did}/{collection}/{rkey}"
 
 
-async def build_station_repo(state_dir: str | Path, domain: str = "sensors.example.com") -> Repo:
-    """A FastATP repo holding one river-gauge station's SensorThings records,
-    signed by the station's own identity, kept in ``state_dir``."""
+async def build_station(state_dir: str | Path, domain: str = "sensors.example.com") -> Identity:
+    """One river-gauge station's identity, kept in ``state_dir``, its repo
+    holding the station's SensorThings records."""
     # shelved: a slug DID under the operator's domain, the on-device sensor
     # identity, with no did:web of the domain's own beside it
     station = await Identity.bootstrap(domain=domain, state_dir=state_dir, shelved=True)
@@ -91,7 +90,7 @@ async def build_station_repo(state_dir: str | Path, domain: str = "sensors.examp
         ],
     }
     await repo.put_record(f"{NS}.observationBatch", "batch-1", batch)
-    return repo
+    return station
 
 
 def _numeric(value: int) -> dict[str, Any]:
@@ -105,8 +104,12 @@ async def main(out_dir: str | Path = ".") -> dict[str, Any]:
     # a real station keeps its state on the device; this demo keeps only the
     # export, and lets the station's state go with the temporary directory
     with tempfile.TemporaryDirectory() as station_state:
-        repo = await build_station_repo(station_state)
-        car_path.write_bytes(repo.export_car())
+        station = await build_station(station_state)
+        repo = station.repo
+        try:
+            car_path.write_bytes(repo.export_car())
+        finally:
+            station.storage.close()  # before its directory goes
 
     # ---- the other implementation's turn: nothing below is FastATP ----
     from atproto_sensorthings import core

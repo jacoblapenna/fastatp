@@ -163,8 +163,10 @@ and the commit emits on the public firehose for the relay to index.
   `python ../hygiene/rotate.py --state ./state --pds https://YOUR-TUNNEL-HOSTNAME --out ./static`
   instead, which exports them again, and republish `./static/`. If the
   signing pen itself is lost, `python ../hygiene/recover.py --state ./state`
-  puts a new one on the identity with the rotation pen; no backup holds a
-  pen. See `../hygiene/README.md` for the full runbook.
+  puts a new one on the identity with the rotation pen (with `--pds
+  https://YOUR-TUNNEL-HOSTNAME --out ./static` for a static host, then
+  republish `./static/`); no backup holds a pen. See
+  `../hygiene/README.md` for the full runbook.
 
 ## What is deliberately absent
 
