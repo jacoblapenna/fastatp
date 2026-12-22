@@ -247,7 +247,7 @@ class ContinuityResolver:
         if twin == did:
             # a self-certifying DID: its document is its chain's head, so
             # the whole document is checked, not only its key
-            served = doc.to_json_dict()
+            served = doc._served_json()
 
         from fastatp.did.continuity import ContinuityChain
 
@@ -283,5 +283,5 @@ async def did_key_resolver(did: str) -> DIDDocument:
 
 def _served(doc: DIDDocument) -> dict:
     """The parts of a served document the continuity check reads."""
-    data = doc.to_json_dict()
+    data = doc._served_json()
     return {key: data[key] for key in ("id", "alsoKnownAs", "verificationMethod") if key in data}

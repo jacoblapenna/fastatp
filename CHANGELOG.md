@@ -237,6 +237,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- Python compares a self-certifying DID's document with its chain's head
+  as it was served, as Rust does. It compared the parsed document, which
+  drops a field the model does not know, so a host could pad the document
+  and Python took it where Rust refused it. A `DIDDocument` read with
+  `from_json_dict` now keeps the JSON it was read from.
 - The continuity resolver checks a self-certifying DID against its own
   chain, in both languages. A `did:web:<host>:<slug>` whose slug has the
   shape of a continuity slug, and whose document advertises no twin, is
