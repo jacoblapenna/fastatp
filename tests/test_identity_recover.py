@@ -149,3 +149,32 @@ async def test_what_cannot_be_recovered_is_refused(tmp_path):
         await Identity.recover(
             state_dir=tmp_path / "key", rotation_private_key=cold, next_rotation_keys=_next()
         )
+
+
+def _snapshot(directory) -> dict[str, bytes]:
+    return {
+        str(path.relative_to(directory)): path.read_bytes()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+    }
+
+
+async def test_a_refused_recovery_leaves_the_state_as_it_was(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    cold = identity.rotation_private_key
+    assert cold is not None
+    shutil.copytree(old, new)
+    (new / "signing.key").unlink()
+    before = _snapshot(new)
+
+    # a rotation key the chain does not list
+    with pytest.raises(DIDDocumentInvalid):
+        await Identity.recover(
+            state_dir=new, rotation_private_key=_cold_key(), next_rotation_keys=_next()
+        )
+    assert _snapshot(new) == before
+    # no next rotation key: the chain would end with nothing to recover it
+    with pytest.raises(IdentityError, match="rotation key"):
+        await Identity.recover(state_dir=new, rotation_private_key=cold, next_rotation_keys=[])
+    assert _snapshot(new) == before
