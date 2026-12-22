@@ -5,6 +5,11 @@ secret ever crosses the wire, and there is no login wall** — composed
 entirely from shipped primitives. Everything here is *example edge code*;
 the substrate ships mechanisms, never policy (PHILOSOPHY.md).
 
+This is the hosted shape: the user keeps nothing but a pen, and a host
+serves the repo the user signed.
+[`docs/TOPOLOGIES.md`](../../docs/TOPOLOGIES.md) says when to pick which
+shape.
+
 ## Pieces
 
 - **`builder.py`** — what the app builder runs:

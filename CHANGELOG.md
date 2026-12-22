@@ -17,6 +17,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- `docs/TOPOLOGIES.md` says which shape to build and what each needs:
+  hub and spoke or mesh, with each peer serving its own repo or a host
+  serving it, which DIDs must resolve in each, what each shows to other
+  peers, and an example for each. The README and the three examples point
+  at it.
 - A delegation can say where its device's repo is served: `served_at`
   on the delegation record (Python `Delegation(served_at=...)`, Rust
   `Delegation::new(..).served_at(..)`), an origin such as

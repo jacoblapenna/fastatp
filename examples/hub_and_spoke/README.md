@@ -15,6 +15,10 @@ device, and a device never sends the hub a call.
 Adding a device is writing its delegation, and revoking it is deleting
 that record: absence is revocation.
 
+This is the hub-and-spoke shape, with each peer serving its own repo.
+[`docs/TOPOLOGIES.md`](../../docs/TOPOLOGIES.md) says when to pick it and
+what the other shapes are.
+
 ## Privacy here comes from the network
 
 **In this shape, what other peers can see is decided by two things: who
