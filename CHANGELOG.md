@@ -23,9 +23,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   record in the app's own repo, and removing it is deleting that record;
   the app follows each delegated device at the firehose its DID
   document's `#atproto_pds` service names (with `?did=` for a host of
-  several repos), and unfollows it when the delegation goes. A device
-  with no repo to follow, such as a `did:key` phone, pushes its records
-  instead.
+  several repos), and unfollows it when the delegation is deleted; a
+  delegation that expires without being deleted ends its follow at the
+  next change to the delegations. Following decides only what the app
+  hears: `speaks_for` still decides what is acted on. A device with no
+  repo to follow, such as a `did:key` phone, is not followed; it can push
+  its records instead, to an app that turned on push intake
+  (`enable_push_intake` in both languages). The firehose is plain
+  `ws://` only for a local host, as a `did:web` is resolved.
 - A handler can ask whether a record's writer speaks for an identity:
   Rust `PeerApp::speaks_for` and Python `PeerApp.speaks_for(writer, did)`
   walk the delegation records in the repos the app holds, the ones its

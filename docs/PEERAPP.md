@@ -593,9 +593,13 @@ delegation can say so. After `await app.follow_delegates()` (Rust
 delegation in its own repo names, at the firehose that device's DID
 document points to (its `#atproto_pds` service). Writing a delegation adds
 the device, and deleting it removes the device, so the one record the
-handler checks is also the one that decides who is heard. A device with no
+handler checks is also the one that decides who is heard. A delegation that
+expires without being deleted ends its follow at the next change to the
+delegations, not at the moment it expires; `speaks_for` refuses it from
+that moment. A device with no
 repo to follow, such as a `did:key` or a document that names no repo host,
-is not followed: a phone like that pushes its records to the app instead.
+is not followed: a phone like that pushes its records to the app instead,
+once the app turns on push intake.
 Following decides only whether the app hears the device. Whether a request
 is acted on is still `speaks_for`'s answer.
 
