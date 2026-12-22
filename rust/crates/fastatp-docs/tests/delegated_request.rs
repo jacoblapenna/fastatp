@@ -15,6 +15,7 @@ use fastatp::lexicon::Lexicon;
 use fastatp::repo::Repo;
 use fastatp::server::PeerServer;
 use fastatp::storage::Storage;
+use fastatp::tid::generate_tid;
 
 #[derive(Lexicon)]
 #[lexicon(nsid = "com.example.assistant.request")]
@@ -39,21 +40,30 @@ async fn an_app(name: &str, documents: &Documents) -> PeerApp {
     PeerApp::new(PeerServer::new(repo), documents.clone())
 }
 
-async fn notes(app: &PeerApp) -> Vec<String> {
+/// The notes in the Pi's repo, as (what was asked, who asked it).
+async fn notes(app: &PeerApp) -> Vec<(String, String)> {
     let own = app.server().primary();
     let repo = own.repo().await;
-    let held = repo.list_records(Note::NSID).into_iter();
-    held.map(|(rkey, _)| rkey).collect()
+    let field = |note: &Value, name: &str| match note.get(name) {
+        Some(Value::String(text)) => text.clone(),
+        other => panic!("a note's {name} is {other:?}"),
+    };
+    let mut written = Vec::new();
+    for (rkey, _) in repo.list_records(Note::NSID) {
+        let note = repo.get_record(Note::NSID, &rkey).unwrap().unwrap();
+        written.push((field(&note, "text"), field(&note, "asked_by")));
+    }
+    written
 }
 
-async fn until_written(app: &PeerApp, rkey: &str) {
+async fn until_written(app: &PeerApp, text: &str) {
     for _ in 0..500 {
-        if notes(app).await.iter().any(|held| held == rkey) {
+        if notes(app).await.iter().any(|(held, _)| held == text) {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    panic!("the note for {rkey} was not written");
+    panic!("the note {text:?} was not written");
 }
 
 /// Wait until the Pi's copy of `producer` holds its request at `rkey`.
@@ -96,7 +106,8 @@ async fn a_delegated_device_is_written_for_and_others_are_not(
                     text: request.text,
                     asked_by: mail.issuer_did.clone(),
                 };
-                pi.emit(Note::NSID, &mail.rkey, note.to_value()?).await?;
+                pi.emit(Note::NSID, &generate_tid(), note.to_value()?)
+                    .await?;
             }
             Ok(())
         }
@@ -117,14 +128,9 @@ async fn a_delegated_device_is_written_for_and_others_are_not(
 
     // the phone is delegated: its request is written, in the Pi's repo
     ask(&phone, "ask-1", "water the plants").await?;
-    until_written(&app, "ask-1").await;
-    assert_eq!(notes(&app).await, ["ask-1"]);
-    {
-        let own = app.server().primary();
-        let repo = own.repo().await;
-        let note = repo.get_record(Note::NSID, "ask-1")?.unwrap();
-        assert_eq!(note.get("asked_by"), Some(&Value::from(phone.did())));
-    }
+    until_written(&app, "water the plants").await;
+    let written = vec![("water the plants".to_owned(), phone.did())];
+    assert_eq!(notes(&app).await, written);
 
     // a device nobody delegated does not speak for the Pi, and its request,
     // once the Pi holds it, is not written
@@ -143,7 +149,7 @@ async fn a_delegated_device_is_written_for_and_others_are_not(
 
     // a handler that wrote would have done so by now
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(notes(&app).await, ["ask-1"]);
+    assert_eq!(notes(&app).await, written);
 
     for each in [app, phone, stranger] {
         each.close().await;

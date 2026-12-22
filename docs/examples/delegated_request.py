@@ -12,6 +12,7 @@ from fastatp import Envelope, Lexicon, Peer, PeerApp, PeerServer, build_did_docu
 from fastatp.authz import Delegation
 from fastatp.crypto import generate_keypair
 from fastatp.server.peer_server import FIREHOSE_PATH
+from fastatp.tid import generate_tid
 
 
 class Request(Lexicon):
@@ -74,12 +75,15 @@ async def main() -> None:
     async def on_request(request: Request, mail: Envelope) -> None:
         if await app.speaks_for(mail.issuer_did, app.did):
             note = Note(text=request.text, asked_by=mail.issuer_did)
-            await app.emit(Note.nsid, mail.rkey, note)
+            await app.emit(Note.nsid, generate_tid(), note)
         # docs: end
         asked.append(mail.rkey)
 
-    def notes() -> list[str]:
-        return [rkey for rkey, _ in app.server.repo.list_records(Note.nsid)]
+    def notes() -> list[tuple[str, str]]:
+        """The notes in the Pi's repo, as (what was asked, who asked it)."""
+        repo = app.server.repo
+        held = [repo.get_record(Note.nsid, rkey) for rkey, _ in repo.list_records(Note.nsid)]
+        return [(note["text"], note["asked_by"]) for note in held if note]
 
     async with (
         serving(phone.server) as phone_firehose,
@@ -92,24 +96,19 @@ async def main() -> None:
             # the phone is delegated: its request is written, in the Pi's repo
             await phone.emit(Request.nsid, "ask-1", Request(text="water the plants"))
             await until(lambda: "ask-1" in asked, "the phone's first request")
-            assert notes() == ["ask-1"]
-            note = app.server.repo.get_record(Note.nsid, "ask-1")
-            assert note == {
-                "$type": Note.nsid,
-                "text": "water the plants",
-                "asked_by": phone.did,
-            }
+            written = [("water the plants", phone.did)]
+            assert notes() == written
 
             # a device nobody delegated is not
             await stranger.emit(Request.nsid, "ask-2", Request(text="open the door"))
             await until(lambda: "ask-2" in asked, "the stranger's request")
-            assert notes() == ["ask-1"]
+            assert notes() == written
 
             # the delegation deleted, the phone is refused at its next request
             await app.server.delete_record(Delegation.nsid, "phone")
             await phone.emit(Request.nsid, "ask-3", Request(text="water them again"))
             await until(lambda: "ask-3" in asked, "the phone's request after its delegation")
-            assert notes() == ["ask-1"]
+            assert notes() == written
         finally:
             for each in (app, phone, stranger):
                 await each.aclose()

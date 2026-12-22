@@ -1732,13 +1732,15 @@ class PeerApp:
 
     async def speaks_for(self, writer: str, did: str) -> bool:
         """Whether ``writer`` speaks for ``did`` now: an unbroken chain of
-        delegation records, each present right now in its delegator's repo,
-        runs from ``did`` down to ``writer``. ``did`` speaks for itself.
+        delegation records, each in its delegator's repo as this app holds
+        it now, runs from ``did`` down to ``writer``. ``did`` speaks for itself.
 
         The repos read are the ones this app holds: those its server hosts
         and the copies of the producers it follows. A delegator whose repo
-        it holds neither way breaks the chain, as a deleted record does, so
-        a device whose delegation was deleted is refused at its next ask.
+        it holds neither way breaks the chain, as a deleted record does. A
+        delegation deleted from a hosted repo refuses its device at the next
+        ask; one deleted from a followed repo, once the copy has the deleting
+        commit, so a chain through a followed repo is as fresh as its follow.
 
         Acting on a request from a delegated device is one ``on`` and one
         ``if``; what a request means and what to write is the handler's::
@@ -1747,7 +1749,7 @@ class PeerApp:
             async def on_request(request: Request, mail: Envelope) -> None:
                 if await app.speaks_for(mail.issuer_did, app.did):
                     note = Note(text=request.text, asked_by=mail.issuer_did)
-                    await app.emit(Note.nsid, mail.rkey, note)
+                    await app.emit(Note.nsid, generate_tid(), note)
         """
         followed = self._followed
         mirrors = self._mirrors

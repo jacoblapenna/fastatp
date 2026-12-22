@@ -19,14 +19,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 - A handler can ask whether a record's writer speaks for an identity:
   Rust `PeerApp::speaks_for` and Python `PeerApp.speaks_for(writer, did)`
-  walk the delegation records present right now in the repos the app
-  holds, the ones its server hosts and the copies it follows. So "the
-  phone asks, the Pi signs" is one `on` and one `if`: the Pi's handler
-  writes what a delegated device asks into the Pi's own repo, and
-  deleting the delegation shuts the device out at its next request.
-  `docs/PEERAPP.md` shows it in both languages. A followed copy lists a
-  collection's records as a repo does: Rust `RepoMirror::list_records`
-  and Python `RepoMirror.list_records`.
+  walk the delegation records in the repos the app holds, the ones its
+  server hosts and the copies it follows, as they stand there now. So
+  "the phone asks, the Pi signs" is one `on` and one `if`: the Pi's
+  handler writes what a delegated device asks into the Pi's own repo,
+  and deleting the delegation shuts the device out at its first request
+  after the deletion reaches the app (at once when the Pi's own repo
+  holds the delegation; once its copy has the deleting commit when a
+  followed repo does). `docs/PEERAPP.md` shows it in both languages. A
+  followed copy lists a collection's records as a repo does: Rust
+  `RepoMirror::list_records`, and Python `RepoMirror.list_records` and
+  `MirrorView.list_records`.
 - A peer server answers the two routes a relay asks a host for. Every
   repo answers `com.atproto.sync.getRepoStatus`: whether it is active
   here, as its last `#account` frame said, the reason when not, and its

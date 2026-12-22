@@ -549,12 +549,16 @@ follows the phone, and the Pi writes what was asked into its own repo when
 the phone speaks for it. "Speaks for" is a delegation record the Pi keeps
 in its own repo (`authz.Delegation`, subject the phone's DID), and deleting
 it shuts the phone out at its next request: absence is revocation.
+A delegation in a repo the app only follows counts until its copy has the
+deleting commit, so a chain through another peer's repo is as fresh as
+that follow.
 
 The handler is one `on` and one `if`. What a request means and what to
 write is the builder's; the library only answers who speaks for whom, from
-the delegation records present right now in the repos the app holds (the
-ones its server hosts and the copies it follows). Writing the note under
-the request's own key keeps who asked beside what was written.
+the delegation records in the repos the app holds (the ones its server
+hosts and the copies it follows), as they stand there now. Each note gets
+a fresh key, so two devices asking under the same key do not overwrite
+each other, and the note keeps who asked beside what was written.
 
 <!-- example: delegated_request -->
 ```python
@@ -562,7 +566,7 @@ the request's own key keeps who asked beside what was written.
 async def on_request(request: Request, mail: Envelope) -> None:
     if await app.speaks_for(mail.issuer_did, app.did):
         note = Note(text=request.text, asked_by=mail.issuer_did)
-        await app.emit(Note.nsid, mail.rkey, note)
+        await app.emit(Note.nsid, generate_tid(), note)
 ```
 
 ```rust
@@ -575,7 +579,8 @@ app.on_record(move |request: Request, mail: Envelope| {
                 text: request.text,
                 asked_by: mail.issuer_did.clone(),
             };
-            pi.emit(Note::NSID, &mail.rkey, note.to_value()?).await?;
+            pi.emit(Note::NSID, &generate_tid(), note.to_value()?)
+                .await?;
         }
         Ok(())
     }
