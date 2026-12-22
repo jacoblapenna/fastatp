@@ -58,6 +58,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   and a first push whose hosting failed is hosted when it comes again. `examples/hosted_peer` uses it in both
   languages and no longer writes its own push route; its sign-up is the
   genesis repo's first push.
+- Rust `Identity::create_server` and `create_server_with` serve the
+  identity's repo, as Python's `Identity.create_server` does, and the
+  identity keeps the server in step: after `rotate` it signs with the new
+  pen and announces the re-signed head, and a CAR taken in by
+  `import_repo_car` is served at once. Until now a Rust program opened a
+  second `Repo` over the identity's storage, which a rotation did not
+  reach: the server went on signing with the old pen, and followers
+  refused what it wrote after.
 - A peer is followed from its DID alone: Python `PeerApp.follow(did)`
   with neither `source` nor `firehose_url`, Rust
   `PeerApp::follow_resolved`. The DID document, read with the app's
@@ -292,6 +300,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A server made by Python's `Identity.create_server` announces a
+  rotation: the re-signed head goes out as a `#sync`, where it used to
+  wait for the next record written.
 - Python reads a malformed capability or delegation record as granting
   nobody, as the Rust core does, instead of raising: one bad record no
   longer refuses every gated read of its repo.

@@ -2578,6 +2578,10 @@ async fn a_shelved_peer_is_followed_from_its_did_alone() {
         }
     }
     assert_eq!(said.expect("the reading was heard").issuer_did, did);
+    // followed already: nothing is resolved again, so a document gone
+    // missing meanwhile does not fail it
+    documents.0.lock().unwrap().remove(&did);
+    peer.follow_resolved(&did).await.unwrap();
     assert!(matches!(
         peer.follow_resolved(silent.did()).await,
         Err(AppError::NoRepoHost(_))

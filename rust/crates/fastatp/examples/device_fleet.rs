@@ -96,12 +96,11 @@ impl Device {
         let rotation_key = identity
             .take_rotation_private_key()
             .ok_or("a minted identity holds its rotation key")?;
-        let signer = identity.signer().clone();
-        let repo = Repo::open(identity.did(), Some(signer), identity.storage().clone()).await?;
+        let server = identity.create_server().await?;
         Ok(Device {
             identity,
             rotation_key,
-            server: PeerServer::new(repo),
+            server,
             listener: Some(listener),
         })
     }
@@ -130,19 +129,15 @@ impl Device {
     }
 
     /// A new pen: a page naming it, signed by the rotation key, and the
-    /// longer chain shelved. The identity re-signs its repo head; the repo
-    /// the device serves is told of the new pen too, since in Rust it is a
-    /// repo of its own over the same storage.
+    /// longer chain shelved. The identity re-signs its repo head, and the
+    /// server it made signs with the new pen from then on.
     async fn rotate(&mut self, shelf: &str) -> Result<(), Box<dyn Error>> {
         let following = AnyPrivateKey::generate(ROTATION_ALGORITHM);
         let next = [encode_did_key(&following.public_key())];
         let pen = Signer::generate(SIGNING_ALGORITHM);
-        self.identity
-            .rotate(pen.clone(), &self.rotation_key, &next)
-            .await?;
+        self.identity.rotate(pen, &self.rotation_key, &next).await?;
         self.rotation_key = following;
         self.identity.shelve_to(shelf).await?;
-        self.server.primary().repo_mut().await.set_signer(Some(pen));
         Ok(())
     }
 }

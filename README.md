@@ -557,22 +557,18 @@ asyncio.run(main())
 use fastatp::app::PeerApp;
 use fastatp::crypto::{AcceptedAlgorithms, POST_QUANTUM_SIGNING_ALGORITHM};
 use fastatp::identity::Identity;
-use fastatp::repo::Repo;
 use fastatp::resolver::Resolver;
-use fastatp::server::PeerServer;
 
 async fn run(resolver: impl Resolver + 'static) -> Result<PeerApp, Box<dyn std::error::Error>> {
-    let alice = Identity::builder()
+    let mut alice = Identity::builder()
         .domain("alice.example")
         .state_dir("state")
         .algorithm(POST_QUANTUM_SIGNING_ALGORITHM) // the pen
         .bootstrap()
         .await?;
 
-    // a server is built from the identity's repo
-    let pen = alice.signer().clone();
-    let repo = Repo::open(alice.did(), Some(pen), alice.storage().clone()).await?;
-    let app = PeerApp::builder(PeerServer::new(repo), resolver)
+    // the identity's server, kept in step with it through a rotation
+    let app = PeerApp::builder(alice.create_server().await?, resolver)
         // what this peer reads: atproto's curves, and post-quantum peers too
         .accepting(AcceptedAlgorithms::atproto().and(POST_QUANTUM_SIGNING_ALGORITHM))
         .build();

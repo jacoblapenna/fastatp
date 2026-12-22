@@ -86,7 +86,7 @@ Either topology can be built either way. It depends on who the peers are.
 | | The peer serves its own repo | A host serves the repo |
 | --- | --- | --- |
 | **Hub and spoke** | `did:key` spokes; nothing hosted; the hub's delegation says where each spoke is. Example: [`hub_and_spoke`](../examples/hub_and_spoke/README.md). | The hub, or a host beside it, takes in each spoke's signed repo and serves it. Example: [`hosted_peer`](../examples/hosted_peer/README.md), with one peer the others talk to. |
-| **Mesh** | `did:web` slugs under one domain; the host serves only the documents. Example: [`device_fleet`](../examples/device_fleet/README.md). | `did:web` slugs under one domain; the host serves the documents and the repos. Example: [`hosted_peer`](../examples/hosted_peer/README.md). |
+| **Mesh** | `did:web` slugs under one domain; the host serves only the documents and their continuity chains, not the repos. Example: [`device_fleet`](../examples/device_fleet/README.md). | `did:web` slugs under one domain; the host serves the documents and the repos. Example: [`hosted_peer`](../examples/hosted_peer/README.md). |
 
 A peer with its own domain, such as a person's site, is the plain case
 under all of this: a `did:web` at its own name, serving its own document

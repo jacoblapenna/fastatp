@@ -12,14 +12,11 @@
 //! use fastatp::app::PeerApp;
 //! use fastatp::dagcbor::Value;
 //! use fastatp::identity::Identity;
-//! use fastatp::repo::Repo;
 //! use fastatp::resolver::KeyResolver;
-//! use fastatp::server::PeerServer;
 //!
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-//! let me = Identity::builder().state_dir("state").bootstrap().await?;
-//! let repo = Repo::open(me.did(), Some(me.signer().clone()), me.storage().clone()).await?;
-//! let app = PeerApp::new(PeerServer::new(repo), KeyResolver);
+//! let mut me = Identity::builder().state_dir("state").bootstrap().await?;
+//! let app = PeerApp::new(me.create_server().await?, KeyResolver);
 //!
 //! // every verified note from a peer this app follows
 //! let replies = app.clone();
@@ -2034,6 +2031,9 @@ impl PeerApp {
     /// with this app's resolver, so a strict one checks it against its
     /// chain first. See [`follow`](Self::follow).
     pub async fn follow_resolved(&self, producer_did: &str) -> Result<(), AppError> {
+        if lock(&self.inner.followed).live.contains_key(producer_did) {
+            return Ok(()); // followed already: nothing to resolve
+        }
         let document = self
             .inner
             .resolver

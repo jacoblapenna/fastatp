@@ -28,7 +28,7 @@ both run as tests: `tests/test_device_fleet.py` and
 | Part | Built from | What it does |
 | --- | --- | --- |
 | Shelf | `DIDServer` / `DidServer` with the shelf intake on | takes each device's self-certifying chain and serves its DID, `did:web:<backend's private name>:<slug>`, with the chain beside it. It serves no repo. |
-| Device | `Identity` minted `shelved`, with an `#atproto_pds` service; `shelve_to` | names on its chain where it serves its repo, shelves the chain, serves its repo itself, and rotates by turning a page and shelving the longer chain |
+| Device | `Identity` minted `shelved`, with an `#atproto_pds` service; `create_server`, `shelve_to` | names on its chain where it serves its repo, shelves the chain, serves its repo itself, and rotates by turning a page and shelving the longer chain |
 | A device following another | `PeerApp.follow(did)` / `PeerApp::follow_resolved`, `ContinuityResolver` | resolves the other device's DID, checked against its chain, and follows its repo where the document says |
 | Hub | the backend's own `PeerApp`, `Delegation`, `follow_delegates` | delegates to each device with a record in its own repo, and follows every device it delegates to |
 
@@ -57,11 +57,7 @@ capability records and the doorman.
 
 ## Honest limits of the example
 
-1. **A device's state is in memory.** Each device is minted
-   `ephemeral_ok`, so its pen and repo go when the demo ends. A real
-   device keeps a `state_dir`, and keeps its rotation key off the box:
-   the demo holds it beside the pen only to rotate in one process.
-2. **In Rust, the served repo is told of a rotation.** Rust has no
-   `Identity.create_server`: the device serves a `Repo` opened over the
-   identity's storage, and after `Identity::rotate` the example hands
-   that repo the new pen with `set_signer`.
+- **A device's state is in memory.** Each device is minted
+  `ephemeral_ok`, so its pen and repo go when the demo ends. A real
+  device keeps a `state_dir`, and keeps its rotation key off the box:
+  the demo holds it beside the pen only to rotate in one process.

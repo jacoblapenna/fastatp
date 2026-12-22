@@ -91,9 +91,9 @@ Python to Rust.
 | `Identity.load(signer=)` | `identity::IdentityBuilder::signer` |  |
 | `Identity.load(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.chain` | `identity::Identity::chain` |  |
-| `Identity.create_server` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
-| `Identity.create_server(resolver=)` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
-| `Identity.create_server(accept_algorithms=)` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
+| `Identity.create_server` | `identity::Identity::create_server` | The identity keeps the server it makes, so a rotation reaches it in both. |
+| `Identity.create_server(resolver=)` | `app::PeerApp::new` | Python's server carries the peer that verifies; Rust's resolver is the app's, given when a `PeerApp` is built on the server. |
+| `Identity.create_server(accept_algorithms=)` | `app::PeerAppBuilder::accepting` | As for `resolver`: the app built on the server says what it accepts. |
 | `Identity.curve` | `crypto::Signer::algorithm` | Asked of the identity's signer. |
 | `Identity.did` | `identity::Identity::did` |  |
 | `Identity.domain` | `identity::Identity::domain` |  |
@@ -325,6 +325,7 @@ Python to Rust.
 | `PeerServer.emit_account(status=)` | `server::RepoHandle::emit_account` | Always given in Rust. |
 | `PeerServer.emit_identity` | `server::RepoHandle::emit_identity` | On the handle of the server's own repo, `PeerServer::primary()`. |
 | `PeerServer.emit_identity(handle=)` | `server::RepoHandle::emit_identity` | Always given in Rust. |
+| `PeerServer.emit_sync` | `server::RepoHandle::emit_sync` | On the handle of the server's own repo, `PeerServer::primary()`. |
 | `PeerServer.hosted_repo` | `server::PeerServer::hosted` | Rust gives the repo's handle; `RepoHandle::repo` reads it. |
 | `PeerServer.hosts` | `server::PeerServer::hosts` |  |
 | `PeerServer.identity_resolver` | `server::PeerServerBuilder::caller_resolver`, `server::PeerServerBuilder::tunnel_callers` | Each language's own name for the same thing: the object is a `CallerResolver` in both. Left unset, both name nobody and refuse every gated read; the tunnel doorman is asked for by name, `TunnelIdentityResolver()` in Python. Python takes it when the server is made and can change it on one that is running; Rust chooses it when the server is built. |
