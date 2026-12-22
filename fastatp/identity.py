@@ -498,6 +498,100 @@ class Identity:
             )
         return await cls._load(sdir, signer, storage)
 
+    @classmethod
+    async def recover(
+        cls,
+        *,
+        state_dir: str | Path,
+        rotation_private_key: AnyPrivateKey,
+        next_rotation_keys: list[str],
+        signer: Signer | None = None,
+        algorithm: str | None = None,
+        storage: Storage | None = None,
+    ) -> Identity:
+        """Recover the identity in ``state_dir`` onto a new pen, with its
+        rotation key, when the old pen is gone: a TPM that bricked, a
+        machine that died, a ``signing.key`` that was not copied.
+
+        ``state_dir`` holds the identity's public state, brought to the new
+        machine: ``identity.json``, ``chain.json`` and the repo (its SQLite
+        file, or ``storage`` holding it). The old pen is never needed and
+        never read. The new pen is ``signer`` (a hardware pen), or one
+        minted here (of ``algorithm``, else the default); a page naming it
+        is added to the chain, signed by ``rotation_private_key`` (the key
+        kept off the machine), and the repo head is re-signed under it.
+        Followers accept the recovery as they accept any rotation, from the
+        chain. The rotation key is spent, and ``next_rotation_keys`` names
+        the keys that may sign the page after this one, as in
+        :meth:`rotate`.
+
+        Every check runs before anything is written. A ``did:key`` cannot be
+        recovered (its name is its key), and a wrong or spent rotation key
+        is refused, with the state directory as it was. The new pen is
+        written before the chain page, so a recovery interrupted between
+        the two leaves the old chain, and recovering again finishes it."""
+        sdir = Path(state_dir)
+        try:
+            meta = json.loads((sdir / _META).read_text())
+        except (FileNotFoundError, NotADirectoryError):
+            raise IdentityError(
+                f"state_dir {sdir} holds no identity to recover: bring its identity.json, "
+                "chain.json and repo"
+            ) from None
+        if meta.get("kind") != "did:web":
+            raise IdentityError(
+                "only a did:web identity is recovered; a did:key's name IS its key "
+                "(a lost did:key is a new did:key, i.e. a new identity)"
+            )
+        did = meta["did"]
+        if not next_rotation_keys:
+            raise IdentityError("recover() needs at least one next rotation key")
+        chain = ContinuityChain.from_json(json.loads((sdir / _CHAIN).read_text()))
+        chain.verify()  # fail closed on a corrupt or tampered chain
+        pen: AnyPrivateKey | Signer = signer if signer is not None else _mint_pen(algorithm)
+        new_signer = as_signer(pen)
+        # a hardware pen that is unavailable fails here, with nothing written
+        await sign_with(new_signer, b"fastatp: rotation probe")
+        new_doc = build_did_document(
+            did=chain.twin_did,
+            signing_key=new_signer.public_key,
+            also_known_as=list(chain.head.also_known_as),
+            next_rotation_key_hashes=_rotation_hashes(next_rotation_keys),
+        )
+        chain.append(new_doc, rotation_private_key)  # raises on a wrong or spent key
+        kept = _storage_for(sdir, storage)
+        await _fold_legacy_head(sdir, did, kept.heads)
+        # the repo is opened before anything is written: one that was not
+        # brought is refused with the state directory as it was
+        repo = await Repo.open(did, new_signer, storage=kept)
+
+        # the new pen first, then the page that names it: a crash between
+        # them leaves the old chain, which this can recover again
+        _write_pen(sdir, pen, meta)
+        (sdir / _CHAIN).write_text(json.dumps(chain.to_json()))
+        persisted = sdir / _ROTATION_KEY
+        spent = private_key_bytes(rotation_private_key)
+        if persisted.exists() and persisted.read_bytes() == spent:
+            # the persisted rotation key is the one that just signed
+            persisted.unlink()
+            warnings.warn(
+                "the persisted rotation key was spent by this recovery and removed "
+                "from the state_dir; the next one is wherever you minted it",
+                stacklevel=2,
+            )
+        await repo.recommit()  # re-sign the head under the new pen
+        return cls(
+            did=did,
+            signer=new_signer,
+            storage=kept,
+            repo=repo,
+            signing_key=_software_key(pen),
+            domain=meta.get("domain"),
+            chain=chain,
+            state_dir=sdir,
+            curve=algorithm_of(new_signer.public_key),
+        )
+
     # --- bootstrap internals --------------------------------------------------
 
     @classmethod

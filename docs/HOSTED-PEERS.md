@@ -54,11 +54,17 @@ arrives through the browser knock anyway, which needs no global map.
 
 A "login system" fuses three things FastATP keeps apart:
 
-1. **The pen** — the private signing key. The only true secret. Never leaves
-   the device it was minted on, in any form. The strongest form of that is a
-   pen that cannot leave even if asked: a key minted inside a TPM, a secure
-   element or a YubiKey, which signs on request and never shows its bytes
-   (see [Hardware-held pens](#hardware-held-pens)).
+1. **The pen** — the private signing key. The only true secret. FastATP
+   offers no path that moves it off the device it was minted on, in any
+   form: no export, no backup, no call that hands its bytes to anything.
+   (An administrator of the machine can copy a software pen's file, as they
+   can copy any file; that is the machine's business, not a FastATP path.)
+   The strongest form of that is a pen that cannot leave even if asked: a
+   key minted inside a TPM, a secure element or a YubiKey, which signs on
+   request and never shows its bytes (see
+   [Hardware-held pens](#hardware-held-pens)). A pen that is lost is
+   replaced, never restored (see
+   [Moving a peer to new metal](#moving-a-peer-to-new-metal)).
 2. **The phone book entry** — the DID document. Public. Hosting it grants no
    power: under the twin/chain, a host cannot forge a rotation; it
    can only go stale or dark (availability, not impersonation).
@@ -82,7 +88,7 @@ Chosen model:
 
 - **Each device mints its own pen**, locally, non-extractable (WebCrypto
   `extractable: false`; browser peers default to **p256** since WebCrypto has
-  no secp256k1). The pen never exists off-device in any form.
+  no secp256k1). FastATP offers no path that takes the pen off the device.
 - **Device pens are bound by delegation records** (`dev.fastatp.auth.delegation`),
   NOT DID-document verification methods and NOT the `attestation` record (which
   is a WG channel-location pointer and does not cover pen binding). The durable
@@ -156,6 +162,39 @@ design. The ladder, cheapest rung first:
    account-recovery shape. Legitimately app-level policy, never substrate.
 4. **Nothing survives** → visible rebirth (new DID, zero history). The
    substrate makes this loud, never silent.
+
+## Moving a peer to new metal
+
+A native peer (a `did:web` identity in a state directory) moves to a new
+machine in one of two ways, and neither moves the pen through FastATP.
+
+**The pen is a software key, and the old machine still works.** The
+operator copies the whole state directory, as they would copy any
+directory, and loads it on the new machine. FastATP is not involved: this
+is an administrator's file copy.
+
+**The pen is gone**: a TPM or a secure element that bricked, a machine
+that died, a `signing.key` nobody copied. The public state is everything
+recovery needs, with the rotation key the person keeps off the machine:
+
+1. Bring `identity.json`, `chain.json` and the repo (`blocks.sqlite` and
+   `blobs.sqlite` with their `-wal` files, or the database the builder's
+   storage reads) into a state directory on the new machine. None of them
+   is secret. Copy the SQLite files while no peer has them open.
+2. Recover with the rotation key: Python
+   `Identity.recover(state_dir=, rotation_private_key=, next_rotation_keys=)`,
+   Rust `Identity::builder().state_dir(..).recover(&rotation_key, &next)`.
+   The new machine mints its own pen, or is handed a hardware one
+   (`signer=`, `.signer(..)`); a page naming it is added to the chain,
+   signed by the rotation key, and the repo head is re-signed under it.
+3. Serve the longer chain where the identity's documents are served. A
+   follower that held the old chain checks the new page as it checks any
+   rotation, and accepts the new pen without being told.
+
+The rotation key is spent by the recovery, as by any rotation, and the
+next rotation keys are named before anything is written: mint and keep the
+next one first. A `did:key` cannot be recovered, since its name is its
+key; a lost `did:key` is a new identity.
 
 ## Two onboarding cases (bring a DID, or mint one here)
 

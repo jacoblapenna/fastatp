@@ -63,7 +63,7 @@ right column:
 | "Ship `app.bsky.*` (or any app) Pydantic models" | User-authored raw dicts in `examples/` only. The library ships the Lexicon *type system*, never app schemas. |
 | "Point at this registry/relay/shelf by default" | Explicit operator configuration, always. The package never ships a service hostname (the anti-registry rule). |
 | "Have the signing core fetch/POST this" | The core stays socket-free. Resolvers and servers live at the edges; callers own I/O and writes. |
-| "Store the user's private key server-side so we can…" | Never. The pen never leaves the device it was minted on, in any form (`docs/HOSTED-PEERS.md`). Hosts serve signed state; they never sign. |
+| "Store the user's private key server-side so we can…" | Never. FastATP offers no path that takes the pen off the device it was minted on, in any form (`docs/HOSTED-PEERS.md`); a lost pen is replaced through the rotation key, never restored. Hosts serve signed state; they never sign. |
 | "Just tweak the wire format" | `reference/` (vendored atproto specs + vectors) is authoritative for bytes on the wire. Vector-first; divergences get a `# FASTATP-CONFLICT:` mark or an ADR, never a silent choice. |
 | "The RFC allows it" | IETF RFCs are the substrate atproto *restricts* — where an RFC permits something the atproto reference implementation rejects (or vice versa) on an edge no vector covers, the reference's behavior wins on the wire. Probe the reference; pin the edge with a test. |
 

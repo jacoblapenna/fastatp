@@ -572,7 +572,11 @@ supply. A post-quantum peer needs a `did:web` identity, because its
   instead of minting. An identity is `identity.json` always, `chain.json`
   for a `did:web`, `signing.key` for a pen held in software (not one in
   hardware), and `rotation.key` only with `persist_rotation_key=True`,
-  until it is spent.
+  until it is spent. A peer whose pen is gone (a bricked TPM, a dead
+  machine) recovers on new metal from its public state and its rotation
+  key: `Identity.recover` (Rust `IdentityBuilder::recover`) mints a new
+  pen and adds a page naming it, which followers accept from the chain
+  (`docs/HOSTED-PEERS.md`, "Moving a peer to new metal").
 - **Lexicon layer:** define any atproto-conforming schema as a Pydantic model
   from a type palette; `to_lexicon_json()` emits a valid `lexicon: 1` document,
   and the bridge round-trips every `com.atproto.*` schema.

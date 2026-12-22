@@ -17,6 +17,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- An identity whose pen is gone recovers on new metal with its rotation
+  key: Python `Identity.recover(state_dir=, rotation_private_key=,
+  next_rotation_keys=)` and Rust `IdentityBuilder::recover`. Given the
+  identity's public state (`identity.json`, `chain.json` and the repo),
+  the new machine mints its own pen or is handed a hardware one, adds a
+  chain page naming it signed by the rotation key, and re-signs the repo
+  head; followers accept it from the chain, as any rotation. The old pen
+  is never needed. `docs/HOSTED-PEERS.md` says how to move a peer to new
+  metal, and now says what "the pen never leaves" means: FastATP offers
+  no path that takes it off the device.
 - An identity can be opened without any chance of minting one: Rust
   `IdentityBuilder::load` and Python `Identity.load(state_dir=)` open the
   identity in the state directory and refuse one that holds no identity
