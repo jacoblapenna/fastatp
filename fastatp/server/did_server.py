@@ -106,8 +106,9 @@ class IdentityDocuments:
         publication no longer claims. Returns the files written. Raises
         ``ValueError``, writing nothing, when a path is not plain name
         segments (letters, digits, ``.``, ``_``, ``-``; never ``.`` or
-        ``..``). Links already inside ``directory`` are the operator's own
-        layout, and are followed."""
+        ``..``). A directory inside ``directory`` that is a link is the
+        operator's own layout, and is followed; a file is written whole and
+        moved into place, so a file that was a link becomes a file."""
         root = Path(directory)
         # every path is plain name segments, so no slug can name a parent,
         # a root or a drive on any platform

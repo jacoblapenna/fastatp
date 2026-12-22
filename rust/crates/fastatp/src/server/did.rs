@@ -130,8 +130,10 @@ impl Documents {
     /// files written, and removes a handle file the domain's DID no
     /// longer claims. A path that is not plain name segments (ASCII
     /// letters, digits, `.`, `_`, `-`; never `.` or `..`) is
-    /// [`std::io::ErrorKind::InvalidInput`], and nothing is written. Links
-    /// already inside `dir` are the operator's own layout, and are followed.
+    /// [`std::io::ErrorKind::InvalidInput`], and nothing is written. A
+    /// directory inside `dir` that is a link is the operator's own layout,
+    /// and is followed; a file is written whole and moved into place, so a
+    /// file that was a link becomes a file.
     pub fn export(&self, dir: impl AsRef<std::path::Path>) -> std::io::Result<Vec<PathBuf>> {
         let files: Vec<(String, Vec<u8>)> = {
             let held = self.read();
