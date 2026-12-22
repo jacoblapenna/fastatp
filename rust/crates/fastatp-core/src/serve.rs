@@ -23,12 +23,17 @@ pub const GET_REPO_PATH: &str = "/xrpc/com.atproto.sync.getRepo";
 pub const LIST_REPOS_PATH: &str = "/xrpc/com.atproto.sync.listRepos";
 /// A repo's head commit and rev.
 pub const GET_LATEST_COMMIT_PATH: &str = "/xrpc/com.atproto.sync.getLatestCommit";
+/// A repo's hosting status: whether it is active here, and its rev.
+pub const GET_REPO_STATUS_PATH: &str = "/xrpc/com.atproto.sync.getRepoStatus";
 /// One record with the proof that it is in the repo.
 pub const GET_RECORD_PATH: &str = "/xrpc/com.atproto.sync.getRecord";
 /// One blob, as it was stored.
 pub const GET_BLOB_PATH: &str = "/xrpc/com.atproto.sync.getBlob";
 /// The CIDs of a repo's blobs.
 pub const LIST_BLOBS_PATH: &str = "/xrpc/com.atproto.sync.listBlobs";
+/// Who the host is. Not a sync route: a relay asks it of a host before it
+/// crawls one, and a host answers it only when its operator turns it on.
+pub const DESCRIBE_SERVER_PATH: &str = "/xrpc/com.atproto.server.describeServer";
 
 /// The media type of a CAR body.
 pub const CAR_MEDIA_TYPE: &str = "application/vnd.ipld.car";
@@ -51,6 +56,7 @@ pub enum SyncRoute {
     GetRepo,
     ListRepos,
     GetLatestCommit,
+    GetRepoStatus,
     GetRecord,
     GetBlob,
     ListBlobs,
@@ -63,6 +69,7 @@ pub fn sync_route(path: &str) -> Option<SyncRoute> {
         GET_REPO_PATH => SyncRoute::GetRepo,
         LIST_REPOS_PATH => SyncRoute::ListRepos,
         GET_LATEST_COMMIT_PATH => SyncRoute::GetLatestCommit,
+        GET_REPO_STATUS_PATH => SyncRoute::GetRepoStatus,
         GET_RECORD_PATH => SyncRoute::GetRecord,
         GET_BLOB_PATH => SyncRoute::GetBlob,
         LIST_BLOBS_PATH => SyncRoute::ListBlobs,
@@ -273,6 +280,36 @@ pub struct Listing {
     /// The head commit's CID, as text.
     pub head: String,
     pub rev: String,
+    /// The hosting status the repo's `#account` frame last announced.
+    pub status: Hosted,
+}
+
+/// A repo's hosting status, as its `#account` frame last announced it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hosted {
+    pub active: bool,
+    /// Why it is not active, when it is not and a reason was given.
+    pub reason: Option<String>,
+}
+
+impl Hosted {
+    /// Active: what every repo is until its host says otherwise.
+    pub fn active() -> Hosted {
+        Hosted {
+            active: true,
+            reason: None,
+        }
+    }
+
+    /// Put `active` and, when not active, its reason into an answer body.
+    /// A reason given for an active repo is not shown: `status` only says
+    /// why a repo is not active.
+    fn fields(&self, body: &mut Vec<(&'static str, Value)>) {
+        body.push(("active", Value::Bool(self.active)));
+        if let (false, Some(reason)) = (self.active, &self.reason) {
+            body.push(("status", text(reason.clone())));
+        }
+    }
 }
 
 fn text(value: impl Into<String>) -> Value {
@@ -291,12 +328,13 @@ pub fn list_repos_body(repos: Vec<Listing>, cursor: Option<String>) -> Value {
     let repos = repos
         .into_iter()
         .map(|repo| {
-            Value::map(vec![
+            let mut fields = vec![
                 ("did", text(repo.did)),
                 ("head", text(repo.head)),
                 ("rev", text(repo.rev)),
-                ("active", Value::Bool(true)),
-            ])
+            ];
+            repo.status.fields(&mut fields);
+            Value::map(fields)
         })
         .collect();
     with_cursor(vec![("repos", Value::Array(repos))], cursor)
@@ -305,6 +343,26 @@ pub fn list_repos_body(repos: Vec<Listing>, cursor: Option<String>) -> Value {
 /// The body of a `getLatestCommit` answer.
 pub fn latest_commit_body(cid: &str, rev: &str) -> Value {
     Value::map(vec![("cid", text(cid)), ("rev", text(rev))])
+}
+
+/// The body of a `getRepoStatus` answer. The rev is given only while the
+/// repo is active, as the lexicon says.
+pub fn repo_status_body(did: &str, status: &Hosted, rev: &str) -> Value {
+    let mut body = vec![("did", text(did))];
+    status.fields(&mut body);
+    if status.active {
+        body.push(("rev", text(rev)));
+    }
+    Value::map(body)
+}
+
+/// The body of a `describeServer` answer: the host's own DID, and no
+/// domains to make an account under, because a FastATP host makes none.
+pub fn describe_server_body(host_did: &str) -> Value {
+    Value::map(vec![
+        ("did", text(host_did)),
+        ("availableUserDomains", Value::Array(Vec::new())),
+    ])
 }
 
 /// The body of a `listBlobs` answer.
@@ -326,6 +384,12 @@ mod tests {
         assert_eq!(sync_route(FIREHOSE_PATH), Some(SyncRoute::Subscribe));
         assert_eq!(sync_route(GET_REPO_PATH), Some(SyncRoute::GetRepo));
         assert_eq!(sync_route(LIST_BLOBS_PATH), Some(SyncRoute::ListBlobs));
+        assert_eq!(
+            sync_route(GET_REPO_STATUS_PATH),
+            Some(SyncRoute::GetRepoStatus)
+        );
+        // asked of a host, not of its repos: not a sync route
+        assert_eq!(sync_route(DESCRIBE_SERVER_PATH), None);
         assert_eq!(sync_route("/xrpc/com.atproto.sync.getRepo/"), None);
         assert_eq!(sync_route("/xrpc/com.atproto.repo.createRecord"), None);
     }
@@ -452,17 +516,80 @@ mod tests {
             did: "did:web:a.example".into(),
             head: "bafyhead".into(),
             rev: "3k".into(),
+            status: Hosted::active(),
         };
         let body = list_repos_body(vec![listing], None);
         let repo = &body.get("repos").unwrap().as_array().unwrap()[0];
         assert_eq!(repo.get("did").unwrap().as_str(), Some("did:web:a.example"));
         assert_eq!(repo.get("head").unwrap().as_str(), Some("bafyhead"));
         assert_eq!(repo.get("active"), Some(&Value::Bool(true)));
+        assert!(repo.get("status").is_none());
         assert!(body.get("cursor").is_none());
+
+        let gone = Listing {
+            did: "did:web:b.example".into(),
+            head: "bafyhead".into(),
+            rev: "3k".into(),
+            status: Hosted {
+                active: false,
+                reason: Some("deactivated".into()),
+            },
+        };
+        let body = list_repos_body(vec![gone], None);
+        let repo = &body.get("repos").unwrap().as_array().unwrap()[0];
+        assert_eq!(repo.get("active"), Some(&Value::Bool(false)));
+        assert_eq!(repo.get("status").unwrap().as_str(), Some("deactivated"));
 
         let body = list_blobs_body(strings(&["bafa"]), Some("bafa".into()));
         assert_eq!(body.get("cursor").unwrap().as_str(), Some("bafa"));
         let body = latest_commit_body("bafyhead", "3k");
         assert_eq!(body.get("rev").unwrap().as_str(), Some("3k"));
+    }
+
+    #[test]
+    fn a_repo_status_gives_its_rev_while_active_and_its_reason_when_not() {
+        let body = repo_status_body("did:web:a.example", &Hosted::active(), "3k");
+        assert_eq!(body.get("did").unwrap().as_str(), Some("did:web:a.example"));
+        assert_eq!(body.get("active"), Some(&Value::Bool(true)));
+        assert_eq!(body.get("rev").unwrap().as_str(), Some("3k"));
+        assert!(body.get("status").is_none());
+
+        let gone = Hosted {
+            active: false,
+            reason: Some("deactivated".into()),
+        };
+        let body = repo_status_body("did:web:a.example", &gone, "3k");
+        assert_eq!(body.get("active"), Some(&Value::Bool(false)));
+        assert_eq!(body.get("status").unwrap().as_str(), Some("deactivated"));
+        assert!(body.get("rev").is_none());
+
+        // a host may stop hosting without saying why
+        let quiet = Hosted {
+            active: false,
+            reason: None,
+        };
+        let body = repo_status_body("did:web:a.example", &quiet, "3k");
+        assert!(body.get("status").is_none());
+        // and a reason is only ever why a repo is not active
+        let odd = Hosted {
+            active: true,
+            reason: Some("throttled".into()),
+        };
+        assert!(repo_status_body("did:web:a.example", &odd, "3k")
+            .get("status")
+            .is_none());
+    }
+
+    #[test]
+    fn a_host_describes_itself_by_its_did_and_offers_no_account_domains() {
+        let body = describe_server_body("did:web:host.example");
+        assert_eq!(
+            body.get("did").unwrap().as_str(),
+            Some("did:web:host.example")
+        );
+        assert_eq!(
+            body.get("availableUserDomains"),
+            Some(&Value::Array(vec![]))
+        );
     }
 }

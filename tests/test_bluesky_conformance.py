@@ -25,9 +25,11 @@ from fastatp.repo.sync import (
     verify_commit_inversion,
 )
 from fastatp.server.peer_server import (
+    DESCRIBE_SERVER_PATH,
     FIREHOSE_PATH,
     GET_LATEST_COMMIT_PATH,
     GET_RECORD_PATH,
+    GET_REPO_STATUS_PATH,
     LIST_REPOS_PATH,
 )
 
@@ -204,6 +206,70 @@ async def test_hosted_repo_announces_before_commits(serve_app):
 
 
 # --- discovery / resync routes ---------------------------------------------------
+
+
+async def test_a_repo_status_says_what_its_account_frame_last_announced(serve_app):
+    """getRepoStatus, which a relay asks of an account it holds as not
+    active: the status the last #account frame announced, with the rev
+    while active and the reason when not, and listRepos says the same."""
+    peer = Peer(did=DID, signing_key=crypto.generate_keypair("k256"))
+    srv = await PeerServer.create(peer)
+    await srv.put_record(NSID, "rec1", _note(1))
+    gated = await Repo.create("did:web:gated.example", crypto.generate_keypair("k256"))
+    await srv.register(gated, public=False)
+    async with serve_app(srv.app) as port:
+        base = f"http://127.0.0.1:{port}"
+        async with httpx.AsyncClient() as client:
+
+            async def status(did: str | None) -> httpx.Response:
+                params = {} if did is None else {"did": did}
+                return await client.get(f"{base}{GET_REPO_STATUS_PATH}", params=params)
+
+            r = await status(DID)
+            assert r.status_code == 200
+            assert r.json() == {"did": DID, "active": True, "rev": srv.repo.rev}
+
+            await srv.emit_account(active=False, status="takendown")
+            assert (await status(DID)).json() == {
+                "did": DID,
+                "active": False,
+                "status": "takendown",
+            }
+            listed = (await client.get(f"{base}{LIST_REPOS_PATH}")).json()["repos"][0]
+            assert (listed["active"], listed["status"]) == (False, "takendown")
+            await srv.emit_account(active=True)
+            assert (await status(DID)).json()["active"] is True
+
+            # refused as on every route: absent, gated to a stranger, no did
+            r = await status("did:web:absent.example")
+            assert (r.status_code, r.json()["error"]) == (404, "RepoNotFound")
+            r = await status(gated.did)
+            assert (r.status_code, r.json()["error"]) == (404, "RepoNotFound")
+            r = await status(None)
+            assert (r.status_code, r.json()["message"]) == (400, "did is required")
+
+
+async def test_a_host_describes_itself_only_when_its_operator_gives_its_did(serve_app):
+    """describeServer, which a relay asks before it crawls a host: off
+    unless the host's DID is given, then that DID and no account domains."""
+    peer = Peer(did=DID, signing_key=crypto.generate_keypair("k256"))
+    quiet = await PeerServer.create(peer)
+    async with serve_app(quiet.app) as port, httpx.AsyncClient() as client:
+        r = await client.get(f"http://127.0.0.1:{port}{DESCRIBE_SERVER_PATH}")
+        assert r.status_code == 404
+
+    described = await PeerServer.create(peer, describe_server="did:web:host.example")
+    async with serve_app(described.app) as port, httpx.AsyncClient() as client:
+        r = await client.get(f"http://127.0.0.1:{port}{DESCRIBE_SERVER_PATH}")
+        assert r.status_code == 200
+        assert r.json() == {"did": "did:web:host.example", "availableUserDomains": []}
+
+    try:
+        await PeerServer.create(peer, describe_server="host.example")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a DID that is not one must be refused")
 
 
 async def test_discovery_routes(serve_app):

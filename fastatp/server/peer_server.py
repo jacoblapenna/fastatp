@@ -68,6 +68,8 @@ FIREHOSE_PATH: str = _SERVE["FIREHOSE_PATH"]
 GET_REPO_PATH: str = _SERVE["GET_REPO_PATH"]
 LIST_REPOS_PATH: str = _SERVE["LIST_REPOS_PATH"]
 GET_LATEST_COMMIT_PATH: str = _SERVE["GET_LATEST_COMMIT_PATH"]
+GET_REPO_STATUS_PATH: str = _SERVE["GET_REPO_STATUS_PATH"]
+DESCRIBE_SERVER_PATH: str = _SERVE["DESCRIBE_SERVER_PATH"]
 GET_RECORD_PATH: str = _SERVE["GET_RECORD_PATH"]
 GET_BLOB_PATH: str = _SERVE["GET_BLOB_PATH"]
 LIST_BLOBS_PATH: str = _SERVE["LIST_BLOBS_PATH"]
@@ -218,6 +220,10 @@ class _HostedRepo:
         self._queues: set[asyncio.Queue[tuple[int, bytes]]] = set()
         self._announced = False
         self._announce_lock = asyncio.Lock()
+        # the hosting status the last #account frame announced: what
+        # getRepoStatus and listRepos answer
+        self.active = True
+        self.status: str | None = None
 
     @property
     def did(self) -> str:
@@ -286,6 +292,7 @@ class _HostedRepo:
         seq = await self.repo.advance_seq()
         body = account_frame_body(self.did, seq, _now_iso(), active=active, status=status)
         self._emit_frame(seq, encode_frame("#account", body))
+        self.active, self.status = active, status
 
     async def emit_sync(self) -> None:
         """Announce the current head as a ``#sync`` event: what a host does
@@ -581,6 +588,7 @@ class PeerServer:
         warn_on_proxy: bool = True,
         proxy_warn_threshold: int = 8,
         public: bool = True,
+        describe_server: str | None = None,
     ) -> None:
         """Host ``repo`` as ``peer``'s firehose. For a fresh repo use
         ``await PeerServer.create(peer)``, which signs the genesis commit.
@@ -591,13 +599,24 @@ class PeerServer:
         reaching the server is the admission. ``public=False`` gates it like
         any repo ``register`` hosts: readable only by callers the doorman
         admits.
+
+        ``describe_server`` is the host's own DID. Given, the server answers
+        ``com.atproto.server.describeServer`` with it and no domains to make
+        an account under. A relay asks a host this before it crawls one, and
+        refuses a host that does not answer. It is off unless given, so a
+        peer that never asks a relay to crawl it says nothing about itself;
+        and only the operator knows which DID is the host's. The answer is
+        an open read with no login behind it.
         """
         if peer.did is None:
             raise ValueError("PeerServer requires a Peer with a did")
         if repo.did != peer.did:
             raise ValueError(f"the primary repo is for {repo.did}, not this peer's {peer.did}")
+        if describe_server is not None:
+            _core.syntax_did(describe_server)  # ValueError: not a DID
         self.peer = peer
         self.backfill_window = backfill_window
+        self._host_did = describe_server
         self._grants = _Grants()
         primary = _HostedRepo(
             repo,
@@ -629,9 +648,15 @@ class PeerServer:
                 Route(GET_REPO_PATH, self._get_repo),
                 Route(LIST_REPOS_PATH, self._list_repos),
                 Route(GET_LATEST_COMMIT_PATH, self._get_latest_commit),
+                Route(GET_REPO_STATUS_PATH, self._get_repo_status),
                 Route(GET_RECORD_PATH, self._get_record),
                 Route(GET_BLOB_PATH, self._get_blob),
                 Route(LIST_BLOBS_PATH, self._list_blobs),
+                *(
+                    [Route(DESCRIBE_SERVER_PATH, self._describe_server)]
+                    if describe_server is not None
+                    else []
+                ),
             ]
         )
 
@@ -1232,7 +1257,14 @@ class PeerServer:
                 visible[did] = host
         page, next_cursor = _core.serve_page_after(list(visible), cursor, limit)
         listed = [
-            (did, visible[did].repo.commit_cid.encode(), visible[did].repo.rev) for did in page
+            (
+                did,
+                visible[did].repo.commit_cid.encode(),
+                visible[did].repo.rev,
+                visible[did].active,
+                visible[did].status,
+            )
+            for did in page
         ]
         return JSONResponse(_core.serve_list_repos_body(listed, next_cursor))
 
@@ -1247,6 +1279,25 @@ class PeerServer:
         return JSONResponse(
             _core.serve_latest_commit_body(host.repo.commit_cid.encode(), host.repo.rev)
         )
+
+    async def _get_repo_status(self, request: Request) -> Response:
+        """com.atproto.sync.getRepoStatus: whether the repo is active here,
+        as its last ``#account`` frame said, and its rev while it is. Read
+        through the doorman like the repo's other routes."""
+        did = request.query_params.get("did")
+        if missing := _core.serve_require([("did", did is not None)]):
+            return _refused(missing)
+        host = await self._open_read(request, did)
+        if host is None:
+            return _refused(_repo_not_found(did))
+        return JSONResponse(
+            _core.serve_repo_status_body(host.did, host.active, host.status, host.repo.rev)
+        )
+
+    async def _describe_server(self, request: Request) -> Response:
+        """com.atproto.server.describeServer: the host's own DID."""
+        assert self._host_did is not None  # the route exists only when given
+        return JSONResponse(_core.serve_describe_server_body(self._host_did))
 
     async def _get_record(self, request: Request) -> Response:
         """com.atproto.sync.getRecord: a record's existence proof — the body

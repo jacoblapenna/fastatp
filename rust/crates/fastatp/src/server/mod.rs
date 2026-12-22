@@ -27,8 +27,9 @@ mod peer;
 pub use assets::{AssetsError, BrowserAssets};
 pub use did::{DidServer, DidSource, Documents, ShelfStore};
 pub use fastatp_core::serve::{
-    Refusal, FIREHOSE_PATH, GET_BLOB_PATH, GET_LATEST_COMMIT_PATH, GET_RECORD_PATH, GET_REPO_PATH,
-    LIST_BLOBS_PATH, LIST_REPOS_PATH, REV_HEADER, SEQ_HEADER,
+    Refusal, DESCRIBE_SERVER_PATH, FIREHOSE_PATH, GET_BLOB_PATH, GET_LATEST_COMMIT_PATH,
+    GET_RECORD_PATH, GET_REPO_PATH, GET_REPO_STATUS_PATH, LIST_BLOBS_PATH, LIST_REPOS_PATH,
+    REV_HEADER, SEQ_HEADER,
 };
 pub use fastatp_core::shelf::{ShelfRefusal, SHELF_INTAKE_PATH};
 pub use gate::{

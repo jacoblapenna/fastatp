@@ -282,6 +282,7 @@ Python to Rust.
 | `PeerServer(warn_on_proxy=)` | `server::PeerServer::on_refused_read` | Rust hands every refused read to the builder and logs no warning of its own. |
 | `PeerServer(proxy_warn_threshold=)` | `server::PeerServer::on_refused_read` | See `warn_on_proxy=`. |
 | `PeerServer(public=)` | `server::PeerServerBuilder::gated` | Rust's primary is public unless `gated()` is called; Python's unless `public=False`. |
+| `PeerServer(describe_server=)` | `server::PeerServerBuilder::describe_server` | A DID that is not one is refused when given: Python raises `ValueError`, Rust returns `PeerServerError::NotADid`. |
 | `PeerServer.apply_writes` | `server::RepoHandle::apply_writes` | On the handle of the server's own repo, `PeerServer::primary()`. |
 | `PeerServer.create` | `server::PeerServer::new`, `server::PeerServer::builder` |  |
 | `PeerServer.create(repo=)` | `server::PeerServer::new` | Always given in Rust. |

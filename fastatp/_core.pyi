@@ -399,9 +399,16 @@ def serve_blobs_since(blobs: Sequence[tuple[str, str | None]], since: str | None
     """The CIDs ``listBlobs`` answers with for ``since``."""
 
 def serve_list_repos_body(
-    repos: Sequence[tuple[str, str, str]], cursor: str | None
+    repos: Sequence[tuple[str, str, str, bool, str | None]], cursor: str | None
 ) -> dict[str, Any]:
-    """The body of a ``listRepos`` answer."""
+    """The body of a ``listRepos`` answer, from each repo's DID, head, rev,
+    whether it is active, and why not."""
+
+def serve_repo_status_body(did: str, active: bool, reason: str | None, rev: str) -> dict[str, Any]:
+    """The body of a ``getRepoStatus`` answer."""
+
+def serve_describe_server_body(host_did: str) -> dict[str, Any]:
+    """The body of a ``describeServer`` answer."""
 
 def serve_latest_commit_body(cid: str, rev: str) -> dict[str, Any]:
     """The body of a ``getLatestCommit`` answer."""

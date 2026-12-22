@@ -50,6 +50,11 @@ async def build_server(
     # the media capability is optional wiring — a persona posts
     # images, so this peer wires a durable blob store into its repo
     identity.repo.blobs = SqliteBlobStore(state / "blobs.sqlite")
+    # a relay asks describeServer before it crawls a host, and refuses a
+    # host that does not answer; this host is the persona's, so it answers
+    # with the persona's DID. Off unless given: only a peer that asks a
+    # relay to crawl it needs it.
+    kwargs.setdefault("describe_server", identity.did)
     server = identity.create_server(identity_resolver=identity_resolver, **kwargs)
     return identity, server
 
