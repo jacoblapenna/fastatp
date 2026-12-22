@@ -1,6 +1,9 @@
 //! Lexicon string-format conformance: the vendored `tests/vectors/syntax`
 //! files. Every line of a `valid` file must pass and every line of an
-//! `invalid` file must fail.
+//! `invalid` file must fail, except the lines a case lists as a marked
+//! conflict (`SPACE_URI_CONFLICTS`): space URIs the Go reference's valid
+//! file holds and FastATP refuses, as the TypeScript reference and the
+//! spaces spec do. Those must fail.
 
 mod common;
 

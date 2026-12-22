@@ -30,8 +30,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - The Lexicon `at-uri` format reads atproto's space form too:
   `at:space/<space DID>/<space type>/<space key>`, and the same followed by
   `/<author DID>/<collection>/<record key>` for a record in a space
-  (atproto #6031), as both references do. A record a non-strict peer
-  follows can hold one. Reading it is syntax only: FastATP does not join
+  (atproto #6031), as both references do, so a record whose `at-uri`
+  field names a space validates. Such a record comes from an atproto
+  identity, which a peer whose continuity resolver is not strict can
+  follow (ADR 0014). Reading it is syntax only: FastATP does not join
   spaces. A space URI that stops between the two forms is refused, as the
   TypeScript reference and the spaces spec have it (the Go reference takes
   it); vectors from indigo until `atproto-interop-tests` has its own.
