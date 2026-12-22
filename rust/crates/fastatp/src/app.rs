@@ -1099,7 +1099,9 @@ struct Followed {
     pushed: Option<(mpsc::Sender<Envelope>, AbortHandle)>,
     /// The devices followed because this app delegates to them, and the
     /// task that keeps that so, once `follow_delegates` started it.
-    delegated: BTreeSet<String>,
+    /// The follows `follow_delegates` began, each with the address its
+    /// delegation named when it began (`None`: found in its document).
+    delegated: BTreeMap<String, Option<String>>,
     delegates: Option<AbortHandle>,
 }
 
@@ -2346,7 +2348,7 @@ impl PeerApp {
                     tokio::spawn(work(Arc::downgrade(&self.inner), waiting)).abort_handle();
                 let ingest = tokio::spawn(following.run());
                 if delegated {
-                    followed.delegated.insert(producer_did.to_owned());
+                    followed.delegated.insert(producer_did.to_owned(), None);
                 }
                 followed.live.insert(
                     producer_did.to_owned(),
@@ -2421,15 +2423,24 @@ impl PeerApp {
     /// A delegation record in this app's own repo (`issuer` this app's
     /// DID, `subject` the device's) is what a device is added with, and
     /// deleting it is how it is removed. Once this is called, the app
-    /// follows each device a live delegation names, at the firehose its
-    /// DID document's `#atproto_pds` service points to, and unfollows it
-    /// when its delegation is deleted. Nothing else is needed to add or
-    /// remove a device. Following decides only what the app hears: it
-    /// grants nothing.
+    /// follows each device a live delegation names, and unfollows it when
+    /// its delegation is deleted. Nothing else is needed to add or remove
+    /// a device. Following decides only what the app hears: it grants
+    /// nothing.
     ///
-    /// A device found nowhere is not followed: a `did:key`, or a document
-    /// that names no repo host or cannot be read. A phone that serves no
-    /// repo pushes its records to the app instead ([`take_pushed`](Self::take_pushed));
+    /// Where a device is followed: at the origin its delegation names
+    /// ([`served_at`](crate::authz::Delegation::served_at)), when it names
+    /// one, and otherwise at the firehose the device's DID document's
+    /// `#atproto_pds` service points to. A `did:key` has no such service,
+    /// so `served_at` is how one is followed. The record is this app's
+    /// own, so plain `http` is taken there on any host; a delegation
+    /// written again with a new `served_at` moves the follow.
+    ///
+    /// A device found nowhere is not followed: a `did:key` whose
+    /// delegation names no origin, a `served_at` that is not an origin,
+    /// or a document that names no repo host or cannot be read. A device
+    /// that serves no repo pushes its records to the app instead
+    /// ([`take_pushed`](Self::take_pushed));
     /// a device whose document could not be read is tried again at the
     /// next change to the app's delegations. A delegation that expires
     /// without being deleted ends its follow at the next change too, and
@@ -2479,22 +2490,31 @@ impl PeerApp {
     /// unfollow those followed for a delegation that is gone.
     async fn follow_delegated_now(&self) {
         let me = self.did();
-        let live: BTreeSet<String> = {
+        // each delegated device, with where its delegation says it is served
+        let live: BTreeMap<String, Option<String>> = {
             let own = self.inner.server.primary();
             let repo = own.repo().await;
             crate::authz::live_delegations(&repo, now_micros(), Some(&me))
-                .into_keys()
+                .into_iter()
+                .map(|(device, (_, delegation))| (device, delegation.served_at))
                 .collect()
         };
+        // gone, or moved: a follow begun at an address its delegation no
+        // longer names is ended, and begun again below at the new one
         let gone: Vec<String> = {
             let followed = lock(&self.inner.followed);
-            followed.delegated.difference(&live).cloned().collect()
+            followed
+                .delegated
+                .iter()
+                .filter(|(device, at)| live.get(*device) != Some(*at))
+                .map(|(device, _)| device.clone())
+                .collect()
         };
         for device in gone {
             lock(&self.inner.followed).delegated.remove(&device);
             self.unfollow(&device).await;
         }
-        for device in live {
+        for (device, served_at) in live {
             let known = {
                 let followed = lock(&self.inner.followed);
                 followed.live.contains_key(&device)
@@ -2502,31 +2522,52 @@ impl PeerApp {
             if known || device == me {
                 continue;
             }
-            if device.starts_with("did:key:") {
-                // its document is derived from the key and names no repo host: it can push
-                log::debug!("not following delegated {device}: a did:key names no repo host");
-                continue;
-            }
-            let document = match self.inner.resolver.resolve(&device).await {
-                Ok(document) => document,
-                Err(error) => {
+            let url = if let Some(origin) = &served_at {
+                // this app's own record says where: an address of its
+                // operator's choosing, so plain HTTP is taken on any host
+                let Some(url) = fastatp_core::resolve::firehose_at(origin, &device, true) else {
                     log::warn!(
-                        "not following delegated {device}: its DID document: {error}; \
-                         tried again at the next change to the delegations"
+                        "not following delegated {device}: its delegation's served_at is \
+                         not an origin"
                     );
                     continue;
-                }
-            };
-            let Some(url) = fastatp_core::resolve::firehose_url(&document, &device) else {
-                log::info!("not following delegated {device}: its document names no repo host");
+                };
+                url
+            } else if device.starts_with("did:key:") {
+                // its document is derived from the key and names no repo
+                // host: its delegation can say where, or it can push
+                log::debug!("not following delegated {device}: a did:key names no repo host");
                 continue;
+            } else {
+                let document = match self.inner.resolver.resolve(&device).await {
+                    Ok(document) => document,
+                    Err(error) => {
+                        log::warn!(
+                            "not following delegated {device}: its DID document: {error}; \
+                             tried again at the next change to the delegations"
+                        );
+                        continue;
+                    }
+                };
+                let Some(url) = fastatp_core::resolve::firehose_url(&document, &device) else {
+                    log::info!("not following delegated {device}: its document names no repo host");
+                    continue;
+                };
+                url
             };
             let source = Box::new(WebSocketSource::new(url));
-            if let Err(error) = self.follow_from(&device, source, None, None, true).await {
-                log::warn!(
+            match self.follow_from(&device, source, None, None, true).await {
+                Ok(()) => {
+                    // remembered only where this pass's follow was claimed
+                    let mut followed = lock(&self.inner.followed);
+                    if let Some(at) = followed.delegated.get_mut(&device) {
+                        *at = served_at;
+                    }
+                }
+                Err(error) => log::warn!(
                     "not following delegated {device}: {error}; tried again at the next \
                      change to the delegations"
-                );
+                ),
             }
         }
     }

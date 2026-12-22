@@ -751,7 +751,9 @@ class PeerApp:
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
         # the devices followed because this app delegates to them, and the
         # task that keeps that so, once follow_delegates started it
-        self._delegated: set[str] = set()
+        # the follows follow_delegates began, each with the address its
+        # delegation named when it began (None: found in its document)
+        self._delegated: dict[str, str | None] = {}
         self._delegates: asyncio.Task[None] | None = None
         # set when its follow ends, however it ends: what wakes a wait in
         # follow_health_changed whatever the source does on close
@@ -1818,15 +1820,24 @@ class PeerApp:
         A delegation record in this app's own repo (``issuer`` this app's
         DID, ``subject`` the device's) is what a device is added with, and
         deleting it is how it is removed. Once this is called, the app
-        follows each device a live delegation names, at the firehose its
-        DID document's ``#atproto_pds`` service points to, and unfollows it
-        when its delegation is deleted. Nothing else is needed to add or
-        remove a device. Following decides only what the app hears: it
-        grants nothing.
+        follows each device a live delegation names, and unfollows it when
+        its delegation is deleted. Nothing else is needed to add or remove
+        a device. Following decides only what the app hears: it grants
+        nothing.
 
-        A device found nowhere is not followed: a ``did:key``, or a document
-        that names no repo host or cannot be read. A phone that serves no
-        repo pushes its records to the app instead (``enable_push_intake``);
+        Where a device is followed: at the origin its delegation names
+        (``served_at``), when it names one, and otherwise at the firehose
+        the device's DID document's ``#atproto_pds`` service points to. A
+        ``did:key`` has no such service, so ``served_at`` is how one is
+        followed. The record is this app's own, so plain ``http`` is taken
+        there on any host; a delegation written again with a new
+        ``served_at`` moves the follow.
+
+        A device found nowhere is not followed: a ``did:key`` whose
+        delegation names no origin, a ``served_at`` that is not an origin,
+        or a document that names no repo host or cannot be read. A device
+        that serves no repo pushes its records to the app instead
+        (``enable_push_intake``);
         a device whose document could not be read is tried again at the
         next change to the app's delegations. A delegation that expires
         without being deleted ends its follow at the next change too, and
@@ -1872,34 +1883,54 @@ class PeerApp:
         from fastatp.did.document import DIDDocument
 
         me = self.did
-        live = set(live_delegations(self.server.repo, issuer=me))
-        for device in sorted(self._delegated - live):
-            self._delegated.discard(device)
+        # each delegated device, with where its delegation says it is served
+        live = {
+            device: delegation.served_at
+            for device, (_, delegation) in live_delegations(self.server.repo, issuer=me).items()
+        }
+        # gone, or moved: a follow begun at an address its delegation no
+        # longer names is ended, and begun again below at the new one
+        gone = [d for d, at in self._delegated.items() if d not in live or live[d] != at]
+        for device in sorted(gone):
+            del self._delegated[device]
             await self.unfollow(device)
         for device in sorted(live):
             if device in self._followed or device == me:
                 continue
-            if device.startswith("did:key:"):
-                # its document is derived from the key and names no repo host: it can push
+            served_at = live[device]
+            if served_at is not None:
+                # this app's own record says where: an address of its
+                # operator's choosing, so plain HTTP is taken on any host
+                url = _core.resolve_firehose_at(served_at, device)
+                if url is None:
+                    log.warning(
+                        "not following delegated %s: its delegation's served_at is not an origin",
+                        device,
+                    )
+                    continue
+            elif device.startswith("did:key:"):
+                # its document is derived from the key and names no repo
+                # host: its delegation can say where, or it can push
                 log.debug("not following delegated %s: a did:key names no repo host", device)
                 continue
-            resolver = self._channel_resolver()
-            try:
-                document = await resolver(device)
-            except Exception as exc:
-                log.warning(
-                    "not following delegated %s: its DID document: %s; tried again at the "
-                    "next change to the delegations",
-                    device,
-                    exc,
-                )
-                continue
-            if isinstance(document, DIDDocument):
-                document = document.to_json_dict()
-            url = _core.resolve_firehose_url(document, device) if document else None
-            if url is None:
-                log.info("not following delegated %s: its document names no repo host", device)
-                continue
+            else:
+                resolver = self._channel_resolver()
+                try:
+                    document = await resolver(device)
+                except Exception as exc:
+                    log.warning(
+                        "not following delegated %s: its DID document: %s; tried again at the "
+                        "next change to the delegations",
+                        device,
+                        exc,
+                    )
+                    continue
+                if isinstance(document, DIDDocument):
+                    document = document.to_json_dict()
+                url = _core.resolve_firehose_url(document, device) if document else None
+                if url is None:
+                    log.info("not following delegated %s: its document names no repo host", device)
+                    continue
             try:
                 began = await self._follow(device, firehose_url=url)
             except Exception as exc:
@@ -1913,7 +1944,7 @@ class PeerApp:
             # claimed only when this pass began it: a follow the builder
             # began meanwhile stays the builder's
             if began:
-                self._delegated.add(device)
+                self._delegated[device] = served_at
 
     async def _let_go_attested(self, producer_did: str) -> None:
         """The follow of ``producer_did`` is over: if it was an attested

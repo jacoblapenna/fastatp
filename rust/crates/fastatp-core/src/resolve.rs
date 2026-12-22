@@ -570,6 +570,17 @@ pub fn firehose_url(document: &Value, did: &str) -> Option<String> {
         }
         service.get("serviceEndpoint")?.as_str()
     })?;
+    firehose_at(endpoint, did, false)
+}
+
+/// The firehose of `did`'s repo at `endpoint`, the origin its repo is
+/// served at (`https://host` or `http://host:port`), as [`firehose_url`]
+/// makes it from a document's service. `None` when `endpoint` is not an
+/// origin alone. Plain HTTP is taken on a local host only, unless
+/// `plain_http_anywhere`: that is for an address the caller's own
+/// operator wrote down (a private network's), never for one a fetched
+/// document names.
+pub fn firehose_at(endpoint: &str, did: &str, plain_http_anywhere: bool) -> Option<String> {
     // a scheme is case-insensitive
     let (written, rest) = endpoint.split_once("://")?;
     let origin = rest.trim_end_matches('/');
@@ -583,7 +594,7 @@ pub fn firehose_url(document: &Value, did: &str) -> Option<String> {
     let scheme = match written.to_ascii_lowercase().as_str() {
         "https" => "wss",
         // plain HTTP only to a local host, as a did:web is resolved
-        "http" if LOCAL_HOSTS.contains(&bare_host(origin)) => "ws",
+        "http" if plain_http_anywhere || LOCAL_HOSTS.contains(&bare_host(origin)) => "ws",
         _ => return None,
     };
     let mut query = String::with_capacity(did.len());
@@ -603,6 +614,37 @@ pub fn firehose_url(document: &Value, did: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_firehose_at_an_origin_takes_plain_http_only_where_told() {
+        let did = "did:key:zExample";
+        let path = "/xrpc/com.atproto.sync.subscribeRepos?did=did:key:zExample";
+        let at = |origin, anywhere| firehose_at(origin, did, anywhere);
+        assert_eq!(
+            at("https://a.example", false),
+            Some(format!("wss://a.example{path}"))
+        );
+        assert_eq!(
+            at("HTTP://localhost:8000/", false),
+            Some(format!("ws://localhost:8000{path}"))
+        );
+        // a private network's address, written down by the operator
+        assert_eq!(at("http://100.64.0.5:8000", false), None);
+        assert_eq!(
+            at("http://100.64.0.5:8000", true),
+            Some(format!("ws://100.64.0.5:8000{path}"))
+        );
+        // an origin alone, whoever wrote it
+        for crooked in [
+            "http://a.example/path",
+            "http://u@a.example",
+            "ftp://a.example",
+            "a.example",
+            "http://",
+        ] {
+            assert_eq!(at(crooked, true), None, "{crooked}");
+        }
+    }
 
     #[test]
     fn a_did_web_maps_to_its_document_url() {

@@ -371,6 +371,13 @@ pub struct Delegation {
     pub scope: Option<String>,
     /// A note for people.
     pub note: Option<String>,
+    /// Where the subject's repo is served, as an origin
+    /// (`https://host`, `http://host:port`), when the issuer says:
+    /// [`PeerApp::follow_delegates`](crate::app::PeerApp::follow_delegates)
+    /// follows the subject there. It is where to connect and nothing
+    /// more: it vouches for nothing, and anyone who can read the issuer's
+    /// repo can read it.
+    pub served_at: Option<String>,
 }
 
 impl Delegation {
@@ -382,7 +389,14 @@ impl Delegation {
             expires_at: None,
             scope: None,
             note: None,
+            served_at: None,
         }
+    }
+
+    /// The same delegation, saying where the subject's repo is served.
+    pub fn served_at(mut self, origin: impl Into<String>) -> Self {
+        self.served_at = Some(origin.into());
+        self
     }
 
     /// Whether the delegation has ended at `now_micros` (microseconds
@@ -402,6 +416,7 @@ impl Delegation {
                 ("expires_at", self.expires_at.as_deref().map(Value::from)),
                 ("scope", self.scope.as_deref().map(Value::from)),
                 ("note", self.note.as_deref().map(Value::from)),
+                ("served_at", self.served_at.as_deref().map(Value::from)),
             ],
         )
     }
@@ -423,6 +438,7 @@ impl Delegation {
             expires_at,
             scope: text(value, "scope"),
             note: text(value, "note"),
+            served_at: text(value, "served_at"),
         })
     }
 }
