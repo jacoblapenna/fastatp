@@ -17,6 +17,126 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A shelved identity names its services on its chain, so its document
+  says where its repo is served: `Identity.bootstrap(..., shelved=True,
+  services=[...])` and `Identity.name_services(...)` in Python,
+  `IdentityBuilder::services` and `Identity::name_services` in Rust. The
+  chain's first page cannot carry them (the slug in the DID is its hash),
+  so they sit on a later page, signed by a rotation key: a mint with
+  services writes two pages and hands back the second rotation key.
+  Rotation and recovery carry the services to their own pages. A
+  follower, `follow_delegates` and admission find such a peer's repo
+  from its DID alone. Chains written before this verify as they did.
+- The Lexicon string format `space-ref`, which atproto added on
+  2026-11-30 for references to its permissioned spaces
+  (`at:space/<did>/<nsid>/<key>`): `fastatp.lex.types.SpaceRef` and
+  `validate_space_ref` in Python, `syntax::space_ref` in the Rust core,
+  and `format: "space-ref"` in a lexicon document. Without it the
+  protocol's own newer lexicons (`com.atproto.space.*`) could not be
+  read. This is the string's syntax only; FastATP does not implement
+  spaces.
+- An identity can be minted under its slug alone: `Identity.bootstrap(
+  domain=..., shelved=True)` in Python and `IdentityBuilder::shelved(true)`
+  in Rust. Its DID is `did:web:<domain>:<slug>`, the name a shelf at that
+  domain serves it by, with no `did:web:<domain>` beside it: the identity
+  of a peer on someone else's domain, such as a device in a fleet or a
+  user of an app. It keeps the state directory, `rotate` and `recover` of
+  any other identity. Until now such an identity was put together by hand
+  from a chain, a pen and a repo, and rotated by hand. Asking it for the
+  `did:web:<domain>` document is refused (`IdentityError`; Rust
+  `IdentityError::Shelved`): its one document is its chain's head.
+- A peer sends its continuity chain to the shelf that serves it with one
+  call: Python `ContinuityChain.shelve_to(origin)` and
+  `Identity.shelve_to(origin)`, Rust `did::shelve_chain(origin, &chain)`
+  and `Identity::shelve_to(origin)` (with the `http` feature). A rotation
+  is shelved the same way, as the longer chain; `rotate` sends nothing,
+  and now says so. The shelf's own refusal comes back typed, with its
+  name and status (Python `ShelfRefused`, Rust
+  `did::ShelveError::Refused`), and a chain that reached no shelf is told
+  apart from one a shelf refused (`ShelfUnreachable`,
+  `ShelveError::Failed`). The device-fleet example uses it.
+- An app follows the devices it delegates to, for as long as it does:
+  Rust `PeerApp::follow_delegates` and Python
+  `PeerApp.follow_delegates()`. Adding a device is writing a delegation
+  record in the app's own repo, and removing it is deleting that record;
+  the app follows each delegated device at the firehose its DID
+  document's `#atproto_pds` service names (with `?did=` for a host of
+  several repos), and unfollows it when the delegation is deleted; a
+  delegation that expires without being deleted ends its follow at the
+  next change to the delegations. Following decides only what the app
+  hears: `speaks_for` still decides what is acted on. A device with no
+  repo to follow, such as a `did:key` phone, is not followed; it can push
+  its records instead, to an app that turned on push intake
+  (`enable_push_intake` in both languages). The firehose is plain
+  `ws://` only for a local host, as a `did:web` is resolved.
+- An identity whose pen is gone recovers on new metal with its rotation
+  key: Python `Identity.recover(state_dir=, rotation_private_key=,
+  next_rotation_keys=)` and Rust `IdentityBuilder::recover`. Given the
+  identity's state (`identity.json`, `chain.json` and the repo, none of
+  which holds the pen), the new machine mints its own pen or is handed a
+  hardware one, adds a chain page naming it signed by the rotation key,
+  and re-signs the repo head; followers accept it from the chain, as any
+  rotation. The old pen is never needed. A repo the old pen did not sign
+  is refused before anything is written, and so is a state directory with
+  no repo in it. A rotation or recovery that stopped between writing its
+  chain page and re-signing the repo head is finished by the next `load`.
+  `docs/HOSTED-PEERS.md` says how to move a peer to new metal, and now
+  says what "the pen never leaves" means: FastATP offers no path that
+  moves it off the device (no call sends it, backs it up or migrates it).
+- A peer serves its own identity documents, and can export them for a
+  static host: Rust `PeerServerBuilder::identity_documents` and Python
+  `PeerServer(identity_documents=)` answer `/.well-known/did.json`, the
+  twin's `/<slug>/did.json` and `/<slug>/chain.json`, and
+  `/.well-known/atproto-did` when the DID claims a handle, beside the
+  repo, so a public peer is its own website. They are published from an
+  `Identity` into Rust `server::Documents` (`publish`, or `publish_with`
+  a document naming a handle and where the repo is served) or Python
+  `IdentityDocuments.publish`, again after a rotation, and the server
+  answers the new ones without a restart. `export` writes the same files,
+  byte for byte, into a directory for a static host, keeping DID lookups
+  off a peer behind something private, and removes a handle file the
+  document no longer claims. A peer's served identity documents, the Rust
+  `DidServer` and both exports write documents as the core does (compact
+  JSON, keys in order), so a resolver sees no difference between a peer
+  and its static host. (The Python `DIDServer` given lookups of its own
+  answers as before.) Python `Identity.pretty_document` takes
+  `pds_endpoint=`. The `bluesky_peer` example serves them from the peer
+  by default, and its scripts export them instead of writing paths.
+- The hub-and-spoke example (`examples/hub_and_spoke/`, and
+  `examples/hub_and_spoke.rs` in the `fastatp` crate) is a hub that its
+  devices operate from their own repos. Every peer is a `did:key` with its
+  own pen and repo: a device writes a request in its repo, the hub follows
+  it and acts when `speaks_for` finds its delegation, and the device
+  follows the hub's repo for the answer. Deleting a delegation revokes the
+  device: the hub refuses what it still hears from it.
+- The device-fleet example (`examples/device_fleet/`, and
+  `examples/device_fleet.rs` in the `fastatp` crate) is a backend that
+  privately hosts its native devices' DIDs and repos from shipped parts:
+  a shelf serves each device's twin-only `did:web`, a frozen host serves
+  its repo, and a follower checks each document against its chain and
+  keeps hearing a device across a rotation. The backend never holds a
+  device's pen. Its README lists what it still writes by hand.
+- A handler can ask whether a record's writer speaks for an identity:
+  Rust `PeerApp::speaks_for` and Python `PeerApp.speaks_for(writer, did)`
+  walk the delegation records in the repos the app holds, the ones its
+  server hosts and the copies it follows, as they stand there now. So
+  "the phone asks, the Pi signs" is one `on` and one `if`: the Pi's
+  handler writes what a delegated device asks into the Pi's own repo,
+  and deleting the delegation shuts the device out at its first request
+  after the deletion reaches the app (at once when the Pi's own repo
+  holds the delegation; once its copy has the deleting commit when a
+  followed repo does). `docs/PEERAPP.md` shows it in both languages. A
+  followed copy lists a collection's records as a repo does: Rust
+  `RepoMirror::list_records`, and Python `RepoMirror.list_records` and
+  `MirrorView.list_records`.
+- An identity can be opened without any chance of minting one: Rust
+  `IdentityBuilder::load` and Python `Identity.load(state_dir=)` open the
+  identity in the state directory and refuse one that holds no identity
+  (Rust `IdentityError::NoIdentity`, Python `IdentityError`), leaving it
+  as it was. `bootstrap` mints when the directory holds no identity, so a
+  serve command pointed at the wrong path stood up a new identity, and
+  unless its next rotation keys were given, handed back its rotation key
+  where nobody was looking.
 - A handle resolves to a DID, checked both ways: Rust
   `handle::HandleResolver` and Python `HandleResolver` resolve a domain to
   the DID it names (a `did=` DNS TXT record at `_atproto.<handle>`, or
@@ -85,6 +205,21 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- The continuity resolver checks a self-certifying DID against its own
+  chain, in both languages. A `did:web:<host>:<slug>` whose slug has the
+  shape of a continuity slug, and whose document advertises no twin, is
+  its own twin: the resolver fetches the chain beside the document,
+  verifies it, and takes the document only if it is that chain's head,
+  whole. Before, strict mode refused such a DID outright and the default
+  took its document unchecked, so the host serving it could swap its key
+  or add a service to it. Such a DID with no chain beside it is now
+  refused in every mode. A new refusal, `ResolveError::NotChainHead` in
+  Rust and a `DIDDocumentInvalid` in Python, says a served document is
+  not its chain's head. The device-fleet example drops its own check and
+  uses the resolver.
+- A Python delegation walk that reached a `RepoMirror` failed with
+  `AttributeError`: the mirror had no `list_records`, though the walk's
+  docs said one could stand in for a repo. It has one now.
 - A Python `WebSocketFrameSource` that failed to reach its producer
   more than about a thousand times in a row (some eighteen hours at the
   default 64 s ceiling) crashed with `OverflowError` working out its

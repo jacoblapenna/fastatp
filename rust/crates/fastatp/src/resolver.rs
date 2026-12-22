@@ -567,9 +567,16 @@ impl Resolver for PlcResolver {
 /// - the served signing key is not the one at the chain's head (someone
 ///   who took the domain can swap the key, and cannot extend the chain).
 ///
-/// A document with no twin is a plain `did:web` and is returned as it is:
-/// adopting continuity is a choice and never punished. With
-/// [`strict(true)`], a document with no twin is refused.
+/// A DID that is self-certifying by its own name (a `did:web` whose last
+/// segment has the shape of a continuity slug, `did:web:<host>:<slug>`) is
+/// its own twin: its chain is fetched from beside its document and
+/// verified, in every mode, and the document served must be that chain's
+/// head, whole. A host can neither swap its key nor add to its document.
+/// Such a DID with no chain to fetch is refused.
+///
+/// Any other document with no twin is a plain `did:web` and is returned
+/// as it is: adopting continuity is a choice and never punished. With
+/// [`strict(true)`], such a document is refused.
 ///
 /// [`strict(true)`]: ContinuityResolver::strict
 pub struct ContinuityResolver {

@@ -58,6 +58,7 @@ from fastatp.repo.sync import (
     identity_frame_body,
     sync_frame_body,
 )
+from fastatp.server.did_server import IdentityDocuments
 
 log = logging.getLogger("fastatp.peerserver")
 
@@ -120,13 +121,25 @@ class _Grants:
     delegation, a head replaced whole, a repo no longer hosted. A
     subscriber admitted under one count is checked again when it moves."""
 
-    __slots__ = ("count",)
+    __slots__ = ("_moved", "count")
 
     def __init__(self) -> None:
         self.count = 0
+        self._moved: asyncio.Event | None = None
 
     def changed(self) -> None:
         self.count += 1
+        if self._moved is not None:
+            self._moved.set()
+            self._moved = None
+
+    async def changed_from(self, since: int) -> int:
+        """Wait until the count is no longer ``since``, and say what it is."""
+        while self.count == since:
+            if self._moved is None:
+                self._moved = asyncio.Event()
+            await self._moved.wait()
+        return self.count
 
 
 def _touches_admission(event: CommitEvent) -> bool:
@@ -589,6 +602,7 @@ class PeerServer:
         proxy_warn_threshold: int = 8,
         public: bool = True,
         describe_server: str | None = None,
+        identity_documents: IdentityDocuments | None = None,
     ) -> None:
         """Host ``repo`` as ``peer``'s firehose. For a fresh repo use
         ``await PeerServer.create(peer)``, which signs the genesis commit.
@@ -607,6 +621,15 @@ class PeerServer:
         peer that never asks a relay to crawl it says nothing about itself;
         and only the operator knows which DID is the host's. The answer is
         an open read with no login behind it.
+
+        ``identity_documents`` serves the peer's own identity documents
+        beside its repos (``/.well-known/did.json``, the twin's
+        ``/<slug>/did.json`` and ``/<slug>/chain.json``, and
+        ``/.well-known/atproto-did`` when the DID claims a handle), so a
+        public peer answers every lookup of who it is itself. What is served
+        is what it holds now: publish the identity into it again after a
+        rotation, and the server answers the new documents without a
+        restart.
         """
         if peer.did is None:
             raise ValueError("PeerServer requires a Peer with a did")
@@ -655,6 +678,19 @@ class PeerServer:
                 *(
                     [Route(DESCRIBE_SERVER_PATH, self._describe_server)]
                     if describe_server is not None
+                    else []
+                ),
+                *(
+                    [
+                        Route(_core.shelf_route_path(kind, slug), identity_documents.serve)
+                        for kind, slug in (
+                            ("document", ""),
+                            ("handle", ""),
+                            ("document", "{slug}"),
+                            ("chain", "{slug}"),
+                        )
+                    ]
+                    if identity_documents is not None
                     else []
                 ),
             ]

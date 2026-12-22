@@ -96,6 +96,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(resolve::resolve_chain_status, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_cache_seconds, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_did_key_document, module)?)?;
+    module.add_function(wrap_pyfunction!(resolve::resolve_firehose_url, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_twin_to_check, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_check_twin, module)?)?;
     module.add_function(wrap_pyfunction!(
@@ -105,6 +106,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(resolve::shelf_size_refusal, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::shelf_refusal, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::shelf_admit, module)?)?;
+    module.add_function(wrap_pyfunction!(resolve::shelf_document_json, module)?)?;
+    module.add_function(wrap_pyfunction!(resolve::shelf_route_path, module)?)?;
+    module.add_function(wrap_pyfunction!(resolve::shelf_handle_answer, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::shelf_rollback_refusal, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_constants, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_require, module)?)?;
@@ -130,6 +134,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(syntax::syntax_nsid, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_tid, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_record_key, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_space_ref, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_uri, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_datetime, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_language, module)?)?;

@@ -82,6 +82,14 @@ Python to Rust.
 | `Identity.bootstrap(signer=)` | `identity::IdentityBuilder::signer` |  |
 | `Identity.bootstrap(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.bootstrap(algorithm=)` | `identity::IdentityBuilder::algorithm` |  |
+| `Identity.bootstrap(shelved=)` | `identity::IdentityBuilder::shelved` | Decides a mint only: a state directory that already holds an identity loads whatever is asked. A mint needs a domain: without one Python raises `IdentityError` and Rust returns `IdentityError::Missing`. Asking a shelved identity for its `did:web:<domain>` document is refused: Python raises `IdentityError`, Rust returns `IdentityError::Shelved`. |
+| `Identity.shelve_to` | `identity::Identity::shelve_to` | With the `http` feature in Rust, which also has it as the free function `did::shelve_chain` for a chain held without its identity (Python's is `fastatp.did.continuity.ContinuityChain.shelve_to`). A `did:key` identity has no chain: Python raises `IdentityError`, Rust returns `did::ShelveError::NoChain`. A refusal is Python's `ShelfRefused` and Rust's `ShelveError::Refused`; a chain that reached no shelf's intake (nothing there, or an answer that is neither the intake's 201 nor a refusal naming itself) is `ShelfUnreachable` and `ShelveError::Failed`. |
+| `Identity.shelve_to(timeout=)` | `identity::Identity::shelve_to` | Rust waits ten seconds. |
+| `Identity.bootstrap(services=)` | `identity::IdentityBuilder::services` | Decides a mint only, as `shelved` does. A mint with no domain, or with `next_rotation_keys` (the rotation key is not here to sign the page), is refused: Python raises `IdentityError`, Rust returns `IdentityError::Missing`. A `did:web:<domain>` mint that is not shelved is refused: `IdentityError`, Rust `IdentityError::NotShelved`. |
+| `Identity.name_services` | `identity::Identity::name_services` | A `did:key` is refused: Python raises `IdentityError`, Rust returns `IdentityError::NotDidWeb`. A `did:web:<domain>` identity that is not shelved is refused: `IdentityError`, Rust `IdentityError::NotShelved`. |
+| `Identity.load` | `identity::IdentityBuilder::load`, `identity::Identity::builder` | An empty directory is refused: Python raises `IdentityError`, Rust returns `IdentityError::NoIdentity`. |
+| `Identity.load(signer=)` | `identity::IdentityBuilder::signer` |  |
+| `Identity.load(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.chain` | `identity::Identity::chain` |  |
 | `Identity.create_server` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
 | `Identity.create_server(resolver=)` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
@@ -97,8 +105,19 @@ Python to Rust.
 | `Identity.peer(accept_algorithms=)` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
 | `Identity.pretty_document` | `identity::Identity::pretty_document` |  |
 | `Identity.pretty_document(handle=)` | `did::DocumentBuilder::handle` | On `Identity::document_builder`. |
+| `Identity.pretty_document(pds_endpoint=)` | `did::DocumentBuilder::pds_endpoint` |  |
 | `Identity.repo` | `identity::Identity::repo`, `identity::Identity::repo_mut` |  |
+| `Identity.recover` | `identity::IdentityBuilder::recover`, `identity::Identity::builder` | A directory with no identity, a `did:key`, or no next rotation key is refused: Python raises `IdentityError`, Rust returns `IdentityError::NoIdentity`, `NotDidWeb` or `NoRotationKeys`. A wrong or spent rotation key is refused by the chain: Python raises `DIDDocumentInvalid`, Rust returns `IdentityError::Continuity`. A state directory with no repo, or a repo the old pen did not sign, is refused: Python raises `IdentityError`, Rust returns `IdentityError::NoRepo` or `RepoUnverified`. |
+| `Identity.recover(signer=)` | `identity::IdentityBuilder::signer` |  |
+| `Identity.recover(algorithm=)` | `identity::IdentityBuilder::algorithm` |  |
+| `Identity.recover(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.rotate` | `identity::Identity::rotate` |  |
+| `IdentityDocuments` | `server::Documents` | Python names it for what it holds; Rust's is also the in-memory `DidSource` and `ShelfStore` of a `DidServer`. |
+| `IdentityDocuments.publish` | `server::Documents::publish` |  |
+| `IdentityDocuments.publish(document=)` | `server::Documents::publish_with` |  |
+| `IdentityDocuments.answer` | `server::DidSource::document`, `server::DidSource::chain`, `server::DidSource::handle` | Python answers the bytes served at a path; Rust answers each document as a value, and its `DidServer` writes the same bytes. |
+| `IdentityDocuments.export` | `server::Documents::export` |  |
+| `IdentityDocuments.serve` | `server::DidServer::handle` |  |
 | `Identity.rotation_private_key` | `identity::Identity::take_rotation_private_key` | Taken once in Rust, so the key is not left in memory. |
 | `Identity.signer` | `identity::Identity::signer` |  |
 | `Identity.signing_key` | `identity::Identity::signer` | Rust has the signer alone; a software signer gives its key with `Signer::software_key`. |
@@ -137,7 +156,7 @@ Python to Rust.
 | Python | Rust | Note |
 | --- | --- | --- |
 | `DIDResolver` | `resolver::Resolver` |  |
-| `ContinuityResolver` | `resolver::ContinuityResolver` |  |
+| `ContinuityResolver` | `resolver::ContinuityResolver` | A self-certifying DID's document must be its chain's head. Rust compares the document as served; Python compares the document it parsed, so a field the document model does not know is dropped before the comparison and never reaches the caller. |
 | `ContinuityResolver(base=)` | `resolver::ContinuityResolver::new` | Always given in Rust. |
 | `ContinuityResolver(strict=)` | `resolver::ContinuityResolver::strict` |  |
 | `ContinuityResolver(chain_fetch=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
@@ -249,6 +268,7 @@ Python to Rust.
 | `RepoMirror.export_car` | `mirror::RepoMirror::export_car` |  |
 | `RepoMirror.get_record` | `mirror::RepoMirror::get_record` |  |
 | `RepoMirror.handle_frame` | `mirror::RepoMirror::handle_frame` |  |
+| `RepoMirror.list_records` | `mirror::RepoMirror::list_records` |  |
 | `RepoMirror.load_checkpoint` | `mirror::RepoMirror::load_checkpoint` |  |
 | `RepoMirror.prove` | `mirror::RepoMirror::prove` |  |
 | `RepoMirror.prove_absent` | `mirror::RepoMirror::prove_absent` |  |
@@ -290,6 +310,7 @@ Python to Rust.
 | `PeerServer(proxy_warn_threshold=)` | `server::PeerServer::on_refused_read` | See `warn_on_proxy=`. |
 | `PeerServer(public=)` | `server::PeerServerBuilder::gated` | Rust's primary is public unless `gated()` is called; Python's unless `public=False`. |
 | `PeerServer(describe_server=)` | `server::PeerServerBuilder::describe_server` | A DID that is not one is refused when given: Python raises `ValueError`, Rust returns `PeerServerError::NotADid`. |
+| `PeerServer(identity_documents=)` | `server::PeerServerBuilder::identity_documents` |  |
 | `PeerServer.apply_writes` | `server::RepoHandle::apply_writes` | On the handle of the server's own repo, `PeerServer::primary()`. |
 | `PeerServer.create` | `server::PeerServer::new`, `server::PeerServer::builder` |  |
 | `PeerServer.create(repo=)` | `server::PeerServer::new` | Always given in Rust. |
@@ -395,10 +416,12 @@ Python to Rust.
 | `PeerApp.follow(start_cursor=)` | `source::WebSocketSource::start_cursor` |  |
 | `PeerApp.follow(newer_than=)` | `app::PeerApp::follow_newer_than` |  |
 | `PeerApp.follow(saved_copy=)` | `app::PeerApp::follow_saved_copy` | Python takes the status saved with the copy as `newer_than` and raises `RepoError` for a copy refused or not at it, and the resolver's `DIDError` when it cannot be checked yet; Rust takes it as `at` and answers `AppError::CopyRefused`, `AppError::CopyNotAt` or `AppError::CopyUnchecked`. |
+| `PeerApp.follow_delegates` | `app::PeerApp::follow_delegates` | Python raises `RuntimeError` on a closed app; Rust returns `AppError::Closed`. |
 | `PeerApp.follow_status` | `app::PeerApp::follow_status` |  |
 | `PeerApp.follow_health` | `app::PeerApp::follow_health` | Python answers a `SourceHealth` (`state` as text); Rust a `source::Health` enum. |
 | `PeerApp.follow_health_changed` | `app::PeerApp::follow_health_changed` | Both wait until the health is no longer the one given, answer None at once for a producer not followed or a source that keeps no health, and wake with closed when the follow ends. Python takes and answers a `SourceHealth`, Rust a `source::Health`. The source's own wait is Python `FrameSource.health_changed_from`, Rust `source::HealthWatch::changed_from`. |
 | `PeerApp.follow_changed` | `app::PeerApp::follow_changed` | Both wait until the copy held is at another rev than the one given, answer with the rev held then, and answer None for a producer not followed and when the follow ends. |
+| `PeerApp.speaks_for` | `app::PeerApp::speaks_for` |  |
 | `PeerApp.mirror` | `app::PeerApp::mirror` | Python answers a read-only `MirrorView` at once; Rust awaits a `MirrorRead` that holds the next frame back while it is kept. |
 | `PeerApp.follow_attested` | `app::PeerApp::follow_attested` |  |
 | `PeerApp.follow_attested(firehose_url=)` | `app::PeerApp::follow_attested_url` |  |

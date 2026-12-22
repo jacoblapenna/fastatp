@@ -70,6 +70,7 @@ async def run_demo(domain: str, state_dir: str) -> dict[str, Any]:
         domain,
         state_dir,
         identity_resolver=_demo_identity_resolver,
+        mint=True,  # the demo starts from nothing
         warn_on_proxy=False,  # the demo's stranger-read is deliberate, not a misconfig
     )
     curator = await Curator.create(server, domain)

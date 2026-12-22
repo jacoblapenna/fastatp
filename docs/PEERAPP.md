@@ -540,6 +540,69 @@ signature carries authority, not the board's). The framework ships `on` /
 `emit` / `admit` / `advertise` / `publish_schemas`; the board, the `Listing`
 lexicon, and the admission policy are the developer's.
 
+## Many devices, one repo: the phone asks, the Pi signs
+
+A repo has one signing key, and its pen never leaves the device it was
+minted on. So a person with a phone and a Pi does not hand the Pi's pen to
+the phone: the phone writes a request record in its own repo, the Pi's app
+follows the phone, and the Pi writes what was asked into its own repo when
+the phone speaks for it. "Speaks for" is a delegation record the Pi keeps
+in its own repo (`authz.Delegation`, subject the phone's DID), and deleting
+it shuts the phone out at its next request: absence is revocation.
+A delegation in a repo the app only follows counts until its copy has the
+deleting commit, so a chain through another peer's repo is as fresh as
+that follow.
+
+The handler is one `on` and one `if`. What a request means and what to
+write is the builder's; the library only answers who speaks for whom, from
+the delegation records in the repos the app holds (the ones its server
+hosts and the copies it follows), as they stand there now. Each note gets
+a fresh key, so two devices asking under the same key do not overwrite
+each other, and the note keeps who asked beside what was written.
+
+<!-- example: delegated_request -->
+```python
+@app.on(Request)
+async def on_request(request: Request, mail: Envelope) -> None:
+    if await app.speaks_for(mail.issuer_did, app.did):
+        note = Note(text=request.text, asked_by=mail.issuer_did)
+        await app.emit(Note.nsid, generate_tid(), note)
+```
+
+```rust
+let pi = app.clone();
+app.on_record(move |request: Request, mail: Envelope| {
+    let pi = pi.clone();
+    async move {
+        if pi.speaks_for(&mail.issuer_did, &pi.did()).await {
+            let note = Note {
+                text: request.text,
+                asked_by: mail.issuer_did.clone(),
+            };
+            pi.emit(Note::NSID, &generate_tid(), note.to_value()?)
+                .await?;
+        }
+        Ok(())
+    }
+});
+```
+
+The Pi has to follow the phone to hear its requests at all, and the same
+delegation can say so. After `await app.follow_delegates()` (Rust
+`app.follow_delegates().await?`), the app follows every device a live
+delegation in its own repo names, at the firehose that device's DID
+document points to (its `#atproto_pds` service). Writing a delegation adds
+the device, and deleting it removes the device, so the one record the
+handler checks is also the one that decides who is heard. A delegation that
+expires without being deleted ends its follow at the next change to the
+delegations, not at the moment it expires; `speaks_for` refuses it from
+that moment. A device with no
+repo to follow, such as a `did:key` or a document that names no repo host,
+is not followed: a phone like that pushes its records to the app instead,
+once the app turns on push intake.
+Following decides only whether the app hears the device. Whether a request
+is acted on is still `speaks_for`'s answer.
+
 ## The private-response pattern (ephemeral channels, no encryption)
 
 Private replies without encryption and without accounts. The firehose is a

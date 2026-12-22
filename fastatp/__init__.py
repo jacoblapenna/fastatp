@@ -43,7 +43,7 @@ from fastatp.peerapp import Envelope, PeerApp, PrivateChannel
 from fastatp.repo.repo import Repo, WriteOp
 from fastatp.repo.storage import MemoryStorage, SqliteStorage, Storage
 from fastatp.repo.sync import FollowStatus, RepoMirror
-from fastatp.server.did_server import DIDServer
+from fastatp.server.did_server import DIDServer, IdentityDocuments
 from fastatp.server.peer_server import PeerServer, RepoHandle, TunnelIdentityResolver
 
 try:
@@ -71,6 +71,7 @@ __all__ = [
     "HandleUnreachable",
     "HeadMoved",
     "Identity",
+    "IdentityDocuments",
     "Lexicon",
     "LexiconError",
     "LexiconExportError",

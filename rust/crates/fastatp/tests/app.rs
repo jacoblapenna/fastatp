@@ -2198,3 +2198,249 @@ async fn a_follow_begun_again_with_its_saved_status_refuses_an_old_repo() {
     assert!(refused[0].contains("is not newer than"), "{refused:?}");
     again.close().await;
 }
+
+#[tokio::test]
+async fn a_writer_speaks_for_a_did_through_the_delegations_the_app_holds_now() {
+    use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+
+    let (pi, phone, watch, stranger) = (app().await, app().await, app().await, app().await);
+    // the Pi vouches for the phone in its own repo, and the phone for the
+    // watch in the phone's, which the Pi holds only as a followed copy
+    let vouch = |issuer: &PeerApp, subject: &PeerApp| {
+        Delegation::new(issuer.did(), subject.did()).to_value()
+    };
+    pi.emit(DELEGATION_COLLECTION, "phone", vouch(&pi, &phone))
+        .await
+        .unwrap();
+    pi.follow(&phone.did(), Local::of(&phone)).await.unwrap();
+    phone
+        .emit(DELEGATION_COLLECTION, "watch", vouch(&phone, &watch))
+        .await
+        .unwrap();
+    for _ in 0..500 {
+        let copy = pi.mirror(&phone.did()).await.unwrap();
+        if !copy.list_records(DELEGATION_COLLECTION).is_empty() {
+            break;
+        }
+        drop(copy);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let held = pi.mirror(&phone.did()).await.unwrap();
+    let keys: Vec<String> = held
+        .list_records(DELEGATION_COLLECTION)
+        .into_iter()
+        .map(|(rkey, _)| rkey)
+        .collect();
+    assert_eq!(keys, ["watch"]);
+    drop(held);
+
+    let me = pi.did();
+    assert!(pi.speaks_for(&me, &me).await);
+    assert!(pi.speaks_for(&phone.did(), &me).await);
+    assert!(pi.speaks_for(&watch.did(), &me).await);
+    assert!(!pi.speaks_for(&stranger.did(), &me).await);
+    // nobody speaks for the phone that the phone has not vouched for
+    assert!(!pi.speaks_for(&me, &phone.did()).await);
+
+    // a delegator whose repo the app no longer holds breaks the chain
+    pi.unfollow(&phone.did()).await;
+    assert!(!pi.speaks_for(&watch.did(), &me).await);
+    assert!(pi.speaks_for(&phone.did(), &me).await);
+
+    // and a deleted delegation is absent at the next ask
+    pi.server()
+        .primary()
+        .delete_record(DELEGATION_COLLECTION, "phone")
+        .await
+        .unwrap();
+    assert!(!pi.speaks_for(&phone.did(), &me).await);
+
+    for each in [pi, phone, watch, stranger] {
+        each.close().await;
+    }
+}
+
+// the phone serves its repo on a real socket, through the axum router
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn a_device_is_followed_while_it_is_delegated() {
+    use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+    use fastatp::did::DocumentBuilder;
+
+    let documents = Documents::default();
+    // the phone: a did:web whose document names where its repo is served
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let phone_pen = Signer::generate(SIGNING_ALGORITHM);
+    let phone_did = "did:web:phone.example".to_owned();
+    let document = DocumentBuilder::new(phone_did.as_str(), &phone_pen.public_key())
+        .pds_endpoint(format!("http://127.0.0.1:{port}"))
+        .build()
+        .unwrap();
+    documents
+        .0
+        .lock()
+        .unwrap()
+        .insert(phone_did.clone(), document);
+    let phone_repo = Repo::create(phone_did.clone(), phone_pen, Storage::memory())
+        .await
+        .unwrap();
+    let phone = PeerServer::new(phone_repo);
+    let router = phone.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let asked = Asking(documents.clone(), Arc::default());
+    let pi = PeerApp::new(server().await, asked.clone());
+    let mut heard = collect(&pi, NOTE);
+    pi.follow_delegates().await.unwrap();
+    pi.follow_delegates().await.unwrap();
+    assert!(pi.following().is_empty());
+
+    // a delegation is all it takes to add the phone
+    let vouch = Delegation::new(pi.did(), phone_did.clone());
+    pi.emit(DELEGATION_COLLECTION, "phone", vouch.to_value())
+        .await
+        .unwrap();
+    until("the phone to be followed", || {
+        pi.following() == [phone_did.clone()]
+    })
+    .await;
+    // a follow that has just begun hears what is written next
+    let mut said = None;
+    for attempt in 0..100 {
+        let rkey = format!("ask-{attempt}");
+        phone
+            .primary()
+            .put_record(NOTE, &rkey, note("water the plants"))
+            .await
+            .unwrap();
+        if let Ok(mail) = tokio::time::timeout(Duration::from_millis(100), heard.recv()).await {
+            said = mail;
+            break;
+        }
+    }
+    let said = said.expect("the phone's note was heard");
+    assert_eq!(said.issuer_did, phone_did);
+
+    // a device with no repo to follow, a did:key, is not followed
+    let bare = Signer::generate(SIGNING_ALGORITHM).did_key();
+    let vouch = Delegation::new(pi.did(), bare.clone());
+    pi.emit(DELEGATION_COLLECTION, "bare", vouch.to_value())
+        .await
+        .unwrap();
+
+    // and deleting the delegation is all it takes to remove the phone,
+    // leaving nothing followed: the did:key never was
+    pi.server()
+        .primary()
+        .delete_record(DELEGATION_COLLECTION, "phone")
+        .await
+        .unwrap();
+    until("the phone to be unfollowed", || pi.following().is_empty()).await;
+    // a pass takes the delegated devices in order, and a did:web sorts
+    // after a did:key: once the resolver is asked for one delegated after
+    // the did:key, a pass has gone by the did:key without asking for it
+    let marker = "did:web:zz.example".to_owned();
+    let vouch = Delegation::new(pi.did(), marker.clone());
+    pi.emit(DELEGATION_COLLECTION, "marker", vouch.to_value())
+        .await
+        .unwrap();
+    until("a pass to reach the marker", || {
+        asked.1.lock().unwrap().contains(&marker)
+    })
+    .await;
+    assert!(asked.1.lock().unwrap().contains(&phone_did));
+    assert!(!asked.1.lock().unwrap().contains(&bare));
+
+    pi.close().await;
+    serving.abort();
+}
+
+/// This test's documents, and every DID the app asked them for.
+#[cfg(feature = "axum")]
+#[derive(Clone)]
+struct Asking(Documents, Arc<Mutex<Vec<String>>>);
+
+#[cfg(feature = "axum")]
+impl fastatp::resolver::Resolver for Asking {
+    fn resolve<'a>(
+        &'a self,
+        did: &'a str,
+    ) -> BoxFuture<'a, Result<Value, fastatp::resolver::ResolveError>> {
+        self.1.lock().unwrap().push(did.to_owned());
+        self.0.resolve(did)
+    }
+}
+
+// a device whose only DID is its slug DID names its repo on its chain, so
+// its document, the chain's head, is all an app needs to follow it
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn a_delegated_shelved_device_is_followed_where_its_chain_says() {
+    use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+    use fastatp::did::Service;
+    use fastatp::identity::Identity;
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let repo_at = Service::new(
+        "#atproto_pds",
+        "AtprotoPersonalDataServer",
+        format!("http://127.0.0.1:{port}"),
+    );
+    let device = Identity::builder()
+        .domain("fleet.example")
+        .ephemeral_ok(true)
+        .shelved(true)
+        .services([repo_at])
+        .bootstrap()
+        .await
+        .unwrap();
+    let did = device.did().to_owned();
+    let documents = Documents::default();
+    // what the device's shelf serves: the head of its chain
+    let head = device.twin_document().unwrap().clone();
+    documents.0.lock().unwrap().insert(did.clone(), head);
+    let repo = Repo::open(
+        did.clone(),
+        Some(device.signer().clone()),
+        device.storage().clone(),
+    )
+    .await
+    .unwrap();
+    let served = PeerServer::new(repo);
+    let router = served.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let hub = PeerApp::new(server().await, documents.clone());
+    let mut heard = collect(&hub, NOTE);
+    hub.follow_delegates().await.unwrap();
+    let vouch = Delegation::new(hub.did(), did.clone());
+    hub.emit(DELEGATION_COLLECTION, "pump", vouch.to_value())
+        .await
+        .unwrap();
+    until("the device to be followed", || {
+        hub.following() == [did.clone()]
+    })
+    .await;
+    let mut said = None;
+    for attempt in 0..100 {
+        let rkey = format!("reading-{attempt}");
+        served
+            .primary()
+            .put_record(NOTE, &rkey, note("a reading"))
+            .await
+            .unwrap();
+        if let Ok(mail) = tokio::time::timeout(Duration::from_millis(100), heard.recv()).await {
+            said = mail;
+            break;
+        }
+    }
+    assert_eq!(said.expect("the reading was heard").issuer_did, did);
+    hub.close().await;
+    serving.abort();
+}

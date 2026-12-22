@@ -566,7 +566,17 @@ supply. A post-quantum peer needs a `did:web` identity, because its
   that already knows the twin reject a key swapped in by someone who holds
   only the domain, with no registry. It does not vouch for an identity on
   first contact: a reader meeting the plain domain name for the first time
-  has nothing to compare.
+  has nothing to compare. `bootstrap` mints when the state directory holds
+  no identity; a peer that must already exist opens itself with
+  `Identity.load` (Rust `IdentityBuilder::load`), which refuses one
+  instead of minting. An identity is `identity.json` always, `chain.json`
+  for a `did:web`, `signing.key` for a pen held in software (not one in
+  hardware), and `rotation.key` only with `persist_rotation_key=True`,
+  until it is spent. A peer whose pen is gone (a bricked TPM, a dead
+  machine) recovers on new metal from its state and its rotation key:
+  `Identity.recover` (Rust `IdentityBuilder::recover`) mints a new pen by
+  default, or takes the hardware pen it is given, and adds a page naming it, which followers accept from the chain
+  (`docs/HOSTED-PEERS.md`, "Moving a peer to new metal").
 - **Lexicon layer:** define any atproto-conforming schema as a Pydantic model
   from a type palette; `to_lexicon_json()` emits a valid `lexicon: 1` document,
   and the bridge round-trips every `com.atproto.*` schema.

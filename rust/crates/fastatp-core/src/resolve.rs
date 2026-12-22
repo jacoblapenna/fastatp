@@ -87,6 +87,10 @@ pub enum ResolveError {
          (swapped keys without a valid chain extension — fail closed)"
     )]
     KeyNotAtHead(String),
+    /// The document served for a self-certifying DID is not its chain's
+    /// head: something was added to it or taken from it.
+    #[error("{0}: the document served is not the head of its continuity chain (fail closed)")]
+    NotChainHead(String),
     /// The document names no key that may sign a record.
     #[error(
         "{0}: document has no usable signing key (no decodable verification methods, or all \
@@ -388,15 +392,41 @@ pub fn advertised_twin(did: &str, document: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Whether `did` is written as a self-certifying one: a `did:web` under a
+/// host whose last path segment has the shape of a continuity slug (32
+/// characters of lowercase base32). Such a DID is its own twin: its chain
+/// is served beside its document, and its slug commits to that chain's
+/// first page.
+pub fn self_certifying(did: &str) -> bool {
+    let Some(rest) = did.strip_prefix("did:web:") else {
+        return false;
+    };
+    let Some((host, slug)) = rest.rsplit_once(':') else {
+        return false;
+    };
+    !host.is_empty()
+        && slug.len() == 32
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+}
+
 /// What a continuity resolver does with a document it resolved: `Ok(None)`
 /// accepts it as a plain `did:web`, `Ok(Some(twin))` says fetch that twin's
-/// chain and call [`check_twin`]. With `strict`, a document with no twin is
+/// chain and call [`check_twin`]. A document served for a
+/// [`self_certifying`] DID is its own twin, whatever it advertises: the
+/// answer is the DID itself. With `strict`, any other document with no twin is
 /// refused.
 pub fn twin_to_check(
     did: &str,
     document: &Value,
     strict: bool,
 ) -> Result<Option<String>, ResolveError> {
+    // a self-certifying DID is asked first: an alias its host adds under
+    // it must not send the check to some other chain
+    if self_certifying(did) {
+        return Ok(Some(did.to_owned()));
+    }
     match advertised_twin(did, document) {
         Some(twin) => Ok(Some(twin)),
         None if strict => Err(ResolveError::NoTwin(did.to_owned())),
@@ -415,6 +445,11 @@ pub fn twin_to_check(
 /// - a chain that is another twin's;
 /// - a served signing key that is not the one at the chain's head (a domain
 ///   thief can swap the key, and cannot extend the chain).
+///
+/// When `twin` is `did` itself (a [`self_certifying`] DID, whose document
+/// is its chain's head), the chain must be this DID's, and the document
+/// served must be the chain's head, whole: whatever a host adds to it or
+/// takes from it is under no signature.
 pub fn check_twin(
     did: &str,
     document: &Value,
@@ -428,6 +463,25 @@ pub fn check_twin(
         });
     };
     chain.verify()?;
+    if twin == did {
+        let chain_twin = chain.twin_did()?;
+        if chain_twin != did {
+            return Err(ResolveError::OtherTwin {
+                did: did.to_owned(),
+                twin: twin.to_owned(),
+                chain_twin,
+            });
+        }
+        if doc_signing_multikey(document)? != doc_signing_multikey(chain.head())? {
+            return Err(ResolveError::KeyNotAtHead(did.to_owned()));
+        }
+        let same = crate::continuity::canonical_document_bytes(document).ok()
+            == crate::continuity::canonical_document_bytes(chain.head()).ok();
+        if !same {
+            return Err(ResolveError::NotChainHead(did.to_owned()));
+        }
+        return Ok(());
+    }
     let bound = chain
         .genesis()
         .get("alsoKnownAs")
@@ -549,9 +603,97 @@ pub fn signing_key_candidates(document: &Value) -> Result<Vec<PublicKey>, Resolv
         .collect())
 }
 
+/// Where the firehose of `did`'s repo is: the `#atproto_pds` service its
+/// document names, as a WebSocket URL for
+/// `com.atproto.sync.subscribeRepos` (`https` becomes `wss`, `http` becomes
+/// `ws`), with `?did=` naming the repo, as a host of several repos is asked.
+/// `None` when the document names no repo host, or names one that is not
+/// an origin alone (a path, a query, a fragment, userinfo, a backslash or
+/// whitespace), or names plain HTTP on a host that is not local. A `did:key` has no document services, so it is never
+/// found here: such a peer pushes its records instead.
+pub fn firehose_url(document: &Value, did: &str) -> Option<String> {
+    let Some(Value::Array(services)) = document.get("service") else {
+        return None;
+    };
+    let endpoint = services.iter().find_map(|service| {
+        let id = service.get("id")?.as_str()?;
+        let named = id == crate::continuity::PDS_SERVICE_ID
+            || id.strip_prefix(did) == Some(crate::continuity::PDS_SERVICE_ID);
+        if !named {
+            return None;
+        }
+        service.get("serviceEndpoint")?.as_str()
+    })?;
+    // a scheme is case-insensitive
+    let (written, rest) = endpoint.split_once("://")?;
+    let origin = rest.trim_end_matches('/');
+    // an origin, and only one: no path, query or fragment, and nothing
+    // (userinfo, a backslash, a space) that could make the host differ
+    // from what was written
+    let crooked = |c: char| matches!(c, '/' | '?' | '#' | '@' | '\\') || c.is_whitespace();
+    if origin.is_empty() || origin.chars().any(|c| crooked(c) || c.is_control()) {
+        return None;
+    }
+    let scheme = match written.to_ascii_lowercase().as_str() {
+        "https" => "wss",
+        // plain HTTP only to a local host, as a did:web is resolved
+        "http" if LOCAL_HOSTS.contains(&bare_host(origin)) => "ws",
+        _ => return None,
+    };
+    let mut query = String::with_capacity(did.len());
+    for byte in did.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b':') {
+            query.push(byte as char);
+        } else {
+            query.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Some(format!(
+        "{scheme}://{origin}{}?did={query}",
+        crate::serve::FIREHOSE_PATH
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_self_certifying_did_is_known_by_its_slug() {
+        let slug = "abcdefghijklmnopqrstuvwxyz234567";
+        assert!(self_certifying(&format!("did:web:a.example:{slug}")));
+        assert!(self_certifying(&format!("did:web:a.example:u:{slug}")));
+        // a host alone, a short or mixed-case segment, and other methods
+        assert!(!self_certifying(&format!("did:web:{slug}")));
+        assert!(!self_certifying("did:web:a.example:alice"));
+        assert!(!self_certifying(&format!(
+            "did:web:a.example:{}",
+            slug.to_uppercase()
+        )));
+        assert!(!self_certifying(&format!(
+            "did:web:a.example:{}1",
+            &slug[1..]
+        )));
+        assert!(!self_certifying(&format!("did:plc:{slug}")));
+    }
+
+    #[test]
+    fn a_self_certifying_did_is_its_own_twin_whatever_it_advertises() {
+        let slug = "abcdefghijklmnopqrstuvwxyz234567";
+        let did = format!("did:web:a.example:{slug}");
+        let alias = format!("{did}:{slug}");
+        let document = Value::map(vec![(
+            "alsoKnownAs",
+            Value::Array(vec![Value::from(alias.as_str())]),
+        )]);
+        assert_eq!(advertised_twin(&did, &document), Some(alias));
+        for strict in [false, true] {
+            assert_eq!(
+                twin_to_check(&did, &document, strict).unwrap(),
+                Some(did.clone())
+            );
+        }
+    }
 
     #[test]
     fn a_did_web_maps_to_its_document_url() {
@@ -700,5 +842,70 @@ mod tests {
             check_document_id("did:web:b.example", &document),
             Err(ResolveError::IdMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn a_documents_repo_host_names_its_firehose() {
+        let with = |id: &str, endpoint: &str| {
+            Value::map(vec![(
+                "service",
+                Value::Array(vec![Value::map(vec![
+                    ("id", Value::from(id)),
+                    ("type", Value::from("AtprotoPersonalDataServer")),
+                    ("serviceEndpoint", Value::from(endpoint)),
+                ])]),
+            )])
+        };
+        let did = "did:web:a.example";
+        assert_eq!(
+            firehose_url(&with("#atproto_pds", "https://pds.example/"), did).as_deref(),
+            Some("wss://pds.example/xrpc/com.atproto.sync.subscribeRepos?did=did:web:a.example")
+        );
+        assert_eq!(
+            firehose_url(
+                &with(
+                    "did:web:localhost%3A8080#atproto_pds",
+                    "http://127.0.0.1:8080"
+                ),
+                "did:web:localhost%3A8080"
+            )
+            .as_deref(),
+            Some(
+                "ws://127.0.0.1:8080/xrpc/com.atproto.sync.subscribeRepos\
+                 ?did=did:web:localhost%253A8080"
+            )
+        );
+        assert_eq!(
+            firehose_url(&with("#other", "https://pds.example"), did),
+            None
+        );
+        assert_eq!(
+            firehose_url(&with("#atproto_pds", "ftp://pds.example"), did),
+            None
+        );
+        assert_eq!(
+            firehose_url(&with("#atproto_pds", "https://pds.example/sub"), did),
+            None
+        );
+        // a scheme is case-insensitive
+        assert_eq!(
+            firehose_url(&with("#atproto_pds", "HTTPS://pds.example"), did).as_deref(),
+            Some("wss://pds.example/xrpc/com.atproto.sync.subscribeRepos?did=did:web:a.example")
+        );
+        // plain HTTP only to a local host, and an origin alone
+        for refused in [
+            "http://pds.example",
+            "https://user@pds.example",
+            "https://pds.example\\evil.example",
+            "https://pds example",
+        ] {
+            assert_eq!(
+                firehose_url(&with("#atproto_pds", refused), did),
+                None,
+                "{refused}"
+            );
+        }
+        let bare = Value::map(vec![("id", Value::from("did:key:z"))]);
+        assert_eq!(firehose_url(&bare, "did:key:z"), None);
     }
 }

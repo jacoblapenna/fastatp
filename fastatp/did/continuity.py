@@ -41,7 +41,9 @@ signing, with a key the core never holds.
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -66,6 +68,9 @@ SCID_PLACEHOLDER = "scid" * 8
 #: The ML-DSA context every rotation signature is made under, so a rotation
 #: signature can never be mistaken for any other signature the key could make.
 ROTATION_CONTEXT = b"fastatp/continuity"
+
+#: The most of a shelf's answer that is read: a refusal is a few words.
+_SHELF_ANSWER_MAX = 64 * 1024
 
 
 def rotation_key_hash(public_key: AnyPublicKey) -> str:
@@ -152,13 +157,19 @@ def build_genesis(
 
 
 def build_pretty(
-    domain: str, signing_key: AnyPublicKey, twin_did: str, *, handle: str | None = None
+    domain: str,
+    signing_key: AnyPublicKey,
+    twin_did: str,
+    *,
+    handle: str | None = None,
+    pds_endpoint: str | None = None,
 ) -> DIDDocument:
     """The pretty ``did:web:<domain>`` document: same signing key, ``alsoKnownAs
     -> twin``. Its keys MUST match the chain head (the resolver enforces).
 
     ``handle`` is claimed ahead of the twin as ``at://<handle>``, lower-cased;
-    a name that is not a handle raises ``HandleError``."""
+    a name that is not a handle raises ``HandleError``. ``pds_endpoint`` names
+    where the DID's repo is served (its ``#atproto_pds`` service)."""
     names = [twin_did]
     if handle is not None:
         names.insert(0, "at://" + _core.handle_normalize(handle))
@@ -166,6 +177,7 @@ def build_pretty(
         did=_pretty_did(domain),
         signing_key=signing_key,
         also_known_as=names,
+        pds_endpoint=pds_endpoint,
     )
 
 
@@ -273,6 +285,56 @@ class ContinuityChain:
         ]
 
     # --- serialization --------------------------------------------------------
+
+    async def shelve_to(self, shelf: str, *, timeout: float = 10.0) -> None:
+        """Send this chain to the shelf at ``shelf``, the origin of a
+        ``DIDServer`` with its shelf intake on (``https://fleet.example``).
+
+        The shelf verifies the chain itself and trusts nothing about the
+        sender, so this sends no credential. A rotation is shelved the same
+        way: send the longer chain. The same chain again is taken; a
+        shorter one is refused. No redirect is followed.
+
+        Raises ``ShelfRefused`` with the shelf's own refusal, and
+        ``ShelfUnreachable`` when the chain did not reach a shelf.
+        """
+        import httpx
+
+        from fastatp.exceptions import ShelfRefused, ShelfUnreachable
+        from fastatp.server.did_server import SHELF_INTAKE_PATH
+
+        url = shelf.rstrip("/") + SHELF_INTAKE_PATH
+        body = b""
+        try:
+            # the whole call is bounded, not only each read of it
+            async with (
+                asyncio.timeout(timeout),
+                httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client,
+                client.stream("POST", url, json=self.to_json()) as answer,
+            ):
+                status = answer.status_code
+                if status == 201:
+                    return
+                # a refusal is a few words: read no more than that
+                async for chunk in answer.aiter_bytes():
+                    body += chunk
+                    if len(body) > _SHELF_ANSWER_MAX:
+                        raise ShelfUnreachable(f"the host answered {status} at length")
+        except httpx.HTTPError as exc:
+            raise ShelfUnreachable(f"the chain did not reach the shelf: {exc}") from None
+        except TimeoutError:
+            raise ShelfUnreachable(f"the shelf did not answer in {timeout} seconds") from None
+        # a shelf's refusal names itself; anything else at that address,
+        # another success included, is not a shelf's intake
+        try:
+            said = json.loads(body)
+        except ValueError:
+            said = None
+        error = said.get("error") if isinstance(said, dict) else None
+        if not isinstance(error, str) or not error or 200 <= status < 300:
+            raise ShelfUnreachable(f"the host answered {status}")
+        message = said.get("message")
+        raise ShelfRefused(status, error, message if isinstance(message, str) else "")
 
     def to_json(self) -> dict[str, Any]:
         return {

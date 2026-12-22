@@ -822,3 +822,177 @@ async def test_a_followed_attestation_survives_a_reconcile_and_a_failed_one_leav
     await app.admit(channel_did, wg_public_key=wg_key)
     await app.aclose()
     assert wg_key in interface.peers()
+
+
+async def test_a_writer_speaks_for_a_did_through_the_delegations_the_app_holds_now(two_apps):
+    from fastatp.authz import Delegation
+
+    phone, pi = two_apps
+    watch, stranger = "did:web:watch.example", "did:web:stranger.example"
+    # the Pi vouches for the phone in its own repo, and the phone for the
+    # watch in the phone's, which the Pi holds only as a followed copy
+    await pi.app.emit(Delegation.nsid, "phone", Delegation(issuer=pi.did, subject=phone.did))
+    await phone.app.admit(pi.did)
+    await pi.app.follow(phone.did, source=_src(phone, pi))
+    await phone.app.emit(Delegation.nsid, "watch", Delegation(issuer=phone.did, subject=watch))
+    copy = pi.app.mirror(phone.did)
+    assert copy is not None
+    async with asyncio.timeout(5):
+        while not copy.list_records(Delegation.nsid):
+            await asyncio.sleep(0.01)
+    assert [rkey for rkey, _ in copy.list_records(Delegation.nsid)] == ["watch"]
+
+    assert await pi.app.speaks_for(pi.did, pi.did)
+    assert await pi.app.speaks_for(phone.did, pi.did)
+    assert await pi.app.speaks_for(watch, pi.did)
+    assert not await pi.app.speaks_for(stranger, pi.did)
+    # nobody speaks for the phone that the phone has not vouched for
+    assert not await pi.app.speaks_for(pi.did, phone.did)
+
+    # a delegator whose repo the app no longer holds breaks the chain
+    await pi.app.unfollow(phone.did)
+    assert not await pi.app.speaks_for(watch, pi.did)
+    assert await pi.app.speaks_for(phone.did, pi.did)
+
+    # and a deleted delegation is absent at the next ask
+    await pi.server.delete_record(Delegation.nsid, "phone")
+    assert not await pi.app.speaks_for(phone.did, pi.did)
+
+
+async def test_a_device_is_followed_while_it_is_delegated() -> None:
+    from fastatp.authz import Delegation
+    from fastatp.authz.delegation import live_delegations
+
+    documents: dict[str, object] = {}
+    asked: list[str] = []
+
+    async def resolver(did: str) -> object:
+        asked.append(did)
+        return documents.get(did)
+
+    # the phone: a did:web whose document names where its repo is served
+    sock, port = _bind()
+    phone_key = crypto.generate_keypair()
+    phone_did = "did:web:phone.example"
+    documents[phone_did] = build_did_document(
+        did=phone_did, signing_key=phone_key.public_key(), pds_endpoint=f"http://127.0.0.1:{port}"
+    )
+    phone = await PeerServer.create(Peer(did=phone_did, signing_key=phone_key))
+    serving = uvicorn.Server(uvicorn.Config(phone.app, log_level="error"))
+    task = asyncio.create_task(serving.serve(sockets=[sock]))
+    pi_key = crypto.generate_keypair()
+    pi_did = "did:web:pi.example"
+    documents[pi_did] = build_did_document(did=pi_did, signing_key=pi_key.public_key())
+    pi = PeerApp(await PeerServer.create(Peer(did=pi_did, signing_key=pi_key)), resolver=resolver)
+    heard: list[str] = []
+
+    @pi.on(QuoteRequest)
+    async def handle(request: QuoteRequest, mail: Envelope) -> None:
+        heard.append(mail.issuer_did)
+
+    async def until(done: Callable[[], bool]) -> None:
+        async with asyncio.timeout(5):
+            while not done():
+                await asyncio.sleep(0.01)
+
+    try:
+        while not serving.started:
+            await asyncio.sleep(0.01)
+        await pi.follow_delegates()
+        await pi.follow_delegates()
+        assert pi.mirror(phone_did) is None
+
+        # a delegation is all it takes to add the phone
+        await pi.emit(Delegation.nsid, "phone", Delegation(issuer=pi_did, subject=phone_did))
+        await until(lambda: pi.mirror(phone_did) is not None)
+        # a follow that has just begun hears what is written next
+        async with asyncio.timeout(5):
+            while not heard:
+                ask = QuoteRequest(context_id=generate_tid(), pair="water the plants")
+                await phone.put_record(QuoteRequest.nsid, generate_tid(), ask)
+                await asyncio.sleep(0.05)
+        assert set(heard) == {phone_did}
+
+        # a device with no repo to follow, a did:key, is not followed
+        bare = crypto.encode_did_key(crypto.generate_keypair().public_key())
+        await pi.emit(Delegation.nsid, "bare", Delegation(issuer=pi_did, subject=bare))
+
+        # and deleting the delegation is all it takes to remove the phone,
+        # leaving nothing followed: the did:key never was
+        await pi.server.delete_record(Delegation.nsid, "phone")
+        await until(lambda: pi.mirror(phone_did) is None)
+        # the pass that let the phone go held the did:key's delegation too
+        assert bare in live_delegations(pi.server.repo, issuer=pi_did)
+        assert pi.mirror(bare) is None and bare not in pi._delegated
+        assert pi._followed == {}
+        # a pass takes the delegated devices in order, and a did:web sorts
+        # after a did:key: once the resolver is asked for one delegated
+        # after the did:key, a pass has gone by it without asking for it
+        marker = "did:web:zz.example"
+        await pi.emit(Delegation.nsid, "marker", Delegation(issuer=pi_did, subject=marker))
+        await until(lambda: marker in asked)
+        assert bare not in asked
+    finally:
+        await pi.aclose()
+        serving.should_exit = True
+        await task
+
+
+async def test_a_delegated_shelved_device_is_followed_where_its_chain_says() -> None:
+    """A device whose only DID is its slug DID names its repo on its chain,
+    so its document, the chain's head, is all an app needs to follow it."""
+    from fastatp import Identity
+    from fastatp.authz import Delegation
+    from fastatp.did.document import Service
+
+    sock, port = _bind()
+    device = await Identity.bootstrap(
+        domain="fleet.example",
+        ephemeral_ok=True,
+        shelved=True,
+        services=[
+            Service(
+                id="#atproto_pds",
+                type="AtprotoPersonalDataServer",
+                service_endpoint=f"http://127.0.0.1:{port}",
+            )
+        ],
+    )
+    hub_key = crypto.generate_keypair()
+    hub_did = "did:web:hub.example"
+    documents: dict[str, object] = {
+        # what the device's shelf serves: the head of its chain
+        device.did: device.twin_document(),
+        hub_did: build_did_document(did=hub_did, signing_key=hub_key.public_key()),
+    }
+
+    async def resolver(did: str) -> object:
+        return documents.get(did)
+
+    served = device.create_server()
+    serving = uvicorn.Server(uvicorn.Config(served.app, log_level="error"))
+    task = asyncio.create_task(serving.serve(sockets=[sock]))
+    hub = PeerApp(
+        await PeerServer.create(Peer(did=hub_did, signing_key=hub_key)), resolver=resolver
+    )
+    heard: list[str] = []
+
+    @hub.on(QuoteRequest)
+    async def handle(request: QuoteRequest, mail: Envelope) -> None:
+        heard.append(mail.issuer_did)
+
+    try:
+        while not serving.started:
+            await asyncio.sleep(0.01)
+        await hub.follow_delegates()
+        await hub.emit(Delegation.nsid, "pump", Delegation(issuer=hub_did, subject=device.did))
+        async with asyncio.timeout(5):
+            while not heard:
+                ask = QuoteRequest(context_id=generate_tid(), pair="a reading")
+                await served.put_record(QuoteRequest.nsid, generate_tid(), ask)
+                await asyncio.sleep(0.05)
+        assert set(heard) == {device.did}
+    finally:
+        await hub.aclose()
+        serving.should_exit = True
+        await task

@@ -128,9 +128,12 @@ pub fn dns_name(handle: &str) -> String {
     format!("_atproto.{handle}")
 }
 
+/// The path, on the handle's own host, whose body is the DID it names.
+pub const WELL_KNOWN_PATH: &str = "/.well-known/atproto-did";
+
 /// The URL whose body points a handle at a DID.
 pub fn well_known_url(handle: &str) -> String {
-    format!("https://{handle}/.well-known/atproto-did")
+    format!("https://{handle}{WELL_KNOWN_PATH}")
 }
 
 /// The DID the TXT records at `name` point at, if they point at one.

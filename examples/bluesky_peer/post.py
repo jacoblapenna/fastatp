@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import mimetypes
+import sys
 from pathlib import Path
 
 import records
@@ -39,7 +40,10 @@ async def main() -> None:
     args = ap.parse_args()
 
     state = Path(args.state)
-    identity = await Identity.bootstrap(domain=args.domain, state_dir=state)
+    identity = await Identity.load(state_dir=state)  # made by bootstrap_identity.py
+    if identity.domain != args.domain:
+        held = identity.domain or identity.did
+        sys.exit(f"{state} holds the identity of {held}, not {args.domain}")
     identity.repo.blobs = SqliteBlobStore(state / "blobs.sqlite")
 
     if args.profile:
