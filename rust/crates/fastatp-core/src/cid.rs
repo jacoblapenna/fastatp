@@ -67,16 +67,16 @@ pub struct Cid {
 }
 
 impl Cid {
+    /// The longest CID string read: the limit of the Lexicon `cid` string
+    /// format, and of the Go reference (the TypeScript one stops at 128).
+    pub const MAX_STRING_LEN: usize = 256;
+
     /// Validate and wrap binary CIDv1 bytes (version, codec, multihash length).
     ///
     /// Each of the four numbers at the front must be in its shortest varint
     /// form, so one CID has one byte form: a longer spelling of the same
     /// numbers would print as a different string and be a second address
     /// for the same block.
-    /// The longest CID string read: the limit of the Lexicon `cid` string
-    /// format, and of the Go reference (the TypeScript one stops at 128).
-    pub const MAX_STRING_LEN: usize = 256;
-
     pub fn from_bytes(raw: &[u8]) -> Result<Cid, CidError> {
         let (version, off) =
             varint::decode(raw, 0).map_err(|e| CidError::Malformed(e.to_string()))?;

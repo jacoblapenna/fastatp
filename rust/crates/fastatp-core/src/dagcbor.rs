@@ -220,7 +220,9 @@ fn write_head(major: u8, value: u64, out: &mut Vec<u8>) {
 }
 
 fn encode_into(value: &Value, depth: usize, out: &mut Vec<u8>) -> Result<(), DagCborError> {
-    if depth > MAX_DEPTH {
+    // only an array or a map is a level, as the reference counts: a scalar,
+    // a byte string or a link at the bottom adds none
+    if matches!(value, Value::Array(_) | Value::Map(_)) && depth > MAX_DEPTH {
         return Err(DagCborError::TooDeep);
     }
     match value {
@@ -349,10 +351,12 @@ impl<'a> Decoder<'a> {
     }
 
     fn item(&mut self, depth: usize) -> Result<Value, DagCborError> {
-        if depth > MAX_DEPTH {
+        let (major, value) = self.head()?;
+        // only an array or a map is a level, as the reference counts: a
+        // scalar, a byte string or a link at the bottom adds none
+        if matches!(major, 4 | 5) && depth > MAX_DEPTH {
             return Err(DagCborError::TooDeep);
         }
-        let (major, value) = self.head()?;
         match major {
             0 => i64::try_from(value)
                 .map(Value::Integer)
@@ -600,6 +604,11 @@ mod tests {
         let deepest = nested_arrays(MAX_DEPTH + 1);
         let value = decode(&deepest).unwrap();
         assert_eq!(enc(&value), deepest);
+        // a scalar at the bottom is not a level, as the reference counts
+        let mut with_leaf = vec![0x81; MAX_DEPTH + 1];
+        with_leaf.push(0x01);
+        let value = decode(&with_leaf).unwrap();
+        assert_eq!(enc(&value), with_leaf);
         assert_eq!(
             decode(&nested_arrays(MAX_DEPTH + 2)),
             Err(DagCborError::TooDeep)

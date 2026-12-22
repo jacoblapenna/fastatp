@@ -22,6 +22,10 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
     model_validator,
 )
 from pydantic_core import core_schema
@@ -465,8 +469,10 @@ class Bytes:
 class Blob(BaseModel):
     """The atproto blob object (typed form).
 
-    The deprecated legacy form ``{"cid": ..., "mimeType": ...}`` is accepted on
-    input and normalized to the typed form on output.
+    The deprecated legacy form ``{"cid": ..., "mimeType": ...}`` is accepted
+    on input, read with a ``size`` of -1 (it never recorded one), and
+    written back in the form it was read: a typed blob must state its size,
+    and -1 is not one.
     """
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
@@ -475,28 +481,35 @@ class Blob(BaseModel):
     ref: CidLink
     mime_type: str = Field(alias="mimeType")
     size: int
+    _legacy: bool = PrivateAttr(default=False)
 
-    @model_validator(mode="before")
+    @model_validator(mode="wrap")
     @classmethod
-    def _normalize_legacy(cls, v: Any) -> Any:
-        if isinstance(v, dict):
-            # the data-model spec: a mimeType is never empty, and a typed
-            # blob's size is never negative (the legacy form, below, has no
-            # size, which is read as -1)
-            if v.get("mimeType") == "" or v.get("mime_type") == "":
-                raise ValueError("blob mimeType may not be empty")
-            size = v.get("size")
-            if isinstance(size, int) and not isinstance(size, bool) and size < 0:
-                raise ValueError("blob size may not be negative")
+    def _legacy_or_typed(cls, v: Any, handler: ModelWrapValidatorHandler[Blob]) -> Blob:
         if isinstance(v, dict) and "$type" not in v and "cid" in v and "mimeType" in v:
-            # deprecated pre-typed blob form; size is unknown in that format
-            return {
-                "$type": "blob",
-                "ref": {"$link": v["cid"]},
-                "mimeType": v["mimeType"],
-                "size": -1,
-            }
-        return v
+            # the deprecated pre-typed form: its size was never recorded
+            legacy = handler(
+                {"$type": "blob", "ref": {"$link": v["cid"]}, "mimeType": v["mimeType"], "size": -1}
+            )
+            legacy._legacy = True
+            return legacy
+        blob = handler(v)
+        if not blob._legacy:
+            # the data-model spec: a typed blob's size is never negative and
+            # its mimeType never empty (checked on the value read, whatever
+            # shape it arrived in)
+            if blob.size < 0:
+                raise ValueError("blob size may not be negative")
+            if blob.mime_type == "":
+                raise ValueError("blob mimeType may not be empty")
+        return blob
+
+    @model_serializer(mode="wrap")
+    def _written_as_read(self, handler: SerializerFunctionWrapHandler) -> Any:
+        written = handler(self)
+        if not self._legacy:
+            return written
+        return {"cid": self.ref.ref, "mimeType": self.mime_type}
 
     def model_post_init(self, __context: Any) -> None:
         if self.type != "blob":
