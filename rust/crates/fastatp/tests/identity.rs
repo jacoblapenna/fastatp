@@ -899,3 +899,42 @@ fn the_repo_can_live_in_the_builders_own_storage() {
         );
     });
 }
+
+#[test]
+fn load_opens_an_identity_and_never_mints_one() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (missing, empty) = (dir.path().join("missing"), dir.path().join("empty"));
+        fs::create_dir(&empty).unwrap();
+        for state in [&missing, &empty] {
+            let refused = Identity::builder().state_dir(state).load().await;
+            assert!(
+                matches!(&refused, Err(IdentityError::NoIdentity(path)) if path == state),
+                "{refused:?}"
+            );
+        }
+        // refused and left as it was: nothing created, nothing written
+        assert!(!missing.exists());
+        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+        assert!(matches!(
+            Identity::builder().load().await,
+            Err(IdentityError::Missing(_))
+        ));
+
+        // a minted identity loads to the same DID and pen, did:web and
+        // did:key alike
+        for (domain, name) in [(Some("alice.example"), "web"), (None, "key")] {
+            let state = dir.path().join(name);
+            let mut builder = Identity::builder().state_dir(&state);
+            if let Some(domain) = domain {
+                builder = builder.domain(domain);
+            }
+            let minted = builder.bootstrap().await.unwrap();
+            let (did, pen) = (minted.did().to_owned(), minted.signer().did_key());
+            drop(minted);
+            let loaded = Identity::builder().state_dir(&state).load().await.unwrap();
+            assert_eq!(loaded.did(), did);
+            assert_eq!(loaded.signer().did_key(), pen);
+        }
+    });
+}
