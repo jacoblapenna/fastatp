@@ -264,8 +264,12 @@ async def test_a_self_certifying_did_is_checked_against_its_own_chain():
             rotation,
         )
         served["doc"], served["chain"] = chain.head, chain.to_json()
-        for strict in (False, True):
-            doc = await ContinuityResolver(WebResolver(cache_size=0), strict=strict)(did)
-            assert doc.get_verification_method().public_key_multibase == crypto.encode_multikey(
-                new_pen.public_key()
-            )
+        web = WebResolver(cache_size=0)
+        try:
+            for strict in (False, True):
+                doc = await ContinuityResolver(web, strict=strict)(did)
+                assert doc.get_verification_method().public_key_multibase == (
+                    crypto.encode_multikey(new_pen.public_key())
+                )
+        finally:
+            await web.aclose()

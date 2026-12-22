@@ -251,7 +251,8 @@ def checking_resolver(web: WebResolver) -> ContinuityResolver:
     """A follower's resolver. A device's DID is self-certifying (its slug is
     a hash of its chain's first page), so the continuity resolver fetches
     the chain beside the document and refuses a document that is not that
-    chain's head. ``web`` fetches both, and is the caller's to close."""
+    chain's head. ``web`` fetches the document and is the caller's to
+    close; the chain is fetched by the continuity resolver itself."""
     return ContinuityResolver(web, strict=True)
 
 
