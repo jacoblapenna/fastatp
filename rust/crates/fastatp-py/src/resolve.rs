@@ -69,6 +69,40 @@ pub fn resolve_did_key_document<'py>(
     to_python(py, document)
 }
 
+/// The bytes a document or chain log is served and exported as.
+#[pyfunction]
+pub fn shelf_document_json<'py>(
+    py: Python<'py>,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+    let value = to_value(value, 0)?;
+    Ok(pyo3::types::PyBytes::new(py, &shelf::document_json(&value)))
+}
+
+/// The path a DID server answers `kind` (`document`, `chain` or `handle`)
+/// under, for the DID with `slug` (`""` for the root).
+#[pyfunction]
+pub fn shelf_route_path(kind: &str, slug: &str) -> PyResult<String> {
+    let route = match kind {
+        "document" => shelf::DidRoute::Document(slug.to_owned()),
+        "chain" => shelf::DidRoute::Chain(slug.to_owned()),
+        "handle" => shelf::DidRoute::Handle,
+        other => {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "no DID route is a {other:?}"
+            )))
+        }
+    };
+    Ok(shelf::route_path(&route))
+}
+
+/// The DID `/.well-known/atproto-did` answers for a domain whose DID has
+/// `document`, or `None` when it claims no handle.
+#[pyfunction]
+pub fn shelf_handle_answer(document: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    Ok(shelf::handle_answer(&to_value(document, 0)?))
+}
+
 /// The twin whose chain must be checked before `document` is trusted, or
 /// `None` to accept it as a plain did:web.
 #[pyfunction]

@@ -15,7 +15,7 @@ in-process (the pen lives here); reads are open (public repo) or
 capability-gated (internal repos).
 
 Usage:
-  python peer.py --domain alice.example.com --state ./state [--port 8100]
+  python peer.py --domain alice.example.com --state ./state [--port 8100] [--pds URL]
 """
 
 from __future__ import annotations
@@ -24,13 +24,20 @@ import argparse
 import asyncio
 from pathlib import Path
 
+from fastatp import IdentityDocuments
 from fastatp.exceptions import IdentityError
 from fastatp.identity import Identity
 from fastatp.repo.blobs import SqliteBlobStore
 
 
 async def build_server(
-    domain: str, state: str | Path, *, identity_resolver=None, mint: bool = False, **kwargs
+    domain: str,
+    state: str | Path,
+    *,
+    identity_resolver=None,
+    mint: bool = False,
+    pds: str | None = None,
+    **kwargs,
 ):
     """The composed server: persona identity + blob store, ready to host.
 
@@ -38,6 +45,13 @@ async def build_server(
     made it): a serve command pointed at the wrong directory is refused
     rather than minting a stranger. ``mint=True`` is for a demo that starts
     from nothing.
+
+    The server answers the identity's own documents beside its repo
+    (``/.well-known/did.json``, the handle file, the twin's document and
+    chain), naming ``pds`` (default ``https://<domain>``) as where the repo
+    is served: a public peer is its own website. A peer behind something
+    private exports them for a static host instead
+    (``bootstrap_identity.py --out``) and passes ``identity_documents=None``.
 
     Returns ``(identity, server)``. The gated curator repo is registered by
     the pipeline when it starts (see pipeline/demo.py) — a peer with no
@@ -60,6 +74,13 @@ async def build_server(
     # with the persona's DID. Off unless given: only a peer that asks a
     # relay to crawl it needs it.
     kwargs.setdefault("describe_server", identity.did)
+    if "identity_documents" not in kwargs:
+        documents = IdentityDocuments()
+        # named from the identity held, never from what was typed
+        handle = identity.domain or domain
+        pds = pds or f"https://{handle}"
+        documents.publish(identity, identity.pretty_document(handle=handle, pds_endpoint=pds))
+        kwargs["identity_documents"] = documents
     server = identity.create_server(identity_resolver=identity_resolver, **kwargs)
     return identity, server
 
@@ -70,9 +91,10 @@ async def main() -> None:
     ap.add_argument("--state", required=True)
     ap.add_argument("--host", default="127.0.0.1", help="bind address (tunnel origin)")
     ap.add_argument("--port", type=int, default=8100)
+    ap.add_argument("--pds", help="public https URL of this peer (default: https://<domain>)")
     args = ap.parse_args()
 
-    identity, server = await build_server(args.domain, args.state)
+    identity, server = await build_server(args.domain, args.state, pds=args.pds)
     print(f"hosting {identity.did} (public) on {args.host}:{args.port}")
     print("firehose: /xrpc/com.atproto.sync.subscribeRepos")
     await server.serve(host=args.host, port=args.port)

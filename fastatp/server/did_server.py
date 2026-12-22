@@ -17,8 +17,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import os
+import re
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from starlette.applications import Starlette
@@ -47,8 +50,102 @@ substrate; default accepts everything that self-certifies."""
 
 SHELF_INTAKE_PATH = "/xrpc/dev.fastatp.shelf.putChain"
 
+_PLAIN_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 _CACHE_CONTROL = "max-age=60"
 _MAX_INTAKE_LOCKS = 4096  # LRU cap on per-slug intake locks (spam bound)
+
+
+class IdentityDocuments:
+    """A peer's own identity documents, as it serves them and as it exports
+    them for a static host: the same bytes at the same paths either way.
+
+    :meth:`publish` takes an :class:`~fastatp.identity.Identity`: its
+    ``did:web`` document at ``/.well-known/did.json``, its twin's document
+    and chain at ``/<slug>/did.json`` and ``/<slug>/chain.json``, and, when
+    the document claims a handle, the DID at ``/.well-known/atproto-did``.
+    ``PeerServer(identity_documents=)`` answers them beside the repo, so a
+    public peer is its own website; :meth:`export` writes them into a
+    directory for a static host instead, keeping DID lookups off a peer
+    that sits behind something private. Publish again after a rotation,
+    and export again if exporting: a server answers the new documents at
+    once. Nothing here is secret.
+    """
+
+    def __init__(self) -> None:
+        self._files: dict[str, tuple[bytes, str]] = {}
+
+    def publish(self, identity: Any, document: DIDDocument | None = None) -> None:
+        """Serve ``identity``'s documents. ``document`` is its ``did:web``
+        document when built by the caller, as
+        ``identity.pretty_document(handle=, pds_endpoint=)``; by default the
+        plain one."""
+        pretty = (document if document is not None else identity.pretty_document()).to_json_dict()
+        chain = identity.chain
+        json_type = "application/json"
+        root = _core.shelf_route_path("document", "")
+        files = {root: (_core.shelf_document_json(pretty), json_type)}
+        if chain is not None:
+            slug = chain.slug
+            head = _core.shelf_document_json(chain.head.to_json_dict())
+            log = _core.shelf_document_json(chain.to_json())
+            files[_core.shelf_route_path("document", slug)] = (head, json_type)
+            files[_core.shelf_route_path("chain", slug)] = (log, json_type)
+        handle_did = _core.shelf_handle_answer(pretty)
+        if handle_did is not None:
+            handle_path = _core.shelf_route_path("handle", "")
+            files[handle_path] = (handle_did.encode(), "text/plain; charset=utf-8")
+        self._files = files  # one swap: no reader sees half a publish
+
+    def answer(self, path: str) -> tuple[bytes, str] | None:
+        """The bytes served at ``path`` and their content type, or ``None``."""
+        return self._files.get(path)
+
+    def export(self, directory: str | os.PathLike[str]) -> list[Path]:
+        """Write every file into ``directory``, at the paths a server answers
+        them under and with the same bytes, and removes a handle file this
+        publication no longer claims. Returns the files written. Raises
+        ``ValueError``, writing nothing, when a path is not plain name
+        segments (letters, digits, ``.``, ``_``, ``-``; never ``.`` or
+        ``..``). A directory inside ``directory`` that is a link is the
+        operator's own layout, and is followed; a file is written whole and
+        moved into place, so a file that was a link becomes a file."""
+        root = Path(directory)
+        # every path is plain name segments, so no slug can name a parent,
+        # a root or a drive on any platform
+        for path in self._files:
+            parts = path.lstrip("/").split("/")
+            if not all(
+                _PLAIN_SEGMENT.fullmatch(part) and part not in (".", "..") for part in parts
+            ):
+                raise ValueError(f"{path} is not plain name segments")
+        written = []
+        for path, (body, _type) in self._files.items():
+            file = root / path.lstrip("/")
+            file.parent.mkdir(parents=True, exist_ok=True)
+            # written whole, then moved into place: a static host serving
+            # the directory never hands out half a document
+            partial = file.with_suffix(".partial")
+            partial.write_bytes(body)
+            partial.replace(file)
+            written.append(file)
+        # a handle no longer claimed must not go on being answered by a
+        # static host, as the live server stops answering it
+        handle_file = root / _core.shelf_route_path("handle", "").lstrip("/")
+        if handle_file not in written:
+            handle_file.unlink(missing_ok=True)
+        return sorted(written)
+
+    async def serve(self, request: Request) -> Response:
+        """A Starlette endpoint answering every identity path."""
+        held = self.answer(request.url.path)
+        if held is None:
+            return JSONResponse(
+                {"error": "not_found", "message": "nothing is served at this path"},
+                status_code=404,
+                headers={"Cache-Control": _CACHE_CONTROL},
+            )
+        body, media_type = held
+        return Response(body, media_type=media_type, headers={"Cache-Control": _CACHE_CONTROL})
 
 
 class DIDServer:

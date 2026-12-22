@@ -487,6 +487,8 @@ struct Inner {
     grants: Arc<AtomicU64>,
     /// The host's own DID, when its operator turned `describeServer` on.
     host_did: Option<String>,
+    /// The identity documents it serves beside its repos, when given.
+    identity: Option<super::DidServer>,
 }
 
 impl Inner {
@@ -554,6 +556,7 @@ pub struct PeerServerBuilder {
     tunnel_lookup: Option<Arc<dyn AddressLookup>>,
     gate: Option<BrowserGate>,
     host_did: Option<String>,
+    identity: Option<Arc<super::Documents>>,
 }
 
 impl PeerServerBuilder {
@@ -639,6 +642,21 @@ impl PeerServerBuilder {
         Ok(self)
     }
 
+    /// Serve the peer's own identity documents beside its repos:
+    /// `/.well-known/did.json`, the twin's `/<slug>/did.json` and
+    /// `/<slug>/chain.json`, and `/.well-known/atproto-did` when the DID
+    /// claims a handle. A public peer then answers every lookup of who it
+    /// is itself, with no other website. What is served is what
+    /// `documents` holds now: publish the identity into it again after a
+    /// rotation ([`Documents::publish`](super::Documents::publish)), and
+    /// the server answers the new documents without a restart.
+    /// [`Documents::export`](super::Documents::export) writes the same
+    /// files, byte for byte, for a static host instead.
+    pub fn identity_documents(mut self, documents: Arc<super::Documents>) -> Self {
+        self.identity = Some(documents);
+        self
+    }
+
     /// The server.
     pub fn build(self) -> PeerServer {
         let grants = Arc::new(AtomicU64::new(0));
@@ -660,6 +678,9 @@ impl PeerServerBuilder {
                 on_refused_read: RwLock::new(None),
                 grants,
                 host_did: self.host_did,
+                identity: self
+                    .identity
+                    .map(|documents| super::DidServer::new(String::new(), documents)),
             }),
         }
     }
@@ -728,6 +749,7 @@ impl PeerServer {
             tunnel_lookup: None,
             gate: None,
             host_did: None,
+            identity: None,
         }
     }
 
@@ -1192,6 +1214,11 @@ impl PeerServer {
         if let Some(gate) = &self.inner.gate {
             if request.path == super::CHALLENGE_PATH {
                 return gate.challenge();
+            }
+        }
+        if let Some(identity) = &self.inner.identity {
+            if fastatp_core::shelf::did_route(&request.path).is_some() {
+                return identity.handle(request).await;
             }
         }
         if request.path == serve::DESCRIBE_SERVER_PATH {
