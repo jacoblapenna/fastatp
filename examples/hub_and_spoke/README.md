@@ -23,10 +23,11 @@ can reach a spoke, and who that spoke lets in.** Nothing else hides it.
 - A device's DID is a `did:key`, and a `did:key` is its public key.
   Anyone who learns the DID can check every commit that device signs.
   The key is not a secret and is not hard to find: it is in the
-  delegation record in the hub's repo.
-- So a peer that can read the hub's repo knows each device's key. A peer
-  that can also reach a device, and is let in, can read that device's
-  repo and verify all of it.
+  delegation record in the hub's repo, beside the address the device's
+  repo is served at.
+- So a peer that can read the hub's repo knows each device's key and
+  where to look for it. A peer that can also reach that address, and is
+  let in, can read that device's repo and verify all of it.
 - What nobody else can do is write as a device, or have the hub act for
   them. That takes the device's pen, or a delegation in the hub's repo.
 
@@ -48,8 +49,9 @@ its devices share, and both run as tests: `tests/test_hub_and_spoke.py` and
 `cargo test -p fastatp --all-features --example hub_and_spoke`.
 
 The demo adds two devices, and each asks and sees its answer. Then it
-deletes one device's delegation. That device asks again, the hub still
-hears it, and the hub refuses it. Last, the hub stops following it.
+deletes one device's delegation, and the hub stops following that device.
+Last, the hub follows a peer it never delegated to. That peer asks, the
+hub hears it, and the hub refuses it.
 
 ## Why every identity is a `did:key`
 
@@ -58,13 +60,19 @@ carries its own public key, so the hub checks every commit a device writes
 with nothing to resolve, and nobody has to serve a DID document for the
 device.
 
-What a `did:key` cannot say is where its repo is. That is the builder's to
-track. Here the hub is handed each device's address when it adds the
-device, and a device is handed the hub's. A real deployment keeps that
-table wherever it keeps its devices: a tailnet's names, the addresses of a
-WireGuard overlay, a container network. The address is only where to
-connect. Nothing is trusted because of it: every commit is checked against
-the device's key, and every request against the delegations.
+What a `did:key` cannot say is where its repo is, so the hub says it. The
+delegation record that adds a device also names the address its repo is
+served at (`served_at`), and `follow_delegates` follows the device there:
+adding a device is one record. A new address is the same record written
+again, and the follow moves. The address is whatever the network gives
+the device: a tailnet name, an address on a WireGuard overlay, a container
+network's. It is only where to connect. Nothing is trusted because of it:
+every commit is checked against the device's key, and every request
+against the delegations.
+
+A device is handed the hub's DID and address when it is set up, and
+follows the hub with one `follow`. So does the hub for a peer it wants to
+hear but does not delegate to, such as a service it starts.
 
 When devices must find *each other*, with no hub in between, each one
 needs a DID that resolves. That is a different shape, a mesh, and
@@ -74,8 +82,9 @@ needs a DID that resolves. That is a different shape, a mesh, and
 
 Following decides only what the hub hears. `speaks_for` decides what it
 acts on, at the moment each request arrives. So a device whose delegation
-is deleted, or has expired, is refused from that moment, even while the hub
-still follows it. The demo shows this before the hub unfollows.
+has expired is refused from that moment, even while the hub still follows
+it. The demo shows the difference with a peer the hub follows by hand and
+never delegated to: its request is heard, and refused.
 
 A delegation says only who speaks for the hub. What a device may ask for
 is the hub's handlers: the record types the hub has an `on` for, and what
@@ -117,11 +126,7 @@ run across a real one.
 
 ## What this writes by hand
 
-1. **Following with the delegations.** `follow_delegates` follows the
-   devices an app delegates to, but only those whose DID document names a
-   repo host, and a `did:key` has no such document. So the hub follows
-   each device itself when it adds it, and unfollows it itself.
-2. **Waiting for the answer.** A follow that has just begun hears what is
+1. **Waiting for the answer.** A follow that has just begun hears what is
    written next, so the demo writes a request again until it is answered,
    and fails if it never is. A device the hub has long followed writes
    once.

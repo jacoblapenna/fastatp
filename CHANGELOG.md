@@ -17,6 +17,20 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A delegation can say where its device's repo is served: `served_at`
+  on the delegation record (Python `Delegation(served_at=...)`, Rust
+  `Delegation::new(..).served_at(..)`), an origin such as
+  `http://100.64.0.5:8000`. `follow_delegates` follows the device there
+  and reads no document for it, so a `did:key` device, which has no
+  document to name a repo host, is followed by one record; the record
+  written again with a new address moves the follow, and deleting it ends
+  the follow. The record is the app's own, so plain `http` is taken at
+  that address on any host. The field is optional and older readers
+  ignore it. The address is only where to connect: it vouches for
+  nothing, and anyone who can read the app's repo can read it. Rust's
+  `authz::Delegation` gains the public field `served_at`, so code that
+  builds one as a struct literal must name it; `Delegation::new` is
+  unchanged.
 - An app follows the devices it delegates to, for as long as it does:
   Rust `PeerApp::follow_delegates` and Python
   `PeerApp.follow_delegates()`. Adding a device is writing a delegation
@@ -27,7 +41,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   delegation that expires without being deleted ends its follow at the
   next change to the delegations. Following decides only what the app
   hears: `speaks_for` still decides what is acted on. A device with no
-  repo to follow, such as a `did:key` phone, is not followed; it can push
+  repo to follow, such as a `did:key` whose delegation names no address,
+  is not followed; it can push
   its records instead, to an app that turned on push intake
   (`enable_push_intake` in both languages). The firehose is plain
   `ws://` only for a local host, as a `did:web` is resolved.
@@ -67,10 +82,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - The hub-and-spoke example (`examples/hub_and_spoke/`, and
   `examples/hub_and_spoke.rs` in the `fastatp` crate) is a hub that its
   devices operate from their own repos. Every peer is a `did:key` with its
-  own pen and repo: a device writes a request in its repo, the hub follows
-  it and acts when `speaks_for` finds its delegation, and the device
-  follows the hub's repo for the answer. Deleting a delegation revokes the
-  device: the hub refuses what it still hears from it.
+  own pen and repo: one delegation record adds a device and says where
+  its repo is served, the device writes a request in its repo, the hub
+  follows it and acts when `speaks_for` finds its delegation, and the
+  device follows the hub's repo for the answer. Deleting the delegation
+  revokes the device and ends the follow.
 - The device-fleet example (`examples/device_fleet/`, and
   `examples/device_fleet.rs` in the `fastatp` crate) is a backend that
   privately hosts its native devices' DIDs and repos from shipped parts:

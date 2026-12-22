@@ -512,6 +512,7 @@ Python to Rust.
 | `authz.Delegation.note` | `authz::Delegation::note` |  |
 | `authz.Delegation.nsid` | `authz::DELEGATION_COLLECTION` | The collection is a constant in Rust; a record type has no class attribute. |
 | `authz.Delegation.scope` | `authz::Delegation::scope` |  |
+| `authz.Delegation.served_at` | `authz::Delegation::served_at` | Rust's builder method of the same name sets it; Python takes it as a field. |
 | `authz.Delegation.subject` | `authz::Delegation::subject` |  |
 | `authz.MemoryWireGuardInterface` | `authz::MemoryWireGuard` |  |
 | `authz.MemoryWireGuardInterface.add_peer` | `authz::MemoryWireGuard::add_peer` |  |
