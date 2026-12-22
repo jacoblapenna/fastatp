@@ -1217,6 +1217,11 @@ impl ReconcileReport {
     }
 }
 
+/// The shortest interval [`Reconciler::run`] waits between reconciles:
+/// one reconcile reads every hosted repo, and a loop with no wait would
+/// do nothing else.
+pub const MIN_RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Grant, revoke, reconcile: capability records in, kernel enforcement
 /// out.
 ///
@@ -1483,12 +1488,16 @@ impl Reconciler {
     }
 
     /// [`Reconcile`](Self::reconcile) now and every `interval` after, for
-    /// as long as the future is polled: spawn it beside the server, and
-    /// drop or abort it to stop. A reconcile that fails is logged and
-    /// tried again at the next interval, so one storage hiccup never stops
-    /// expiry or healing for good.
+    /// as long as the future is polled. Spawned beside the server, it runs
+    /// until the task is aborted (`JoinHandle::abort`): dropping the
+    /// handle detaches the task and leaves it running. A reconcile that
+    /// fails is logged and tried again at the next interval, so one
+    /// storage hiccup never stops expiry or healing for good. An interval
+    /// under [`MIN_RECONCILE_INTERVAL`] is taken as that, so a zero never
+    /// spins.
     #[cfg(any(feature = "http", feature = "axum"))]
     pub async fn run(&self, interval: std::time::Duration) {
+        let interval = interval.max(MIN_RECONCILE_INTERVAL);
         loop {
             if let Err(error) = self.reconcile().await {
                 log::warn!(target: "fastatp::authz", "reconcile failed, trying again: {error}");

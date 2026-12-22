@@ -22,8 +22,10 @@ gap was the crate's, not the builder's.
 The `axum` feature also serves. `PeerServer`, `DidServer` and `PeerApp`
 each gain `serve(addr)`, which binds and serves until the server stops,
 and `start(addr)`, which does it in the background and answers with a
-`server::Serving`: where it is served, its firehose URL, `wait` and
-`stop`. `Serving::start` and `Serving::on` serve any router, an
+`server::Serving`: where it is served, its firehose URL (a peer
+server's or an app's; a DID server has no firehose), `wait` and `stop`.
+Cancelling `serve` or `wait` stops the server; dropping a `Serving`
+leaves it running. `Serving::start` and `Serving::on` serve any router, an
 application's own routes included, on an address or on a listener
 already open. Requests carry the address they came from. A peer server's
 account is announced before it serves, as Python's `serve` does.
@@ -37,7 +39,8 @@ core), the types that decide (identities, repos, resolvers, a server's
 `handle`) call no runtime, the crate starts no runtime of its own (these
 calls run on the application's), and nothing listens until the
 application asks. `router()` stays for an application on its own stack,
-and with `axum` off the crate opens no socket at all.
+and with `axum` off the crate listens on no port (the `http` feature
+still connects out, to resolve and to follow).
 
 ## Consequences
 
@@ -48,4 +51,5 @@ and with `axum` off the crate opens no socket at all.
   crate's grow-only promise. A major release of axum is now a breaking
   release of `fastatp`, as it already was through `router()`.
 - A Rust reconcile loop logs a failed reconcile and tries again at the
-  next interval; Python's ends on the error.
+  next interval; Python's ends on the error. An interval under a second
+  is taken as a second, so a zero does not spin.

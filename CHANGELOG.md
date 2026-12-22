@@ -41,7 +41,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - A Rust server serves itself in one call (ADR 0015): `serve(addr)` on
   `PeerServer`, `DidServer` and `PeerApp`, or `start(addr)` to serve in
   the background, which answers with a `server::Serving` (its address,
-  its firehose URL, `wait` and `stop`). `Serving::start` and
+  a peer server's or app's firehose URL, `wait` and `stop`).
+  `Serving::start` and
   `Serving::on` serve any router, an application's own included, and
   each request carries the caller's address for a doorman that names
   callers by it. `authz::Reconciler::run(interval)` is the reconcile

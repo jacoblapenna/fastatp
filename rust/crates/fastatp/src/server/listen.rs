@@ -16,7 +16,8 @@ use super::FIREHOSE_PATH;
 /// A server being served on a port, in the background.
 ///
 /// Dropping it leaves the server running until the runtime ends, as
-/// dropping a `tokio` task's handle does; [`stop`](Self::stop) ends it.
+/// dropping a `tokio` task's handle does; [`stop`](Self::stop) ends it,
+/// and so does cancelling [`wait`](Self::wait).
 #[derive(Debug)]
 pub struct Serving {
     local_addr: SocketAddr,
@@ -53,14 +54,20 @@ impl Serving {
     }
 
     /// Where a peer server's firehose is, served here: what a follower is
-    /// given.
+    /// given. Only a [`PeerServer`](super::PeerServer) or a
+    /// [`PeerApp`](crate::app::PeerApp) serves one; a
+    /// [`DidServer`](super::DidServer) has none.
     pub fn firehose_url(&self) -> String {
         format!("ws://{}{FIREHOSE_PATH}", self.local_addr)
     }
 
     /// Wait until the server stops, which it does only on an error.
+    /// Cancel the wait (drop its future, or abort the task awaiting it)
+    /// and the server stops with it: nothing is left listening that no
+    /// one holds a handle to.
     pub async fn wait(self) -> io::Result<()> {
-        match self.task.await {
+        let mut guard = AbortOnDrop(self.task);
+        match (&mut guard.0).await {
             Ok(result) => result,
             Err(error) => Err(io::Error::other(error)),
         }
@@ -70,5 +77,15 @@ impl Serving {
     pub async fn stop(self) {
         self.task.abort();
         let _ = self.task.await;
+    }
+}
+
+/// Stops a serving task when the wait on it is dropped unfinished.
+struct AbortOnDrop(JoinHandle<io::Result<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        // a finished task is unaffected
+        self.0.abort();
     }
 }

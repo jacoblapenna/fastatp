@@ -1117,16 +1117,16 @@ async fn run_reconciles_now_and_again_every_interval() {
         .unwrap();
     let looping = {
         let reconciler = me.reconciler.clone();
-        tokio::spawn(async move { reconciler.run(std::time::Duration::from_millis(10)).await })
+        tokio::spawn(async move { reconciler.run(std::time::Duration::ZERO).await })
     };
-    // drift the loop must heal, twice: once is the first reconcile, the
-    // second is a later one
+    // drift the loop must heal, twice, so at least once after a wait; a
+    // zero interval is taken as the shortest one, not a spin
     for _ in 0..2 {
         me.interface.remove_peer(KEY_A).unwrap();
         me.interface.add_peer(KEY_B, "10.0.0.9/32").unwrap();
         let mut healed = false;
-        for _ in 0..200 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        for _ in 0..300 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             if me.on_interface().keys().collect::<Vec<_>>() == [KEY_A] {
                 healed = true;
                 break;

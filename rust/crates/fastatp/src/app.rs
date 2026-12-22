@@ -2854,10 +2854,12 @@ impl PeerApp {
         &self,
         addr: impl tokio::net::ToSocketAddrs,
     ) -> Result<crate::server::Serving, AppError> {
-        self.inner.server.announce().await?;
-        Ok(crate::server::Serving::start(self.router(), addr)
+        // bound first: a port that cannot be had announces nothing
+        let listener = tokio::net::TcpListener::bind(addr)
             .await
-            .map_err(PeerServerError::from)?)
+            .map_err(PeerServerError::from)?;
+        self.inner.server.announce().await?;
+        Ok(crate::server::Serving::on(listener, self.router()).map_err(PeerServerError::from)?)
     }
 }
 

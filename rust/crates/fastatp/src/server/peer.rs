@@ -2170,8 +2170,10 @@ impl PeerServer {
         self,
         addr: impl tokio::net::ToSocketAddrs,
     ) -> Result<super::Serving, PeerServerError> {
+        // bound first: a port that cannot be had announces nothing
+        let listener = tokio::net::TcpListener::bind(addr).await?;
         self.announce().await?;
-        Ok(super::Serving::start(self.router(), addr).await?)
+        Ok(super::Serving::on(listener, self.router())?)
     }
 
     fn routes(self) -> axum::Router {
