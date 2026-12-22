@@ -39,9 +39,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   that address on any host. The field is optional and older readers
   ignore it. The address is only where to connect: it vouches for
   nothing, and anyone who can read the app's repo can read it. Rust's
-  `authz::Delegation` gains the public field `served_at`, so code that
-  builds one as a struct literal must name it; `Delegation::new` is
-  unchanged.
+  `authz::Delegation` gains the public field `served_at`; build one with
+  `Delegation::new` and its builder methods (see Breaking).
 - Rust reads a delegation record's optional fields as Python does: one
   that is there and is not text (`expires_at`, `scope`, `note` or
   `served_at` as a null or a number) makes the record no delegation, so it
