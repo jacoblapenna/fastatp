@@ -473,3 +473,25 @@ async def test_import_crash_before_head_write_keeps_identity_loadable(tmp_path, 
     assert reloaded.repo.commit_cid == genesis_head
     await reloaded.import_repo_car(car)  # the migration simply retries
     assert reloaded.repo.get_record("com.example.state", "one")["text"] == "carried over"
+
+
+async def test_load_opens_an_identity_and_never_mints_one(tmp_path):
+    """Identity.load refuses an empty or missing state dir and leaves it as
+    it was; bootstrap would mint there. A minted one loads to the same DID
+    and pen, did:web and did:key alike."""
+    missing, empty = tmp_path / "missing", tmp_path / "empty"
+    empty.mkdir()
+    for sdir in (missing, empty):
+        with pytest.raises(IdentityError, match="holds no identity; refusing to mint"):
+            await Identity.load(state_dir=sdir)
+    assert not missing.exists()
+    assert list(empty.iterdir()) == []
+
+    for domain, sdir in ((DOMAIN, tmp_path / "web"), (None, tmp_path / "key")):
+        minted = await Identity.bootstrap(domain=domain, state_dir=sdir)
+        pen = crypto.encode_did_key(minted.signing_key.public_key())
+        minted.store.close()
+        loaded = await Identity.load(state_dir=sdir)
+        assert loaded.did == minted.did
+        assert crypto.encode_did_key(loaded.signing_key.public_key()) == pen
+        loaded.store.close()

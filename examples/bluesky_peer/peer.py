@@ -24,19 +24,34 @@ import argparse
 import asyncio
 from pathlib import Path
 
+from fastatp.exceptions import IdentityError
 from fastatp.identity import Identity
 from fastatp.repo.blobs import SqliteBlobStore
 
 
-async def build_server(domain: str, state: str | Path, *, identity_resolver=None, **kwargs):
+async def build_server(
+    domain: str, state: str | Path, *, identity_resolver=None, mint: bool = False, **kwargs
+):
     """The composed server: persona identity + blob store, ready to host.
+
+    The identity must already be in ``state`` (``bootstrap_identity.py``
+    made it): a serve command pointed at the wrong directory is refused
+    rather than minting a stranger. ``mint=True`` is for a demo that starts
+    from nothing.
 
     Returns ``(identity, server)``. The gated curator repo is registered by
     the pipeline when it starts (see pipeline/demo.py) — a peer with no
     internal agents hosts just the public persona repo.
     """
     state = Path(state)
-    identity = await Identity.bootstrap(domain=domain, state_dir=state)
+    if mint:
+        identity = await Identity.bootstrap(domain=domain, state_dir=state)
+    else:
+        identity = await Identity.load(state_dir=state)
+        if identity.domain != domain:
+            raise IdentityError(
+                f"{state} holds the identity of {identity.domain or identity.did}, not {domain}"
+            )
     # the media capability is optional wiring — a persona posts
     # images, so this peer wires a durable blob store into its repo
     identity.repo.blobs = SqliteBlobStore(state / "blobs.sqlite")
