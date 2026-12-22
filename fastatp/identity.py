@@ -233,6 +233,8 @@ class Identity:
     #: (store it cold — the recovery key); None when supplied externally, loaded,
     #: or spent by a rotation
     rotation_private_key: AnyPrivateKey | None = field(default=None, repr=False)
+    #: the servers create_server made, told when the repo changes under them
+    _served: list[PeerServer] = field(default_factory=list, init=False, repr=False, compare=False)
 
     @property
     def store(self) -> BlockStore:
@@ -265,15 +267,28 @@ class Identity:
         accept_algorithms: Iterable[str] | None = None,
         **kwargs: Any,
     ) -> PeerServer:
-        """A PeerServer hosting this identity's durable repo.
-        ``accept_algorithms`` is its peer's (:class:`fastatp.peer.Peer`), and
+        """A PeerServer hosting this identity's durable repo. The identity
+        keeps it, so a change made through the identity reaches it: after
+        :meth:`rotate` it signs with the new pen and announces the
+        re-signed head, and a CAR taken in by :meth:`import_repo_car` is
+        announced too. ``accept_algorithms`` is its peer's (:class:`fastatp.peer.Peer`), and
         so a :class:`PeerApp`'s built on it. Anything else is the server's:
         ``identity_resolver=TunnelIdentityResolver()`` for one whose gated
         repos are read over WireGuard (with none, they refuse everyone)."""
         from fastatp.server.peer_server import PeerServer
 
         peer = self.peer(resolver=resolver, accept_algorithms=accept_algorithms)
-        return PeerServer(peer, repo=self.repo, **kwargs)
+        server = PeerServer(peer, repo=self.repo, **kwargs)
+        self._served.append(server)
+        return server
+
+    async def _announce(self) -> None:
+        """Tell the servers this identity made of a head that changed
+        under them (a rotation's re-signed head, an imported CAR): a
+        ``#sync`` frame, so their followers learn it without waiting for
+        the next record."""
+        for server in self._served:
+            await server.emit_sync()
 
     # --- served documents (for DIDServer / the continuity resolver) -----------
 
@@ -386,6 +401,7 @@ class Identity:
         self.curve = algorithm_of(new_signer.public_key)
         self.repo.signer = new_signer
         await self.repo.recommit()  # re-sign the head under the new key (persists new head)
+        await self._announce()
 
     def name_services(
         self,
@@ -441,6 +457,7 @@ class Identity:
         # the import writes its blocks, then swaps the head in the head store
         # (durable before anything is collected), then garbage-collects
         await self.repo.import_car(data, verify_key=self.signer.public_key if verify else None)
+        await self._announce()
 
     # --- bootstrap ------------------------------------------------------------
 

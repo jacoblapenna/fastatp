@@ -101,13 +101,13 @@ pub(crate) struct Knock {
 ///
 /// ```
 /// use fastatp::identity::Identity;
-/// use fastatp::repo::Repo;
-/// use fastatp::server::{BrowserGate, PeerServer, Request, CHALLENGE_PATH};
+/// use fastatp::server::{BrowserGate, Request, CHALLENGE_PATH};
 ///
 /// # pollster::block_on(async {
-/// let me = Identity::builder().bootstrap().await?;
-/// let repo = Repo::open(me.did(), Some(me.signer().clone()), me.storage().clone()).await?;
-/// let server = PeerServer::builder(repo).browser_gate(BrowserGate::new()).build();
+/// let mut me = Identity::builder().bootstrap().await?;
+/// let server = me
+///     .create_server_with(|server| server.browser_gate(BrowserGate::new()))
+///     .await?;
 ///
 /// let answer = server.handle(Request::get(CHALLENGE_PATH)).await;
 /// assert_eq!(answer.status, 200);

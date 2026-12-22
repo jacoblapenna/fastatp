@@ -56,9 +56,9 @@ Peers that find and talk to *each other*, with nothing in the middle.
   resolves the DID also learns where to follow it. A shelved identity
   names its services on its chain (`services=` when it is made, or
   `name_services` later; Rust `services` and `name_services`), and the
-  shelf serves them in its document. `device_fleet` has not moved onto
-  this yet: its peers find each other's repos by an agreed layout on the
-  host.
+  shelf serves them in its document. A peer follows another from its
+  DID alone (`follow(did)`, Rust `follow_resolved`), as the devices in
+  `device_fleet` do.
 
 ## Who serves the repo
 
@@ -86,7 +86,7 @@ Either topology can be built either way. It depends on who the peers are.
 | | The peer serves its own repo | A host serves the repo |
 | --- | --- | --- |
 | **Hub and spoke** | `did:key` spokes; nothing hosted; the hub's delegation says where each spoke is. Example: [`hub_and_spoke`](../examples/hub_and_spoke/README.md). | The hub, or a host beside it, takes in each spoke's signed repo and serves it. Example: [`hosted_peer`](../examples/hosted_peer/README.md), with one peer the others talk to. |
-| **Mesh** | `did:web` slugs under one domain; the host serves only the documents. Example: [`device_fleet`](../examples/device_fleet/README.md), which today also has the backend serve the repos. | `did:web` slugs under one domain; the host serves the documents and the repos. Example: [`hosted_peer`](../examples/hosted_peer/README.md). |
+| **Mesh** | `did:web` slugs under one domain; the host serves only the documents and their continuity chains, not the repos. Example: [`device_fleet`](../examples/device_fleet/README.md). | `did:web` slugs under one domain; the host serves the documents and the repos. Example: [`hosted_peer`](../examples/hosted_peer/README.md). |
 
 A peer with its own domain, such as a person's site, is the plain case
 under all of this: a `did:web` at its own name, serving its own document
