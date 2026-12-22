@@ -1,0 +1,151 @@
+"""An identity whose pen is gone recovers on new metal with its rotation key.
+
+The new machine is given the identity's public state (identity.json,
+chain.json and the repo) and the rotation key the person kept off the old
+one. It mints a pen, or is handed a hardware one; the old pen is never
+needed. A follower that held the old chain accepts the new one from the
+chain alone.
+"""
+
+import json
+import shutil
+
+import pytest
+
+from fastatp import Identity, SoftwareSigner, crypto
+from fastatp.did.continuity import ContinuityChain
+from fastatp.exceptions import DIDDocumentInvalid, IdentityError
+
+DOMAIN = "alice.example"
+NOTE = "com.example.note"
+
+
+def _cold_key():
+    return crypto.generate_key(crypto.ROTATION_ALGORITHM)
+
+
+def _next():
+    return [crypto.encode_did_key(_cold_key().public_key())]
+
+
+class _HardwareSigner:
+    """A pen the process cannot hold: not a PrivateKey, signs on request."""
+
+    def __init__(self) -> None:
+        self._inner = SoftwareSigner(crypto.generate_keypair("p256"))
+
+    @property
+    def public_key(self):
+        return self._inner.public_key
+
+    async def sign(self, message: bytes) -> bytes:
+        return await self._inner.sign(message)
+
+
+def _extends(held: ContinuityChain, now: ContinuityChain) -> None:
+    """A follower's check of a recovery: the chain certifies itself, keeps
+    its twin, and extends the one the follower held."""
+    now.verify()
+    assert now.twin_did == held.twin_did
+    assert now.to_json()["chain"][: len(held.pages)] == held.to_json()["chain"]
+
+
+async def test_an_identity_whose_software_pen_is_gone_recovers(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    await identity.repo.put_record(NOTE, "a", {"text": "before"})
+    cold = identity.rotation_private_key
+    assert cold is not None and identity.chain is not None
+    old_pen = identity.signer.public_key
+    held = ContinuityChain.from_json(identity.chain.to_json())
+    # the new metal: the public state, without the pen
+    shutil.copytree(old, new)
+    (new / "signing.key").unlink()
+    with pytest.raises(FileNotFoundError):
+        await Identity.load(state_dir=new)
+
+    # a wrong rotation key, or no next one, is refused, and nothing is written
+    before = (new / "chain.json").read_bytes()
+    with pytest.raises(DIDDocumentInvalid):
+        await Identity.recover(
+            state_dir=new, rotation_private_key=_cold_key(), next_rotation_keys=_next()
+        )
+    with pytest.raises(IdentityError, match="next rotation key"):
+        await Identity.recover(state_dir=new, rotation_private_key=cold, next_rotation_keys=[])
+    assert (new / "chain.json").read_bytes() == before
+    assert not (new / "signing.key").exists()
+
+    recovered = await Identity.recover(
+        state_dir=new, rotation_private_key=cold, next_rotation_keys=_next()
+    )
+    assert recovered.did == identity.did
+    assert recovered.chain is not None
+    _extends(held, recovered.chain)
+    assert len(recovered.chain.pages) == 2
+    pen = recovered.signer.public_key
+    assert crypto.encode_multikey(pen) != crypto.encode_multikey(old_pen)
+    # the head is signed by the new pen, and the old one signs for nothing
+    assert recovered.repo.commit.verify(pen)
+    assert not recovered.repo.commit.verify(old_pen)
+    assert recovered.repo.get_record(NOTE, "a") == {"text": "before"}
+    assert recovered.pretty_document().get_verification_method().public_key() == pen
+
+    # the rotation key is spent, and the recovered identity loads
+    with pytest.raises(DIDDocumentInvalid):
+        await Identity.recover(state_dir=new, rotation_private_key=cold, next_rotation_keys=_next())
+    loaded = await Identity.load(state_dir=new)
+    assert crypto.encode_multikey(loaded.signer.public_key) == crypto.encode_multikey(pen)
+    await loaded.repo.put_record(NOTE, "b", {"text": "after"})
+
+
+async def test_an_identity_whose_hardware_pen_is_gone_recovers_onto_a_new_one(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    bricked = _HardwareSigner()
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old, signer=bricked)
+    cold = identity.rotation_private_key
+    assert cold is not None and identity.chain is not None
+    held = ContinuityChain.from_json(identity.chain.to_json())
+    shutil.copytree(old, new)
+
+    fresh = _HardwareSigner()
+    recovered = await Identity.recover(
+        state_dir=new, rotation_private_key=cold, next_rotation_keys=_next(), signer=fresh
+    )
+    assert recovered.chain is not None
+    _extends(held, recovered.chain)
+    assert recovered.repo.commit.verify(fresh.public_key)
+    assert not recovered.repo.commit.verify(bricked.public_key)
+    meta = json.loads((new / "identity.json").read_text())
+    assert meta["pen"] == "external"
+    assert meta["public_key"] == crypto.encode_multikey(fresh.public_key)
+    assert not (new / "signing.key").exists()
+    with pytest.raises(IdentityError, match="hardware"):
+        await Identity.load(state_dir=new)
+    await Identity.load(state_dir=new, signer=fresh)
+
+
+async def test_a_persisted_rotation_key_that_signed_the_recovery_is_removed(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    with pytest.warns(UserWarning):
+        identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old, persist_rotation_key=True)
+    cold = identity.rotation_private_key
+    assert cold is not None
+    shutil.copytree(old, new)
+    (new / "signing.key").unlink()
+    with pytest.warns(UserWarning, match="spent by this recovery"):
+        await Identity.recover(state_dir=new, rotation_private_key=cold, next_rotation_keys=_next())
+    assert not (new / "rotation.key").exists()
+
+
+async def test_what_cannot_be_recovered_is_refused(tmp_path):
+    cold = _cold_key()
+    with pytest.raises(IdentityError, match="holds no identity"):
+        await Identity.recover(
+            state_dir=tmp_path / "nothing", rotation_private_key=cold, next_rotation_keys=_next()
+        )
+    # a did:key's name is its key: there is nothing to recover it to
+    await Identity.bootstrap(state_dir=tmp_path / "key")
+    with pytest.raises(IdentityError, match="did:key"):
+        await Identity.recover(
+            state_dir=tmp_path / "key", rotation_private_key=cold, next_rotation_keys=_next()
+        )
