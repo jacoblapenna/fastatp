@@ -2198,3 +2198,84 @@ async fn a_follow_begun_again_with_its_saved_status_refuses_an_old_repo() {
     assert!(refused[0].contains("is not newer than"), "{refused:?}");
     again.close().await;
 }
+
+#[tokio::test]
+async fn a_device_is_followed_while_it_is_delegated() {
+    use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+    use fastatp::did::DocumentBuilder;
+
+    let documents = Documents::default();
+    // the phone: a did:web whose document names where its repo is served
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let phone_pen = Signer::generate(SIGNING_ALGORITHM);
+    let phone_did = "did:web:phone.example".to_owned();
+    let document = DocumentBuilder::new(phone_did.as_str(), &phone_pen.public_key())
+        .pds_endpoint(format!("http://127.0.0.1:{port}"))
+        .build()
+        .unwrap();
+    documents
+        .0
+        .lock()
+        .unwrap()
+        .insert(phone_did.clone(), document);
+    let phone_repo = Repo::create(phone_did.clone(), phone_pen, Storage::memory())
+        .await
+        .unwrap();
+    let phone = PeerServer::new(phone_repo);
+    let router = phone.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let pi = PeerApp::new(server().await, documents.clone());
+    let mut heard = collect(&pi, NOTE);
+    pi.follow_delegates().await.unwrap();
+    pi.follow_delegates().await.unwrap();
+    assert!(pi.following().is_empty());
+
+    // a delegation is all it takes to add the phone
+    let vouch = Delegation::new(pi.did(), phone_did.clone());
+    pi.emit(DELEGATION_COLLECTION, "phone", vouch.to_value())
+        .await
+        .unwrap();
+    until("the phone to be followed", || {
+        pi.following() == [phone_did.clone()]
+    })
+    .await;
+    // a follow that has just begun hears what is written next
+    let mut said = None;
+    for attempt in 0..100 {
+        let rkey = format!("ask-{attempt}");
+        phone
+            .primary()
+            .put_record(NOTE, &rkey, note("water the plants"))
+            .await
+            .unwrap();
+        if let Ok(mail) = tokio::time::timeout(Duration::from_millis(100), heard.recv()).await {
+            said = mail;
+            break;
+        }
+    }
+    let said = said.expect("the phone's note was heard");
+    assert_eq!(said.issuer_did, phone_did);
+
+    // a device with no repo to follow, a did:key, is not followed
+    let bare = Signer::generate(SIGNING_ALGORITHM).did_key();
+    let vouch = Delegation::new(pi.did(), bare.clone());
+    pi.emit(DELEGATION_COLLECTION, "bare", vouch.to_value())
+        .await
+        .unwrap();
+
+    // and deleting the delegation is all it takes to remove the phone,
+    // leaving nothing followed: the did:key never was
+    pi.server()
+        .primary()
+        .delete_record(DELEGATION_COLLECTION, "phone")
+        .await
+        .unwrap();
+    until("the phone to be unfollowed", || pi.following().is_empty()).await;
+
+    pi.close().await;
+    serving.abort();
+}
