@@ -247,12 +247,12 @@ class Device:
 # --- a follower ------------------------------------------------------------------
 
 
-def checking_resolver() -> ContinuityResolver:
+def checking_resolver(web: WebResolver) -> ContinuityResolver:
     """A follower's resolver. A device's DID is self-certifying (its slug is
     a hash of its chain's first page), so the continuity resolver fetches
     the chain beside the document and refuses a document that is not that
-    chain's head. Uncached here, so the demo sees a rotation at once."""
-    return ContinuityResolver(WebResolver(cache_size=0), strict=True)
+    chain's head. ``web`` fetches both, and is the caller's to close."""
+    return ContinuityResolver(web, strict=True)
 
 
 # --- the demo -------------------------------------------------------------------
@@ -275,7 +275,9 @@ async def run_demo() -> dict[str, object]:
         await asyncio.sleep(0.01)
     base = f"http://localhost:{port}"
 
-    resolver = checking_resolver()
+    # uncached, so the demo sees a rotation at once
+    web = WebResolver(cache_size=0)
+    resolver = checking_resolver(web)
     follower = PeerApp(
         await PeerServer.create(
             Peer(did="did:web:follower.test", signing_key=crypto.generate_keypair())
@@ -333,6 +335,7 @@ async def run_demo() -> dict[str, object]:
             }
     finally:
         await follower.aclose()
+        await web.aclose()
         server.should_exit = True
         await task
 

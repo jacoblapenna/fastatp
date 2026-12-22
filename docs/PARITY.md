@@ -151,7 +151,7 @@ Python to Rust.
 | Python | Rust | Note |
 | --- | --- | --- |
 | `DIDResolver` | `resolver::Resolver` |  |
-| `ContinuityResolver` | `resolver::ContinuityResolver` |  |
+| `ContinuityResolver` | `resolver::ContinuityResolver` | A self-certifying DID's document must be its chain's head. Rust compares the document as served; Python compares the document it parsed, so a field the document model does not know is dropped before the comparison and never reaches the caller. |
 | `ContinuityResolver(base=)` | `resolver::ContinuityResolver::new` | Always given in Rust. |
 | `ContinuityResolver(strict=)` | `resolver::ContinuityResolver::strict` |  |
 | `ContinuityResolver(chain_fetch=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
