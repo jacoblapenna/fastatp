@@ -963,6 +963,12 @@ class PeerServer:
         """Prod subscribers to refresh the primary DID's identity (#identity)."""
         await self._primary.emit_identity(handle=handle)
 
+    async def emit_sync(self) -> None:
+        """Announce the primary repo's head (#sync) after it changed without
+        a write through this server: a rotation's re-signed head, an
+        imported CAR."""
+        await self._primary.emit_sync()
+
     # --- the doorman (per-repo read gating) ------------------------------------
 
     def _ip_to_did(self) -> dict[str, tuple[str, str]]:
