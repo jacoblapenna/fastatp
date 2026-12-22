@@ -87,6 +87,10 @@ pub enum ResolveError {
          (swapped keys without a valid chain extension — fail closed)"
     )]
     KeyNotAtHead(String),
+    /// The document served for a self-certifying DID is not its chain's
+    /// head: something was added to it or taken from it.
+    #[error("{0}: the document served is not the head of its continuity chain (fail closed)")]
+    NotChainHead(String),
     /// The document names no key that may sign a record.
     #[error(
         "{0}: document has no usable signing key (no decodable verification methods, or all \
@@ -388,9 +392,30 @@ pub fn advertised_twin(did: &str, document: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Whether `did` is written as a self-certifying one: a `did:web` under a
+/// host whose last path segment has the shape of a continuity slug (32
+/// characters of lowercase base32). Such a DID is its own twin: its chain
+/// is served beside its document, and its slug commits to that chain's
+/// first page.
+pub fn self_certifying(did: &str) -> bool {
+    let Some(rest) = did.strip_prefix("did:web:") else {
+        return false;
+    };
+    let Some((host, slug)) = rest.rsplit_once(':') else {
+        return false;
+    };
+    !host.is_empty()
+        && slug.len() == 32
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+}
+
 /// What a continuity resolver does with a document it resolved: `Ok(None)`
 /// accepts it as a plain `did:web`, `Ok(Some(twin))` says fetch that twin's
-/// chain and call [`check_twin`]. With `strict`, a document with no twin is
+/// chain and call [`check_twin`]. A document that advertises no twin and
+/// is served for a [`self_certifying`] DID is its own twin: the answer is
+/// the DID itself. With `strict`, any other document with no twin is
 /// refused.
 pub fn twin_to_check(
     did: &str,
@@ -399,6 +424,7 @@ pub fn twin_to_check(
 ) -> Result<Option<String>, ResolveError> {
     match advertised_twin(did, document) {
         Some(twin) => Ok(Some(twin)),
+        None if self_certifying(did) => Ok(Some(did.to_owned())),
         None if strict => Err(ResolveError::NoTwin(did.to_owned())),
         None => Ok(None),
     }
@@ -415,6 +441,11 @@ pub fn twin_to_check(
 /// - a chain that is another twin's;
 /// - a served signing key that is not the one at the chain's head (a domain
 ///   thief can swap the key, and cannot extend the chain).
+///
+/// When `twin` is `did` itself (a [`self_certifying`] DID, whose document
+/// is its chain's head), the chain must be this DID's, and the document
+/// served must be the chain's head, whole: whatever a host adds to it or
+/// takes from it is under no signature.
 pub fn check_twin(
     did: &str,
     document: &Value,
@@ -428,6 +459,25 @@ pub fn check_twin(
         });
     };
     chain.verify()?;
+    if twin == did {
+        let chain_twin = chain.twin_did()?;
+        if chain_twin != did {
+            return Err(ResolveError::OtherTwin {
+                did: did.to_owned(),
+                twin: twin.to_owned(),
+                chain_twin,
+            });
+        }
+        if doc_signing_multikey(document)? != doc_signing_multikey(chain.head())? {
+            return Err(ResolveError::KeyNotAtHead(did.to_owned()));
+        }
+        let same = crate::continuity::canonical_document_bytes(document).ok()
+            == crate::continuity::canonical_document_bytes(chain.head()).ok();
+        if !same {
+            return Err(ResolveError::NotChainHead(did.to_owned()));
+        }
+        return Ok(());
+    }
     let bound = chain
         .genesis()
         .get("alsoKnownAs")
@@ -603,6 +653,25 @@ pub fn firehose_url(document: &Value, did: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_self_certifying_did_is_known_by_its_slug() {
+        let slug = "abcdefghijklmnopqrstuvwxyz234567";
+        assert!(self_certifying(&format!("did:web:a.example:{slug}")));
+        assert!(self_certifying(&format!("did:web:a.example:u:{slug}")));
+        // a host alone, a short or mixed-case segment, and other methods
+        assert!(!self_certifying(&format!("did:web:{slug}")));
+        assert!(!self_certifying("did:web:a.example:alice"));
+        assert!(!self_certifying(&format!(
+            "did:web:a.example:{}",
+            slug.to_uppercase()
+        )));
+        assert!(!self_certifying(&format!(
+            "did:web:a.example:{}1",
+            &slug[1..]
+        )));
+        assert!(!self_certifying(&format!("did:plc:{slug}")));
+    }
 
     #[test]
     fn a_did_web_maps_to_its_document_url() {
