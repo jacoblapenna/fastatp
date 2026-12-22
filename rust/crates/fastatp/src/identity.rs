@@ -68,8 +68,8 @@ use std::path::{Path, PathBuf};
 
 use fastatp_core::cid::Cid;
 use fastatp_core::continuity::{
-    build_document, check_rotation_key_hash, doc_signing_multikey, rotation_key_hash, Chain,
-    ContinuityError, DocumentBuilder,
+    check_rotation_key_hash, doc_signing_multikey, rotation_key_hash, Chain, ContinuityError,
+    DocumentBuilder, Service,
 };
 use fastatp_core::crypto::{
     decode_did_key, decode_multikey, Algorithm, AnyPrivateKey, AnyPublicKey, CryptoError, Curve,
@@ -167,6 +167,20 @@ pub enum IdentityError {
          new did:key, which is a new identity)"
     )]
     NotDidWeb,
+    /// The `did:web:<domain>` document was asked of an identity minted
+    /// under its slug alone: it has no such DID.
+    #[error(
+        "{0} is the identity's only DID: there is no did:web:<domain> document beside it. \
+         Its document is the head of its chain (twin_document), served by its shelf"
+    )]
+    Shelved(String),
+    /// Services were to be named on the chain of an identity that has a
+    /// `did:web:<domain>` document to name them in.
+    #[error(
+        "{0} names its services in its own document (document_builder); only a shelved \
+         identity, whose document is its chain's head, names them on its chain"
+    )]
+    NotShelved(String),
     /// An operation needed a field the builder was not given.
     #[error("{0}")]
     Missing(&'static str),
@@ -426,6 +440,8 @@ pub struct IdentityBuilder {
     domain: Option<String>,
     state_dir: Option<PathBuf>,
     ephemeral_ok: bool,
+    shelved: bool,
+    services: Option<Vec<Service>>,
     next_rotation_keys: Option<Vec<String>>,
     persist_rotation_key: bool,
     algorithm: Option<Algorithm>,
@@ -502,6 +518,45 @@ impl IdentityBuilder {
         self
     }
 
+    /// Mint the identity under its slug alone: its DID is
+    /// `did:web:<domain>:<slug>`, the name a shelf at `domain` serves it
+    /// by, and there is no `did:web:<domain>` beside it. This is the
+    /// identity of a peer whose domain is someone else's: a device in a
+    /// fleet, a user of an app. The slug is a hash of the chain's first
+    /// page, so the DID is self-certifying and
+    /// [`ContinuityResolver`](crate::resolver::ContinuityResolver) checks
+    /// its document against its chain. Everything else is the same: the
+    /// state directory, [`rotate`](Identity::rotate) and
+    /// [`recover`](Self::recover).
+    ///
+    /// It decides what is minted and is ignored on a load, as the domain
+    /// is: the state directory says which kind lives there.
+    pub fn shelved(mut self, shelved: bool) -> Self {
+        self.shelved = shelved;
+        self
+    }
+
+    /// Name the services of a [`shelved`](Self::shelved) identity as it is
+    /// minted: where its repo is served
+    /// ([`Service::new`] with `#atproto_pds`), a WireGuard key, anything a
+    /// peer must find from the DID alone.
+    ///
+    /// A shelved identity's document is its chain's head, and the first
+    /// page cannot carry services: the slug in the DID is that page's
+    /// hash, and is fixed before the identity knows where it will be
+    /// served. So the mint writes two pages. The first is the DID; the
+    /// second, signed at once by the first rotation key, names the
+    /// services. That rotation key is spent by it, and the one handed back
+    /// ([`Identity::take_rotation_private_key`]) is the second, which
+    /// signs the page after. This needs the rotation key to be minted
+    /// here: with [`next_rotation_keys`](Self::next_rotation_keys), mint
+    /// without services and call [`Identity::name_services`] with your
+    /// own key.
+    pub fn services(mut self, services: impl IntoIterator<Item = Service>) -> Self {
+        self.services = Some(services.into_iter().collect());
+        self
+    }
+
     /// Keep the repo in the builder's own database. It must be given again
     /// on every load; without it the repo lives in the state directory's
     /// SQLite.
@@ -514,6 +569,17 @@ impl IdentityBuilder {
     /// one.
     pub async fn bootstrap(self) -> Result<Identity, IdentityError> {
         let Some(domain) = self.domain.clone() else {
+            // only a mint is refused: a load ignores it, as it does the domain
+            let loads = matches!(&self.state_dir, Some(sdir) if sdir.join(META).exists());
+            if self.shelved && !loads {
+                return Err(IdentityError::Missing("a shelved identity needs a domain"));
+            }
+            if self.services.is_some() && !loads {
+                return Err(IdentityError::Missing(
+                    "services are named on the chain of a shelved identity: a did:key has no \
+                     document to name them in. Give a domain, and shelved(true)",
+                ));
+            }
             return self.bootstrap_did_key().await;
         };
         let Some(sdir) = self.state_dir.clone() else {
@@ -612,20 +678,7 @@ impl IdentityBuilder {
         let signer = self.signer.clone().unwrap_or_else(|| self.mint_signer());
         // a hardware pen that is unavailable fails here, with nothing written
         signer.sign(b"fastatp: rotation probe").await?;
-        let also_known_as: Vec<String> = chain
-            .head()
-            .get("alsoKnownAs")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|aka| aka.as_str().map(str::to_owned))
-            .collect();
-        let new_document = build_document(
-            &chain.twin_did()?,
-            &signer.multikey(),
-            &also_known_as,
-            &rotation_hashes(next_rotation_keys)?,
-        );
+        let new_document = next_page(&chain, &signer.multikey(), next_rotation_keys, None)?;
         chain.append(new_document, rotation_private_key)?; // refuses a wrong or spent key
         let storage = storage_for(Some(&sdir), self.storage)?;
         fold_legacy_head(&sdir, &did, &storage).await?;
@@ -778,8 +831,29 @@ impl IdentityBuilder {
                 vec![hash]
             }
         };
-        let chain = Chain::create(domain, &signer.multikey(), &hashes, true)?;
-        let did = format!("did:web:{domain}");
+        let mut chain = Chain::create(domain, &signer.multikey(), &hashes, !self.shelved)?;
+        if let Some(services) = &self.services {
+            if !self.shelved {
+                return Err(IdentityError::NotShelved(format!("did:web:{domain}")));
+            }
+            // the first rotation key signs the page that names them, and
+            // the one handed back is the key after it
+            let Some(first) = rotation_private.take() else {
+                return Err(IdentityError::Missing(
+                    "naming services at the mint needs the rotation key minted here: mint \
+                     without services, then call name_services with your own key",
+                ));
+            };
+            let second = AnyPrivateKey::generate(ROTATION_ALGORITHM);
+            let after = [rotation_key_hash(&second.public_key())];
+            let page = next_page(&chain, &signer.multikey(), &after, Some(services))?;
+            chain.append(page, &first)?;
+            rotation_private = Some(second);
+        }
+        let did = match self.shelved {
+            true => chain.twin_did()?,
+            false => format!("did:web:{domain}"),
+        };
         let storage = storage_for(sdir, self.storage)?;
         let repo = Repo::create(&*did, signer.clone(), storage).await?;
         if let Some(sdir) = sdir {
@@ -820,6 +894,37 @@ impl IdentityBuilder {
             rotation_private_key: rotation_private,
         })
     }
+}
+
+/// The document of the page after a chain's head: the same DID and
+/// aliases under `signing_multikey`, listing the keys that may sign the
+/// page after it. It names `services`, or with `None` the ones the head
+/// names, so a rotation keeps them.
+fn next_page(
+    chain: &Chain,
+    signing_multikey: &str,
+    next_rotation_keys: &[String],
+    services: Option<&[Service]>,
+) -> Result<Value, IdentityError> {
+    let head = chain.head();
+    let listed = |name: &str| head.get(name).and_then(Value::as_array).unwrap_or_default();
+    let also_known_as = listed("alsoKnownAs")
+        .iter()
+        .filter_map(|aka| aka.as_str().map(str::to_owned));
+    let carried: Vec<Service> = match services {
+        Some(services) => services.to_vec(),
+        None => listed("service")
+            .iter()
+            .filter_map(Service::from_value)
+            .collect(),
+    };
+    let mut page = DocumentBuilder::with_multikey(chain.twin_did()?, signing_multikey)
+        .also_known_as(also_known_as)
+        .next_rotation_key_hashes(rotation_hashes(next_rotation_keys)?);
+    for service in carried {
+        page = page.service(service);
+    }
+    Ok(page.build()?)
 }
 
 /// A mint whose files could not be written leaves no repo behind: the head
@@ -1032,6 +1137,17 @@ impl Identity {
         self.chain.as_ref()
     }
 
+    /// Send this identity's chain to the shelf at `shelf`, the origin of
+    /// the host that serves its documents
+    /// ([`shelve_chain`](crate::did::shelve_chain)). Call it again after
+    /// [`rotate`](Self::rotate): a rotation reaches the shelf as the
+    /// longer chain, and `rotate` does not send it.
+    #[cfg(feature = "http")]
+    pub async fn shelve_to(&self, shelf: &str) -> Result<(), crate::did::ShelveError> {
+        let chain = self.chain().ok_or(crate::did::ShelveError::NoChain)?;
+        crate::did::shelve_chain(shelf, chain).await
+    }
+
     /// Where the identity's files live, when it has anywhere.
     pub fn state_dir(&self) -> Option<&Path> {
         self.state_dir.as_deref()
@@ -1068,13 +1184,19 @@ impl Identity {
     /// a rotation, because the signing key in it is the one held now.
     pub fn document_builder(&self) -> Result<DocumentBuilder, IdentityError> {
         let (domain, chain) = self.web()?;
+        let pretty = format!("did:web:{domain}");
+        if self.did != pretty {
+            return Err(IdentityError::Shelved(self.did.clone()));
+        }
         Ok(
-            DocumentBuilder::with_multikey(format!("did:web:{domain}"), self.signer.multikey())
+            DocumentBuilder::with_multikey(pretty, self.signer.multikey())
                 .also_known_as([chain.twin_did()?]),
         )
     }
 
-    /// The twin's current document: the head of the continuity chain.
+    /// The twin's current document: the head of the continuity chain. For
+    /// a [`shelved`](IdentityBuilder::shelved) identity this is its one
+    /// document, the one its shelf serves.
     pub fn twin_document(&self) -> Result<&Value, IdentityError> {
         Ok(self.web()?.1.head())
     }
@@ -1098,6 +1220,10 @@ impl Identity {
     /// on the new pen and the head still under the old key: the repo reads
     /// as before, and the next commit, or `repo_mut().recommit()`, signs
     /// under the new one.
+    ///
+    /// Rotating sends nothing. Where a shelf serves this identity's chain,
+    /// send it the longer one afterwards (`shelve_to`, with the `http`
+    /// feature): until then the shelf serves the old key.
     pub async fn rotate(
         &mut self,
         new_signer: Signer,
@@ -1117,20 +1243,7 @@ impl Identity {
         if next_rotation_keys.is_empty() {
             return Err(IdentityError::NoRotationKeys);
         }
-        let also_known_as: Vec<String> = chain
-            .head()
-            .get("alsoKnownAs")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|aka| aka.as_str().map(str::to_owned))
-            .collect();
-        let new_document = build_document(
-            &chain.twin_did()?,
-            &new_signer.multikey(),
-            &also_known_as,
-            &rotation_hashes(next_rotation_keys)?,
-        );
+        let new_document = next_page(&chain, &new_signer.multikey(), next_rotation_keys, None)?;
         chain.append(new_document, rotation_private_key)?; // refuses a wrong or spent key
 
         // Persist the identity state (the extended chain, then the new pen)
@@ -1160,6 +1273,54 @@ impl Identity {
         self.signer = new_signer.clone();
         self.repo.set_signer(Some(new_signer));
         self.repo.recommit().await?; // re-sign the head under the new key
+        Ok(())
+    }
+
+    /// Name the services of a [shelved](IdentityBuilder::shelved)
+    /// identity: add a page to its chain that keeps the pen and carries
+    /// `services` in place of any the head named. An empty list names
+    /// none.
+    ///
+    /// The page is signed by `rotation_private_key`, which is spent by
+    /// it, and `next_rotation_keys` names the keys that may sign the page
+    /// after, as in [`rotate`](Self::rotate). The services are part of
+    /// the document from then on: a rotation or a recovery carries them
+    /// to its own page. Serve the longer chain (send it to the shelf) for
+    /// followers to see them. Every check runs before anything changes.
+    pub fn name_services(
+        &mut self,
+        services: &[Service],
+        rotation_private_key: &AnyPrivateKey,
+        next_rotation_keys: &[String],
+    ) -> Result<(), IdentityError> {
+        let Some(current) = &self.chain else {
+            return Err(IdentityError::NotDidWeb);
+        };
+        if self.did != current.twin_did()? {
+            return Err(IdentityError::NotShelved(self.did.clone()));
+        }
+        if next_rotation_keys.is_empty() {
+            return Err(IdentityError::NoRotationKeys);
+        }
+        let mut chain = current.clone();
+        let page = next_page(
+            &chain,
+            &self.signer.multikey(),
+            next_rotation_keys,
+            Some(services),
+        )?;
+        chain.append(page, rotation_private_key)?; // refuses a wrong or spent key
+        if let Some(sdir) = &self.state_dir {
+            write_chain(sdir, &chain)?;
+            let persisted = sdir.join(ROTATION_KEY);
+            let spent = rotation_private_key.secret_bytes();
+            if fs::read(&persisted).is_ok_and(|held| held.as_slice() == spent.as_slice()) {
+                // the persisted rotation key is the one that just signed
+                fs::remove_file(&persisted)?;
+            }
+        }
+        self.chain = Some(chain);
+        self.rotation_private_key = None;
         Ok(())
     }
 

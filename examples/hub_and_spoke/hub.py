@@ -8,8 +8,9 @@ for it, which is a delegation record in the hub's own repo. The hub writes
 what it did into its own repo, and the device follows the hub to see it.
 
 Every identity here is a ``did:key``. Only the hub ever looks at a device's
-DID, and a ``did:key`` carries its own public key, so nothing is resolved
-and nothing is hosted. Where to connect is the builder's to say: each
+DID, and a ``did:key`` carries its own public key: its DID document is made
+from the key, so no document is fetched and none is served for a device.
+Each device serves its own repo. Where to connect is the builder's to say: each
 device's delegation record names the address its repo is served at, and the
 hub follows it there.
 
@@ -30,7 +31,7 @@ from collections.abc import Awaitable, Callable
 
 import uvicorn
 
-from fastatp import ContinuityResolver, Peer, PeerApp, PeerServer, crypto
+from fastatp import Peer, PeerApp, PeerServer, crypto
 from fastatp.authz import Delegation
 from fastatp.lexicon import Lexicon
 from fastatp.peerapp import Envelope
@@ -60,7 +61,8 @@ async def _peer() -> PeerApp:
     server = await PeerServer.create(
         Peer(did=crypto.encode_did_key(key.public_key()), signing_key=key)
     )
-    return PeerApp(server, resolver=ContinuityResolver(strict=True))
+    # no resolver named: the app checks continuity strictly (ADR 0014)
+    return PeerApp(server)
 
 
 class Hub:

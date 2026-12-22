@@ -27,8 +27,8 @@ can reach a spoke, and who that spoke lets in.** Nothing else hides it.
 - A device's DID is a `did:key`, and a `did:key` is its public key.
   Anyone who learns the DID can check every commit that device signs.
   The key is not a secret and is not hard to find: it is in the
-  delegation record in the hub's repo, beside the address the device's
-  repo is served at.
+  delegation record in the hub's repo. In this example the same record
+  also names the address the device's repo is served at.
 - So a peer that can read the hub's repo knows each device's key and
   where to look for it. A peer that can also reach that address, and is
   let in, can read that device's repo and verify all of it.
@@ -85,9 +85,11 @@ needs a DID that resolves. That is a different shape, a mesh, and
 ## Hearing and acting are separate
 
 Following decides only what the hub hears. `speaks_for` decides what it
-acts on, at the moment each request arrives. So a device whose delegation
-has expired is refused from that moment, even while the hub still follows
-it. The demo shows the difference with a peer the hub follows by hand and
+acts on, at the moment each request arrives. The two end at different
+times for a delegation that expires without being deleted: `speaks_for`
+refuses the device from the moment of expiry, while the hub goes on
+following it until the next change to its delegations. Deleting the record
+ends both at once. The demo shows the difference with a peer the hub follows by hand and
 never delegated to: its request is heard, and refused.
 
 A delegation says only who speaks for the hub. What a device may ask for

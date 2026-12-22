@@ -47,6 +47,7 @@ __all__ = [
     "MinLength",
     "Nsid",
     "RecordKey",
+    "SpaceRef",
     "Tid",
     "Uri",
     "validate_at_identifier",
@@ -58,6 +59,7 @@ __all__ = [
     "validate_language",
     "validate_nsid",
     "validate_record_key",
+    "validate_space_ref",
     "validate_tid",
     "validate_uri",
 ]
@@ -98,6 +100,11 @@ def validate_tid(v: str) -> str:
 
 def validate_record_key(v: str) -> str:
     _core.syntax_record_key(v)
+    return v
+
+
+def validate_space_ref(v: str) -> str:
+    _core.syntax_space_ref(v)
     return v
 
 
@@ -262,6 +269,7 @@ AtUri = Annotated[str, AfterValidator(validate_at_uri), LexFormat("at-uri")]
 Cid = Annotated[str, AfterValidator(validate_cid), LexFormat("cid")]
 Tid = Annotated[str, AfterValidator(validate_tid), LexFormat("tid")]
 RecordKey = Annotated[str, AfterValidator(validate_record_key), LexFormat("record-key")]
+SpaceRef = Annotated[str, AfterValidator(validate_space_ref), LexFormat("space-ref")]
 Uri = Annotated[str, AfterValidator(validate_uri), LexFormat("uri")]
 Language = Annotated[str, AfterValidator(validate_language), LexFormat("language")]
 Datetime = Annotated[

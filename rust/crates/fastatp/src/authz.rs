@@ -359,7 +359,12 @@ impl Revocation {
 /// everything below it. A record whose `issuer` is not the DID of the
 /// repo it sits in vouches for nobody: a repo cannot vouch in another's
 /// name.
+///
+/// Build one with [`Delegation::new`] and its builder methods; the record
+/// may gain optional fields, so it is not built as a struct literal
+/// outside this crate. Its fields stay public to read and to set.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Delegation {
     /// The pen, or the DID, vouched for.
     pub subject: String,
@@ -373,8 +378,7 @@ pub struct Delegation {
     pub note: Option<String>,
     /// Where the subject's repo is served, as an origin
     /// (`https://host`, `http://host:port`), when the issuer says:
-    /// [`PeerApp::follow_delegates`](crate::app::PeerApp::follow_delegates)
-    /// follows the subject there. It is where to connect and nothing
+    /// `PeerApp::follow_delegates` follows the subject there. It is where to connect and nothing
     /// more: it vouches for nothing, and anyone who can read the issuer's
     /// repo can read it.
     pub served_at: Option<String>,
@@ -391,6 +395,19 @@ impl Delegation {
             note: None,
             served_at: None,
         }
+    }
+
+    /// The same delegation, ending at `datetime` (an atproto datetime,
+    /// such as `2027-01-01T00:00:00.000Z`).
+    pub fn expires_at(mut self, datetime: impl Into<String>) -> Self {
+        self.expires_at = Some(datetime.into());
+        self
+    }
+
+    /// The same delegation, with a note for people.
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
     }
 
     /// The same delegation, saying where the subject's repo is served.
@@ -426,19 +443,21 @@ impl Delegation {
         if !is_a(value, DELEGATION_COLLECTION) {
             return None;
         }
-        // an expiry that is there and is not text is not "no expiry": the
-        // record is not a delegation, and so speaks for nobody
-        let expires_at = match value.get("expires_at") {
-            None | Some(Value::Null) => None,
-            Some(expiry) => Some(expiry.as_str()?.to_owned()),
+        // an optional field that is there and is not text (a null
+        // included) is not the lexicon's, so the record is not a
+        // delegation and speaks for nobody: an expiry that cannot be read
+        // is never "no expiry". Both languages read a record alike.
+        let optional = |field: &str| match value.get(field) {
+            None => Some(None),
+            Some(found) => found.as_str().map(|text| Some(text.to_owned())),
         };
         Some(Delegation {
             subject: text(value, "subject")?,
             issuer: text(value, "issuer")?,
-            expires_at,
-            scope: text(value, "scope"),
-            note: text(value, "note"),
-            served_at: text(value, "served_at"),
+            expires_at: optional("expires_at")?,
+            scope: optional("scope")?,
+            note: optional("note")?,
+            served_at: optional("served_at")?,
         })
     }
 }

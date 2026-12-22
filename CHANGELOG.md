@@ -15,6 +15,27 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Breaking
+
+- Peers check continuity chains strictly by default (ADR 0014). A Python
+  `Peer` or `PeerApp` with no resolver named resolves through the new
+  `default_resolver`, a strict `ContinuityResolver`, where it used the
+  plain `web_resolver`; a `PeerApp` with none named now resolves as its
+  peer does. `ContinuityResolver` is strict unless given `strict=False`
+  (Rust `.strict(false)`), and Rust gains `resolver::default_resolver()`.
+  Strict refuses every DID with no continuity chain: every `did:web`
+  FastATP did not mint and every `did:plc`. A `did:key` is still taken,
+  and now passes a strict resolver too. To read the wider atproto network,
+  name `ContinuityResolver(strict=False)` or `web_resolver`. The refusal
+  says so.
+- Rust: `authz::Delegation` is `#[non_exhaustive]`, so code outside the
+  crate no longer builds one as a struct literal (`Delegation { .. }`,
+  `..Delegation::new(..)` included). Adding `served_at` would have broken
+  every such literal, and the record may gain optional fields again.
+  Build one with `Delegation::new(issuer, subject)` and the builder
+  methods `expires_at`, `note` and `served_at`; the fields stay public to
+  read and to set. Python is unchanged: its new field has a default.
+
 ### Added
 
 - `docs/TOPOLOGIES.md` says which shape to build and what each needs:
@@ -26,16 +47,60 @@ To upgrade safely within one minor line, pin with `~=`, for example
   on the delegation record (Python `Delegation(served_at=...)`, Rust
   `Delegation::new(..).served_at(..)`), an origin such as
   `http://100.64.0.5:8000`. `follow_delegates` follows the device there
-  and reads no document for it, so a `did:key` device, which has no
-  document to name a repo host, is followed by one record; the record
+  and reads no document for it, so a `did:key` device, whose document is
+  made from its key and names no repo host, is followed by one record; the
+  record
   written again with a new address moves the follow, and deleting it ends
   the follow. The record is the app's own, so plain `http` is taken at
   that address on any host. The field is optional and older readers
   ignore it. The address is only where to connect: it vouches for
   nothing, and anyone who can read the app's repo can read it. Rust's
-  `authz::Delegation` gains the public field `served_at`, so code that
-  builds one as a struct literal must name it; `Delegation::new` is
-  unchanged.
+  `authz::Delegation` gains the public field `served_at`; build one with
+  `Delegation::new` and its builder methods (see Breaking).
+- Rust reads a delegation record's optional fields as Python does: one
+  that is there and is not text (`expires_at`, `scope`, `note` or
+  `served_at` as a null or a number) makes the record no delegation, so it
+  speaks for nobody. Rust used to take a null as the field being absent,
+  and a wrong-typed `scope` or `note` as absent too, so the two languages
+  could disagree on whether a pen was vouched for.
+- A shelved identity names its services on its chain, so its document
+  says where its repo is served: `Identity.bootstrap(..., shelved=True,
+  services=[...])` and `Identity.name_services(...)` in Python,
+  `IdentityBuilder::services` and `Identity::name_services` in Rust. The
+  chain's first page cannot carry them (the slug in the DID is its hash),
+  so they sit on a later page, signed by a rotation key: a mint with
+  services writes two pages and hands back the second rotation key.
+  Rotation and recovery carry the services to their own pages. A
+  follower, `follow_delegates` and admission find such a peer's repo
+  from its DID alone. Chains written before this verify as they did.
+- The Lexicon string format `space-ref`, which atproto added on
+  2026-11-30 for references to its permissioned spaces
+  (`at:space/<did>/<nsid>/<key>`): `fastatp.lex.types.SpaceRef` and
+  `validate_space_ref` in Python, `syntax::space_ref` in the Rust core,
+  and `format: "space-ref"` in a lexicon document. Without it the
+  protocol's own newer lexicons (`com.atproto.space.*`) could not be
+  read. This is the string's syntax only; FastATP does not implement
+  spaces.
+- An identity can be minted under its slug alone: `Identity.bootstrap(
+  domain=..., shelved=True)` in Python and `IdentityBuilder::shelved(true)`
+  in Rust. Its DID is `did:web:<domain>:<slug>`, the name a shelf at that
+  domain serves it by, with no `did:web:<domain>` beside it: the identity
+  of a peer on someone else's domain, such as a device in a fleet or a
+  user of an app. It keeps the state directory, `rotate` and `recover` of
+  any other identity. Until now such an identity was put together by hand
+  from a chain, a pen and a repo, and rotated by hand. Asking it for the
+  `did:web:<domain>` document is refused (`IdentityError`; Rust
+  `IdentityError::Shelved`): its one document is its chain's head.
+- A peer sends its continuity chain to the shelf that serves it with one
+  call: Python `ContinuityChain.shelve_to(origin)` and
+  `Identity.shelve_to(origin)`, Rust `did::shelve_chain(origin, &chain)`
+  and `Identity::shelve_to(origin)` (with the `http` feature). A rotation
+  is shelved the same way, as the longer chain; `rotate` sends nothing,
+  and now says so. The shelf's own refusal comes back typed, with its
+  name and status (Python `ShelfRefused`, Rust
+  `did::ShelveError::Refused`), and a chain that reached no shelf is told
+  apart from one a shelf refused (`ShelfUnreachable`,
+  `ShelveError::Failed`). The device-fleet example uses it.
 - An app follows the devices it delegates to, for as long as it does:
   Rust `PeerApp::follow_delegates` and Python
   `PeerApp.follow_delegates()`. Adding a device is writing a delegation
@@ -188,6 +253,26 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- Python compares a self-certifying DID's document with its chain's head
+  as it was served, as Rust does. It compared the parsed document, which
+  drops a field the model does not know, so a host could pad the document
+  and Python took it where Rust refused it. A `DIDDocument` read with
+  `from_json_dict` now keeps the JSON it was read from, and a continuity
+  chain's pages are checked and served on as they were served, so a field
+  added to a page after it was signed is refused in both languages, and a
+  `DIDServer` serves a document it was handed unchanged.
+- The continuity resolver checks a self-certifying DID against its own
+  chain, in both languages. A `did:web:<host>:<slug>` whose slug has the
+  shape of a continuity slug, and whose document advertises no twin, is
+  its own twin: the resolver fetches the chain beside the document,
+  verifies it, and takes the document only if it is that chain's head,
+  whole. Before, strict mode refused such a DID outright and the default
+  took its document unchecked, so the host serving it could swap its key
+  or add a service to it. Such a DID with no chain beside it is now
+  refused in every mode. A new refusal, `ResolveError::NotChainHead` in
+  Rust and a `DIDDocumentInvalid` in Python, says a served document is
+  not its chain's head. The device-fleet example drops its own check and
+  uses the resolver.
 - A Python delegation walk that reached a `RepoMirror` failed with
   `AttributeError`: the mirror had no `list_records`, though the walk's
   docs said one could stand in for a repo. It has one now.

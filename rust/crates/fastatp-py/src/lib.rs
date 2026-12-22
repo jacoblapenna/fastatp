@@ -135,6 +135,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(syntax::syntax_nsid, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_tid, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_record_key, module)?)?;
+    module.add_function(wrap_pyfunction!(syntax::syntax_space_ref, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_uri, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_datetime, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_language, module)?)?;

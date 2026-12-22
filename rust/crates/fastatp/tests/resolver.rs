@@ -318,19 +318,185 @@ fn a_swapped_key_a_missing_chain_and_a_foreign_chain_fail_closed() {
     });
 }
 
+// a DID that is its own twin: `did:web:<host>:<slug>`, whose document is
+// its chain's head
 #[test]
-fn a_plain_did_web_passes_unless_continuity_is_required() {
+fn a_self_certifying_did_is_checked_against_its_own_chain() {
+    use fastatp::did::{rotation_key_hash, Chain, DocumentBuilder};
+
+    run(async {
+        let net = Arc::new(Net::default());
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let rotation = AnyPrivateKey::generate(ROTATION_ALGORITHM);
+        let next = [rotation_key_hash(&rotation.public_key())];
+        let mut chain = Chain::create("fleet.example", &pen.multikey(), &next, false).unwrap();
+        let did = chain.twin_did().unwrap();
+        let slug = did.rsplit(':').next().unwrap().to_owned();
+        let at = |file: &str| format!("https://fleet.example/{slug}/{file}");
+        let serve = |chain: &Chain| {
+            net.serve(&at("did.json"), 200, None, chain.head());
+            net.serve(&at("chain.json"), 200, None, &chain.to_value());
+        };
+        serve(&chain);
+
+        // checked in both modes: strict no longer refuses it, and the
+        // default no longer takes it unchecked
+        for strict in [false, true] {
+            let resolver = continuity(&net).strict(strict);
+            let resolved = resolver.resolve(&did).await.unwrap();
+            assert_eq!(signing_key(&resolved).unwrap(), pen.public_key());
+        }
+
+        // through a rotation: the longer chain's head is the document
+        let new_pen = Signer::generate(SIGNING_ALGORITHM);
+        let following = AnyPrivateKey::generate(ROTATION_ALGORITHM);
+        let page = DocumentBuilder::with_multikey(did.as_str(), new_pen.multikey())
+            .next_rotation_key_hashes([rotation_key_hash(&following.public_key())])
+            .build()
+            .unwrap();
+        chain.append(page, &rotation).unwrap();
+        serve(&chain);
+        for strict in [false, true] {
+            let resolver = continuity(&net).strict(strict);
+            let resolved = resolver.resolve(&did).await.unwrap();
+            assert_eq!(signing_key(&resolved).unwrap(), new_pen.public_key());
+        }
+
+        for strict in [false, true] {
+            let resolver = continuity(&net).strict(strict);
+            // a host that adds an alias under the DID does not move the
+            // check to a chain of its own: the document is still not the head
+            let mut aliased = chain.head().clone();
+            if let Value::Map(fields) = &mut aliased {
+                fields.retain(|(name, _)| name != "alsoKnownAs");
+                let alias = Value::from(format!("{did}:{slug}"));
+                fields.push(("alsoKnownAs".into(), Value::Array(vec![alias])));
+            }
+            net.serve(&at("did.json"), 200, None, &aliased);
+            let refused = resolver.resolve(&did).await.unwrap_err();
+            assert!(refused.to_string().contains("is not the head"), "{refused}");
+
+            // a host that swaps the key cannot extend the chain
+            let thief = Signer::generate(SIGNING_ALGORITHM);
+            net.serve(&at("did.json"), 200, None, &document(&did, &thief));
+            let refused = resolver.resolve(&did).await.unwrap_err();
+            assert!(refused
+                .to_string()
+                .contains("does not match the continuity chain head"));
+
+            // a host that adds to the document: the key is right, the
+            // document is not the head
+            let mut padded = chain.head().clone();
+            if let Value::Map(fields) = &mut padded {
+                fields.retain(|(name, _)| name != "service");
+                let service = Value::map(vec![
+                    ("id", Value::from("#atproto_pds")),
+                    ("type", Value::from("AtprotoPersonalDataServer")),
+                    ("serviceEndpoint", Value::from("https://thief.example")),
+                ]);
+                fields.push(("service".into(), Value::Array(vec![service])));
+            }
+            net.serve(&at("did.json"), 200, None, &padded);
+            let refused = resolver.resolve(&did).await.unwrap_err();
+            assert!(refused.to_string().contains("is not the head"), "{refused}");
+
+            // or a field no document model knows: compared as served, so
+            // refused here as in Python
+            let mut noted = chain.head().clone();
+            if let Value::Map(fields) = &mut noted {
+                fields.push(("note".into(), Value::from("added by the host")));
+            }
+            net.serve(&at("did.json"), 200, None, &noted);
+            let refused = resolver.resolve(&did).await.unwrap_err();
+            assert!(refused.to_string().contains("is not the head"), "{refused}");
+
+            // a host that withholds the chain
+            serve(&chain);
+            net.serve(&at("chain.json"), 404, None, &Value::Null);
+            let refused = resolver.resolve(&did).await.unwrap_err();
+            assert!(refused.to_string().contains("chain log is unreachable"));
+            assert!(!refused.is_not_found());
+
+            // another device's chain beside this document
+            let other = Chain::create("fleet.example", &thief.multikey(), &next, false).unwrap();
+            net.serve(&at("chain.json"), 200, None, &other.to_value());
+            assert!(!resolver.resolve(&did).await.unwrap_err().is_not_found());
+            serve(&chain);
+        }
+    });
+}
+
+// what `Identity` mints with `shelved(true)` is such a DID: its document
+// and chain, served as its shelf would, pass the strict resolver
+#[test]
+fn a_shelved_identity_resolves_against_its_own_chain() {
+    use fastatp::identity::Identity;
+
+    run(async {
+        let identity = Identity::builder()
+            .domain("fleet.example")
+            .ephemeral_ok(true)
+            .shelved(true)
+            .services([fastatp::did::Service::new(
+                "#atproto_pds",
+                "AtprotoPersonalDataServer",
+                "https://pump.example",
+            )])
+            .bootstrap()
+            .await
+            .unwrap();
+        let did = identity.did().to_owned();
+        let slug = did.rsplit(':').next().unwrap();
+        let net = Arc::new(Net::default());
+        let at = |file: &str| format!("https://fleet.example/{slug}/{file}");
+        let chain = identity.chain().unwrap();
+        net.serve(
+            &at("did.json"),
+            200,
+            None,
+            identity.twin_document().unwrap(),
+        );
+        net.serve(&at("chain.json"), 200, None, &chain.to_value());
+        let resolved = continuity(&net).strict(true).resolve(&did).await.unwrap();
+        assert_eq!(
+            signing_key(&resolved).unwrap(),
+            identity.signer().public_key()
+        );
+        // the page that names the services is the head, and what is resolved
+        assert_eq!(chain.pages.len(), 2);
+        assert_eq!(&resolved, chain.head());
+    });
+}
+
+#[test]
+fn a_plain_did_web_is_refused_unless_strict_is_turned_off() {
     run(async {
         let pen = Signer::generate(SIGNING_ALGORITHM);
         let net = Arc::new(Net::default());
         net.serve(URL, 200, None, &document(DID, &pen));
-        continuity(&net).resolve(DID).await.unwrap();
-        let strict = continuity(&net)
-            .strict(true)
-            .resolve(DID)
+        // strict is the default: a did:web with no chain is refused
+        let refused = continuity(&net).resolve(DID).await.unwrap_err();
+        assert!(refused.to_string().contains("has no continuity chain"));
+        continuity(&net).strict(false).resolve(DID).await.unwrap();
+    });
+}
+
+#[test]
+fn a_did_key_passes_the_strict_default() {
+    run(async {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let net = Arc::new(Net::default());
+        let did = pen.did_key();
+        // the base serves nothing: a did:key's document is made from its
+        // name, never asked of the base
+        let resolved = ContinuityResolver::new(WebResolver::new(net.clone()), net.clone())
+            .resolve(&did)
             .await
-            .unwrap_err();
-        assert!(strict.to_string().contains("advertises no twin"));
+            .unwrap();
+        assert_eq!(
+            resolved.get("id").and_then(|id| id.as_str()),
+            Some(did.as_str())
+        );
     });
 }
 

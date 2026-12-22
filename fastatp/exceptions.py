@@ -32,6 +32,26 @@ class DIDResolutionTimeout(DIDError):
     """Resolution did not complete within the configured timeout."""
 
 
+class ShelfRefused(DIDError):
+    """A shelf read a continuity chain and refused it.
+
+    ``error`` is the refusal's name as the shelf gave it (``InvalidChain``,
+    ``WrongDomain``, ``ChainRollback``, ...), ``message`` what it said about
+    it, and ``status`` its HTTP status.
+    """
+
+    def __init__(self, status: int, error: str, message: str) -> None:
+        super().__init__(f"the shelf refused the chain ({status} {error}): {message}")
+        self.status = status
+        self.error = error
+        self.message = message
+
+
+class ShelfUnreachable(DIDError):
+    """A continuity chain did not reach a shelf: the address could not be
+    reached, or what answered there is not a shelf's intake."""
+
+
 # --- Handles ----------------------------------------------------------------
 
 

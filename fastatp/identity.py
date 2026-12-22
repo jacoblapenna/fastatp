@@ -75,7 +75,7 @@ from fastatp.did.continuity import (
     check_rotation_key_hash,
     rotation_key_hash,
 )
-from fastatp.did.document import DIDDocument
+from fastatp.did.document import DIDDocument, Service
 from fastatp.exceptions import CryptoError, DIDDocumentInvalid, FastATPError, IdentityError
 from fastatp.repo.head import Head, HeadStore
 from fastatp.repo.repo import Repo
@@ -206,6 +206,12 @@ async def _fold_legacy_head(sdir: Path, did: str, heads: HeadStore) -> None:
         await heads.swap(did, None, Head(CID.decode(legacy.read_text().strip()), 0))
 
 
+_NOT_SHELVED = (
+    "{did} names its services in its own document (pretty_document); only a shelved "
+    "identity, whose document is its chain's head, names them on its chain"
+)
+
+
 @dataclass
 class Identity:
     """A bootstrapped identity: its DID, signing key, durable repo, and (for a
@@ -281,6 +287,12 @@ class Identity:
         ``pds_endpoint`` names where the repo is served."""
         if self.domain is None or self.chain is None:
             raise IdentityError("a did:key identity has no did:web pretty document")
+        if self.did != f"did:web:{self.domain}":
+            raise IdentityError(
+                f"{self.did} is the identity's only DID: there is no did:web:<domain> "
+                "document beside it. Its document is the head of its chain "
+                "(twin_document), served by its shelf"
+            )
         return build_pretty(
             self.domain,
             self.signer.public_key,
@@ -293,6 +305,15 @@ class Identity:
         if self.chain is None:
             raise IdentityError("a did:key identity has no continuity twin")
         return self.chain.head
+
+    async def shelve_to(self, shelf: str, *, timeout: float = 10.0) -> None:
+        """Send this identity's chain to the shelf at ``shelf``, the origin of
+        the host that serves its documents (``ContinuityChain.shelve_to``).
+        Call it again after :meth:`rotate`: a rotation reaches the shelf as
+        the longer chain, and ``rotate`` does not send it."""
+        if self.chain is None:
+            raise IdentityError("a did:key identity has no continuity chain to shelve")
+        await self.chain.shelve_to(shelf, timeout=timeout)
 
     # --- rotation -------------------------------------------------------------
 
@@ -314,7 +335,11 @@ class Identity:
         (``generate_key(ROTATION_ALGORITHM)``), so a crash can never leave an
         identity no key can rotate. Every check runs before anything changes.
         ``new_signing_key`` may be a :class:`Signer`: an identity can rotate
-        onto a hardware pen, or off one."""
+        onto a hardware pen, or off one.
+
+        Rotating sends nothing. Where a shelf serves this identity's chain,
+        send it the longer one afterwards (:meth:`shelve_to`): until then
+        the shelf serves the old key."""
         if self.chain is None or self.domain is None:
             raise IdentityError(
                 "only a did:web identity rotates; a did:key's name IS its key "
@@ -332,6 +357,7 @@ class Identity:
             signing_key=new_signer.public_key,
             also_known_as=list(self.chain.head.also_known_as),
             next_rotation_key_hashes=_rotation_hashes(next_rotation_keys),
+            extra_services=list(self.chain.head.service),  # a rotation keeps them
         )
         self.chain.append(new_doc, rotation_private_key)  # raises on a wrong or spent key
         # persist the identity state (extended chain, then the new pen) BEFORE
@@ -360,6 +386,47 @@ class Identity:
         self.curve = algorithm_of(new_signer.public_key)
         self.repo.signer = new_signer
         await self.repo.recommit()  # re-sign the head under the new key (persists new head)
+
+    def name_services(
+        self,
+        services: list[Service],
+        rotation_private_key: AnyPrivateKey,
+        *,
+        next_rotation_keys: list[str],
+    ) -> None:
+        """Name the services of a shelved identity: add a page to its chain
+        that keeps the pen and carries ``services`` in place of any the head
+        named. An empty list names none.
+
+        The page is signed by ``rotation_private_key``, which is spent by it,
+        and ``next_rotation_keys`` names the keys that may sign the page
+        after, as in :meth:`rotate`. The services are part of the document
+        from then on: a rotation or a recovery carries them to its own page.
+        Serve the longer chain (send it to the shelf) for followers to see
+        them. Every check runs before anything changes."""
+        if self.chain is None or self.domain is None:
+            raise IdentityError("only a did:web identity has a chain to name services on")
+        if self.did != self.chain.twin_did:
+            raise IdentityError(_NOT_SHELVED.format(did=self.did))
+        if not next_rotation_keys:
+            raise IdentityError("name_services() needs at least one next rotation key")
+        page = build_did_document(
+            did=self.chain.twin_did,
+            signing_key=self.signer.public_key,
+            also_known_as=list(self.chain.head.also_known_as),
+            next_rotation_key_hashes=_rotation_hashes(next_rotation_keys),
+            extra_services=list(services),
+        )
+        self.chain.append(page, rotation_private_key)  # raises on a wrong or spent key
+        if self.state_dir is not None:
+            (self.state_dir / _CHAIN).write_text(json.dumps(self.chain.to_json()))
+            persisted = self.state_dir / _ROTATION_KEY
+            if persisted.exists() and persisted.read_bytes() == private_key_bytes(
+                rotation_private_key
+            ):
+                # the persisted rotation key is the one that just signed
+                persisted.unlink()
+        self.rotation_private_key = None
 
     # --- repo migration ---------------------------------------------------------
 
@@ -439,6 +506,8 @@ class Identity:
         signer: Signer | None = None,
         storage: Storage | None = None,
         algorithm: str | None = None,
+        shelved: bool = False,
+        services: list[Service] | None = None,
     ) -> Identity:
         """Stand up a durable peer: mint on the first call, load on every
         later one. ``signer`` puts the pen in hardware: it is used in place of
@@ -454,7 +523,30 @@ class Identity:
         is what atproto verifies. A post-quantum pen signs a repo atproto
         does not read, and that only peers which chose to accept its
         algorithm will; it needs a ``domain``, because its ``did:key`` is
-        longer than a DID may be. A pen that is given decides its own."""
+        longer than a DID may be. A pen that is given decides its own.
+
+        ``shelved`` mints the identity under its slug alone: its DID is
+        ``did:web:<domain>:<slug>``, the name a shelf at ``domain`` serves it
+        by, and there is no ``did:web:<domain>`` beside it. This is the
+        identity of a peer whose domain is someone else's: a device in a
+        fleet, a user of an app. The slug is a hash of the chain's first
+        page, so the DID is self-certifying and ``ContinuityResolver``
+        checks its document against its chain. The state directory,
+        ``rotate`` and ``recover`` are the same. Like ``domain``, it decides
+        what is minted and is ignored on a load.
+
+        ``services`` names a shelved identity's services as it is minted:
+        where its repo is served (a ``Service`` with id ``#atproto_pds``), a
+        WireGuard key, anything a peer must find from the DID alone. The
+        first page of the chain cannot carry them: the slug in the DID is
+        that page's hash, fixed before the identity knows where it will be
+        served. So the mint writes two pages: the first is the DID, and the
+        second, signed at once by the first rotation key, names the
+        services. That key is spent by it, and ``rotation_private_key`` on
+        the result is the second, which signs the page after. This needs the
+        rotation key to be minted here: with ``next_rotation_keys``, mint
+        without services and call :meth:`name_services` with your own
+        key."""
         sdir = Path(state_dir) if state_dir is not None else None
         if algorithm is not None:
             if curve is not None and _algorithm_name(curve) != _algorithm_name(algorithm):
@@ -464,6 +556,15 @@ class Identity:
             curve = algorithm
 
         if domain is None:
+            if not (sdir is not None and (sdir / _META).exists()):
+                # only a mint is refused: a load ignores them, as it does the domain
+                if shelved:
+                    raise IdentityError("a shelved identity needs a domain")
+                if services is not None:
+                    raise IdentityError(
+                        "services are named on the chain of a shelved identity: a did:key "
+                        "has no document to name them in. Pass a domain and shelved=True"
+                    )
             return await cls._bootstrap_did_key(sdir, curve, signer, storage)
 
         if sdir is None:
@@ -483,6 +584,8 @@ class Identity:
                 curve,
                 signing_key=signer,
                 storage=storage,
+                shelved=shelved,
+                services=services,
             )
 
         if (sdir / _META).exists():
@@ -496,6 +599,8 @@ class Identity:
             curve,
             signing_key=signer,
             storage=storage,
+            shelved=shelved,
+            services=services,
         )
 
     @classmethod
@@ -608,6 +713,7 @@ class Identity:
             signing_key=new_signer.public_key,
             also_known_as=list(chain.head.also_known_as),
             next_rotation_key_hashes=_rotation_hashes(next_rotation_keys),
+            extra_services=list(chain.head.service),  # a recovery keeps them
         )
         chain.append(new_doc, rotation_private_key)  # raises on a wrong or spent key
         kept = _storage_for(sdir, storage)
@@ -712,6 +818,8 @@ class Identity:
         *,
         signing_key: AnyPrivateKey | Signer | None = None,  # imported or hardware; else minted
         storage: Storage | None = None,
+        shelved: bool = False,
+        services: list[Service] | None = None,
     ) -> Identity:
         pen: AnyPrivateKey | Signer = signing_key if signing_key is not None else _mint_pen(curve)
         signing = as_signer(pen)
@@ -725,8 +833,27 @@ class Identity:
             rotation_private = generate_key(ROTATION_ALGORITHM)
             hashes = [rotation_key_hash(rotation_private.public_key())]
 
-        chain = ContinuityChain.create(domain, signing.public_key, hashes)
-        did = f"did:web:{domain}"
+        chain = ContinuityChain.create(domain, signing.public_key, hashes, bind_pretty=not shelved)
+        if services is not None:
+            if not shelved:
+                raise IdentityError(_NOT_SHELVED.format(did=f"did:web:{domain}"))
+            if rotation_private is None:
+                raise IdentityError(
+                    "naming services at the mint needs the rotation key minted here: mint "
+                    "without services, then call name_services() with your own key"
+                )
+            # the first rotation key signs the page that names them, and the
+            # one handed back is the key after it
+            second = generate_key(ROTATION_ALGORITHM)
+            page = build_did_document(
+                did=chain.twin_did,
+                signing_key=signing.public_key,
+                next_rotation_key_hashes=[rotation_key_hash(second.public_key())],
+                extra_services=list(services),
+            )
+            chain.append(page, rotation_private)
+            rotation_private = second
+        did = chain.twin_did if shelved else f"did:web:{domain}"
 
         kept = _storage_for(sdir, storage)
         if sdir is None:  # ephemeral_ok test mode: mint in memory, persist nothing

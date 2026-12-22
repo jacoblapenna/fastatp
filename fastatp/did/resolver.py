@@ -165,7 +165,8 @@ class WebResolver:
 
 
 web_resolver: WebResolver = WebResolver()
-"""Module-level default resolver instance (shared cache)."""
+"""Module-level ``did:web`` resolver (shared cache). It checks no continuity
+chain: name it to read identities FastATP did not mint, unchecked."""
 
 
 def chain(*resolvers: DIDResolver) -> DIDResolver:
@@ -175,8 +176,18 @@ def chain(*resolvers: DIDResolver) -> DIDResolver:
     the chain raises ``DIDNotFound`` only if every member misses.
     """
 
-    async def _chained(did: str) -> DIDDocument:
-        for resolver in resolvers:
+    return _Chained(resolvers)
+
+
+class _Chained:
+    """What :func:`chain` returns: its members in order, and an
+    ``invalidate`` that reaches every member that caches."""
+
+    def __init__(self, resolvers: tuple[DIDResolver, ...]) -> None:
+        self._resolvers = resolvers
+
+    async def __call__(self, did: str) -> DIDDocument:
+        for resolver in self._resolvers:
             try:
                 doc = await resolver(did)
             except DIDNotFound:
@@ -185,7 +196,11 @@ def chain(*resolvers: DIDResolver) -> DIDResolver:
                 return doc
         raise DIDNotFound(f"no resolver produced a document for {did}")
 
-    return _chained
+    def invalidate(self, did: str) -> None:
+        for resolver in self._resolvers:
+            invalidate = getattr(resolver, "invalidate", None)
+            if invalidate is not None:
+                invalidate(did)
 
 
 ChainFetch = Callable[[str], Awaitable["dict | None"]]
@@ -206,18 +221,28 @@ class ContinuityResolver:
     - the served signing keys do not match the chain head (a domain thief who
       swapped keys but cannot extend the chain).
 
-    Tiers (edge policy): a **vanilla** did:web resolver ignores the alias
-    entirely (graceful degradation — never punished); this resolver **verifies
-    if present** and, if the alias is **absent**, returns the plain document
-    (adoption is opt-in); ``strict=True`` **requires** a continuity twin for
-    every resolved DID (refuse strangers without one).
+    A DID that is **self-certifying** by its own name (a ``did:web`` whose
+    last segment has the shape of a continuity slug, ``did:web:<host>:<slug>``)
+    is its own twin: its chain is fetched from beside its document and
+    verified, in every mode, and the document served must be that chain's
+    head, whole. A host can neither swap its key nor add to its document.
+    Such a DID with no chain to fetch is refused.
+
+    It is **strict** unless told otherwise (ADR 0014): every DID must have
+    a continuity chain, which refuses every ``did:web`` FastATP did not mint
+    and every ``did:plc``. A ``did:key`` is taken, its document made from its
+    name and never asked of ``base``: its key is its name.
+    ``strict=False`` **verifies if present** and returns a document with no
+    twin as a plain ``did:web``, so a peer can read the wider atproto
+    network; a plain ``web_resolver`` checks no chain at all. Either is the
+    builder's visible choice.
     """
 
     def __init__(
         self,
         base: DIDResolver | None = None,
         *,
-        strict: bool = False,
+        strict: bool = True,
         chain_fetch: ChainFetch | None = None,
         timeout: float = 10.0,
     ) -> None:
@@ -226,7 +251,16 @@ class ContinuityResolver:
         self._chain_fetch = chain_fetch
         self._timeout = timeout
 
+    def invalidate(self, did: str) -> None:
+        """Drop what the base resolver has cached for ``did``."""
+        invalidate = getattr(self._base, "invalidate", None)
+        if invalidate is not None:
+            invalidate(did)
+
     async def __call__(self, did: str) -> DIDDocument | None:
+        if did.startswith("did:key:"):
+            # its key is its name: there is no host to swap it, so no chain
+            return await did_key_resolver(did)
         doc = await self._base(did)
         if doc is None:
             return None
@@ -237,6 +271,10 @@ class ContinuityResolver:
         twin = _core.resolve_twin_to_check(did, served, self.strict)
         if twin is None:
             return doc
+        if twin == did:
+            # a self-certifying DID: its document is its chain's head, so
+            # the whole document is checked, not only its key
+            served = doc._served_json()
 
         from fastatp.did.continuity import ContinuityChain
 
@@ -272,5 +310,15 @@ async def did_key_resolver(did: str) -> DIDDocument:
 
 def _served(doc: DIDDocument) -> dict:
     """The parts of a served document the continuity check reads."""
-    data = doc.to_json_dict()
+    data = doc._served_json()
     return {key: data[key] for key in ("id", "alsoKnownAs", "verificationMethod") if key in data}
+
+
+default_resolver: ContinuityResolver = ContinuityResolver()
+"""The resolver a peer uses unless its builder names another (ADR 0014): a
+strict :class:`ContinuityResolver` over ``web_resolver`` that reads a
+``did:key`` from its name. It refuses every DID with no continuity chain other
+than a ``did:key``: every ``did:web`` FastATP did not mint and every
+``did:plc``. A peer that reads the wider atproto network names another:
+``ContinuityResolver(strict=False)`` to still check the FastATP identities it
+meets, or ``web_resolver`` to check none."""

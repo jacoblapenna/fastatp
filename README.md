@@ -31,7 +31,10 @@
 ---
 
 FastATP has no shared secrets. No password, token, or session crosses the
-wire, and a signing key never leaves the device it was made on. A private repo
+wire, and no call sends a signing key anywhere: FastATP recommends a hardware
+key that cannot leave its device, and a software key is a file on the
+machine that made it, which that machine's administrator can read or copy.
+A private repo
 is reachable only by the peers its owner admits, and admitting one is a signed
 record that deleting revokes. Work is signed records too, so it needs no call
 held open, and every step can be checked later by anyone.
@@ -203,6 +206,28 @@ in November 2026.
 | [SPIFFE](https://spiffe.io/docs/latest/spiffe-about/overview/) | Identity for workloads, with no shared secrets | A SPIFFE identity is issued by a trust domain's server once it has attested the workload; a FastATP peer makes its own key, and no authority issues anything | Your workloads live inside one organization that already runs the platform |
 | [Secure Scuttlebutt](https://ssbc.github.io/scuttlebutt-protocol-guide/) | A signed log per identity, replicated between peers | A Scuttlebutt feed is append-only, and nothing in it can be deleted or changed; a FastATP repo holds the present state, so deleting a record is how access is revoked | You want a log that works offline and never forgets |
 
+## Strict by default: a peer talks to FastATP identities
+
+A FastATP peer checks every identity it meets against that identity's
+continuity chain, the signed history of its keys, unless its builder says
+otherwise ([ADR 0014](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0014-peers-check-continuity-strictly-by-default.md)).
+So the host that serves a `did:web` document cannot swap the key in it and
+become the user.
+
+**Out of the box, that refuses the rest of atproto**: every `did:web`
+FastATP did not mint (a Bluesky account on a `did:web` among them), and
+every `did:plc`, which is nearly every Bluesky account.
+A `did:key` is taken, because its key is its name. This is deliberate:
+Bluesky is to `did:plc` as FastATP is to `did:web`. A peer that should read
+the wider network names its resolver, so the choice shows in its code:
+`PeerApp(server, resolver=ContinuityResolver(strict=False))` still checks
+the FastATP identities it meets and takes the rest, and
+`resolver=web_resolver` checks no chain at all. In Rust,
+`resolver::default_resolver()` is the strict one, and
+`ContinuityResolver::new(..).strict(false)` opts out. A strict mesh that
+needs to read wider atproto can let one peer it trusts run non-strict and
+re-sign what it passes on into its own repo, which the strict peers follow.
+
 ## Install
 
 ```bash
@@ -269,7 +294,9 @@ async def main() -> None:
     )
     proof = repo.prove(PressureReading.nsid, "boot")  # bytes; ride any transport
 
-    # In production the verifier resolves DIDs over HTTPS (web_resolver).
+    # A stand-in that knows one document, so this runs offline and checks no
+    # chain. In production, leave resolver out: Peer() resolves over HTTPS
+    # and checks continuity chains strictly (default_resolver).
     async def resolver(d: str):
         return doc if d == did else None
 
@@ -298,7 +325,9 @@ struct PressureReading {
     timestamp: String,
 }
 
-/// In production the verifier resolves DIDs over HTTPS (`WebResolver`).
+/// A stand-in that knows one document, so this runs offline and checks no
+/// chain. In production the verifier uses `resolver::default_resolver()`,
+/// which resolves over HTTPS and checks continuity chains strictly.
 struct OneDocument(String, Value);
 
 impl Resolver for OneDocument {
@@ -567,13 +596,13 @@ supply. A post-quantum peer needs a `did:web` identity, because its
   ECDSA (secp256k1 / P-256), and ML-DSA-87 for a builder who chooses it. The pen is a handle: `Signer` lets a key that
   never leaves a TPM, HSM, or secure element sign commits, and the package
   normalizes and verifies every signature before it is committed (no adapter
-  shipped; `docs/HOSTED-PEERS.md` sketches one). Optional self-certifying
-  `did:web` continuity (`Identity.bootstrap`, `ContinuityResolver`): a twin
-  named by a hash, with a chain signed at every key rotation, lets a reader
-  that already knows the twin reject a key swapped in by someone who holds
-  only the domain, with no registry. It does not vouch for an identity on
-  first contact: a reader meeting the plain domain name for the first time
-  has nothing to compare. `bootstrap` mints when the state directory holds
+  shipped; `docs/HOSTED-PEERS.md` sketches one). Self-certifying `did:web`
+  continuity (`Identity.bootstrap`, `ContinuityResolver`), checked strictly
+  by default: a twin named by a hash, with a chain signed at every key
+  rotation, lets a reader reject a key swapped in by someone who holds only
+  the domain, with no registry. A slug DID names its own chain, so it is
+  checked from first contact; a pretty domain name is checked through the
+  twin its document names. `bootstrap` mints when the state directory holds
   no identity; a peer that must already exist opens itself with
   `Identity.load` (Rust `IdentityBuilder::load`), which refuses one
   instead of minting. An identity is `identity.json` always, `chain.json`

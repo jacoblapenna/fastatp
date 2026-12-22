@@ -27,7 +27,7 @@ from fastatp import (
 from fastatp.authz import MemoryWireGuardInterface, WireGuardReconciler, build_wireguard_service
 from fastatp.lex.types import Datetime, Tid
 from fastatp.lexicon import Lexicon
-from fastatp.peerapp import FrameSource
+from fastatp.peerapp import FrameSource, WebSocketFrameSource
 from fastatp.repo.repo import CommitEvent
 from fastatp.repo.sync import commit_frame_body, encode_frame, sync_frame_body
 from fastatp.tid import generate_tid
@@ -859,6 +859,27 @@ async def test_a_writer_speaks_for_a_did_through_the_delegations_the_app_holds_n
     assert not await pi.app.speaks_for(phone.did, pi.did)
 
 
+def test_a_delegation_with_a_null_or_wrong_typed_field_is_not_one() -> None:
+    """Rust reads the record the same way (``a_delegation_with_a_null_or_
+    wrong_typed_field_is_not_one`` in its authz tests): an optional field
+    that is there and is not text makes the record no delegation."""
+    from fastatp.authz import Delegation
+    from fastatp.exceptions import LexiconValidationError
+
+    record = {
+        "$type": Delegation.nsid,
+        "subject": crypto.encode_did_key(crypto.generate_keypair().public_key()),
+        "issuer": "did:web:hub.example",
+    }
+    assert Delegation.from_json_dict(record).served_at is None
+    kept = Delegation.from_json_dict(record | {"served_at": "http://100.64.0.5:8000"})
+    assert kept.served_at == "http://100.64.0.5:8000"
+    for field in ("served_at", "note", "scope", "expires_at"):
+        for wrong in (None, 5):
+            with pytest.raises(LexiconValidationError):
+                Delegation.from_json_dict(record | {field: wrong})
+
+
 async def test_a_delegated_did_key_is_followed_where_its_delegation_says() -> None:
     from fastatp.authz import Delegation
 
@@ -925,6 +946,10 @@ async def test_a_delegated_did_key_is_followed_where_its_delegation_says() -> No
         # a new address moves the follow
         await hub.emit(Delegation.nsid, "device", vouch(second))
         await until(lambda: hub._delegated.get(device_did) == second)
+        # the subscription itself moved, not only the bookkeeping
+        moved = hub._followed[device_did][1]
+        assert isinstance(moved, WebSocketFrameSource)
+        assert moved.url.startswith(second.replace("http", "ws", 1))
         await hear()
 
         # an address that is not an origin ends it, and follows nothing
@@ -1018,5 +1043,65 @@ async def test_a_device_is_followed_while_it_is_delegated() -> None:
         assert bare not in asked
     finally:
         await pi.aclose()
+        serving.should_exit = True
+        await task
+
+
+async def test_a_delegated_shelved_device_is_followed_where_its_chain_says() -> None:
+    """A device whose only DID is its slug DID names its repo on its chain,
+    so its document, the chain's head, is all an app needs to follow it."""
+    from fastatp import Identity
+    from fastatp.authz import Delegation
+    from fastatp.did.document import Service
+
+    sock, port = _bind()
+    device = await Identity.bootstrap(
+        domain="fleet.example",
+        ephemeral_ok=True,
+        shelved=True,
+        services=[
+            Service(
+                id="#atproto_pds",
+                type="AtprotoPersonalDataServer",
+                service_endpoint=f"http://127.0.0.1:{port}",
+            )
+        ],
+    )
+    hub_key = crypto.generate_keypair()
+    hub_did = "did:web:hub.example"
+    documents: dict[str, object] = {
+        # what the device's shelf serves: the head of its chain
+        device.did: device.twin_document(),
+        hub_did: build_did_document(did=hub_did, signing_key=hub_key.public_key()),
+    }
+
+    async def resolver(did: str) -> object:
+        return documents.get(did)
+
+    served = device.create_server()
+    serving = uvicorn.Server(uvicorn.Config(served.app, log_level="error"))
+    task = asyncio.create_task(serving.serve(sockets=[sock]))
+    hub = PeerApp(
+        await PeerServer.create(Peer(did=hub_did, signing_key=hub_key)), resolver=resolver
+    )
+    heard: list[str] = []
+
+    @hub.on(QuoteRequest)
+    async def handle(request: QuoteRequest, mail: Envelope) -> None:
+        heard.append(mail.issuer_did)
+
+    try:
+        while not serving.started:
+            await asyncio.sleep(0.01)
+        await hub.follow_delegates()
+        await hub.emit(Delegation.nsid, "pump", Delegation(issuer=hub_did, subject=device.did))
+        async with asyncio.timeout(5):
+            while not heard:
+                ask = QuoteRequest(context_id=generate_tid(), pair="a reading")
+                await served.put_record(QuoteRequest.nsid, generate_tid(), ask)
+                await asyncio.sleep(0.05)
+        assert set(heard) == {device.did}
+    finally:
+        await hub.aclose()
         serving.should_exit = True
         await task

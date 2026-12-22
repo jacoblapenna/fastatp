@@ -82,6 +82,11 @@ Python to Rust.
 | `Identity.bootstrap(signer=)` | `identity::IdentityBuilder::signer` |  |
 | `Identity.bootstrap(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.bootstrap(algorithm=)` | `identity::IdentityBuilder::algorithm` |  |
+| `Identity.bootstrap(shelved=)` | `identity::IdentityBuilder::shelved` | Decides a mint only: a state directory that already holds an identity loads whatever is asked. A mint needs a domain: without one Python raises `IdentityError` and Rust returns `IdentityError::Missing`. Asking a shelved identity for its `did:web:<domain>` document is refused: Python raises `IdentityError`, Rust returns `IdentityError::Shelved`. |
+| `Identity.shelve_to` | `identity::Identity::shelve_to` | With the `http` feature in Rust, which also has it as the free function `did::shelve_chain` for a chain held without its identity (Python's is `fastatp.did.continuity.ContinuityChain.shelve_to`). A `did:key` identity has no chain: Python raises `IdentityError`, Rust returns `did::ShelveError::NoChain`. A refusal is Python's `ShelfRefused` and Rust's `ShelveError::Refused`; a chain that reached no shelf's intake (nothing there, or an answer that is neither the intake's 201 nor a refusal naming itself) is `ShelfUnreachable` and `ShelveError::Failed`. |
+| `Identity.shelve_to(timeout=)` | `identity::Identity::shelve_to` | Rust waits ten seconds. |
+| `Identity.bootstrap(services=)` | `identity::IdentityBuilder::services` | Decides a mint only, as `shelved` does. A mint with no domain, or with `next_rotation_keys` (the rotation key is not here to sign the page), is refused: Python raises `IdentityError`, Rust returns `IdentityError::Missing`. A `did:web:<domain>` mint that is not shelved is refused: `IdentityError`, Rust `IdentityError::NotShelved`. |
+| `Identity.name_services` | `identity::Identity::name_services` | A `did:key` is refused: Python raises `IdentityError`, Rust returns `IdentityError::NotDidWeb`. A `did:web:<domain>` identity that is not shelved is refused: `IdentityError`, Rust `IdentityError::NotShelved`. |
 | `Identity.load` | `identity::IdentityBuilder::load`, `identity::Identity::builder` | An empty directory is refused: Python raises `IdentityError`, Rust returns `IdentityError::NoIdentity`. |
 | `Identity.load(signer=)` | `identity::IdentityBuilder::signer` |  |
 | `Identity.load(storage=)` | `identity::IdentityBuilder::storage` |  |
@@ -151,11 +156,12 @@ Python to Rust.
 | Python | Rust | Note |
 | --- | --- | --- |
 | `DIDResolver` | `resolver::Resolver` |  |
-| `ContinuityResolver` | `resolver::ContinuityResolver` |  |
+| `ContinuityResolver` | `resolver::ContinuityResolver` | A self-certifying DID's document must be its chain's head, compared as served in both. |
 | `ContinuityResolver(base=)` | `resolver::ContinuityResolver::new` | Always given in Rust. |
 | `ContinuityResolver(strict=)` | `resolver::ContinuityResolver::strict` |  |
 | `ContinuityResolver(chain_fetch=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
 | `ContinuityResolver(timeout=)` | `resolver::HttpFetch::with_timeout` |  |
+| `ContinuityResolver.invalidate` | `resolver::Resolver::invalidate` | Passed on to the base resolver. |
 | `PLCResolver` | `resolver::PlcResolver` |  |
 | `PLCResolver(directory=)` | `resolver::PlcResolver::new` | Always given in Rust: the crate names no directory. |
 | `PLCResolver(verify=)` | `resolver::PlcResolver::verify` |  |
@@ -173,7 +179,8 @@ Python to Rust.
 | `WebResolver(max_cache_age=)` | `resolver::WebResolver::max_cache_age` |  |
 | `WebResolver.aclose` | none | Nothing to close: it is released when dropped. |
 | `WebResolver.invalidate` | `resolver::WebResolver::invalidate` |  |
-| `web_resolver` | `resolver::ContinuityResolver::new`, `resolver::WebResolver::new` | The two it puts together. |
+| `default_resolver` | `resolver::default_resolver` | Python's is a module-level instance a peer with no resolver named uses; Rust always names a resolver, and this builds the same one. |
+| `web_resolver` | `resolver::WebResolver::new` | A shared module-level instance in Python; Rust builds one over a `resolver::Fetch`, typically `WebResolver::new(HttpFetch::new()?)`. It checks no continuity chain. |
 | `chain` | `resolver::chain` |  |
 | `HandleResolver` | `handle::HandleResolver` |  |
 | `HandleResolver(dns=)` | `handle::HandleResolver::dns` | Python asks the system's DNS (`fastatp.did.handle.system_txt`) unless given another lookup or `None`; Rust asks DNS only when given a `handle::TxtLookup`, and `handle::SystemDns` (the `http` feature) is the system's. |
@@ -505,11 +512,11 @@ Python to Rust.
 | `authz.ChainLink.issuer` | `authz::ChainLink::issuer` |  |
 | `authz.ChainLink.rkey` | `authz::ChainLink::rkey` |  |
 | `authz.Delegation` | `authz::Delegation` |  |
-| `authz.Delegation.expires_at` | `authz::Delegation::expires_at` |  |
+| `authz.Delegation.expires_at` | `authz::Delegation::expires_at` | Rust's builder method of the same name sets it; Python takes it as a field. |
 | `authz.Delegation.is_expired` | `authz::Delegation::is_expired` |  |
 | `authz.Delegation.is_expired(now=)` | `authz::Delegation::is_expired` | Rust always takes the time, in microseconds since the Unix epoch. |
 | `authz.Delegation.issuer` | `authz::Delegation::issuer` |  |
-| `authz.Delegation.note` | `authz::Delegation::note` |  |
+| `authz.Delegation.note` | `authz::Delegation::note` | Rust's builder method of the same name sets it; Python takes it as a field. |
 | `authz.Delegation.nsid` | `authz::DELEGATION_COLLECTION` | The collection is a constant in Rust; a record type has no class attribute. |
 | `authz.Delegation.scope` | `authz::Delegation::scope` |  |
 | `authz.Delegation.served_at` | `authz::Delegation::served_at` | Rust's builder method of the same name sets it; Python takes it as a field. |

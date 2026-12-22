@@ -41,7 +41,7 @@ fn fail<T>(path: &str, message: impl Into<String>) -> Result<T, LexiconError> {
 }
 
 /// The string formats a lexicon may name.
-pub const STRING_FORMATS: [&str; 11] = [
+pub const STRING_FORMATS: [&str; 12] = [
     "at-identifier",
     "at-uri",
     "cid",
@@ -53,6 +53,7 @@ pub const STRING_FORMATS: [&str; 11] = [
     "record-key",
     "uri",
     "language",
+    "space-ref",
 ];
 
 /// The definition types that may only be a document's `main`.
@@ -761,6 +762,7 @@ fn check_format(format: &str, value: &str) -> Result<(), syntax::SyntaxError> {
         "record-key" => syntax::record_key(value),
         "uri" => syntax::uri(value),
         "language" => syntax::language(value),
+        "space-ref" => syntax::space_ref(value),
         "datetime" => syntax::datetime(value),
         _ => Err(syntax::SyntaxError("unknown string format")),
     }
