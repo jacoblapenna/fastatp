@@ -55,6 +55,7 @@ from fastatp import Peer, PeerServer, build_did_document, crypto
 from fastatp.crypto import AnyPrivateKey, PublicKey
 from fastatp.did.continuity import ContinuityChain, rotation_key_hash
 from fastatp.did.document import DIDDocument
+from fastatp.did.resolver import ContinuityResolver, WebResolver
 from fastatp.exceptions import FastATPError, StaleCheckpoint
 from fastatp.lexicon import Lexicon
 from fastatp.peerapp import Envelope
@@ -245,21 +246,13 @@ class Device:
 # --- a follower ------------------------------------------------------------------
 
 
-async def checked_document(client: httpx.AsyncClient, did: str) -> DIDDocument:
-    """A device's DID document, checked against its chain: the chain
-    certifies itself, is this DID's, and ends in the document served.
-
-    By hand, because the library's continuity resolver checks a twin only
-    behind a pretty DID that names it; a twin-only DID (the identity is the
-    slug DID itself) is refused by it in strict mode and taken unchecked
-    otherwise (a limit, in the README)."""
-    slug = did.rsplit(":", 1)[-1]
-    served = DIDDocument.from_json_dict((await client.get(f"/{slug}/did.json")).json())
-    chain = ContinuityChain.from_json((await client.get(f"/{slug}/chain.json")).json())
-    chain.verify()
-    if chain.twin_did != did or chain.head.to_json_dict() != served.to_json_dict():
-        raise FastATPError(f"{did}: the served document is not its chain's head")
-    return served
+def checking_resolver(web: WebResolver) -> ContinuityResolver:
+    """A follower's resolver. A device's DID is self-certifying (its slug is
+    a hash of its chain's first page), so the continuity resolver fetches
+    the chain beside the document and refuses a document that is not that
+    chain's head. ``web`` fetches the document and is the caller's to
+    close; the chain is fetched by the continuity resolver itself."""
+    return ContinuityResolver(web, strict=True)
 
 
 # --- the demo -------------------------------------------------------------------
@@ -282,10 +275,9 @@ async def run_demo() -> dict[str, object]:
         await asyncio.sleep(0.01)
     base = f"http://localhost:{port}"
 
-    async def resolver(did: str) -> DIDDocument:
-        async with httpx.AsyncClient(base_url=base) as fleet:
-            return await checked_document(fleet, did)
-
+    # uncached, so the demo sees a rotation at once
+    web = WebResolver(cache_size=0)
+    resolver = checking_resolver(web)
     follower = PeerApp(
         await PeerServer.create(
             Peer(did="did:web:follower.test", signing_key=crypto.generate_keypair())
@@ -303,7 +295,7 @@ async def run_demo() -> dict[str, object]:
 
             # a follower resolves the pump, checked against its chain, and
             # follows it at the backend
-            await checked_document(client, pump.did)
+            await resolver(pump.did)
 
             @follower.on(Reading)
             async def reading(record: Lexicon, mail: Envelope) -> None:
@@ -321,7 +313,8 @@ async def run_demo() -> dict[str, object]:
             # re-signed and pushed; the follower carries on, checked again
             old_pen = pump.pen.public_key()
             await pump.rotate(client)
-            rotated = await checked_document(client, pump.did)
+            rotated = await resolver(pump.did)
+            assert rotated is not None
             new_key = rotated.get_verification_method().public_key()
             await pump.repo.put_record(Reading.nsid, "t2", Reading(text="2 bar"))
             await pump.push(client)
@@ -342,6 +335,7 @@ async def run_demo() -> dict[str, object]:
             }
     finally:
         await follower.aclose()
+        await web.aclose()
         server.should_exit = True
         await task
 

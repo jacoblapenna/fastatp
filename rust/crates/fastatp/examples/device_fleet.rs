@@ -40,15 +40,13 @@ use fastatp::app::PeerApp;
 use fastatp::crypto::{AnyPrivateKey, AnyPublicKey, Signer, ROTATION_ALGORITHM, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::did::{rotation_key_hash, shelve_chain, Chain, DocumentBuilder};
-use fastatp::json;
 use fastatp::repo::{Import, Repo, RepoError};
-use fastatp::resolver::{signing_key, ResolveError, Resolver};
+use fastatp::resolver::{signing_key, ContinuityResolver, HttpFetch, Resolver, WebResolver};
 use fastatp::server::{
     DidServer, DidSource, Documents, Hosting, PeerServer, RepoHandle, SHELF_INTAKE_PATH,
 };
 use fastatp::source::WebSocketSource;
 use fastatp::storage::Storage;
-use fastatp::BoxFuture;
 use tokio::net::TcpListener;
 
 const PUSH_PATH: &str = "/push-car";
@@ -300,46 +298,13 @@ fn reading(text: &str) -> Value {
     ])
 }
 
-/// A follower's resolver: a device's DID document, checked against its
-/// chain by hand. The library's continuity resolver checks a twin only
-/// behind a pretty DID that names it, so a twin-only DID is refused by it
-/// in strict mode and taken unchecked otherwise (a limit, in the README).
-struct Checked {
-    base: String,
-}
-
-impl Resolver for Checked {
-    fn resolve<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<Value, ResolveError>> {
-        Box::pin(async move {
-            let unresolved = |why: String| ResolveError::BadDocument(format!("{did}: {why}"));
-            let slug = did.rsplit(':').next().unwrap_or_default();
-            let fetch = |file: &str| {
-                let url = format!("{}/{slug}/{file}", self.base);
-                async move {
-                    let text = reqwest::get(url)
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .text()
-                        .await;
-                    let parsed: serde_json::Value =
-                        serde_json::from_str(&text.map_err(|e| e.to_string())?)
-                            .map_err(|e| e.to_string())?;
-                    json::to_value(&parsed).map_err(|e| e.to_string())
-                }
-            };
-            let served = fetch("did.json").await.map_err(unresolved)?;
-            let log = fetch("chain.json").await.map_err(unresolved)?;
-            let chain = Chain::from_value(&log).map_err(|e| unresolved(e.to_string()))?;
-            chain.verify().map_err(|e| unresolved(e.to_string()))?;
-            let ours = chain.twin_did().map_err(|e| unresolved(e.to_string()))?;
-            if ours != did || chain.head() != &served {
-                return Err(unresolved(
-                    "the served document is not its chain's head".into(),
-                ));
-            }
-            Ok(served)
-        })
-    }
+/// A follower's resolver. A device's DID is self-certifying (its slug is a
+/// hash of its chain's first page), so the continuity resolver fetches the
+/// chain beside the document and refuses a document that is not that
+/// chain's head. Uncached here, so the demo sees a rotation at once.
+fn checking() -> Result<ContinuityResolver, Box<dyn Error>> {
+    let documents = WebResolver::new(HttpFetch::new()?).cache_size(0);
+    Ok(ContinuityResolver::new(documents, HttpFetch::new()?).strict(true))
 }
 
 /// What the demo saw.
@@ -375,7 +340,7 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
     // document cannot), so the backend's firehose is the fleet's convention
     let pen = Signer::generate(SIGNING_ALGORITHM);
     let own = Repo::create("did:web:follower.test", pen, Storage::memory()).await?;
-    let follower = PeerApp::new(PeerServer::new(own), Checked { base: base.clone() });
+    let follower = PeerApp::new(PeerServer::new(own), checking()?);
     let heard = Arc::new(Mutex::new(Vec::new()));
     let seen = heard.clone();
     follower.on(READING, move |mail| {
@@ -409,9 +374,9 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
     }
 
     // the pump rotates; the follower carries on, checked again
-    let old_pen = signing_key(&Checked { base: base.clone() }.resolve(&pump.did()).await?)?;
+    let old_pen = signing_key(&checking()?.resolve(&pump.did()).await?)?;
     pump.rotate(&base).await?;
-    let new_pen = signing_key(&Checked { base: base.clone() }.resolve(&pump.did()).await?)?;
+    let new_pen = signing_key(&checking()?.resolve(&pump.did()).await?)?;
     let reading = reading("2 bar");
     pump.repo.put_record(READING, "t2", reading).await?;
     pump.push(&base).await?;

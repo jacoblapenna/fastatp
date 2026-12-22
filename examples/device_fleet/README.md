@@ -25,7 +25,7 @@ both run as tests: `tests/test_device_fleet.py` and
 | Host | `PeerServer` | hosts each device's repo, frozen (the backend holds no pen for it), from the full CAR the device pushes |
 | Push route | example code, `/push-car` | checks a pushed CAR against the device's current chain head on the shelf, and refuses an older checkpoint; a push and a shelved chain wait for each other |
 | Device | a chain, a pen and a repo, `shelve_to` / `shelve_chain` | mints its chain, shelves it, writes its repo with its own pen, pushes it, and rotates by adding a page and shelving the longer chain |
-| Follower | `Peer` / `PeerApp` | resolves a device's DID, checks it against the chain, and follows the device's repo at the backend |
+| Follower | `Peer` / `PeerApp`, `ContinuityResolver` | resolves a device's DID, which the resolver checks against the device's chain, and follows the device's repo at the backend |
 
 The demo shelves two devices and pushes both repos. A follower hears the
 pump's readings, then the pump rotates its pen. The follower keeps hearing
@@ -65,7 +65,3 @@ limit the library may close.
 3. **Taking in a repo.** The push route is example code, as it is in
    `hosted_peer`'s builder. It checks the CAR against the shelved chain
    head, refuses an older one, and hands the repo to the host.
-4. **Checking a twin-only DID.** The continuity resolver checks a chain
-   only when a pretty DID names it as its twin. It refuses a twin-only DID
-   in strict mode and accepts one unchecked otherwise. The follower
-   therefore checks the served document against the chain itself.

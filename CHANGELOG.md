@@ -177,6 +177,18 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- The continuity resolver checks a self-certifying DID against its own
+  chain, in both languages. A `did:web:<host>:<slug>` whose slug has the
+  shape of a continuity slug, and whose document advertises no twin, is
+  its own twin: the resolver fetches the chain beside the document,
+  verifies it, and takes the document only if it is that chain's head,
+  whole. Before, strict mode refused such a DID outright and the default
+  took its document unchecked, so the host serving it could swap its key
+  or add a service to it. Such a DID with no chain beside it is now
+  refused in every mode. A new refusal, `ResolveError::NotChainHead` in
+  Rust and a `DIDDocumentInvalid` in Python, says a served document is
+  not its chain's head. The device-fleet example drops its own check and
+  uses the resolver.
 - A Python delegation walk that reached a `RepoMirror` failed with
   `AttributeError`: the mirror had no `list_records`, though the walk's
   docs said one could stand in for a repo. It has one now.
