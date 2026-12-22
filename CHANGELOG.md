@@ -64,13 +64,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
   answers as before.) Python `Identity.pretty_document` takes
   `pds_endpoint=`. The `bluesky_peer` example serves them from the peer
   by default, and its scripts export them instead of writing paths.
-- The phone-assistant example (`examples/phone_assistant/`, and
-  `examples/phone_assistant.rs` in the `fastatp` crate) is an assistant on
-  a Pi that a phone and a laptop operate while it delegates to them: the
-  phone pushes its requests, the Pi follows the laptop, and one handler
-  checks `speaks_for` for both. Deleting a delegation revokes the device:
-  the Pi refuses the phone's next pushed request and stops following the
-  laptop.
+- The hub-and-spoke example (`examples/hub_and_spoke/`, and
+  `examples/hub_and_spoke.rs` in the `fastatp` crate) is a hub that its
+  devices operate from their own repos. Every peer is a `did:key` with its
+  own pen and repo: a device writes a request in its repo, the hub follows
+  it and acts when `speaks_for` finds its delegation, and the device
+  follows the hub's repo for the answer. Deleting a delegation revokes the
+  device: the hub refuses what it still hears from it.
 - The device-fleet example (`examples/device_fleet/`, and
   `examples/device_fleet.rs` in the `fastatp` crate) is a backend that
   privately hosts its native devices' DIDs and repos from shipped parts:
