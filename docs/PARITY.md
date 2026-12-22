@@ -102,6 +102,10 @@ Python to Rust.
 | `Identity.pretty_document(handle=)` | `did::DocumentBuilder::handle` | On `Identity::document_builder`. |
 | `Identity.pretty_document(pds_endpoint=)` | `did::DocumentBuilder::pds_endpoint` |  |
 | `Identity.repo` | `identity::Identity::repo`, `identity::Identity::repo_mut` |  |
+| `Identity.recover` | `identity::IdentityBuilder::recover`, `identity::Identity::builder` | A directory with no identity, a `did:key`, or no next rotation key is refused: Python raises `IdentityError`, Rust returns `IdentityError::NoIdentity`, `NotDidWeb` or `NoRotationKeys`. A wrong or spent rotation key is refused by the chain: Python raises `DIDDocumentInvalid`, Rust returns `IdentityError::Continuity`. A state directory with no repo, or a repo the old pen did not sign, is refused: Python raises `IdentityError`, Rust returns `IdentityError::NoRepo` or `RepoUnverified`. |
+| `Identity.recover(signer=)` | `identity::IdentityBuilder::signer` |  |
+| `Identity.recover(algorithm=)` | `identity::IdentityBuilder::algorithm` |  |
+| `Identity.recover(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.rotate` | `identity::Identity::rotate` |  |
 | `IdentityDocuments` | `server::Documents` | Python names it for what it holds; Rust's is also the in-memory `DidSource` and `ShelfStore` of a `DidServer`. |
 | `IdentityDocuments.publish` | `server::Documents::publish` |  |

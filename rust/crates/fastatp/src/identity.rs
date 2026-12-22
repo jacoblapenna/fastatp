@@ -72,8 +72,8 @@ use fastatp_core::continuity::{
     ContinuityError, DocumentBuilder,
 };
 use fastatp_core::crypto::{
-    decode_did_key, Algorithm, AnyPrivateKey, CryptoError, Curve, ROTATION_ALGORITHM,
-    SIGNING_ALGORITHM,
+    decode_did_key, decode_multikey, Algorithm, AnyPrivateKey, AnyPublicKey, CryptoError, Curve,
+    ROTATION_ALGORITHM, SIGNING_ALGORITHM,
 };
 use fastatp_core::dagcbor::Value;
 use thiserror::Error;
@@ -199,12 +199,60 @@ pub enum IdentityError {
     /// The continuity chain refused.
     #[error(transparent)]
     Continuity(#[from] ContinuityError),
+    /// Recovery found no repo in the state directory to recover.
+    #[error(
+        "state_dir {0} holds no repo to recover: bring blocks.sqlite (and blobs.sqlite, with \
+         their -wal files), or give the builder the storage that holds it"
+    )]
+    NoRepo(PathBuf),
+    /// The repo brought for a recovery is not one the identity's pen signed.
+    #[error(
+        "the repo brought to recover {did} does not verify under the pen its chain names: \
+         {why}; nothing was written"
+    )]
+    RepoUnverified {
+        /// The identity.
+        did: String,
+        /// Why the repo did not verify.
+        why: String,
+    },
     /// The repo refused.
     #[error(transparent)]
     Repo(#[from] RepoError),
     /// The storage failed.
     #[error(transparent)]
     Storage(#[from] StorageError),
+}
+
+/// The signing key a chain page names.
+fn page_key(document: &Value) -> Result<AnyPublicKey, IdentityError> {
+    Ok(decode_multikey(&doc_signing_multikey(document)?)?)
+}
+
+/// A rotation or a recovery that wrote its chain page and stopped before
+/// re-signing the repo head leaves the head signed by the pen the page
+/// before names: re-sign it under the pen the chain names now. A head
+/// neither pen signed is left as it is, for its readers to refuse.
+async fn finish_resign(
+    did: &str,
+    chain: &Chain,
+    signer: &Signer,
+    repo: &mut Repo,
+) -> Result<(), IdentityError> {
+    let pages = &chain.pages;
+    if pages.len() < 2 || repo.commit().verify(&signer.public_key()) {
+        return Ok(());
+    }
+    let before = page_key(&pages[pages.len() - 2].document)?;
+    if repo.commit().verify(&before) {
+        repo.recommit().await?;
+        log::warn!(
+            target: "fastatp::identity",
+            "{did}: the repo head was still signed by the pen before the chain's last page \
+             (a rotation or recovery interrupted before re-signing it); re-signed it now"
+        );
+    }
+    Ok(())
 }
 
 fn bad_state(file: &'static str, why: impl ToString) -> IdentityError {
@@ -505,6 +553,124 @@ impl IdentityBuilder {
         load(&sdir, self.signer, self.storage).await
     }
 
+    /// Recover the identity in the state directory onto a new pen, with
+    /// its rotation key, when the old pen is gone: a TPM that bricked, a
+    /// machine that died, a `signing.key` that was not copied.
+    ///
+    /// The state directory holds the identity's state (none of it the pen),
+    /// brought to the new machine: `identity.json`, `chain.json` and the repo (its
+    /// SQLite file, or the builder's [`storage`](Self::storage) holding
+    /// it). The old pen is never needed and never read. The new pen is the
+    /// builder's [`signer`](Self::signer) (a hardware pen), or one minted
+    /// here; a page naming it is added to the chain, signed by
+    /// `rotation_private_key` (the key kept off the machine), and the repo
+    /// head is re-signed under it. Followers accept the recovery as they
+    /// accept any rotation, from the chain. The rotation key is spent, and
+    /// `next_rotation_keys` names the keys that may sign the page after
+    /// this one, as in [`Identity::rotate`].
+    ///
+    /// Every check runs before anything is written. A `did:key` cannot be
+    /// recovered (its name is its key); a wrong or spent rotation key, a
+    /// directory with no repo ([`IdentityError::NoRepo`]), and a repo whose
+    /// blocks the old pen did not sign ([`IdentityError::RepoUnverified`])
+    /// are refused, with the state directory as it was. The new pen is
+    /// written before the chain page, so a recovery interrupted between
+    /// the two leaves the old chain, and recovering again finishes it; one
+    /// interrupted after the chain page and before the head was re-signed
+    /// is finished by the next [`load`](Self::load).
+    pub async fn recover(
+        self,
+        rotation_private_key: &AnyPrivateKey,
+        next_rotation_keys: &[String],
+    ) -> Result<Identity, IdentityError> {
+        let sdir = self
+            .state_dir
+            .clone()
+            .ok_or(IdentityError::Missing("recover needs a state_dir"))?;
+        if !sdir.join(META).try_exists()? {
+            return Err(IdentityError::NoIdentity(sdir));
+        }
+        let mut meta = read_meta(&sdir)?;
+        if meta_str(&meta, "kind") != Some("did:web") {
+            return Err(IdentityError::NotDidWeb);
+        }
+        let did = meta_str(&meta, "did")
+            .ok_or_else(|| bad_state(META, "no did"))?
+            .to_owned();
+        if next_rotation_keys.is_empty() {
+            return Err(IdentityError::NoRotationKeys);
+        }
+        let mut chain = read_chain(&sdir)?;
+        // the pen whose signature the brought repo must carry: the chain's
+        // head before this recovery adds a page
+        let old_pen = page_key(chain.head())?;
+        #[cfg(feature = "sqlite")]
+        if self.storage.is_none() && !sdir.join(crate::storage::BLOCKS_FILE).try_exists()? {
+            // checked before the store is opened, which would create it
+            return Err(IdentityError::NoRepo(sdir));
+        }
+        let signer = self.signer.clone().unwrap_or_else(|| self.mint_signer());
+        // a hardware pen that is unavailable fails here, with nothing written
+        signer.sign(b"fastatp: rotation probe").await?;
+        let also_known_as: Vec<String> = chain
+            .head()
+            .get("alsoKnownAs")
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|aka| aka.as_str().map(str::to_owned))
+            .collect();
+        let new_document = build_document(
+            &chain.twin_did()?,
+            &signer.multikey(),
+            &also_known_as,
+            &rotation_hashes(next_rotation_keys)?,
+        );
+        chain.append(new_document, rotation_private_key)?; // refuses a wrong or spent key
+        let storage = storage_for(Some(&sdir), self.storage)?;
+        fold_legacy_head(&sdir, &did, &storage).await?;
+        // the repo is opened before anything is written: one that was not
+        // brought is refused with the state directory as it was
+        let mut repo = Repo::open(&*did, Some(signer.clone()), storage).await?;
+        // the whole repo, every block, must be what the old pen signed:
+        // re-signing a head endorses everything under it
+        let car = repo.export_car()?;
+        if let Err(error) = Repo::from_car(&*did, &car, &old_pen, Storage::memory()).await {
+            return Err(IdentityError::RepoUnverified {
+                did,
+                why: error.to_string(),
+            });
+        }
+
+        // the new pen first, then the page that names it: a crash between
+        // them leaves the old chain, which this can recover again; a crash
+        // after the page and before the head is re-signed is finished by
+        // the next load
+        write_signer(&sdir, &signer, &mut meta)?;
+        write_chain(&sdir, &chain)?;
+        let persisted = sdir.join(ROTATION_KEY);
+        let spent = rotation_private_key.secret_bytes();
+        if fs::read(&persisted).is_ok_and(|held| held.as_slice() == spent.as_slice()) {
+            // the persisted rotation key is the one that just signed
+            fs::remove_file(&persisted)?;
+            log::warn!(
+                target: "fastatp::identity",
+                "{did}: the persisted rotation key was spent by this recovery and removed \
+                 from the state_dir; the next one is wherever you minted it"
+            );
+        }
+        repo.recommit().await?; // re-sign the head under the new pen
+        Ok(Identity {
+            did,
+            signer,
+            repo,
+            domain: meta_str(&meta, "domain").map(str::to_owned),
+            chain: Some(chain),
+            state_dir: Some(sdir),
+            rotation_private_key: None,
+        })
+    }
+
     /// Adopt an existing `did:web` into FastATP: same DID, same signing
     /// key.
     ///
@@ -798,7 +964,10 @@ async fn load(
 
     let storage = storage_for(Some(sdir), storage)?;
     fold_legacy_head(sdir, &did, &storage).await?;
-    let repo = Repo::open(&*did, Some(signer.clone()), storage).await?;
+    let mut repo = Repo::open(&*did, Some(signer.clone()), storage).await?;
+    if let Some(chain) = &chain {
+        finish_resign(&did, chain, &signer, &mut repo).await?;
+    }
     Ok(Identity {
         did,
         signer,
