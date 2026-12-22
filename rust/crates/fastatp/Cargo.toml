@@ -108,7 +108,7 @@ name = "hosted_peer"
 required-features = ["axum"]
 
 [[example]]
-name = "phone_assistant"
+name = "hub_and_spoke"
 required-features = ["http", "axum"]
 # run as a test too: `cargo test` plays the demo end to end
 test = true
