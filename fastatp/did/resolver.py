@@ -176,8 +176,18 @@ def chain(*resolvers: DIDResolver) -> DIDResolver:
     the chain raises ``DIDNotFound`` only if every member misses.
     """
 
-    async def _chained(did: str) -> DIDDocument:
-        for resolver in resolvers:
+    return _Chained(resolvers)
+
+
+class _Chained:
+    """What :func:`chain` returns: its members in order, and an
+    ``invalidate`` that reaches every member that caches."""
+
+    def __init__(self, resolvers: tuple[DIDResolver, ...]) -> None:
+        self._resolvers = resolvers
+
+    async def __call__(self, did: str) -> DIDDocument:
+        for resolver in self._resolvers:
             try:
                 doc = await resolver(did)
             except DIDNotFound:
@@ -186,7 +196,11 @@ def chain(*resolvers: DIDResolver) -> DIDResolver:
                 return doc
         raise DIDNotFound(f"no resolver produced a document for {did}")
 
-    return _chained
+    def invalidate(self, did: str) -> None:
+        for resolver in self._resolvers:
+            invalidate = getattr(resolver, "invalidate", None)
+            if invalidate is not None:
+                invalidate(did)
 
 
 ChainFetch = Callable[[str], Awaitable["dict | None"]]
@@ -216,7 +230,8 @@ class ContinuityResolver:
 
     It is **strict** unless told otherwise (ADR 0014): every DID must have
     a continuity chain, which refuses every ``did:web`` FastATP did not mint
-    and every ``did:plc``. A ``did:key`` is taken: its key is its name.
+    and every ``did:plc``. A ``did:key`` is taken, its document made from its
+    name and never asked of ``base``: its key is its name.
     ``strict=False`` **verifies if present** and returns a document with no
     twin as a plain ``did:web``, so a peer can read the wider atproto
     network; a plain ``web_resolver`` checks no chain at all. Either is the

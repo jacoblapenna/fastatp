@@ -329,3 +329,28 @@ async def test_a_shelved_identity_resolves_against_its_own_chain():
     # the page that names the services is the head, and what is resolved
     assert len(identity.chain.pages) == 2
     assert doc.service == [repo_at]
+
+
+def test_a_chain_passes_invalidate_to_each_member_that_caches():
+    """An ``#identity`` event reaches every cache a composed resolver holds,
+    through a ContinuityResolver wrapped around it too."""
+    from fastatp import chain
+
+    dropped: list[tuple[str, str]] = []
+
+    class Caching:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def __call__(self, did: str):
+            return None
+
+        def invalidate(self, did: str) -> None:
+            dropped.append((self.name, did))
+
+    async def plain(did: str):
+        return None
+
+    composed = chain(Caching("a"), plain, Caching("b"))
+    ContinuityResolver(composed).invalidate("did:web:x.example")
+    assert dropped == [("a", "did:web:x.example"), ("b", "did:web:x.example")]

@@ -180,7 +180,7 @@ Python to Rust.
 | `WebResolver.aclose` | none | Nothing to close: it is released when dropped. |
 | `WebResolver.invalidate` | `resolver::WebResolver::invalidate` |  |
 | `default_resolver` | `resolver::default_resolver` | Python's is a module-level instance a peer with no resolver named uses; Rust always names a resolver, and this builds the same one. |
-| `web_resolver` | `resolver::WebResolver::new` | A shared module-level instance in Python; Rust builds one. It checks no continuity chain. |
+| `web_resolver` | `resolver::WebResolver::new` | A shared module-level instance in Python; Rust builds one over a `resolver::Fetch`, typically `WebResolver::new(HttpFetch::new()?)`. It checks no continuity chain. |
 | `chain` | `resolver::chain` |  |
 | `HandleResolver` | `handle::HandleResolver` |  |
 | `HandleResolver(dns=)` | `handle::HandleResolver::dns` | Python asks the system's DNS (`fastatp.did.handle.system_txt`) unless given another lookup or `None`; Rust asks DNS only when given a `handle::TxtLookup`, and `handle::SystemDns` (the `http` feature) is the system's. |

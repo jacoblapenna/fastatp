@@ -477,11 +477,9 @@ fn a_did_key_passes_the_strict_default() {
         let pen = Signer::generate(SIGNING_ALGORITHM);
         let net = Arc::new(Net::default());
         let did = pen.did_key();
-        let documents = fastatp::resolver::chain(vec![
-            Arc::new(fastatp::resolver::KeyResolver),
-            Arc::new(WebResolver::new(net.clone())),
-        ]);
-        let resolved = ContinuityResolver::new(documents, net.clone())
+        // the base serves nothing: a did:key's document is made from its
+        // name, never asked of the base
+        let resolved = ContinuityResolver::new(WebResolver::new(net.clone()), net.clone())
             .resolve(&did)
             .await
             .unwrap();

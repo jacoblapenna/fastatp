@@ -576,7 +576,8 @@ impl Resolver for PlcResolver {
 ///
 /// It is strict unless told otherwise (ADR 0014): any other document with
 /// no twin is refused, which refuses every `did:web` FastATP did not mint
-/// and every `did:plc`. A `did:key` is taken: its key is its name. With
+/// and every `did:plc`. A `did:key` is taken, its document made from its
+/// name and never asked of the base: its key is its name. With
 /// [`strict(false)`], a document with no twin is returned as a plain
 /// `did:web`, so a peer can read the wider atproto network; that is the
 /// builder's visible choice.
@@ -621,6 +622,11 @@ impl ContinuityResolver {
 impl Resolver for ContinuityResolver {
     fn resolve<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<Value, ResolveError>> {
         Box::pin(async move {
+            if did.starts_with("did:key:") {
+                // its key is its name: the document is made from it, never
+                // asked of the base, so no host has a say and no chain is due
+                return KeyResolver.resolve(did).await;
+            }
             let document = self.base.resolve(did).await?;
             let Some(twin) = resolve::twin_to_check(did, &document, self.strict)? else {
                 return Ok(document);
@@ -773,9 +779,8 @@ pub use http::HttpFetch;
 /// FastATP identities it meets, or a [`WebResolver`] to check none.
 #[cfg(feature = "http")]
 pub fn default_resolver() -> Result<ContinuityResolver, FetchError> {
-    let documents = chain(vec![
-        Arc::new(KeyResolver),
-        Arc::new(WebResolver::new(HttpFetch::new()?)),
-    ]);
-    Ok(ContinuityResolver::new(documents, HttpFetch::new()?))
+    Ok(ContinuityResolver::new(
+        WebResolver::new(HttpFetch::new()?),
+        HttpFetch::new()?,
+    ))
 }

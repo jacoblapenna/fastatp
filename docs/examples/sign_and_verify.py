@@ -28,8 +28,9 @@ async def main() -> None:
     )
     proof = repo.prove(PressureReading.nsid, "boot")  # bytes; ride any transport
 
-    # In production the verifier resolves DIDs over HTTPS and checks their
-    # continuity chains (default_resolver, strict).
+    # A stand-in that knows one document, so this runs offline and checks no
+    # chain. In production, leave resolver out: Peer() resolves over HTTPS
+    # and checks continuity chains strictly (default_resolver).
     async def resolver(d: str):
         return doc if d == did else None
 
