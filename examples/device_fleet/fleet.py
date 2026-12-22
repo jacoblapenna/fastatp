@@ -216,8 +216,7 @@ class Device:
 
     async def shelve(self, client: httpx.AsyncClient) -> None:
         """Hand the backend this device's chain (again after a rotation)."""
-        answer = await client.post(SHELF_INTAKE_PATH, json=self.chain.to_json())
-        answer.raise_for_status()
+        await self.chain.shelve_to(str(client.base_url))
 
     async def push(self, client: httpx.AsyncClient) -> None:
         """Hand the backend this device's whole repo, signed by its pen."""
