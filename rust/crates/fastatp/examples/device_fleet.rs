@@ -35,6 +35,7 @@ use std::time::Duration;
 
 use fastatp::app::PeerApp;
 use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+use fastatp::axum;
 use fastatp::crypto::{
     encode_did_key, AnyPrivateKey, Signer, ROTATION_ALGORITHM, SIGNING_ALGORITHM,
 };
@@ -43,7 +44,7 @@ use fastatp::did::Service;
 use fastatp::identity::Identity;
 use fastatp::repo::Repo;
 use fastatp::resolver::{signing_key, ContinuityResolver, HttpFetch, Resolver, WebResolver};
-use fastatp::server::{DidServer, DidSource, Documents, PeerServer};
+use fastatp::server::{DidServer, DidSource, Documents, PeerServer, Serving};
 use fastatp::storage::Storage;
 use tokio::net::TcpListener;
 
@@ -109,11 +110,10 @@ impl Device {
         self.identity.did().to_owned()
     }
 
-    /// Serve this device's repo on its own address.
-    fn serve(&mut self) -> tokio::task::JoinHandle<std::io::Result<()>> {
+    /// Serve this device's repo on the port its chain already names.
+    fn serve(&mut self) -> std::io::Result<Serving> {
         let listener = self.listener.take().expect("served once");
-        let router = self.server.clone().router();
-        tokio::spawn(async move { axum::serve(listener, router).await })
+        Serving::on(listener, self.server.clone().router())
     }
 
     async fn report(&self, rkey: &str, text: &str) -> Result<(), Box<dyn Error>> {
@@ -176,16 +176,14 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
     let domain = format!("localhost%3A{port}");
     let shelf_at = format!("http://localhost:{port}");
     let (shelved, router) = backend(&domain);
-    let mut serving = vec![tokio::spawn(
-        async move { axum::serve(listener, router).await },
-    )];
+    let mut serving = vec![Serving::on(listener, router)?];
 
     let mut pump = Device::mint(&domain).await?;
     let mut valve = Device::mint(&domain).await?;
     for device in [&mut pump, &mut valve] {
         device.identity.shelve_to(&shelf_at).await?;
         device.report("boot", "up").await?;
-        serving.push(device.serve());
+        serving.push(device.serve()?);
     }
 
     // the valve hears the pump: a mesh peer finds another from its DID
@@ -275,8 +273,8 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
     };
     valve_app.close().await;
     hub.close().await;
-    for task in serving {
-        task.abort();
+    for served in serving {
+        served.stop().await;
     }
     Ok(summary)
 }

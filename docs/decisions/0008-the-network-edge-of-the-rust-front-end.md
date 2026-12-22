@@ -48,7 +48,8 @@ They are the stacks most Rust applications already run, which is why they
 are the ones offered. Both run on tokio, so an application that keeps
 either is a tokio application; one that turns them off implements `Fetch`
 or calls `handle` from what it has. The application binds the listener
-and owns the runtime in every case.
+and owns the runtime in every case. (ADR 0015 revises this: the `axum`
+feature also serves, on the application's runtime.)
 
 Both are on by default, as `sqlite` is. `cargo add fastatp` should give
 what `pip install fastatp` gives: a peer that stores, resolves and serves

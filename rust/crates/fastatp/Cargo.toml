@@ -54,11 +54,23 @@ http = [
     "dep:hickory-resolver",
 ]
 # `axum` turns a server into an `axum::Router` (`DidServer::router`,
-# `PeerServer::router`), the firehose included, as a WebSocket. A server
-# answers a `Request` with a `Response` and hands out a stream of frames
-# whatever carries them, so an application on another HTTP stack leaves
-# this out. axum runs on tokio, and the firehose uses it directly.
-axum = ["dep:axum", "dep:tokio"]
+# `PeerServer::router`, `PeerApp::router`), the firehose included, as a
+# WebSocket, and serves one on a port in one call (`serve`, or `start` to
+# serve in the background, on each of them), with a reconciler's loop
+# (`authz::Reconciler::run`) beside it. A server answers a `Request` with
+# a `Response` and hands out a stream of frames whatever carries them, so
+# an application on another HTTP stack leaves this out. axum runs on
+# tokio, and the firehose uses it directly. The signing core never opens
+# a socket; this edge opens one only when asked.
+axum = [
+    "dep:axum",
+    "axum/tokio",
+    "axum/http1",
+    "dep:tokio",
+    "tokio/net",
+    "tokio/rt",
+    "tokio/time",
+]
 
 [dependencies]
 # Pinned exactly to this crate's own version, in the workspace manifest
@@ -121,7 +133,7 @@ test = true
 
 [dev-dependencies]
 pollster = "1.0"
-# the example's listener; the crate's own axum has no server in it
+# the tests serve routers of their own beside the crate's
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "ws"] }
 # already in the tree under the HTTP client: the example host reads a query with it
 form_urlencoded = "1"

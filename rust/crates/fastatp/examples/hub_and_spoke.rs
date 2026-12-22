@@ -34,7 +34,7 @@ use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::repo::Repo;
 use fastatp::resolver::default_resolver;
-use fastatp::server::PeerServer;
+use fastatp::server::{PeerServer, Serving};
 use fastatp::source::WebSocketSource;
 use fastatp::storage::Storage;
 use fastatp::tid::generate_tid;
@@ -173,7 +173,7 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
     let (laptop, laptop_results) = device().await?;
     let (handheld, handheld_results) = device().await?;
     let (stranger, _) = device().await?;
-    let serving: Vec<_> = listeners
+    let serving: Vec<Serving> = listeners
         .into_iter()
         .zip([
             hub.router(),
@@ -181,8 +181,8 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
             handheld.router(),
             stranger.router(),
         ])
-        .map(|(listener, router)| tokio::spawn(async move { axum::serve(listener, router).await }))
-        .collect();
+        .map(|(listener, router)| Serving::on(listener, router))
+        .collect::<Result<_, _>>()?;
 
     // the hub follows whoever it delegates to, for as long as it does
     hub.follow_delegates().await?;
@@ -242,8 +242,8 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
     for app in [hub, laptop, handheld, stranger] {
         app.close().await;
     }
-    for task in serving {
-        task.abort();
+    for served in serving {
+        served.stop().await;
     }
     Ok(summary)
 }

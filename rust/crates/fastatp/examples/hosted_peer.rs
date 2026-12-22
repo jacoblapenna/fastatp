@@ -47,11 +47,10 @@ use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::repo::Repo;
 use fastatp::server::{
     AcceptPush, BrowserAssets, BrowserGate, DidServer, DidSource, Documents, PeerServer, Push,
-    RepoIntake,
+    RepoIntake, Serving,
 };
 use fastatp::storage::Storage;
 use fastatp::BoxFuture;
-use tokio::net::TcpListener;
 
 /// The builder's rule: an identity on this shelf, or a device that an
 /// identity on this shelf delegates to. Only an identity's own repo speaks
@@ -141,21 +140,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         peer_routes = peer_routes.nest_service("/fastatp", BrowserAssets::load(bundle)?.router());
     }
 
-    let shelf_listener = TcpListener::bind(("127.0.0.1", shelf_port)).await?;
-    let peer_listener = TcpListener::bind(("127.0.0.1", peer_port)).await?;
+    let shelf = shelf.start(("127.0.0.1", shelf_port)).await?;
+    let peers = Serving::start(peer_routes, ("127.0.0.1", peer_port)).await?;
     // one line a caller can wait for: both are listening
     println!(
         "{}",
-        serde_json::json!({
-            "shelf": format!("http://{}", shelf_listener.local_addr()?),
-            "peers": format!("http://{}", peer_listener.local_addr()?),
-        })
+        serde_json::json!({ "shelf": shelf.url(), "peers": peers.url() })
     );
-    let shelf = tokio::spawn(async move { axum::serve(shelf_listener, shelf.router()).await });
-    let peers = tokio::spawn(async move { axum::serve(peer_listener, peer_routes).await });
     tokio::select! {
-        ended = shelf => ended??,
-        ended = peers => ended??,
+        ended = shelf.wait() => ended?,
+        ended = peers.wait() => ended?,
     }
     Ok(())
 }

@@ -477,6 +477,27 @@ impl DidServer {
     /// This server as an `axum::Router`: serve it, or nest it in your own
     /// application. Every path goes to [`handle`](DidServer::handle).
     pub fn router(self) -> axum::Router {
+        self.routes()
+    }
+
+    /// Serve this server at `addr` (`"127.0.0.1:8000"`, or port 0 for any
+    /// free one) until it stops, which it does only on an error. A builder
+    /// serving the [`router`](Self::router) on their own stack does not
+    /// need it.
+    pub async fn serve(self, addr: impl tokio::net::ToSocketAddrs) -> std::io::Result<()> {
+        self.start(addr).await?.wait().await
+    }
+
+    /// As [`serve`](Self::serve), in the background: what comes back says
+    /// where it is served and stops it.
+    pub async fn start(
+        self,
+        addr: impl tokio::net::ToSocketAddrs,
+    ) -> std::io::Result<super::Serving> {
+        super::Serving::start(self.router(), addr).await
+    }
+
+    fn routes(self) -> axum::Router {
         let server = Arc::new(self);
         axum::Router::new().fallback(move |incoming: axum::extract::Request| {
             let server = server.clone();
