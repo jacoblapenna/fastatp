@@ -293,6 +293,8 @@ impl Grants {
     }
 
     /// Wait until the count is no longer `since`, and answer what it is.
+    // what `PeerApp::follow_delegates` waits on; the app needs `http`
+    #[cfg(feature = "http")]
     pub(crate) async fn changed_from(&self, since: u64) -> u64 {
         loop {
             let listener = self.moved.listen();
@@ -767,6 +769,8 @@ impl PeerServer {
 
     /// The count of changes that may have changed who is admitted, to
     /// wait on.
+    // what `PeerApp::follow_delegates` waits on; the app needs `http`
+    #[cfg(feature = "http")]
     pub(crate) fn grants(&self) -> &Grants {
         &self.inner.grants
     }
