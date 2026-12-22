@@ -356,3 +356,23 @@ def test_a_parsed_document_keeps_what_was_served():
     assert "extra" not in doc.to_json_dict()
     built = build_did_document("did:web:a.example", key.public_key())
     assert built._served_json() == built.to_json_dict()
+
+
+def test_a_chain_keeps_a_field_python_does_not_know():
+    """A chain page holding a field Python's document model does not know
+    (one a newer peer might write) reaches the core, and is served on, as it
+    was served: dropping it would change what the page's signature and the
+    slug cover, and a Python shelf would serve another chain."""
+    from fastatp.did.continuity import ContinuityChain, rotation_key_hash
+
+    pen = crypto.generate_keypair()
+    rotation = crypto.generate_key(crypto.ROTATION_ALGORITHM)
+    made = ContinuityChain.create(
+        "a.example", pen.public_key(), [rotation_key_hash(rotation.public_key())], bind_pretty=False
+    )
+    data = made.to_json()
+    data["chain"][0]["document"]["note"] = "a field from a newer peer"
+    chain = ContinuityChain.from_json(data)
+    assert chain.to_json() == data
+    assert chain._pages()[0][0]["note"] == "a field from a newer peer"
+    assert chain.head._served_json()["note"] == "a field from a newer peer"
