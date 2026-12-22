@@ -722,7 +722,13 @@ class PeerApp:
         )
         self.did = server.repo.did
         self.reconciler = reconciler
-        self.resolver = resolver or (reconciler.resolver if reconciler else None)
+        # with none named, the app resolves as its peer does: by default a
+        # strict continuity resolver (ADR 0014)
+        self.resolver = (
+            resolver
+            or (reconciler.resolver if reconciler else None)
+            or getattr(self.peer, "resolver", None)
+        )
         # shared WireGuard enforcement interface for private channels:
         # one interface, per-peer allowed-ips — never an interface per channel.
         # None when the app was given neither an interface nor a reconciler:
@@ -1411,9 +1417,9 @@ class PeerApp:
     def _channel_resolver(self) -> Any:
         if self.resolver is not None:
             return self.resolver
-        from fastatp.did.resolver import web_resolver
+        from fastatp.did.resolver import default_resolver
 
-        return web_resolver
+        return default_resolver
 
     # --- push intake (opt-in; a board turns it on, a private peer never does) --
 

@@ -120,9 +120,9 @@ async def test_missing_chain_log_fails_closed():
             await ContinuityResolver(WebResolver())(f"did:web:{domain}")
 
 
-async def test_absent_twin_is_plain_did_web_and_strict_requires_it():
-    """A did:web with no twin alias: default returns it plainly (adoption is
-    opt-in, never punished); strict refuses it."""
+async def test_absent_twin_is_refused_unless_strict_is_turned_off():
+    """A did:web with no twin alias: strict, the default (ADR 0014), refuses
+    it; strict=False returns it plainly."""
     sock, port = _bind()
     domain = f"127.0.0.1%3A{port}"
     # a non-continuity identity: build a bare pretty doc with NO twin alias
@@ -135,11 +135,30 @@ async def test_absent_twin_is_plain_did_web_and_strict_requires_it():
         return bare if s == "" else None
 
     async with _serve(sock, slug_resolver):
-        default = await ContinuityResolver(WebResolver())(f"did:web:{domain}")
-        assert default is not None
-        assert default.id == f"did:web:{domain}"  # graceful degradation
-        with pytest.raises(DIDDocumentInvalid, match="no twin"):
-            await ContinuityResolver(WebResolver(), strict=True)(f"did:web:{domain}")
+        with pytest.raises(DIDDocumentInvalid, match="has no continuity chain"):
+            await ContinuityResolver(WebResolver())(f"did:web:{domain}")
+        plain = await ContinuityResolver(WebResolver(), strict=False)(f"did:web:{domain}")
+        assert plain is not None
+        assert plain.id == f"did:web:{domain}"
+
+
+async def test_a_did_key_passes_the_strict_default():
+    """A did:key's key is its name: the default resolver takes it, chain or
+    none, and fetches nothing."""
+    from fastatp import default_resolver
+
+    key = crypto.generate_keypair("k256")
+    did = crypto.encode_did_key(key.public_key())
+    doc = await default_resolver(did)
+    assert doc is not None and doc.id == did
+    assert default_resolver.strict
+
+
+async def test_a_peer_with_no_resolver_named_checks_continuity_strictly():
+    """ADR 0014: Peer and PeerApp default to the strict resolver."""
+    from fastatp import Peer, default_resolver
+
+    assert Peer().resolver is default_resolver
 
 
 async def test_late_adoption_the_alias_appears_and_verifies():

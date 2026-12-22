@@ -28,7 +28,8 @@ async def main() -> None:
     )
     proof = repo.prove(PressureReading.nsid, "boot")  # bytes; ride any transport
 
-    # In production the verifier resolves DIDs over HTTPS (web_resolver).
+    # In production the verifier resolves DIDs over HTTPS and checks their
+    # continuity chains (default_resolver, strict).
     async def resolver(d: str):
         return doc if d == did else None
 

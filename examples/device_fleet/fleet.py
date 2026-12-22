@@ -252,7 +252,7 @@ def checking_resolver(web: WebResolver) -> ContinuityResolver:
     the chain beside the document and refuses a document that is not that
     chain's head. ``web`` fetches the document and is the caller's to
     close; the chain is fetched by the continuity resolver itself."""
-    return ContinuityResolver(web, strict=True)
+    return ContinuityResolver(web)  # strict, the default
 
 
 # --- the demo -------------------------------------------------------------------

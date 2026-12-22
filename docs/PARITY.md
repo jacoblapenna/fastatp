@@ -161,6 +161,7 @@ Python to Rust.
 | `ContinuityResolver(strict=)` | `resolver::ContinuityResolver::strict` |  |
 | `ContinuityResolver(chain_fetch=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
 | `ContinuityResolver(timeout=)` | `resolver::HttpFetch::with_timeout` |  |
+| `ContinuityResolver.invalidate` | `resolver::Resolver::invalidate` | Passed on to the base resolver. |
 | `PLCResolver` | `resolver::PlcResolver` |  |
 | `PLCResolver(directory=)` | `resolver::PlcResolver::new` | Always given in Rust: the crate names no directory. |
 | `PLCResolver(verify=)` | `resolver::PlcResolver::verify` |  |
@@ -178,7 +179,8 @@ Python to Rust.
 | `WebResolver(max_cache_age=)` | `resolver::WebResolver::max_cache_age` |  |
 | `WebResolver.aclose` | none | Nothing to close: it is released when dropped. |
 | `WebResolver.invalidate` | `resolver::WebResolver::invalidate` |  |
-| `web_resolver` | `resolver::ContinuityResolver::new`, `resolver::WebResolver::new` | The two it puts together. |
+| `default_resolver` | `resolver::default_resolver` | Python's is a module-level instance a peer with no resolver named uses; Rust always names a resolver, and this builds the same one. |
+| `web_resolver` | `resolver::WebResolver::new` | A shared module-level instance in Python; Rust builds one. It checks no continuity chain. |
 | `chain` | `resolver::chain` |  |
 | `HandleResolver` | `handle::HandleResolver` |  |
 | `HandleResolver(dns=)` | `handle::HandleResolver::dns` | Python asks the system's DNS (`fastatp.did.handle.system_txt`) unless given another lookup or `None`; Rust asks DNS only when given a `handle::TxtLookup`, and `handle::SystemDns` (the `http` feature) is the system's. |
