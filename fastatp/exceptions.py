@@ -32,6 +32,32 @@ class DIDResolutionTimeout(DIDError):
     """Resolution did not complete within the configured timeout."""
 
 
+# --- Handles ----------------------------------------------------------------
+
+
+class HandleError(FastATPError):
+    """A handle did not resolve to a DID: not a handle, a reserved top-level
+    domain, two DIDs named for it, or one of the subclasses below."""
+
+
+class HandleNotFound(HandleError):
+    """The domain names no DID for the handle: every lookup answered, and
+    neither a ``did=`` TXT record at ``_atproto.<handle>`` nor
+    ``https://<handle>/.well-known/atproto-did`` named one."""
+
+
+class HandleUnreachable(HandleError):
+    """DNS or HTTPS could not be asked (no answer, a refused connection, an
+    answer too long to read) and nothing else named a DID: not a verdict on
+    the handle, which may resolve a moment later."""
+
+
+class HandleNotClaimed(HandleError):
+    """The domain names a DID whose document does not list ``at://<handle>``
+    in ``alsoKnownAs``: anyone can point a domain at a DID, so this is not
+    that DID's handle."""
+
+
 # --- Verification -----------------------------------------------------------
 
 
