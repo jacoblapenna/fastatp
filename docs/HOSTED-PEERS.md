@@ -55,10 +55,13 @@ arrives through the browser knock anyway, which needs no global map.
 A "login system" fuses three things FastATP keeps apart:
 
 1. **The pen** — the private signing key. The only true secret. FastATP
-   offers no path that moves it off the device it was minted on, in any
-   form: no export, no backup, no call that hands its bytes to anything.
-   (An administrator of the machine can copy a software pen's file, as they
-   can copy any file; that is the machine's business, not a FastATP path.)
+   offers no path that moves it off the device it was minted on: no call
+   sends it anywhere, backs it up or migrates it to another machine. (A
+   software pen is a key in the process and a file on the machine, so its
+   owner can still read it out, with `crypto.private_key_bytes` (the
+   serializer that prints a rotation key once at mint) or by copying the
+   file. That is the operator's own act on their machine, not a path
+   FastATP offers for moving a peer.)
    The strongest form of that is a pen that cannot leave even if asked: a
    key minted inside a TPM, a secure element or a YubiKey, which signs on
    request and never shows its bytes (see
@@ -174,19 +177,26 @@ directory, and loads it on the new machine. FastATP is not involved: this
 is an administrator's file copy.
 
 **The pen is gone**: a TPM or a secure element that bricked, a machine
-that died, a `signing.key` nobody copied. The public state is everything
-recovery needs, with the rotation key the person keeps off the machine:
+that died, a `signing.key` nobody copied. The identity's state is
+everything recovery needs, with the rotation key the person keeps off the
+machine:
 
-1. Bring `identity.json`, `chain.json` and the repo (`blocks.sqlite` and
-   `blobs.sqlite` with their `-wal` files, or the database the builder's
-   storage reads) into a state directory on the new machine. None of them
-   is secret. Copy the SQLite files while no peer has them open.
+1. Bring `identity.json`, `chain.json` and the repo into a state directory
+   on the new machine: `blocks.sqlite` and `blobs.sqlite` with their
+   `-wal` files, copied while no peer has them open, or, for a peer whose
+   `storage=` keeps its repo elsewhere, that storage, copied or
+   reconnected. None of these holds the pen. The repo can hold private
+   records all the same (a gated repo's records are not encrypted), so
+   move it as carefully as the data in it. Recovery checks every block of
+   the repo against the pen the chain names before it changes anything.
 2. Recover with the rotation key: Python
    `Identity.recover(state_dir=, rotation_private_key=, next_rotation_keys=)`,
    Rust `Identity::builder().state_dir(..).recover(&rotation_key, &next)`.
    The new machine mints its own pen, or is handed a hardware one
    (`signer=`, `.signer(..)`); a page naming it is added to the chain,
    signed by the rotation key, and the repo head is re-signed under it.
+   If the machine stops between the chain page and the re-signing, the
+   next `load` finishes the re-signing.
 3. Serve the longer chain where the identity's documents are served. A
    follower that held the old chain checks the new page as it checks any
    rotation, and accepts the new pen without being told.

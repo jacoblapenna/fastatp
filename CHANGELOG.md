@@ -20,13 +20,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - An identity whose pen is gone recovers on new metal with its rotation
   key: Python `Identity.recover(state_dir=, rotation_private_key=,
   next_rotation_keys=)` and Rust `IdentityBuilder::recover`. Given the
-  identity's public state (`identity.json`, `chain.json` and the repo),
-  the new machine mints its own pen or is handed a hardware one, adds a
-  chain page naming it signed by the rotation key, and re-signs the repo
-  head; followers accept it from the chain, as any rotation. The old pen
-  is never needed. `docs/HOSTED-PEERS.md` says how to move a peer to new
-  metal, and now says what "the pen never leaves" means: FastATP offers
-  no path that takes it off the device.
+  identity's state (`identity.json`, `chain.json` and the repo, none of
+  which holds the pen), the new machine mints its own pen or is handed a
+  hardware one, adds a chain page naming it signed by the rotation key,
+  and re-signs the repo head; followers accept it from the chain, as any
+  rotation. The old pen is never needed. A repo the old pen did not sign
+  is refused before anything is written, and so is a state directory with
+  no repo in it. A rotation or recovery that stopped between writing its
+  chain page and re-signing the repo head is finished by the next `load`.
+  `docs/HOSTED-PEERS.md` says how to move a peer to new metal, and now
+  says what "the pen never leaves" means: FastATP offers no path that
+  moves it off the device (no call sends it, backs it up or migrates it).
 - A handler can ask whether a record's writer speaks for an identity:
   Rust `PeerApp::speaks_for` and Python `PeerApp.speaks_for(writer, did)`
   walk the delegation records in the repos the app holds, the ones its
