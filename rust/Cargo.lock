@@ -488,6 +488,7 @@ dependencies = [
  "async-lock",
  "axum",
  "data-encoding",
+ "event-listener",
  "fastatp-core",
  "fastatp-macros",
  "form_urlencoded",

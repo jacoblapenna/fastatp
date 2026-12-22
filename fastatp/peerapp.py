@@ -743,6 +743,10 @@ class PeerApp:
         self._attestation_waiters: dict[tuple[str, str], asyncio.Future[Attestation]] = {}
         self._registrations: dict[str, _Registration] = {}
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
+        # the devices followed because this app delegates to them, and the
+        # task that keeps that so, once follow_delegates started it
+        self._delegated: set[str] = set()
+        self._delegates: asyncio.Task[None] | None = None
         # set when its follow ends, however it ends: what wakes a wait in
         # follow_health_changed whatever the source does on close
         self._follow_over: dict[str, asyncio.Event] = {}
@@ -1737,6 +1741,82 @@ class PeerApp:
         await source.close()
         await self._let_go_attested(producer_did)
 
+    async def follow_delegates(self) -> None:
+        """Follow every device this app delegates to, for as long as it does.
+
+        A delegation record in this app's own repo (``issuer`` this app's
+        DID, ``subject`` the device's) is what a device is added with, and
+        deleting it is how it is removed. Once this is called, the app
+        follows each device a live delegation names, at the firehose its
+        DID document's ``#atproto_pds`` service points to, and unfollows it
+        when its delegation is deleted. Nothing else is needed to add or
+        remove a device.
+
+        A device found nowhere is not followed: a ``did:key``, or a document
+        that names no repo host or cannot be read. A phone that serves no
+        repo pushes its records to the app instead (``enable_push_intake``);
+        a device whose document could not be read is tried again at the
+        next change to the app's delegations. A delegation that expires
+        without being deleted ends its follow at the next change too, and
+        ``speaks_for``, not the follow, is what decides whether a device's
+        request is acted on. A producer the builder followed itself is left
+        to the builder.
+
+        Returns once the devices delegated now are followed. Calling it
+        again does nothing more; ``aclose`` stops it.
+        """
+        if self._closed:
+            raise RuntimeError("follow_delegates on a closed PeerApp")
+        if self._delegates is not None:
+            return
+        grants = self.server._grants
+        since = grants.count
+        await self._follow_delegated_now()
+        if self._closed or self._delegates is not None:
+            return
+
+        async def keep() -> None:
+            seen = since
+            while True:
+                seen = await grants.changed_from(seen)
+                try:
+                    await self._follow_delegated_now()
+                except Exception:  # one bad pass must not end the watch
+                    log.exception("following this app's delegates")
+
+        self._delegates = asyncio.create_task(keep())
+
+    async def _follow_delegated_now(self) -> None:
+        """Follow the devices delegated now that are not followed, and
+        unfollow those followed for a delegation that is gone."""
+        from fastatp import _core
+        from fastatp.authz.delegation import live_delegations
+        from fastatp.did.document import DIDDocument
+
+        me = self.did
+        live = set(live_delegations(self.server.repo, issuer=me))
+        for device in sorted(self._delegated - live):
+            self._delegated.discard(device)
+            await self.unfollow(device)
+        for device in sorted(live):
+            if device in self._followed or device == me:
+                continue
+            resolver = self._channel_resolver()
+            try:
+                document = await resolver(device)
+            except Exception:
+                continue
+            if isinstance(document, DIDDocument):
+                document = document.to_json_dict()
+            url = _core.resolve_firehose_url(document, device) if document else None
+            if url is None:
+                continue
+            try:
+                await self.follow(device, firehose_url=url)
+            except Exception:
+                continue
+            self._delegated.add(device)
+
     async def _let_go_attested(self, producer_did: str) -> None:
         """The follow of ``producer_did`` is over: if it was an attested
         peer's, its key comes off the interface, unless something else
@@ -2251,6 +2331,11 @@ class PeerApp:
 
     async def aclose(self) -> None:
         self._closed = True
+        if self._delegates is not None:
+            self._delegates.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._delegates
+            self._delegates = None
         for did in list(self._followed):
             await self.unfollow(did)
         for queue in list(self._queues.values()):

@@ -69,6 +69,14 @@ pub fn resolve_did_key_document<'py>(
     to_python(py, document)
 }
 
+/// The firehose of `did`'s repo, from the `#atproto_pds` service its
+/// document names, or `None` when it names none.
+#[pyfunction]
+pub fn resolve_firehose_url(document: &Bound<'_, PyAny>, did: &str) -> PyResult<Option<String>> {
+    let document = to_value(document, 0)?;
+    Ok(resolve::firehose_url(&document, did))
+}
+
 /// The twin whose chain must be checked before `document` is trusted, or
 /// `None` to accept it as a plain did:web.
 #[pyfunction]
