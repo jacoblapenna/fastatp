@@ -20,7 +20,9 @@ def _members(cls: type) -> list[str]:
     if dataclasses.is_dataclass(cls):
         found |= {f.name for f in dataclasses.fields(cls) if not f.name.startswith("_")}
     found |= set(getattr(cls, "model_fields", ()))
-    return sorted(found - {"model_config"})
+    # pydantic's own machinery, not the package's API: model_post_init is
+    # generated on a model with a private attribute
+    return sorted(found - {"model_config", "model_post_init"})
 
 
 def _options(function: object) -> list[str]:
