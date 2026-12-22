@@ -76,8 +76,9 @@ scenario.
 
 **The two non-file assets:** the **domain registration** (for `did:web` the
 domain *is* the identity — no backup recovers a lapsed domain) and the
-**static host source** (`did.json`, `atproto-did`, `chain.json` — the CDN is
-serving, not archival; keep the source files backed up too). `chain.json` is
+**identity documents** (`did.json`, `atproto-did`, `chain.json`: the peer
+serves them from its state, and an export for a static host is serving, not
+archival; the state directory is their source). `chain.json` is
 public and only changes on rotation, so a periodic `curl` of your own
 published copy is a fine independent mirror — daily is plenty.
 
@@ -152,11 +153,11 @@ python restore.py --backup /backups/alice-2026-07-19 --state ../bluesky_peer/sta
 # path 1: new signing pen, same identity; prompts for the cold rotation pen
 # (domain and curve come from the state dir itself — nothing to retype wrong)
 python rotate.py --state ../bluesky_peer/state \
-    --pds https://YOUR-TUNNEL-HOSTNAME --out ../bluesky_peer/static
+    [--pds https://YOUR-TUNNEL-HOSTNAME --out ../bluesky_peer/static]
 ```
 
 After `rotate.py`: replace the rotation pen in your password manager with
-the next one it printed (the pen you typed is spent), republish `--out` to
-your static host (the old `did.json` and `chain.json` are stale the moment
-rotation succeeds), restart the peer, and update the password-manager copy
-of `signing.key` if you keep one.
+the next one it printed (the pen you typed is spent), restart the peer (it
+serves the new documents; the old `did.json` and `chain.json` are stale the
+moment rotation succeeds), republish `--out` if a static host serves them,
+and update the password-manager copy of `signing.key` if you keep one.
