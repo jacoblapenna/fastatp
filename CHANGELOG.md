@@ -64,6 +64,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
   answers as before.) Python `Identity.pretty_document` takes
   `pds_endpoint=`. The `bluesky_peer` example serves them from the peer
   by default, and its scripts export them instead of writing paths.
+- The phone-assistant example (`examples/phone_assistant/`, and
+  `examples/phone_assistant.rs` in the `fastatp` crate) is an assistant on
+  a Pi that a phone and a laptop operate while it delegates to them: the
+  phone pushes its requests, the Pi follows the laptop, one handler checks
+  `speaks_for` for both, and deleting a delegation removes the device.
 - The device-fleet example (`examples/device_fleet/`, and
   `examples/device_fleet.rs` in the `fastatp` crate) is a backend that
   privately hosts its native devices' DIDs and repos from shipped parts:
