@@ -91,6 +91,7 @@ async def test_a_chain_is_shelved_and_again_after_a_rotation() -> None:
         with pytest.raises(ShelfRefused) as rollback:
             await genesis_only.shelve_to(origin)
         assert (rollback.value.status, rollback.value.error) == (409, "ChainRollback")
+        assert rollback.value.message and rollback.value.message in str(rollback.value)
 
         # a chain minted for another domain
         elsewhere, _ = _mint("other.example")
@@ -108,9 +109,11 @@ async def test_a_chain_that_reaches_no_shelf_says_so() -> None:
         await chain.shelve_to(dead, timeout=2.0)
 
     # a host that is not a shelf: its answer is no shelf's refusal
+    says: dict = {"status": 404, "body": b"nothing here"}
+
     async def not_a_shelf(scope, receive, send) -> None:
-        await send({"type": "http.response.start", "status": 404, "headers": []})
-        await send({"type": "http.response.body", "body": b"nothing here"})
+        await send({"type": "http.response.start", "status": says["status"], "headers": []})
+        await send({"type": "http.response.body", "body": says["body"]})
 
     sock, origin = _bind()
     serving = uvicorn.Server(uvicorn.Config(not_a_shelf, log_level="error", lifespan="off"))
@@ -120,6 +123,18 @@ async def test_a_chain_that_reaches_no_shelf_says_so() -> None:
     try:
         with pytest.raises(ShelfUnreachable, match="404"):
             await chain.shelve_to(origin)
+        # a success that is not the intake's, an error that names nothing,
+        # and an answer too long to be a refusal
+        for status, body in (
+            (200, b"{}"),
+            (204, b""),
+            (200, b'{"error": "InvalidChain"}'),
+            (502, b'{"error": {"proxy": "down"}}'),
+            (409, b'{"error": "ChainRollback", "message": "' + b"x" * 70_000 + b'"}'),
+        ):
+            says.update(status=status, body=body)
+            with pytest.raises(ShelfUnreachable, match=str(status)):
+                await chain.shelve_to(origin)
     finally:
         serving.should_exit = True
         await task

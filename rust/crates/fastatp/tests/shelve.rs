@@ -109,6 +109,34 @@ async fn a_chain_that_reaches_no_shelf_says_so() {
     tokio::spawn(async move { axum::serve(listener, router).await });
     let stranger = shelve_chain(&origin, &chain).await.unwrap_err();
     assert!(matches!(stranger, ShelveError::Failed(_)), "{stranger}");
+
+    // a success that is not the intake's, an error that names nothing,
+    // and an answer too long to be a refusal
+    let long = format!(
+        r#"{{"error": "ChainRollback", "message": "{}"}}"#,
+        "x".repeat(70_000)
+    );
+    for (status, body) in [
+        (200, "{}".to_owned()),
+        (204, String::new()),
+        (200, r#"{"error": "InvalidChain"}"#.to_owned()),
+        (502, r#"{"error": {"proxy": "down"}}"#.to_owned()),
+        (409, long),
+    ] {
+        let code = axum::http::StatusCode::from_u16(status).unwrap();
+        let router = axum::Router::new().fallback(move || {
+            let body = body.clone();
+            async move { (code, body) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let stranger = shelve_chain(&origin, &chain).await.unwrap_err();
+        match stranger {
+            ShelveError::Failed(why) => assert!(why.contains(&status.to_string()), "{why}"),
+            other => panic!("{status}: {other}"),
+        }
+    }
 }
 
 #[tokio::test]
