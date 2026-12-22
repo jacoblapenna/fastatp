@@ -540,7 +540,9 @@ impl IdentityBuilder {
     /// one.
     pub async fn bootstrap(self) -> Result<Identity, IdentityError> {
         let Some(domain) = self.domain.clone() else {
-            if self.shelved {
+            // only a mint is refused: a load ignores it, as it does the domain
+            let loads = matches!(&self.state_dir, Some(sdir) if sdir.join(META).exists());
+            if self.shelved && !loads {
                 return Err(IdentityError::Missing("a shelved identity needs a domain"));
             }
             return self.bootstrap_did_key().await;

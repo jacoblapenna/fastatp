@@ -1287,6 +1287,8 @@ fn a_shelved_identity_mints_reopens_rotates_and_recovers() {
         let held = again.chain().unwrap().clone();
         held.verify().unwrap();
         assert_eq!(held.twin_did().unwrap(), did);
+        let aliases = held.head().get("alsoKnownAs").and_then(Value::as_array);
+        assert!(aliases.is_none_or(|aliases| aliases.is_empty()));
         drop(again);
 
         // recovered onto a new pen, with the pen gone
@@ -1309,5 +1311,8 @@ fn a_shelved_identity_mints_reopens_rotates_and_recovers() {
             .bootstrap()
             .await;
         assert!(matches!(none.unwrap_err(), IdentityError::Missing(_)));
+        // with no domain it mints nothing, and still opens what is there
+        let opened = Identity::builder().state_dir(&new).shelved(true);
+        assert_eq!(opened.bootstrap().await.unwrap().did(), did);
     });
 }

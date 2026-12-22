@@ -481,7 +481,8 @@ class Identity:
             curve = algorithm
 
         if domain is None:
-            if shelved:
+            if shelved and not (sdir is not None and (sdir / _META).exists()):
+                # only a mint is refused: a load ignores it, as it does the domain
                 raise IdentityError("a shelved identity needs a domain")
             return await cls._bootstrap_did_key(sdir, curve, signer, storage)
 

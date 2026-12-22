@@ -293,6 +293,7 @@ async def test_a_shelved_identity_mints_reopens_rotates_and_recovers(tmp_path):
     assert again.did == did and again.chain is not None
     again.chain.verify()
     assert again.chain.twin_did == did and again.twin_document().id == did
+    assert again.twin_document().also_known_as == []
     held = ContinuityChain.from_json(again.chain.to_json())
 
     # recovered onto a new pen, with the pen gone
@@ -308,5 +309,7 @@ async def test_a_shelved_identity_mints_reopens_rotates_and_recovers(tmp_path):
     loaded = await Identity.load(state_dir=new)
     assert loaded.did == did
 
+    # with no domain it mints nothing, and still opens what is there
     with pytest.raises(IdentityError, match="needs a domain"):
         await Identity.bootstrap(state_dir=tmp_path / "none", shelved=True)
+    assert (await Identity.bootstrap(state_dir=new, shelved=True)).did == did
