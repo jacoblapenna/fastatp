@@ -46,6 +46,7 @@ from fastatp.repo.storage import MemoryStorage, SqliteStorage, Storage
 from fastatp.repo.sync import FollowStatus, RepoMirror
 from fastatp.server.did_server import DIDServer, IdentityDocuments
 from fastatp.server.peer_server import PeerServer, RepoHandle, TunnelIdentityResolver
+from fastatp.server.repo_intake import Push, RepoIntake
 
 try:
     __version__ = _metadata.version("fastatp")  # written once, in rust/Cargo.toml
@@ -84,9 +85,11 @@ __all__ = [
     "PeerApp",
     "PeerServer",
     "PrivateChannel",
+    "Push",
     "Repo",
     "RepoError",
     "RepoHandle",
+    "RepoIntake",
     "RepoMirror",
     "SignatureInvalid",
     "Signer",

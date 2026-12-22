@@ -18,6 +18,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from fastatp import _core
+from fastatp.exceptions import FastATPError
 from fastatp.lex.types import Cid, Datetime, Did, Nsid, RecordKey
 from fastatp.lexicon import Lexicon
 
@@ -88,8 +89,12 @@ def live_capabilities(
     found: list[tuple[str, Capability]] = []
     for rkey, _cid in repo_like.list_records(Capability.nsid):  # type: ignore[attr-defined]
         data = repo_like.get_record(Capability.nsid, rkey)  # type: ignore[attr-defined]
-        if data is not None:
+        if data is None:
+            continue
+        try:
             found.append((rkey, Capability.from_json_dict(data)))
+        except FastATPError:  # a record that is not a capability grants nobody
+            continue
     grants = [(rkey, cap.subject, None, cap.expires_at) for rkey, cap in found]
     return {found[at][1].subject: found[at] for at in newest_live(grants, now)}
 

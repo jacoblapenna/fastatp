@@ -16,16 +16,26 @@ shape.
 - **`builder.py`** — what the app builder runs:
   - a neutral **shelf** (`DIDServer` + shelf intake) hosting
     twin-only DID documents and continuity chains,
-  - a **`PeerServer`** with the **browser gate** installed, hosting each
-    repo **gated with owner pull**: the pen that writes it (read from the
-    chain head on every knock) and the identity itself (a device speaking
-    for it through a delegation record) read it back with no capability
-    record; everyone else needs one,
-  - two example routes: `POST /signup` (connection zero, host side: verify
-    the genesis CAR against the shelved chain head and host it)
-    and `POST /push-car` (the example "router": re-verify the pen-signed
-    CAR against the *current* chain head and replace the hosted state — the
-    host can drop or delay, never forge).
+  - a **`PeerServer`** with the **browser gate** installed, so a browser's
+    pen is named by a signed knock and never a login,
+  - a **`RepoIntake`** on that server, the library's route for pushed
+    repos (`POST /push-car?did=`, a whole pen-signed repo as a CAR). The
+    library checks every push: signed by the key the shelved chain head
+    names *now* (or the key a `did:key` is), for the right DID, and newer
+    than what is held, so a replay never rolls a repo back. It hosts a
+    repo on its first accepted push, **gated with owner pull** (the pen that writes
+    it, read from the chain head on every knock, and the identity itself,
+    through a delegation record, read it back with no capability record;
+    everyone else needs one), and announces every landed push on the
+    firehose. The host can drop or delay, never forge: it holds no pen,
+    so it cannot sign a commit, and a reader that checks each commit
+    against the key the identity's chain names (a FastATP follower does,
+    and so does `Repo.read_car(car, key)`) catches anything else it
+    serves. A reader that skips the check has chosen to trust the host.
+  - the builder's **rule**, the one piece of logic it writes: this host
+    keeps repos for its own shelf's identities and for the devices those
+    identities delegate to, and refuses anything else, so it is nobody's
+    free storage.
 - **`client.mjs`** — the browser side, driven under Node 22 using the exact
   wasm bundle the wheel ships (`fastatp/browser/static/`, built by
   `scripts/build-wasm.sh`; Node has the same WebCrypto and fetch a browser
@@ -49,19 +59,22 @@ cat /tmp/hosted-demo/report.json
    pen)` mints a paper rotation root (shown once, retained by nothing), a
    twin-only genesis whose slug — the identity's *name* — is computed
    locally, and the genesis repo CAR.
-2. **One POST to the shelf, one to the builder.** Shelf rental, not account
+2. **One POST to the shelf, one to the host's repo intake** (the genesis
+   repo's first push is the sign-up). Shelf rental, not account
    creation: at no instant does the builder hold a secret or sign anything.
 3. **Writes happen client-side**, signed by the pen: a content record and a
    **delegation** for each enrolled device (`dev.fastatp.auth.delegation`).
-   The pen-signed CAR is pushed; the router verifies and re-hosts it. Then
+   The pen-signed CAR is pushed; the intake verifies it and moves the
+   hosted repo forward. Then
    device 1 **reads its own repo back as its owner**: one knock
    (`sign_challenge(pen, nonce, repo_did)`), no capability record, no
    delegation. The owner is not a subscriber. **Device 2 writes its own
    repo** (`BrowserPeer.create(pen2_did, pen2)`: each device writes its own;
-   the identity's repo only names it), pushes it — the host verifies the
-   CAR against the DID itself, since a device repo's DID *is* its pen, and
-   hosts it with owner pull on — and reads it back as its owner. Device 1's
-   pen, the identity's main pen, is refused it.
+   the identity's repo only names it), pushes it — the intake verifies the
+   CAR against the DID itself, since a device repo's DID *is* its pen, the
+   builder's rule takes it because the identity's repo delegates to it,
+   and it is hosted with owner pull on — and reads it back as its owner.
+   Device 1's pen, the identity's main pen, is refused it.
 4. **Device 2 syncs** with the same knock plus `iss`: its pen resolves to
    the identity **through the live delegation chain**, and the identity
    reads its own repo — presence IS authorization.
@@ -81,11 +94,31 @@ cat /tmp/hosted-demo/report.json
    one is now spent; the **longer chain** goes to the shelf (an edit or a
    rollback is refused). The new pen then
    **pulls the repo as its owner before it has signed anything**, because
-   the builder's rule reads the chain head; restores it (verifying the head
+   owner pull reads the chain head; restores it (verifying the head
    against the *old* pen, which signed it); prunes the lost devices'
    delegations; writes; pushes — verified against the *new* head. The old
    pen can neither pull nor push: nobody's owner, and its commits no longer
-   verify.
+   verify. Nor could it have shut the owner out before the rotation by
+   pushing a checkpoint with a rev far ahead: what is held binds a push
+   only while the key that signed it still writes the repo.
+
+## Two kinds of hosted peer
+
+The client here is a browser: its pen is a non-extractable WebCrypto key,
+and its repo lives in the page. A **native app** that holds nothing but a
+pen (a hardware key, or a key in the phone's keychain) is the same peer
+with another pen, and uses the same route: it writes its repo with
+`Repo` and its pen, and pushes the whole of it after each change.
+
+```python
+storage = SqliteStorage(app_dir / "repo")  # the app keeps its repo between runs
+repo = await Repo.create(twin_did, pen, storage=storage)  # Repo.open it next time
+await repo.put_record("com.example.hosted.note", "n1", {"text": "from the app"})
+httpx.post(f"{host}/push-car", params={"did": twin_did}, content=repo.export_car())
+```
+
+The host cannot tell the two apart and has no reason to: each push is
+checked against the chain, never against what kind of device sent it.
 
 ## The enrollment ceremony, honestly simulated
 
@@ -103,9 +136,11 @@ hardware it comes back from the drawer.
 
 ## Honest limits of the example
 
-- Reads are checkpoint CARs (`getRepo`); a production router would also emit
-  firehose frames per import so subscribers see updates live.
-- The builder keeps its stores in dicts; production shelves/routers persist
-  (the substrate's SqliteBlockStore and your own database compose here).
-- Admission policy (who may sign up, rate limits, payment) is deliberately
-  absent — that is the builder's sovereign edge policy, never substrate.
+- The builder keeps its shelf in a dict and its hosted repos in memory. A
+  production host persists both: give `RepoIntake` a `state_dir`, where
+  it keeps each repo in a SQLite directory of its own (one storage serves
+  one repo), and after a restart `restore` each repo it hosted; a replay
+  is refused across the restart either way.
+- The rule takes every shelved identity. Who may sign up at all (a rate
+  limit, a size cap, payment) is the builder's own edge policy, written
+  into the shelf's `shelf_accept` and the intake's rule, never substrate.

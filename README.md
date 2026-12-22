@@ -628,6 +628,11 @@ supply. A post-quantum peer needs a `did:web` identity, because its
   pen lives elsewhere is hosted frozen: the host serves it and takes the
   owner's signed pushes, and can never commit to it itself. Readers still
   verify; frozen is enforced in the host's code, not a property of its disk.
+  `RepoIntake` is the route those pushes take: it checks each against the
+  pusher's chain on the host's shelf (or, for a `did:key`, against the key
+  the DID is), refuses a replay, and hosts a repo on its first accepted
+  push, so a peer that holds nothing but a pen keeps its repo on
+  a host (`examples/hosted_peer`).
 - **Authorization:** signed capability records decide *why* a peer is
   allowed; a WireGuard peer set enforces it physically (absence =
   cryptographic unreachability). The reconciler keeps the two in step, in

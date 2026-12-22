@@ -38,6 +38,27 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A host takes in a peer's pushed repo, checked against the peer's chain:
+  `RepoIntake` (Python, installed on a `PeerServer`; Rust
+  `server::RepoIntake`, given to `PeerServerBuilder::repo_intake`). A peer
+  that holds nothing but a pen POSTs its whole repo as a CAR to
+  `/push-car?did=`. Every push must be signed by the key the host's
+  shelved chain head names now (or the key a `did:key` is), be for that
+  DID, and be newer than what is held, so a replay never rolls a repo
+  back; what is held binds only while the key that signed it still
+  writes the repo, so a lost or stolen pen cannot shut the owner out
+  after a rotation with a checkpoint whose rev runs far ahead. The
+  builder's rule (`accept`, given a `Push`) then says yes or no, and by
+  default takes only DIDs on the host's shelf. A repo is hosted on its
+  first accepted push, frozen and gated with owner pull by the pen its
+  chain head names (or public, with `public`). Each hosted repo has a
+  storage of its own: `state_dir` keeps each in a SQLite directory under
+  it, `storage` is a factory called once per DID, and `restore` hosts a
+  repo again after a restart. A shelf or storage that fails answers 503,
+  and a first push whose hosting failed is hosted when it comes again. `examples/hosted_peer` and
+  `examples/device_fleet` use it in both languages and no longer write
+  their own push routes; the hosted peer's sign-up is its genesis repo's
+  first push.
 - `docs/TOPOLOGIES.md` says which shape to build and what each needs:
   hub and spoke or mesh, with each peer serving its own repo or a host
   serving it, which DIDs must resolve in each, what each shows to other
@@ -263,6 +284,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- Python reads a malformed capability or delegation record as granting
+  nobody, as the Rust core does, instead of raising: one bad record no
+  longer refuses every gated read of its repo.
 - Data may nest 256 levels deep, the atproto reference's limit on what a
   record holds (`MAX_CBOR_NESTED_LEVELS`), where FastATP stopped at 128 and
   refused records a reference PDS writes. Both directions, both languages.

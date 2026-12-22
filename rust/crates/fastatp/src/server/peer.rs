@@ -161,6 +161,9 @@ enum OwnerPull {
     Off,
     HeadCommit,
     Rule(OwnerRule),
+    /// The pen the identity's shelved chain head names, read again on
+    /// every ask: what a [`RepoIntake`](super::RepoIntake) hosts with.
+    Chain(Arc<dyn super::DidSource>),
 }
 
 /// How a repo is hosted: who may read it, and for how long.
@@ -231,6 +234,12 @@ impl Hosting {
         rule: impl Fn(&Repo) -> Option<String> + Send + Sync + 'static,
     ) -> Self {
         self.owner = OwnerPull::Rule(Arc::new(rule));
+        self
+    }
+
+    /// Owner pull by the pen the identity's shelved chain head names.
+    pub(crate) fn owner_chain(mut self, shelf: Arc<dyn super::DidSource>) -> Self {
+        self.owner = OwnerPull::Chain(shelf);
         self
     }
 
@@ -527,6 +536,8 @@ struct Inner {
     host_did: Option<String>,
     /// The identity documents it serves beside its repos, when given.
     identity: Option<super::DidServer>,
+    /// Takes in pushed repos, when given.
+    intake: Option<super::RepoIntake>,
 }
 
 impl Inner {
@@ -595,6 +606,7 @@ pub struct PeerServerBuilder {
     gate: Option<BrowserGate>,
     host_did: Option<String>,
     identity: Option<Arc<super::Documents>>,
+    intake: Option<super::RepoIntake>,
 }
 
 impl PeerServerBuilder {
@@ -695,6 +707,14 @@ impl PeerServerBuilder {
         self
     }
 
+    /// Take in repos that peers push, checked against their chains, and
+    /// host them here: the route a peer that holds nothing but a pen keeps
+    /// its repo through. See [`RepoIntake`](super::RepoIntake).
+    pub fn repo_intake(mut self, intake: super::RepoIntake) -> Self {
+        self.intake = Some(intake);
+        self
+    }
+
     /// The server.
     pub fn build(self) -> PeerServer {
         let grants = Arc::new(Grants::default());
@@ -719,6 +739,7 @@ impl PeerServerBuilder {
                 identity: self
                     .identity
                     .map(|documents| super::DidServer::new(String::new(), documents)),
+                intake: self.intake,
             }),
         }
     }
@@ -788,6 +809,7 @@ impl PeerServer {
             gate: None,
             host_did: None,
             identity: None,
+            intake: None,
         }
     }
 
@@ -1254,6 +1276,14 @@ impl PeerServer {
 
     /// Answer one request for a sync route.
     pub async fn handle(&self, request: Request) -> Response {
+        if let Some(intake) = &self.inner.intake {
+            if request.path == intake.route_path() {
+                if request.method != Method::Post {
+                    return Response::error(405, "MethodNotAllowed", "a repo is pushed by POST");
+                }
+                return intake.take(self, &request).await;
+            }
+        }
         if request.method != Method::Get {
             return Response::error(405, "MethodNotAllowed", "only GET is answered");
         }
@@ -1619,7 +1649,10 @@ fn json_answer(body: &Value) -> Response {
 /// Is `caller` the owner of `host`'s repo: the pen that writes it, or the
 /// identity itself? What its proof is worth is the core's rule; whether a
 /// pen is the one that writes this repo is checked here.
-fn is_owner(caller: &ResolvedCaller, host: &Host, repo: &Repo) -> bool {
+/// Is `caller` the owner of `host`'s repo? A chain owner is looked up on
+/// the shelf with no lock on the repo held, so a slow shelf never holds up
+/// a write; the other rules read the repo under a short read lock.
+async fn is_owner(caller: &ResolvedCaller, host: &Host) -> bool {
     if matches!(host.owner, OwnerPull::Off) {
         return false;
     }
@@ -1632,10 +1665,21 @@ fn is_owner(caller: &ResolvedCaller, host: &Host, repo: &Repo) -> bool {
         OwnerClaim::Stranger => false,
         OwnerClaim::Pen => match &host.owner {
             OwnerPull::Off => false,
-            OwnerPull::Rule(rule) => rule(repo).as_deref() == Some(caller.did.as_str()),
+            OwnerPull::Rule(rule) => {
+                rule(&*host.repo.read().await).as_deref() == Some(caller.did.as_str())
+            }
+            OwnerPull::Chain(shelf) => {
+                super::intake::chain_pen(&**shelf, &host.did)
+                    .await
+                    .as_deref()
+                    == Some(caller.did.as_str())
+            }
             // not a key at all is not an owner, and not an error
             OwnerPull::HeadCommit => {
-                decode_ecdsa_did_key(&caller.did).is_ok_and(|key| repo.commit().verify(&key))
+                let Ok(key) = decode_ecdsa_did_key(&caller.did) else {
+                    return false;
+                };
+                host.repo.read().await.commit().verify(&key)
             }
         },
     }
@@ -1650,8 +1694,11 @@ async fn admits(caller: Option<&ResolvedCaller>, host: &Host) -> (Verdict, bool)
     if host.public {
         return (Verdict::Public, false);
     }
+    let owner = match caller {
+        Some(caller) => is_owner(caller, host).await,
+        None => false,
+    };
     let repo = host.repo.read().await;
-    let owner = caller.is_some_and(|caller| is_owner(caller, host, &repo));
     let granted = match caller {
         Some(caller) if !owner => granted_actions(&repo, &caller.did),
         _ => None,
@@ -2117,17 +2164,33 @@ impl PeerServer {
                 }
             }
         };
-        axum::Router::new()
-            .route(serve::FIREHOSE_PATH, axum::routing::get(firehose))
-            .fallback(move |incoming: Incoming| {
-                let server = self.clone();
+        let mut router =
+            axum::Router::new().route(serve::FIREHOSE_PATH, axum::routing::get(firehose));
+        if let Some(intake) = &self.inner.intake {
+            // a pushed repo is read up to the intake's own limit, past the
+            // server's limit for everything else
+            let server = self.clone();
+            let limit = intake.max_push_bytes().saturating_add(1);
+            let take = move |incoming: Incoming| {
+                let server = server.clone();
                 async move {
-                    match super::carry::request(incoming).await {
+                    match super::carry::request_up_to(incoming, limit).await {
                         Ok(request) => super::carry::response(server.handle(request).await),
                         Err(refused) => refused,
                     }
                 }
-            })
+            };
+            router = router.route(intake.route_path(), axum::routing::post(take));
+        }
+        router.fallback(move |incoming: Incoming| {
+            let server = self.clone();
+            async move {
+                match super::carry::request(incoming).await {
+                    Ok(request) => super::carry::response(server.handle(request).await),
+                    Err(refused) => refused,
+                }
+            }
+        })
     }
 }
 

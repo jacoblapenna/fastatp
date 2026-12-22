@@ -74,7 +74,8 @@ Either topology can be built either way. It depends on who the peers are.
   writes and signs its repo locally and sends the signed copy to a host,
   which serves it and cannot change it unnoticed: the host holds no pen,
   and a reader checks every commit against the peer's own. People often
-  want this: nothing to keep running.
+  want this: nothing to keep running. The host takes the pushes in with
+  `RepoIntake`, which checks each against the peer's chain.
 
   This is what makes an app a true hardware-key app. The key signs the
   records themselves. It is not used once to log in and fetch a token

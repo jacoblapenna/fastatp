@@ -237,11 +237,11 @@ async def test_a_non_did_key_caller_and_a_malformed_did_key_are_not_owners():
     host = SimpleNamespace(repo=await Repo.create(ROOT, pen_key), owner_pull=True, did=ROOT)
     here = f"repo:{ROOT}"
     is_owner = PeerServer._is_owner
-    assert is_owner(ResolvedCaller(pen_did, "signature"), host) is True  # type: ignore[arg-type]
-    assert is_owner(ResolvedCaller(pen_did, here), host) is True  # type: ignore[arg-type]
-    assert is_owner(ResolvedCaller(ROOT, here), host) is True  # type: ignore[arg-type]
-    assert is_owner(ResolvedCaller("did:web:x", here), host) is False  # type: ignore[arg-type]
-    assert is_owner(ResolvedCaller("did:key:zNotAKey", "signature"), host) is False  # type: ignore[arg-type]
+    assert await is_owner(ResolvedCaller(pen_did, "signature"), host) is True  # type: ignore[arg-type]
+    assert await is_owner(ResolvedCaller(pen_did, here), host) is True  # type: ignore[arg-type]
+    assert await is_owner(ResolvedCaller(ROOT, here), host) is True  # type: ignore[arg-type]
+    assert await is_owner(ResolvedCaller("did:web:x", here), host) is False  # type: ignore[arg-type]
+    assert await is_owner(ResolvedCaller("did:key:zNotAKey", "signature"), host) is False  # type: ignore[arg-type]
 
 
 # --- through the browser gate: the knock with no iss is the owner's ----------------

@@ -2,7 +2,7 @@
 
 The shipped wasm bundle (driven under Node 22 — same artifact, same WebCrypto)
 runs connection zero against an example builder composed ONLY of shipped
-primitives, posts pen-signed state through the example router, reads its own
+primitives, pushes pen-signed state to the host's repo intake, reads its own
 repo back as its owner, delegates device pens that sync through the browser
 gate, locks one out at the next connect after its delegation is deleted, and
 then loses every device and recovers with the paper secret onto a new pen.
@@ -30,6 +30,7 @@ from fastatp import crypto
 from fastatp.authz.capability import live_capabilities
 from fastatp.authz.delegation import Delegation, live_delegations
 from fastatp.browser import bundled_version
+from fastatp.did.document import DIDDocument
 from fastatp.repo.repo import Repo
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -109,18 +110,18 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
     assert twin.startswith(f"did:web:{DOMAIN}:")
     assert phases["shelf-put-chain"] == 201
     assert phases["signup"] == 201
-    assert twin in builder.handles
+    assert builder.peers.hosted_repo(twin) is not None
 
     # the pen-signed push was verified against the shelved chain head and
-    # re-hosted (the router can never forge, only withhold)
+    # re-hosted (the host can never forge, only withhold)
     assert phases["push-1"] == 200
 
     # the pen that writes the repo reads it back as its owner: no capability
     # record, no delegation, no iss — owner pull, not a subscription
     assert phases["owner-pull-device1"] == 200
-    hosted = builder.handles[twin].repo
+    hosted = builder.peers.hosted_repo(twin)
     # the first push was announced like every later one: #identity, #account, #sync
-    assert builder.handles[twin].seq >= 3
+    assert hosted.seq >= 3
     assert live_capabilities(hosted) == {}  # nobody is admitted by record, ever
 
     # each device writes its own repo: device 2's is hosted on first push,
@@ -128,7 +129,7 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
     assert phases["push-device2-repo"] == 201
     assert phases["owner-pull-device2-repo"] == 200
     assert phases["stranger-pull-device2-repo"] == 404
-    device2 = builder.handles[report["pen2_did"]].repo
+    device2 = builder.peers.hosted_repo(report["pen2_did"])
     assert device2.commit.verify(crypto.decode_ecdsa_did_key(report["pen2_did"]))
     d2_note = device2.get_record("com.example.hosted.note", "d2-1")
     assert d2_note is not None and d2_note["text"] == "written on device 2"
@@ -167,9 +168,13 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
     assert report["next_secret_differs"] is True  # the typed secret is spent
     assert phases["recovery-put-chain"] == 201
     new_pen = crypto.decode_ecdsa_did_key(report["new_pen_did"])
-    assert crypto.encode_did_key(builder.head_key(twin)) == report["new_pen_did"]
+    slug = twin.rsplit(":", 1)[-1]
+    head = DIDDocument.from_json_dict(builder.chain_store[slug]["chain"][-1]["document"])
+    assert head.id == twin  # the slug's chain is this twin's, not a namesake's
+    head_pen = crypto.encode_did_key(head.get_verification_method().public_key())
+    assert head_pen == report["new_pen_did"]
     # the new pen pulled the repo as its owner BEFORE it had signed anything:
-    # the builder's rule reads the chain head, not the hosted head commit
+    # owner pull reads the chain head, not the hosted head commit
     assert phases["recovery-pull"] == 200
     # restored (verified against the old pen), pruned, wrote, pushed: the
     # push verified against the NEW chain head, and the rev kept climbing
