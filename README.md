@@ -566,7 +566,9 @@ supply. A post-quantum peer needs a `did:web` identity, because its
   that already knows the twin reject a key swapped in by someone who holds
   only the domain, with no registry. It does not vouch for an identity on
   first contact: a reader meeting the plain domain name for the first time
-  has nothing to compare.
+  has nothing to compare. `bootstrap` mints into an empty state directory;
+  a peer that must already exist opens itself with `Identity.load` (Rust
+  `IdentityBuilder::load`), which refuses one instead of minting.
 - **Lexicon layer:** define any atproto-conforming schema as a Pydantic model
   from a type palette; `to_lexicon_json()` emits a valid `lexicon: 1` document,
   and the bridge round-trips every `com.atproto.*` schema.

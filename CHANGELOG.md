@@ -17,6 +17,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- An identity can be opened without any chance of minting one: Rust
+  `IdentityBuilder::load` and Python `Identity.load(state_dir=)` open the
+  identity in the state directory and refuse an empty or missing one
+  (`IdentityError::NoIdentity`, `IdentityError`), leaving it as it was.
+  `bootstrap` mints into an empty directory, so a serve command pointed at
+  the wrong path stood up a new identity and lost its rotation key unseen.
+
 - A driver can wait for a followed copy to change instead of reading it
   on a timer: Rust `PeerApp::follow_changed` and Python
   `PeerApp.follow_changed` answer with the rev held once it is no

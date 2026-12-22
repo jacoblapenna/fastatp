@@ -110,6 +110,13 @@ pub enum IdentityError {
         .0.name()
     )]
     DomainRequired(Algorithm),
+    /// [`load`](IdentityBuilder::load) found no identity in the state
+    /// directory.
+    #[error(
+        "state_dir {0} holds no identity; refusing to mint one. Check the path (a typo, an \
+         unmounted volume), or bootstrap() to mint a new identity on purpose."
+    )]
+    NoIdentity(PathBuf),
     /// Adoption found an identity already in the state directory.
     #[error(
         "state_dir {0} already holds an identity; refusing to clobber. Adoption is a one-time \
@@ -472,6 +479,28 @@ impl IdentityBuilder {
         }
         fs::create_dir_all(&sdir)?;
         self.mint_did_web(&domain, Some(&sdir), None).await
+    }
+
+    /// Open the identity already in the state directory, and never mint
+    /// one.
+    ///
+    /// [`bootstrap`](Self::bootstrap) mints when the directory is empty,
+    /// so a command pointed at the wrong one (a typo, an unmounted volume,
+    /// a container without its volume) would stand up a new identity and
+    /// hand its rotation key back where nobody is looking. A peer that
+    /// must already exist opens itself with this instead: an empty or
+    /// missing directory is refused and left as it was. The builder's
+    /// [`signer`](Self::signer) and [`storage`](Self::storage) are used as
+    /// a load by `bootstrap` uses them; its domain and minting settings
+    /// play no part.
+    pub async fn load(self) -> Result<Identity, IdentityError> {
+        let sdir = self
+            .state_dir
+            .ok_or(IdentityError::Missing("load needs a state_dir"))?;
+        if !sdir.join(META).exists() {
+            return Err(IdentityError::NoIdentity(sdir));
+        }
+        load(&sdir, self.signer, self.storage).await
     }
 
     /// Adopt an existing `did:web` into FastATP: same DID, same signing

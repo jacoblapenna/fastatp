@@ -465,6 +465,32 @@ class Identity:
             storage=storage,
         )
 
+    @classmethod
+    async def load(
+        cls,
+        *,
+        state_dir: str | Path,
+        signer: Signer | None = None,
+        storage: Storage | None = None,
+    ) -> Identity:
+        """Open the identity already in ``state_dir``, and never mint one.
+
+        :meth:`bootstrap` mints when the directory is empty, so a command
+        pointed at the wrong one (a typo, an unmounted volume, a container
+        without its volume) would stand up a new identity and hand its
+        rotation key back where nobody is looking. A peer that must already
+        exist opens itself with this instead: an empty or missing directory
+        raises :class:`IdentityError` and is left as it was. ``signer`` and
+        ``storage`` are as for a load by :meth:`bootstrap`."""
+        sdir = Path(state_dir)
+        if not (sdir / _META).exists():
+            raise IdentityError(
+                f"state_dir {sdir} holds no identity; refusing to mint one. Check the path "
+                "(a typo, an unmounted volume), or bootstrap() to mint a new identity on "
+                "purpose."
+            )
+        return await cls._load(sdir, signer, storage)
+
     # --- bootstrap internals --------------------------------------------------
 
     @classmethod

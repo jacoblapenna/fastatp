@@ -82,6 +82,9 @@ Python to Rust.
 | `Identity.bootstrap(signer=)` | `identity::IdentityBuilder::signer` |  |
 | `Identity.bootstrap(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.bootstrap(algorithm=)` | `identity::IdentityBuilder::algorithm` |  |
+| `Identity.load` | `identity::IdentityBuilder::load`, `identity::Identity::builder` | An empty directory is refused: Python raises `IdentityError`, Rust returns `IdentityError::NoIdentity`. |
+| `Identity.load(signer=)` | `identity::IdentityBuilder::signer` |  |
+| `Identity.load(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.chain` | `identity::Identity::chain` |  |
 | `Identity.create_server` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
 | `Identity.create_server(resolver=)` | none | Rust builds the server from a repo: `Repo::open` or `Repo::create` over a `Storage`, then `PeerServer::builder`. |
