@@ -273,3 +273,33 @@ async def test_a_self_certifying_did_is_checked_against_its_own_chain():
                 )
         finally:
             await web.aclose()
+
+
+async def test_a_shelved_identity_resolves_against_its_own_chain():
+    """What ``Identity.bootstrap(shelved=True)`` mints is a self-certifying
+    DID: its document and chain, served as its shelf would, pass the strict
+    resolver."""
+    from fastatp import Identity
+
+    sock, port = _bind()
+    identity = await Identity.bootstrap(
+        domain=f"127.0.0.1%3A{port}", ephemeral_ok=True, shelved=True
+    )
+    assert identity.chain is not None
+    slug = identity.chain.slug
+
+    async def slug_resolver(s):
+        return identity.twin_document() if s == slug else None
+
+    async def chain_resolver(s):
+        return identity.chain.to_json() if s == slug else None
+
+    async with _serve(sock, slug_resolver, chain_resolver):
+        web = WebResolver(cache_size=0)
+        try:
+            doc = await ContinuityResolver(web, strict=True)(identity.did)
+        finally:
+            await web.aclose()
+    assert doc.get_verification_method().public_key_multibase == crypto.encode_multikey(
+        identity.signer.public_key
+    )
