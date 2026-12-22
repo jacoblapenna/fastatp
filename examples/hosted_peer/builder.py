@@ -72,14 +72,21 @@ async def make_builder(domain: str) -> ExampleBuilder:
     gate = BrowserGate()
     gate.install(peers)
 
+    def shelved(did: str) -> bool:
+        """``did`` is an identity on this shelf: its chain's head names it."""
+        entry = chain_store.get(did.rsplit(":", 1)[-1])
+        return entry is not None and entry["chain"][-1]["document"].get("id") == did
+
     def ours(push: Push) -> bool:
         """The builder's rule: an identity on this shelf, or a device that
-        an identity hosted here delegates to."""
+        an identity on this shelf delegates to. Only an identity's own repo
+        speaks for it: a device's repo is hosted here too, and what it
+        delegates admits nobody."""
         if push.shelved:
             return True
         for did in peers.hosts():
             repo = peers.hosted_repo(did)
-            if repo is not None and push.did in live_delegations(repo, issuer=did):
+            if repo is not None and shelved(did) and push.did in live_delegations(repo, issuer=did):
                 return True
         return False
 

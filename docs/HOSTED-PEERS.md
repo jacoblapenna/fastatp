@@ -309,7 +309,10 @@ the intake's rule, never substrate.
   no: by default, a DID on this host's shelf and nothing else, since a
   host that keeps any repo posted to it is free storage for strangers. A
   repo is hosted on its first accepted push, frozen and gated with owner
-  pull by the chain head's pen. The host is a landlord: it can drop or
+  pull by the chain head's pen, unless the builder chose `public`, which
+  hosts in the open for a host whose network is the admission (a fleet's
+  private network): then the gate's confidentiality is the network's.
+  The host is a landlord: it can drop or
   delay, never forge or misfile undetectably.
 - Reads are gated per repo by the **doorman**. Native peers: WireGuard
   cryptokey identity. The tunnel key is not a pen and has no DID: it is an

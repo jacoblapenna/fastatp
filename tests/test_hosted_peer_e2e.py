@@ -170,6 +170,7 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
     new_pen = crypto.decode_ecdsa_did_key(report["new_pen_did"])
     slug = twin.rsplit(":", 1)[-1]
     head = DIDDocument.from_json_dict(builder.chain_store[slug]["chain"][-1]["document"])
+    assert head.id == twin  # the slug's chain is this twin's, not a namesake's
     head_pen = crypto.encode_did_key(head.get_verification_method().public_key())
     assert head_pen == report["new_pen_did"]
     # the new pen pulled the repo as its owner BEFORE it had signed anything:

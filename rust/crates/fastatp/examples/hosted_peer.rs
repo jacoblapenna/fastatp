@@ -46,15 +46,37 @@ use fastatp::authz::live_delegations;
 use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::repo::Repo;
 use fastatp::server::{
-    AcceptPush, BrowserAssets, BrowserGate, DidServer, Documents, PeerServer, Push, RepoIntake,
+    AcceptPush, BrowserAssets, BrowserGate, DidServer, DidSource, Documents, PeerServer, Push,
+    RepoIntake,
 };
 use fastatp::storage::Storage;
 use fastatp::BoxFuture;
 use tokio::net::TcpListener;
 
 /// The builder's rule: an identity on this shelf, or a device that an
-/// identity hosted here delegates to.
-struct Ours(Arc<OnceLock<PeerServer>>);
+/// identity on this shelf delegates to. Only an identity's own repo speaks
+/// for it: a device's repo is hosted here too, and what it delegates
+/// admits nobody.
+struct Ours {
+    server: Arc<OnceLock<PeerServer>>,
+    shelf: Arc<Documents>,
+}
+
+impl Ours {
+    /// `did` is an identity on this shelf: its chain's head names it.
+    async fn shelved(&self, did: &str) -> bool {
+        let Some(slug) = did
+            .strip_prefix("did:web:")
+            .and_then(|rest| rest.rsplit(':').next())
+        else {
+            return false;
+        };
+        match self.shelf.chain(slug).await {
+            Ok(Some(chain)) => chain.head().get("id").and_then(|id| id.as_str()) == Some(did),
+            _ => false,
+        }
+    }
+}
 
 impl AcceptPush for Ours {
     fn accept<'a>(&'a self, push: &'a Push) -> BoxFuture<'a, bool> {
@@ -62,13 +84,16 @@ impl AcceptPush for Ours {
             if push.shelved {
                 return true;
             }
-            let Some(server) = self.0.get() else {
+            let Some(server) = self.server.get() else {
                 return false;
             };
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_micros() as i64);
             for did in server.hosts() {
+                if !self.shelved(&did).await {
+                    continue;
+                }
                 let Some(handle) = server.hosted(&did).await else {
                     continue;
                 };
@@ -95,7 +120,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // the rule reads the server it is installed on, made just below
     let server = Arc::new(OnceLock::new());
-    let intake = RepoIntake::new(shelved).accept(Ours(server.clone()));
+    let intake = RepoIntake::new(shelved.clone()).accept(Ours {
+        server: server.clone(),
+        shelf: shelved,
+    });
 
     // the peer server's own repo is the builder's, signed by the builder
     let pen = Signer::generate(SIGNING_ALGORITHM);
