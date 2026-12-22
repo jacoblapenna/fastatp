@@ -61,7 +61,9 @@ A "login system" fuses three things FastATP keeps apart:
    A bare Raspberry Pi and other IoT boards, many laptops, and most cloud
    instances have no key storage of their own, and a cloud instance cannot
    take a YubiKey, so FastATP also ships a software pen, and it is the
-   quickstart and today's default. A software pen works like any other
+   quickstart and today's default for a native peer. (A browser pen is
+   different: a non-extractable WebCrypto key, which the browser will not
+   export; see below.) A native software pen works like any other
    secret on disk (an `.env` file, say): it is a key in the process and a
    file on the machine, so an administrator of that machine can read it
    out, with `crypto.private_key_bytes` or by copying the file, and file

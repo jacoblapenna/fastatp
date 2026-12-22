@@ -67,7 +67,7 @@ recovery authority, and single-use: a rotation spends it and prints the next
 one). The signing pen is a software key in `./state/`: nothing sends it
 anywhere, but like any secret on disk it is readable by whoever administers
 the machine, so set the folder's permissions accordingly. A hardware key is
-the stronger choice where the machine has one (`docs/HOSTED-PEERS.md`).
+the stronger choice where the machine has one ([docs/HOSTED-PEERS.md](../../docs/HOSTED-PEERS.md)).
 
 The peer (step 3) serves the identity's documents itself. To host them
 elsewhere instead, export them. `bootstrap_identity.py` mints only when
