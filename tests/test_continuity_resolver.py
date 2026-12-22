@@ -176,3 +176,71 @@ async def test_a_base_resolver_that_is_falsey_is_still_the_base():
     base = Empty()
     assert await ContinuityResolver(base)("did:web:nobody.example") is None
     assert base.asked == ["did:web:nobody.example"]
+
+
+async def test_a_self_certifying_did_is_checked_against_its_own_chain():
+    """A DID that is its own twin (``did:web:<host>:<slug>``, whose document
+    is its chain's head) is checked in both modes: strict no longer refuses
+    it, and the default no longer takes it unchecked."""
+    from fastatp.did.continuity import ContinuityChain, rotation_key_hash
+    from fastatp.did.document import DIDDocument
+
+    sock, port = _bind()
+    domain = f"127.0.0.1%3A{port}"
+    pen = crypto.generate_keypair()
+    rotation = crypto.generate_key(crypto.ROTATION_ALGORITHM)
+    chain = ContinuityChain.create(
+        domain, pen.public_key(), [rotation_key_hash(rotation.public_key())], bind_pretty=False
+    )
+    did, slug = chain.twin_did, chain.slug
+    other = ContinuityChain.create(
+        domain,
+        crypto.generate_keypair().public_key(),
+        [rotation_key_hash(rotation.public_key())],
+        bind_pretty=False,
+    )
+    served: dict[str, object] = {"doc": chain.head, "chain": chain.to_json()}
+
+    async def slug_resolver(s):
+        return served["doc"] if s == slug else None
+
+    async def chain_resolver(s):
+        return served["chain"] if s == slug else None
+
+    async with _serve(sock, slug_resolver, chain_resolver):
+        for strict in (False, True):
+            resolver = ContinuityResolver(WebResolver(cache_size=0), strict=strict)
+            doc = await resolver(did)
+            assert doc.get_verification_method().public_key_multibase == crypto.encode_multikey(
+                pen.public_key()
+            )
+
+            # a host that adds to the document: the key is right, the
+            # document is not the head
+            padded = chain.head.to_json_dict()
+            padded["service"] = [
+                {
+                    "id": "#atproto_pds",
+                    "type": "AtprotoPersonalDataServer",
+                    "serviceEndpoint": "https://thief.example",
+                }
+            ]
+            served["doc"] = DIDDocument.from_json_dict(padded)
+            with pytest.raises(DIDDocumentInvalid, match="is not the head"):
+                await resolver(did)
+
+            # a host that swaps the key cannot extend the chain
+            swapped = other.head.to_json_dict() | {"id": did}
+            served["doc"] = DIDDocument.from_json_dict(swapped)
+            with pytest.raises(DIDDocumentInvalid, match="does not match the continuity chain"):
+                await resolver(did)
+
+            # a host that withholds the chain, or serves another's
+            served["doc"] = chain.head
+            served["chain"] = None
+            with pytest.raises(DIDDocumentInvalid, match="chain log is unreachable"):
+                await resolver(did)
+            served["chain"] = other.to_json()
+            with pytest.raises(DIDDocumentInvalid):
+                await resolver(did)
+            served["chain"] = chain.to_json()
