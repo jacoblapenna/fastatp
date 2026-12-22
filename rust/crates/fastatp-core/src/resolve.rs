@@ -413,18 +413,22 @@ pub fn self_certifying(did: &str) -> bool {
 
 /// What a continuity resolver does with a document it resolved: `Ok(None)`
 /// accepts it as a plain `did:web`, `Ok(Some(twin))` says fetch that twin's
-/// chain and call [`check_twin`]. A document that advertises no twin and
-/// is served for a [`self_certifying`] DID is its own twin: the answer is
-/// the DID itself. With `strict`, any other document with no twin is
+/// chain and call [`check_twin`]. A document served for a
+/// [`self_certifying`] DID is its own twin, whatever it advertises: the
+/// answer is the DID itself. With `strict`, any other document with no twin is
 /// refused.
 pub fn twin_to_check(
     did: &str,
     document: &Value,
     strict: bool,
 ) -> Result<Option<String>, ResolveError> {
+    // a self-certifying DID is asked first: an alias its host adds under
+    // it must not send the check to some other chain
+    if self_certifying(did) {
+        return Ok(Some(did.to_owned()));
+    }
     match advertised_twin(did, document) {
         Some(twin) => Ok(Some(twin)),
-        None if self_certifying(did) => Ok(Some(did.to_owned())),
         None if strict => Err(ResolveError::NoTwin(did.to_owned())),
         None => Ok(None),
     }
@@ -671,6 +675,24 @@ mod tests {
             &slug[1..]
         )));
         assert!(!self_certifying(&format!("did:plc:{slug}")));
+    }
+
+    #[test]
+    fn a_self_certifying_did_is_its_own_twin_whatever_it_advertises() {
+        let slug = "abcdefghijklmnopqrstuvwxyz234567";
+        let did = format!("did:web:a.example:{slug}");
+        let alias = format!("{did}:{slug}");
+        let document = Value::map(vec![(
+            "alsoKnownAs",
+            Value::Array(vec![Value::from(alias.as_str())]),
+        )]);
+        assert_eq!(advertised_twin(&did, &document), Some(alias));
+        for strict in [false, true] {
+            assert_eq!(
+                twin_to_check(&did, &document, strict).unwrap(),
+                Some(did.clone())
+            );
+        }
     }
 
     #[test]
