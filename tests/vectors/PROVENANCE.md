@@ -23,7 +23,9 @@ vectors in `atproto-interop-tests` yet. These two files are copied from
 <https://github.com/bluesky-social/indigo>
 (`atproto/syntax/testdata/`), commit
 `dfe75de24545a67970a36858d9bc452dead9eb0c` (2026-12-21), dual MIT /
-Apache-2.0. Replace them with the interop repo's own when it has them.
+Apache-2.0 (Bluesky Social PBC, @whyrusleeping, and Contributors); the
+licence texts are beside them in `syntax/indigo-license/`. Replace the
+files with the interop repo's own when it has them.
 
 ## `plc/` — did:plc audit-log conformance vectors
 

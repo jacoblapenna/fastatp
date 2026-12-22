@@ -1,5 +1,5 @@
 //! The Lexicon string formats and the grapheme count behind
-//! `maxGraphemes`: did, handle, at-identifier, nsid, tid, record-key, uri,
+//! `maxGraphemes`: did, handle, at-identifier, nsid, tid, record-key, space-ref, uri,
 //! datetime, language, cid and at-uri.
 //!
 //! Each check answers `Ok(())` or the reason the string is not of that
@@ -106,7 +106,7 @@ pub fn at_identifier(v: &str) -> Check {
     }
 }
 
-// --- nsid, tid, record-key, uri, cid --------------------------------------------
+// --- nsid, tid, record-key, space-ref, uri, cid --------------------------------------------
 
 /// A reversed domain and a name: `com.example.thing`.
 pub fn nsid(v: &str) -> Check {
