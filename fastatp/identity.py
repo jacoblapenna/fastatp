@@ -281,6 +281,12 @@ class Identity:
         ``pds_endpoint`` names where the repo is served."""
         if self.domain is None or self.chain is None:
             raise IdentityError("a did:key identity has no did:web pretty document")
+        if self.did != f"did:web:{self.domain}":
+            raise IdentityError(
+                f"{self.did} is the identity's only DID: there is no did:web:<domain> "
+                "document beside it. Its document is the head of its chain "
+                "(twin_document), served by its shelf"
+            )
         return build_pretty(
             self.domain,
             self.signer.public_key,
@@ -293,6 +299,15 @@ class Identity:
         if self.chain is None:
             raise IdentityError("a did:key identity has no continuity twin")
         return self.chain.head
+
+    async def shelve_to(self, shelf: str, *, timeout: float = 10.0) -> None:
+        """Send this identity's chain to the shelf at ``shelf``, the origin of
+        the host that serves its documents (``ContinuityChain.shelve_to``).
+        Call it again after :meth:`rotate`: a rotation reaches the shelf as
+        the longer chain, and ``rotate`` does not send it."""
+        if self.chain is None:
+            raise IdentityError("a did:key identity has no continuity chain to shelve")
+        await self.chain.shelve_to(shelf, timeout=timeout)
 
     # --- rotation -------------------------------------------------------------
 
@@ -314,7 +329,11 @@ class Identity:
         (``generate_key(ROTATION_ALGORITHM)``), so a crash can never leave an
         identity no key can rotate. Every check runs before anything changes.
         ``new_signing_key`` may be a :class:`Signer`: an identity can rotate
-        onto a hardware pen, or off one."""
+        onto a hardware pen, or off one.
+
+        Rotating sends nothing. Where a shelf serves this identity's chain,
+        send it the longer one afterwards (:meth:`shelve_to`): until then
+        the shelf serves the old key."""
         if self.chain is None or self.domain is None:
             raise IdentityError(
                 "only a did:web identity rotates; a did:key's name IS its key "
@@ -439,6 +458,7 @@ class Identity:
         signer: Signer | None = None,
         storage: Storage | None = None,
         algorithm: str | None = None,
+        shelved: bool = False,
     ) -> Identity:
         """Stand up a durable peer: mint on the first call, load on every
         later one. ``signer`` puts the pen in hardware: it is used in place of
@@ -454,7 +474,17 @@ class Identity:
         is what atproto verifies. A post-quantum pen signs a repo atproto
         does not read, and that only peers which chose to accept its
         algorithm will; it needs a ``domain``, because its ``did:key`` is
-        longer than a DID may be. A pen that is given decides its own."""
+        longer than a DID may be. A pen that is given decides its own.
+
+        ``shelved`` mints the identity under its slug alone: its DID is
+        ``did:web:<domain>:<slug>``, the name a shelf at ``domain`` serves it
+        by, and there is no ``did:web:<domain>`` beside it. This is the
+        identity of a peer whose domain is someone else's: a device in a
+        fleet, a user of an app. The slug is a hash of the chain's first
+        page, so the DID is self-certifying and ``ContinuityResolver``
+        checks its document against its chain. The state directory,
+        ``rotate`` and ``recover`` are the same. Like ``domain``, it decides
+        what is minted and is ignored on a load."""
         sdir = Path(state_dir) if state_dir is not None else None
         if algorithm is not None:
             if curve is not None and _algorithm_name(curve) != _algorithm_name(algorithm):
@@ -464,6 +494,9 @@ class Identity:
             curve = algorithm
 
         if domain is None:
+            if shelved and not (sdir is not None and (sdir / _META).exists()):
+                # only a mint is refused: a load ignores it, as it does the domain
+                raise IdentityError("a shelved identity needs a domain")
             return await cls._bootstrap_did_key(sdir, curve, signer, storage)
 
         if sdir is None:
@@ -483,6 +516,7 @@ class Identity:
                 curve,
                 signing_key=signer,
                 storage=storage,
+                shelved=shelved,
             )
 
         if (sdir / _META).exists():
@@ -496,6 +530,7 @@ class Identity:
             curve,
             signing_key=signer,
             storage=storage,
+            shelved=shelved,
         )
 
     @classmethod
@@ -712,6 +747,7 @@ class Identity:
         *,
         signing_key: AnyPrivateKey | Signer | None = None,  # imported or hardware; else minted
         storage: Storage | None = None,
+        shelved: bool = False,
     ) -> Identity:
         pen: AnyPrivateKey | Signer = signing_key if signing_key is not None else _mint_pen(curve)
         signing = as_signer(pen)
@@ -725,8 +761,8 @@ class Identity:
             rotation_private = generate_key(ROTATION_ALGORITHM)
             hashes = [rotation_key_hash(rotation_private.public_key())]
 
-        chain = ContinuityChain.create(domain, signing.public_key, hashes)
-        did = f"did:web:{domain}"
+        chain = ContinuityChain.create(domain, signing.public_key, hashes, bind_pretty=not shelved)
+        did = chain.twin_did if shelved else f"did:web:{domain}"
 
         kept = _storage_for(sdir, storage)
         if sdir is None:  # ephemeral_ok test mode: mint in memory, persist nothing

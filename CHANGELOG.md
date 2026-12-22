@@ -38,6 +38,34 @@ To upgrade safely within one minor line, pin with `~=`, for example
   speaks for nobody. Rust used to take a null as the field being absent,
   and a wrong-typed `scope` or `note` as absent too, so the two languages
   could disagree on whether a pen was vouched for.
+- The Lexicon string format `space-ref`, which atproto added on
+  2026-11-30 for references to its permissioned spaces
+  (`at:space/<did>/<nsid>/<key>`): `fastatp.lex.types.SpaceRef` and
+  `validate_space_ref` in Python, `syntax::space_ref` in the Rust core,
+  and `format: "space-ref"` in a lexicon document. Without it the
+  protocol's own newer lexicons (`com.atproto.space.*`) could not be
+  read. This is the string's syntax only; FastATP does not implement
+  spaces.
+- An identity can be minted under its slug alone: `Identity.bootstrap(
+  domain=..., shelved=True)` in Python and `IdentityBuilder::shelved(true)`
+  in Rust. Its DID is `did:web:<domain>:<slug>`, the name a shelf at that
+  domain serves it by, with no `did:web:<domain>` beside it: the identity
+  of a peer on someone else's domain, such as a device in a fleet or a
+  user of an app. It keeps the state directory, `rotate` and `recover` of
+  any other identity. Until now such an identity was put together by hand
+  from a chain, a pen and a repo, and rotated by hand. Asking it for the
+  `did:web:<domain>` document is refused (`IdentityError`; Rust
+  `IdentityError::Shelved`): its one document is its chain's head.
+- A peer sends its continuity chain to the shelf that serves it with one
+  call: Python `ContinuityChain.shelve_to(origin)` and
+  `Identity.shelve_to(origin)`, Rust `did::shelve_chain(origin, &chain)`
+  and `Identity::shelve_to(origin)` (with the `http` feature). A rotation
+  is shelved the same way, as the longer chain; `rotate` sends nothing,
+  and now says so. The shelf's own refusal comes back typed, with its
+  name and status (Python `ShelfRefused`, Rust
+  `did::ShelveError::Refused`), and a chain that reached no shelf is told
+  apart from one a shelf refused (`ShelfUnreachable`,
+  `ShelveError::Failed`). The device-fleet example uses it.
 - An app follows the devices it delegates to, for as long as it does:
   Rust `PeerApp::follow_delegates` and Python
   `PeerApp.follow_delegates()`. Adding a device is writing a delegation
@@ -190,6 +218,18 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- The continuity resolver checks a self-certifying DID against its own
+  chain, in both languages. A `did:web:<host>:<slug>` whose slug has the
+  shape of a continuity slug, and whose document advertises no twin, is
+  its own twin: the resolver fetches the chain beside the document,
+  verifies it, and takes the document only if it is that chain's head,
+  whole. Before, strict mode refused such a DID outright and the default
+  took its document unchecked, so the host serving it could swap its key
+  or add a service to it. Such a DID with no chain beside it is now
+  refused in every mode. A new refusal, `ResolveError::NotChainHead` in
+  Rust and a `DIDDocumentInvalid` in Python, says a served document is
+  not its chain's head. The device-fleet example drops its own check and
+  uses the resolver.
 - A Python delegation walk that reached a `RepoMirror` failed with
   `AttributeError`: the mirror had no `list_records`, though the walk's
   docs said one could stand in for a repo. It has one now.

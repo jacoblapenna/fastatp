@@ -167,6 +167,13 @@ pub enum IdentityError {
          new did:key, which is a new identity)"
     )]
     NotDidWeb,
+    /// The `did:web:<domain>` document was asked of an identity minted
+    /// under its slug alone: it has no such DID.
+    #[error(
+        "{0} is the identity's only DID: there is no did:web:<domain> document beside it. \
+         Its document is the head of its chain (twin_document), served by its shelf"
+    )]
+    Shelved(String),
     /// An operation needed a field the builder was not given.
     #[error("{0}")]
     Missing(&'static str),
@@ -426,6 +433,7 @@ pub struct IdentityBuilder {
     domain: Option<String>,
     state_dir: Option<PathBuf>,
     ephemeral_ok: bool,
+    shelved: bool,
     next_rotation_keys: Option<Vec<String>>,
     persist_rotation_key: bool,
     algorithm: Option<Algorithm>,
@@ -502,6 +510,24 @@ impl IdentityBuilder {
         self
     }
 
+    /// Mint the identity under its slug alone: its DID is
+    /// `did:web:<domain>:<slug>`, the name a shelf at `domain` serves it
+    /// by, and there is no `did:web:<domain>` beside it. This is the
+    /// identity of a peer whose domain is someone else's: a device in a
+    /// fleet, a user of an app. The slug is a hash of the chain's first
+    /// page, so the DID is self-certifying and
+    /// [`ContinuityResolver`](crate::resolver::ContinuityResolver) checks
+    /// its document against its chain. Everything else is the same: the
+    /// state directory, [`rotate`](Identity::rotate) and
+    /// [`recover`](Self::recover).
+    ///
+    /// It decides what is minted and is ignored on a load, as the domain
+    /// is: the state directory says which kind lives there.
+    pub fn shelved(mut self, shelved: bool) -> Self {
+        self.shelved = shelved;
+        self
+    }
+
     /// Keep the repo in the builder's own database. It must be given again
     /// on every load; without it the repo lives in the state directory's
     /// SQLite.
@@ -514,6 +540,11 @@ impl IdentityBuilder {
     /// one.
     pub async fn bootstrap(self) -> Result<Identity, IdentityError> {
         let Some(domain) = self.domain.clone() else {
+            // only a mint is refused: a load ignores it, as it does the domain
+            let loads = matches!(&self.state_dir, Some(sdir) if sdir.join(META).exists());
+            if self.shelved && !loads {
+                return Err(IdentityError::Missing("a shelved identity needs a domain"));
+            }
             return self.bootstrap_did_key().await;
         };
         let Some(sdir) = self.state_dir.clone() else {
@@ -778,8 +809,11 @@ impl IdentityBuilder {
                 vec![hash]
             }
         };
-        let chain = Chain::create(domain, &signer.multikey(), &hashes, true)?;
-        let did = format!("did:web:{domain}");
+        let chain = Chain::create(domain, &signer.multikey(), &hashes, !self.shelved)?;
+        let did = match self.shelved {
+            true => chain.twin_did()?,
+            false => format!("did:web:{domain}"),
+        };
         let storage = storage_for(sdir, self.storage)?;
         let repo = Repo::create(&*did, signer.clone(), storage).await?;
         if let Some(sdir) = sdir {
@@ -1032,6 +1066,17 @@ impl Identity {
         self.chain.as_ref()
     }
 
+    /// Send this identity's chain to the shelf at `shelf`, the origin of
+    /// the host that serves its documents
+    /// ([`shelve_chain`](crate::did::shelve_chain)). Call it again after
+    /// [`rotate`](Self::rotate): a rotation reaches the shelf as the
+    /// longer chain, and `rotate` does not send it.
+    #[cfg(feature = "http")]
+    pub async fn shelve_to(&self, shelf: &str) -> Result<(), crate::did::ShelveError> {
+        let chain = self.chain().ok_or(crate::did::ShelveError::NoChain)?;
+        crate::did::shelve_chain(shelf, chain).await
+    }
+
     /// Where the identity's files live, when it has anywhere.
     pub fn state_dir(&self) -> Option<&Path> {
         self.state_dir.as_deref()
@@ -1068,13 +1113,19 @@ impl Identity {
     /// a rotation, because the signing key in it is the one held now.
     pub fn document_builder(&self) -> Result<DocumentBuilder, IdentityError> {
         let (domain, chain) = self.web()?;
+        let pretty = format!("did:web:{domain}");
+        if self.did != pretty {
+            return Err(IdentityError::Shelved(self.did.clone()));
+        }
         Ok(
-            DocumentBuilder::with_multikey(format!("did:web:{domain}"), self.signer.multikey())
+            DocumentBuilder::with_multikey(pretty, self.signer.multikey())
                 .also_known_as([chain.twin_did()?]),
         )
     }
 
-    /// The twin's current document: the head of the continuity chain.
+    /// The twin's current document: the head of the continuity chain. For
+    /// a [`shelved`](IdentityBuilder::shelved) identity this is its one
+    /// document, the one its shelf serves.
     pub fn twin_document(&self) -> Result<&Value, IdentityError> {
         Ok(self.web()?.1.head())
     }
@@ -1098,6 +1149,10 @@ impl Identity {
     /// on the new pen and the head still under the old key: the repo reads
     /// as before, and the next commit, or `repo_mut().recommit()`, signs
     /// under the new one.
+    ///
+    /// Rotating sends nothing. Where a shelf serves this identity's chain,
+    /// send it the longer one afterwards (`shelve_to`, with the `http`
+    /// feature): until then the shelf serves the old key.
     pub async fn rotate(
         &mut self,
         new_signer: Signer,
