@@ -1745,6 +1745,8 @@ class PeerApp:
         Acting on a request from a delegated device is one ``on`` and one
         ``if``; what a request means and what to write is the handler's::
 
+            from fastatp.tid import generate_tid
+
             @app.on(Request)
             async def on_request(request: Request, mail: Envelope) -> None:
                 if await app.speaks_for(mail.issuer_did, app.did):
