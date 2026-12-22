@@ -27,6 +27,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
   from a chain, a pen and a repo, and rotated by hand. Asking it for the
   `did:web:<domain>` document is refused (`IdentityError`; Rust
   `IdentityError::Shelved`): its one document is its chain's head.
+- A peer sends its continuity chain to the shelf that serves it with one
+  call: Python `ContinuityChain.shelve_to(origin)` and
+  `Identity.shelve_to(origin)`, Rust `did::shelve_chain(origin, &chain)`
+  and `Identity::shelve_to(origin)` (with the `http` feature). A rotation
+  is shelved the same way, as the longer chain; `rotate` sends nothing,
+  and now says so. The shelf's own refusal comes back typed, with its
+  name and status (Python `ShelfRefused`, Rust
+  `did::ShelveError::Refused`), and a chain that reached no shelf is told
+  apart from one a shelf refused (`ShelfUnreachable`,
+  `ShelveError::Failed`). The device-fleet example uses it.
 - An app follows the devices it delegates to, for as long as it does:
   Rust `PeerApp::follow_delegates` and Python
   `PeerApp.follow_delegates()`. Adding a device is writing a delegation

@@ -1066,6 +1066,17 @@ impl Identity {
         self.chain.as_ref()
     }
 
+    /// Send this identity's chain to the shelf at `shelf`, the origin of
+    /// the host that serves its documents
+    /// ([`shelve_chain`](crate::did::shelve_chain)). Call it again after
+    /// [`rotate`](Self::rotate): a rotation reaches the shelf as the
+    /// longer chain, and `rotate` does not send it.
+    #[cfg(feature = "http")]
+    pub async fn shelve_to(&self, shelf: &str) -> Result<(), crate::did::ShelveError> {
+        let chain = self.chain().ok_or(crate::did::ShelveError::NoChain)?;
+        crate::did::shelve_chain(shelf, chain).await
+    }
+
     /// Where the identity's files live, when it has anywhere.
     pub fn state_dir(&self) -> Option<&Path> {
         self.state_dir.as_deref()
@@ -1138,6 +1149,10 @@ impl Identity {
     /// on the new pen and the head still under the old key: the repo reads
     /// as before, and the next commit, or `repo_mut().recommit()`, signs
     /// under the new one.
+    ///
+    /// Rotating sends nothing. Where a shelf serves this identity's chain,
+    /// send it the longer one afterwards (`shelve_to`, with the `http`
+    /// feature): until then the shelf serves the old key.
     pub async fn rotate(
         &mut self,
         new_signer: Signer,

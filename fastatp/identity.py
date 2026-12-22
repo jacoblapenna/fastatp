@@ -300,6 +300,15 @@ class Identity:
             raise IdentityError("a did:key identity has no continuity twin")
         return self.chain.head
 
+    async def shelve_to(self, shelf: str, *, timeout: float = 10.0) -> None:
+        """Send this identity's chain to the shelf at ``shelf``, the origin of
+        the host that serves its documents (``ContinuityChain.shelve_to``).
+        Call it again after :meth:`rotate`: a rotation reaches the shelf as
+        the longer chain, and ``rotate`` does not send it."""
+        if self.chain is None:
+            raise IdentityError("a did:key identity has no continuity chain to shelve")
+        await self.chain.shelve_to(shelf, timeout=timeout)
+
     # --- rotation -------------------------------------------------------------
 
     async def rotate(
@@ -320,7 +329,11 @@ class Identity:
         (``generate_key(ROTATION_ALGORITHM)``), so a crash can never leave an
         identity no key can rotate. Every check runs before anything changes.
         ``new_signing_key`` may be a :class:`Signer`: an identity can rotate
-        onto a hardware pen, or off one."""
+        onto a hardware pen, or off one.
+
+        Rotating sends nothing. Where a shelf serves this identity's chain,
+        send it the longer one afterwards (:meth:`shelve_to`): until then
+        the shelf serves the old key."""
         if self.chain is None or self.domain is None:
             raise IdentityError(
                 "only a did:web identity rotates; a did:key's name IS its key "
