@@ -540,6 +540,48 @@ signature carries authority, not the board's). The framework ships `on` /
 `emit` / `admit` / `advertise` / `publish_schemas`; the board, the `Listing`
 lexicon, and the admission policy are the developer's.
 
+## Many devices, one repo: the phone asks, the Pi signs
+
+A repo has one signing key, and its pen never leaves the device it was
+minted on. So a person with a phone and a Pi does not hand the Pi's pen to
+the phone: the phone writes a request record in its own repo, the Pi's app
+follows the phone, and the Pi writes what was asked into its own repo when
+the phone speaks for it. "Speaks for" is a delegation record the Pi keeps
+in its own repo (`authz.Delegation`, subject the phone's DID), and deleting
+it shuts the phone out at its next request: absence is revocation.
+
+The handler is one `on` and one `if`. What a request means and what to
+write is the builder's; the library only answers who speaks for whom, from
+the delegation records present right now in the repos the app holds (the
+ones its server hosts and the copies it follows). Writing the note under
+the request's own key keeps who asked beside what was written.
+
+<!-- example: delegated_request -->
+```python
+@app.on(Request)
+async def on_request(request: Request, mail: Envelope) -> None:
+    if await app.speaks_for(mail.issuer_did, app.did):
+        note = Note(text=request.text, asked_by=mail.issuer_did)
+        await app.emit(Note.nsid, mail.rkey, note)
+```
+
+```rust
+let pi = app.clone();
+app.on_record(move |request: Request, mail: Envelope| {
+    let pi = pi.clone();
+    async move {
+        if pi.speaks_for(&mail.issuer_did, &pi.did()).await {
+            let note = Note {
+                text: request.text,
+                asked_by: mail.issuer_did.clone(),
+            };
+            pi.emit(Note::NSID, &mail.rkey, note.to_value()?).await?;
+        }
+        Ok(())
+    }
+});
+```
+
 ## The private-response pattern (ephemeral channels, no encryption)
 
 Private replies without encryption and without accounts. The firehose is a

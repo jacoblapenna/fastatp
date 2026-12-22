@@ -79,8 +79,9 @@ use tokio::sync::{mpsc, oneshot, watch, Notify, Semaphore};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use crate::authz::{
-    Attestation, AuthzError, Capability, Grant, Reconciler, Revocation, WireGuardInterface,
-    WireGuardPeer, ATTESTATION_COLLECTION,
+    live_delegations_in, walk_delegation_chain, Attestation, AuthzError, Capability, Delegation,
+    DelegationSource, Grant, Reconciler, Revocation, WireGuardInterface, WireGuardPeer,
+    ATTESTATION_COLLECTION,
 };
 use crate::cid::Cid;
 use crate::crypto::{AcceptedAlgorithms, Signer, SIGNING_ALGORITHM};
@@ -2200,6 +2201,42 @@ impl PeerApp {
         Some(MirrorRead(mirror.read_arc().await))
     }
 
+    /// Whether `writer` speaks for `did` now: an unbroken chain of
+    /// delegation records, each present right now in its delegator's repo,
+    /// runs from `did` down to `writer`. `did` speaks for itself.
+    ///
+    /// The repos read are the ones this app holds: those its server hosts
+    /// and the copies of the producers it follows. A delegator whose repo
+    /// it holds neither way breaks the chain, as a deleted record does, so
+    /// a device whose delegation was deleted is refused at its next ask.
+    ///
+    /// Acting on a request from a delegated device is one `on` and one
+    /// `if`; what a request means and what to write is the handler's:
+    ///
+    /// ```no_run
+    /// # use fastatp::app::PeerApp;
+    /// # use fastatp::dagcbor::Value;
+    /// # fn register(app: &PeerApp) {
+    /// let pi = app.clone();
+    /// app.on("com.example.request", move |mail| {
+    ///     let pi = pi.clone();
+    ///     async move {
+    ///         if pi.speaks_for(&mail.issuer_did, &pi.did()).await {
+    ///             let text = mail.record.get("text").cloned().unwrap_or(Value::Null);
+    ///             let note = Value::map(vec![("text", text), ("asked_by", Value::from(mail.issuer_did.as_str()))]);
+    ///             pi.emit("com.example.note", &mail.rkey, note).await?;
+    ///         }
+    ///         Ok(())
+    ///     }
+    /// });
+    /// # }
+    /// ```
+    pub async fn speaks_for(&self, writer: &str, did: &str) -> bool {
+        walk_delegation_chain(writer, did, &HeldRepos(self), now_micros())
+            .await
+            .is_some()
+    }
+
     async fn follow_from(
         &self,
         producer_did: &str,
@@ -2661,6 +2698,27 @@ impl DeprecatedKeyHandler for AskApp {
 /// [`PeerApp::mirror`]. It derefs to the [`RepoMirror`], so everything
 /// it offers to read is here; nothing can change it. The follow applies
 /// no frame while one is held.
+/// The repos an app holds, as a delegation walk reads them: the ones its
+/// server hosts, then the copies it follows.
+struct HeldRepos<'a>(&'a PeerApp);
+
+impl DelegationSource for HeldRepos<'_> {
+    fn delegations<'a>(
+        &'a self,
+        did: &'a str,
+        now_micros: i64,
+    ) -> BoxFuture<'a, Option<Vec<(String, Delegation)>>> {
+        Box::pin(async move {
+            if let Some(handle) = self.0.server().hosted(did).await {
+                let repo = handle.repo().await;
+                return Some(live_delegations_in(&*repo, now_micros, Some(did)));
+            }
+            let mirror = self.0.mirror(did).await?;
+            Some(live_delegations_in(&*mirror, now_micros, Some(did)))
+        })
+    }
+}
+
 pub struct MirrorRead(async_lock::RwLockReadGuardArc<RepoMirror>);
 
 impl std::ops::Deref for MirrorRead {

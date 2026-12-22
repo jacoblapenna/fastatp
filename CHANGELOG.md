@@ -17,6 +17,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A handler can ask whether a record's writer speaks for an identity:
+  Rust `PeerApp::speaks_for` and Python `PeerApp.speaks_for(writer, did)`
+  walk the delegation records present right now in the repos the app
+  holds, the ones its server hosts and the copies it follows. So "the
+  phone asks, the Pi signs" is one `on` and one `if`: the Pi's handler
+  writes what a delegated device asks into the Pi's own repo, and
+  deleting the delegation shuts the device out at its next request.
+  `docs/PEERAPP.md` shows it in both languages. A followed copy lists a
+  collection's records as a repo does: Rust `RepoMirror::list_records`
+  and Python `RepoMirror.list_records`.
 - A peer server answers the two routes a relay asks a host for. Every
   repo answers `com.atproto.sync.getRepoStatus`: whether it is active
   here, as its last `#account` frame said, the reason when not, and its
@@ -72,6 +82,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A Python delegation walk that reached a `RepoMirror` failed with
+  `AttributeError`: the mirror had no `list_records`, though the walk's
+  docs said one could stand in for a repo. It has one now.
 - A Python `WebSocketFrameSource` that failed to reach its producer
   more than about a thousand times in a row (some eighteen hours at the
   default 64 s ceiling) crashed with `OverflowError` working out its
