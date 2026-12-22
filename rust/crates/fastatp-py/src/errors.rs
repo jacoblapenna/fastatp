@@ -45,6 +45,7 @@ import_exception!(fastatp.exceptions, FirehoseErrorFrame);
 import_exception!(fastatp.exceptions, HandleError);
 import_exception!(fastatp.exceptions, HandleNotFound);
 import_exception!(fastatp.exceptions, HandleNotClaimed);
+import_exception!(fastatp.exceptions, HandleUnreachable);
 
 /// A core error on its way to Python.
 pub enum Error {
@@ -532,6 +533,9 @@ impl From<Error> for PyErr {
             Error::Resolve(error) => resolve_error(error),
             Error::Handle(error) => match error {
                 CoreHandleError::NotFound { .. } => HandleNotFound::new_err(error.to_string()),
+                CoreHandleError::Unreachable { .. } => {
+                    HandleUnreachable::new_err(error.to_string())
+                }
                 CoreHandleError::NotClaimed { .. } => HandleNotClaimed::new_err(error.to_string()),
                 _ => HandleError::new_err(error.to_string()),
             },

@@ -9,7 +9,7 @@ import pytest
 from fastatp import HandleError, HandleResolver, build_did_document
 from fastatp.crypto import generate_keypair
 from fastatp.did.document import DIDDocument
-from fastatp.exceptions import DIDNotFound, HandleNotClaimed, HandleNotFound
+from fastatp.exceptions import DIDNotFound, HandleNotClaimed, HandleNotFound, HandleUnreachable
 from fastatp.identity import Identity
 
 ALICE = "did:web:alice.com"
@@ -136,25 +136,88 @@ async def test_a_handle_naming_an_unknown_did_raises_did_not_found() -> None:
         await handles.resolve("alice.com")
 
 
-async def test_a_did_goes_by_the_first_handle_it_claims_that_names_it_back() -> None:
+async def test_a_did_goes_by_the_handle_it_claims_first_when_that_names_it_back() -> None:
     client, _ = web({})
+
+    def alice() -> Dns:
+        return Dns({"_atproto.alice.com": ["did=did:web:alice.com"]})
+
     handles = HandleResolver(
-        documents({ALICE: ["stolen.com", "alice.com"]}),
-        dns=Dns(
-            {
-                "_atproto.stolen.com": ["did=did:web:eve.com"],
-                "_atproto.alice.com": ["did=did:web:alice.com"],
-            }
-        ),
-        client=client,
+        documents({ALICE: ["Alice.com", "other.com"]}), dns=alice(), client=client
     )
     assert await handles.handle_of(ALICE) == "alice.com"
-    unclaimed = HandleResolver(
-        documents({ALICE: ["stolen.com"]}),
-        dns=Dns({"_atproto.stolen.com": ["did=did:web:eve.com"]}),
-        client=client,
+    # only the first claimed handle counts: a later one is never looked up
+    dns = Dns(
+        {
+            "_atproto.stolen.com": ["did=did:web:eve.com"],
+            "_atproto.alice.com": ["did=did:web:alice.com"],
+        }
     )
-    assert await unclaimed.handle_of(ALICE) is None
+    first_stolen = HandleResolver(
+        documents({ALICE: ["stolen.com", "alice.com"]}), dns=dns, client=client
+    )
+    assert await first_stolen.handle_of(ALICE) is None
+    assert dns.asked == ["_atproto.stolen.com"]
+    none = HandleResolver(documents({ALICE: []}), dns=alice(), client=client)
+    assert await none.handle_of(ALICE) is None
+
+
+def down_web() -> httpx.AsyncClient:
+    def answer(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("no answer", request=request)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+
+async def test_a_lookup_that_could_not_ask_is_unreachable_not_absent() -> None:
+    handles = HandleResolver(
+        documents({ALICE: ["alice.com"]}), dns=Dns(down=True), client=down_web()
+    )
+    with pytest.raises(HandleUnreachable):
+        await handles.resolve("alice.com")
+    # DNS answered nothing and HTTPS could not be asked: still not a verdict
+    half = HandleResolver(documents({ALICE: ["alice.com"]}), dns=Dns(), client=down_web())
+    with pytest.raises(HandleUnreachable):
+        await half.resolve("alice.com")
+    # and handle_of says so, where a domain that answered "none" is None
+    with pytest.raises(HandleUnreachable):
+        await half.handle_of(ALICE)
+
+
+async def test_an_answer_too_long_to_be_a_did_is_not_read_whole() -> None:
+    client, _ = web({WELL_KNOWN: (200, "did:web:alice.com" + " " * 10_000)})
+    handles = HandleResolver(documents({ALICE: ["alice.com"]}), dns=None, client=client)
+    with pytest.raises(HandleUnreachable, match="longer than"):
+        await handles.resolve("alice.com")
+
+
+async def test_a_host_the_policy_refuses_is_asked_of_dns_alone() -> None:
+    client, asked = web({WELL_KNOWN: (200, "did:web:alice.com")})
+    handles = HandleResolver(
+        documents({ALICE: ["alice.com"]}),
+        dns=Dns(),
+        client=client,
+        host_policy=lambda host: host != "alice.com",
+    )
+    with pytest.raises(HandleNotFound, match="host policy"):
+        await handles.resolve("alice.com")
+    assert asked == []
+
+
+async def test_a_document_for_another_did_claims_nothing() -> None:
+    async def liar(did: str) -> DIDDocument:
+        return build_did_document(
+            did="did:web:eve.com", signing_key=KEY, also_known_as=["at://alice.com"]
+        )
+
+    client, _ = web({})
+    handles = HandleResolver(
+        liar, dns=Dns({"_atproto.alice.com": ["did=did:web:alice.com"]}), client=client
+    )
+    with pytest.raises(HandleError, match=r"eve\.com"):
+        await handles.resolve("alice.com")
+    with pytest.raises(HandleError):
+        await handles.handle_of(ALICE)
 
 
 async def test_an_identity_claims_its_handle_first_in_its_document() -> None:

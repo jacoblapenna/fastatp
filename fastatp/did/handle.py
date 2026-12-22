@@ -27,7 +27,21 @@ import httpx
 
 from fastatp import _core
 from fastatp.did.resolver import DIDResolver
-from fastatp.exceptions import DIDNotFound, DIDResolutionTimeout
+from fastatp.exceptions import (
+    DIDNotFound,
+    DIDResolutionTimeout,
+    HandleError,
+    HandleUnreachable,
+)
+
+#: The most bytes of a ``.well-known/atproto-did`` answer that are read: a
+#: DID is at most 2048 characters, so a longer answer is not one.
+_MAX_BODY = 8192
+
+
+class _TooLong(Exception):
+    """An answer longer than ``_MAX_BODY``."""
+
 
 #: A DNS TXT lookup: the records at a name, each one's strings joined; an
 #: empty list for a name with none.
@@ -60,6 +74,13 @@ class HandleResolver:
     ``dns`` is the TXT lookup, :func:`system_txt` unless you pass another;
     ``None`` asks HTTPS alone. ``client`` is the HTTP client (one that does
     not follow redirects is made if none is given).
+
+    A handle is a name somebody else chose, and resolving it is a DNS
+    question and an HTTPS GET to the host it names. ``timeout`` bounds the
+    GET, and at most 8 KiB of its answer is read; a DNS lookup takes as long
+    as the system's resolver configuration allows (pass your own ``dns`` to
+    bound it otherwise). ``host_policy`` (host -> bool) says which handles
+    may be asked over HTTPS; one it refuses is asked of DNS alone.
     """
 
     def __init__(
@@ -69,11 +90,13 @@ class HandleResolver:
         dns: TxtLookup | None = system_txt,
         client: httpx.AsyncClient | None = None,
         timeout: float = 10.0,
+        host_policy: Callable[[str], bool] | None = None,
     ) -> None:
         self._resolver = resolver
         self._dns = dns
         self._client = client
         self._timeout = timeout
+        self._host_policy = host_policy
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -86,17 +109,29 @@ class HandleResolver:
             await self._client.aclose()
             self._client = None
 
+    async def _well_known(self, url: str) -> tuple[int, bytes]:
+        """The status and body of a GET, reading at most ``_MAX_BODY`` bytes."""
+        async with self._get_client().stream("GET", url, timeout=self._timeout) as response:
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body += chunk
+                if len(body) > _MAX_BODY:
+                    raise _TooLong(f"the body is longer than {_MAX_BODY} bytes")
+            return response.status_code, bytes(body)
+
     async def lookup(self, handle: str) -> str:
         """The DID the domain names for ``handle``, before the DID's
         document is asked: half the check. Use :meth:`resolve` unless you
         mean to do the other half yourself."""
         handle = _core.handle_normalize(handle)
         tried: list[str] = []
+        unreachable = False
         if self._dns is not None:
             name = _core.handle_dns_name(handle)
             try:
                 records = await self._dns(name)
             except Exception as exc:  # an unreachable DNS falls through to HTTPS
+                unreachable = True
                 tried.append(f"{name}: {exc}")
             else:
                 did = _core.handle_did_from_txt(name, records)
@@ -104,40 +139,52 @@ class HandleResolver:
                     return did
                 tried.append(f"{name} has no did= record")
         url = _core.handle_well_known_url(handle)
-        try:
-            response = await self._get_client().get(url, timeout=self._timeout)
-        except httpx.HTTPError as exc:
-            tried.append(f"{url}: {exc}")
+        if self._host_policy is not None and not self._host_policy(handle):
+            tried.append(f"{url} not asked: the host policy refuses {handle}")
         else:
-            did = _core.handle_did_from_well_known(url, response.status_code, response.content)
-            if did is not None:
-                return did
-            tried.append(f"{url} answered {response.status_code}")
-        _core.handle_not_found(handle, "; ".join(tried))
+            try:
+                status, body = await self._well_known(url)
+            except (httpx.HTTPError, _TooLong) as exc:
+                unreachable = True
+                tried.append(f"{url}: {exc}")
+            else:
+                did = _core.handle_did_from_well_known(url, status, body)
+                if did is not None:
+                    return did
+                tried.append(f"{url} answered {status}")
+        _core.handle_lookup_failed(handle, "; ".join(tried), unreachable)
 
-    async def _also_known_as(self, did: str) -> list[str]:
+    async def _document(self, did: str) -> tuple[str, list[str]]:
         document = await self._resolver(did)
         if document is None:
             raise DIDNotFound(did)
-        return list(document.also_known_as)
+        return document.id, list(document.also_known_as)
 
     async def resolve(self, handle: str) -> str:
         """The DID ``handle`` stands for: the one the domain names, and only
         if that DID's document claims the handle back."""
         handle = _core.handle_normalize(handle)
         did = await self.lookup(handle)
-        _core.handle_check_claim(await self._also_known_as(did), handle, did)
+        document_id, also_known_as = await self._document(did)
+        _core.handle_check_claim(document_id, also_known_as, handle, did)
         return did
 
     async def handle_of(self, did: str) -> str | None:
-        """The handle ``did`` goes by: the first ``at://`` name its document
-        claims whose domain names ``did`` back. ``None`` when it claims none,
-        or none that checks out."""
-        for handle in _core.handle_claimed_handles(await self._also_known_as(did)):
-            try:
-                named = await self.lookup(handle)
-            except Exception:  # a claimed handle that does not check out is skipped
-                continue
-            if named == did:
-                return handle
-        return None
+        """The handle ``did`` goes by: the one its document claims (the first
+        valid ``at://`` name in ``alsoKnownAs``; the DID spec ignores the
+        rest), when that handle's domain names ``did`` back. ``None`` when it
+        claims none, or its domain names no DID or another one. A domain that
+        could not be asked raises ``HandleUnreachable``, since it may answer
+        later."""
+        document_id, also_known_as = await self._document(did)
+        handle = _core.handle_claimed_handle(also_known_as)
+        if handle is None:
+            return None
+        _core.handle_check_claim(document_id, also_known_as, handle, did)
+        try:
+            named = await self.lookup(handle)
+        except HandleUnreachable:
+            raise
+        except HandleError:
+            return None
+        return handle if named == did else None

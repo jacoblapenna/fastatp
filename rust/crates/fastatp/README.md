@@ -113,7 +113,8 @@ built-in SQLite tables, so a device can switch from one to the other with
 no migration. Storage you bring yourself is your own format to carry.
 
 Resolvers and servers open no socket of their own. A resolver is given
-a `Fetch` (one HTTP GET), a server answers a `Request` with a `Response`,
+a `Fetch` (one HTTP GET), a handle resolver a `TxtLookup` too (one DNS
+question), a server answers a `Request` with a `Response`,
 and a firehose is a `Subscription` that hands out frames to send, so
 they run on whatever HTTP stack you have.
 

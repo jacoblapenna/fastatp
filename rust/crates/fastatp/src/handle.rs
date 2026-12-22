@@ -95,8 +95,17 @@ impl HandleError {
         )
     }
 
-    /// Whether the domain named no DID at all: the half of the check the
-    /// domain's owner did not make.
+    /// Whether DNS or HTTPS could not be asked and nothing named a DID:
+    /// not a verdict on the handle, which may resolve a moment later.
+    pub fn is_unreachable(&self) -> bool {
+        matches!(
+            self,
+            HandleError::Refused(core::HandleError::Unreachable { .. })
+        )
+    }
+
+    /// Whether the domain named no DID at all, every lookup having
+    /// answered: the half of the check the domain's owner did not make.
     pub fn is_not_found(&self) -> bool {
         matches!(
             self,
@@ -118,6 +127,9 @@ impl<T: TxtLookup + ?Sized> TxtLookup for Arc<T> {
     }
 }
 
+/// Which hosts a handle resolver may GET.
+type HostPolicy = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// From a handle to its DID, and from a DID to the handle it claims, both
 /// checked both ways.
 ///
@@ -125,17 +137,27 @@ impl<T: TxtLookup + ?Sized> TxtLookup for Arc<T> {
 /// names no DID; when the two would disagree, DNS wins, as the atproto
 /// handle spec says. Then it resolves the DID and checks that its document
 /// claims the handle.
+///
+/// A handle is a name somebody else chose, and resolving it is a DNS
+/// question and an HTTPS GET to the host it names. The time each takes is
+/// bounded by the [`Fetch`] (`HttpFetch` gives a request ten seconds and
+/// reads at most eight megabytes; `HttpFetch::with_timeout` and
+/// `max_body` tighten it) and by the [`TxtLookup`] (`SystemDns` keeps to
+/// the system's resolver configuration). To refuse some hosts, a private
+/// address or this machine, give a [`host_policy`](Self::host_policy).
 #[derive(Clone)]
 pub struct HandleResolver {
     resolver: Arc<dyn Resolver>,
     fetch: Arc<dyn Fetch>,
     dns: Option<Arc<dyn TxtLookup>>,
+    host_policy: Option<HostPolicy>,
 }
 
 impl std::fmt::Debug for HandleResolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HandleResolver")
             .field("dns", &self.dns.is_some())
+            .field("host_policy", &self.host_policy.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -149,7 +171,16 @@ impl HandleResolver {
             resolver: Arc::new(resolver),
             fetch: Arc::new(fetch),
             dns: None,
+            host_policy: None,
         }
+    }
+
+    /// Ask HTTPS only of the handles `allowed` says yes to; a handle it
+    /// refuses is asked of DNS alone. DNS is asked of the system's own
+    /// servers, so the policy does not cover it.
+    pub fn host_policy(mut self, allowed: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        self.host_policy = Some(Arc::new(allowed));
+        self
     }
 
     /// Ask DNS too, first, with `lookup`.
@@ -164,6 +195,7 @@ impl HandleResolver {
     pub async fn lookup(&self, handle: &str) -> Result<String, HandleError> {
         let handle = core::normalize(handle)?;
         let mut tried = Vec::new();
+        let mut unreachable = false;
         if let Some(dns) = &self.dns {
             let name = core::dns_name(&handle);
             match dns.txt(&name).await {
@@ -171,24 +203,34 @@ impl HandleResolver {
                     Some(did) => return Ok(did),
                     None => tried.push(format!("{name} has no did= record")),
                 },
-                Err(error) => tried.push(format!("{name}: {error}")),
+                Err(error) => {
+                    unreachable = true;
+                    tried.push(format!("{name}: {error}"));
+                }
             }
         }
         let url = core::well_known_url(&handle);
-        match self.fetch.get(&url).await {
-            Ok(response) => {
-                match core::did_from_well_known(&url, response.status, &response.body)? {
-                    Some(did) => return Ok(did),
-                    None => tried.push(format!("{url} answered {}", response.status)),
+        if self
+            .host_policy
+            .as_ref()
+            .is_some_and(|allowed| !allowed(&handle))
+        {
+            tried.push(format!("{url} not asked: the host policy refuses {handle}"));
+        } else {
+            match self.fetch.get(&url).await {
+                Ok(response) => {
+                    match core::did_from_well_known(&url, response.status, &response.body)? {
+                        Some(did) => return Ok(did),
+                        None => tried.push(format!("{url} answered {}", response.status)),
+                    }
+                }
+                Err(error) => {
+                    unreachable = true;
+                    tried.push(format!("{url}: {error}"));
                 }
             }
-            Err(error) => tried.push(format!("{url}: {error}")),
         }
-        Err(core::HandleError::NotFound {
-            handle,
-            reason: tried.join("; "),
-        }
-        .into())
+        Err(core::lookup_failed(&handle, tried.join("; "), unreachable).into())
     }
 
     /// The DID `handle` stands for: the one the domain names, and only if
@@ -201,19 +243,22 @@ impl HandleResolver {
         Ok(did)
     }
 
-    /// The handle `did` goes by: the first `at://` name its document
-    /// claims whose domain names `did` back. `None` when it claims none, or
-    /// none that checks out.
+    /// The handle `did` goes by: the one its document claims (the first
+    /// valid `at://` name in `alsoKnownAs`; the DID spec ignores the
+    /// rest), when that handle's domain names `did` back. `None` when it
+    /// claims none, or its domain names no DID or another one. A domain
+    /// that could not be asked is an error, since it may answer later.
     pub async fn handle_of(&self, did: &str) -> Result<Option<String>, HandleError> {
         let document = self.resolver.resolve(did).await?;
-        for handle in core::claimed_handles(&document) {
-            if let Ok(named) = self.lookup(&handle).await {
-                if named == did {
-                    return Ok(Some(handle));
-                }
-            }
+        let Some(handle) = core::claimed_handle(&document) else {
+            return Ok(None);
+        };
+        core::check_claim(&document, &handle, did)?;
+        match self.lookup(&handle).await {
+            Ok(named) => Ok((named == did).then_some(handle)),
+            Err(error) if error.is_unreachable() => Err(error),
+            Err(_) => Ok(None),
         }
-        Ok(None)
     }
 }
 

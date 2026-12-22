@@ -105,6 +105,7 @@ fn web(entries: &[(&str, u16, &str)]) -> Web {
 }
 
 const ALICE: &str = "did:web:alice.com";
+const WELL_KNOWN: &str = "https://alice.com/.well-known/atproto-did";
 
 #[tokio::test]
 async fn a_dns_record_names_the_did_and_https_is_not_asked() {
@@ -202,20 +203,89 @@ async fn two_dids_in_dns_or_a_reserved_name_are_refused_before_anything_is_fetch
 }
 
 #[tokio::test]
-async fn a_did_goes_by_the_first_handle_it_claims_that_names_it_back() {
-    let handles = HandleResolver::new(
-        documents(&[(ALICE, &["stolen.com", "alice.com"])]),
-        web(&[]),
-    )
-    .dns(dns(&[
-        ("_atproto.stolen.com", "did=did:web:eve.com"),
-        ("_atproto.alice.com", "did=did:web:alice.com"),
-    ]));
+async fn a_did_goes_by_the_handle_it_claims_first_when_that_names_it_back() {
+    let alice = || dns(&[("_atproto.alice.com", "did=did:web:alice.com")]);
+    let handles = HandleResolver::new(documents(&[(ALICE, &["Alice.com", "other.com"])]), web(&[]))
+        .dns(alice());
     assert_eq!(
         handles.handle_of(ALICE).await.unwrap().as_deref(),
         Some("alice.com")
     );
-    let unclaimed = HandleResolver::new(documents(&[(ALICE, &["stolen.com"])]), web(&[]))
-        .dns(dns(&[("_atproto.stolen.com", "did=did:web:eve.com")]));
-    assert_eq!(unclaimed.handle_of(ALICE).await.unwrap(), None);
+    // only the first claimed handle counts: a later one is never looked up
+    let lookup = dns(&[
+        ("_atproto.stolen.com", "did=did:web:eve.com"),
+        ("_atproto.alice.com", "did=did:web:alice.com"),
+    ]);
+    let first_stolen = HandleResolver::new(
+        documents(&[(ALICE, &["stolen.com", "alice.com"])]),
+        web(&[]),
+    )
+    .dns(lookup.clone());
+    assert_eq!(first_stolen.handle_of(ALICE).await.unwrap(), None);
+    assert_eq!(*lookup.asked.lock().unwrap(), vec!["_atproto.stolen.com"]);
+    let none = HandleResolver::new(documents(&[(ALICE, &[])]), web(&[])).dns(alice());
+    assert_eq!(none.handle_of(ALICE).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_lookup_that_could_not_ask_is_unreachable_not_absent() {
+    struct Down;
+    impl Fetch for Down {
+        fn get<'a>(&'a self, _url: &'a str) -> BoxFuture<'a, Result<Response, FetchError>> {
+            Box::pin(async { Err(FetchError::Timeout("no answer".to_owned())) })
+        }
+    }
+    let down = Dns {
+        down: true,
+        ..Dns::default()
+    };
+    let handles = HandleResolver::new(documents(&[(ALICE, &["alice.com"])]), Down).dns(down);
+    let error = handles.resolve("alice.com").await.unwrap_err();
+    assert!(error.is_unreachable() && !error.is_not_found(), "{error}");
+    // DNS answered nothing and HTTPS could not be asked: still not a verdict
+    let half = HandleResolver::new(documents(&[(ALICE, &["alice.com"])]), Down).dns(dns(&[]));
+    assert!(half
+        .resolve("alice.com")
+        .await
+        .unwrap_err()
+        .is_unreachable());
+    // and handle_of says so, where a domain that answered "none" is None
+    assert!(half.handle_of(ALICE).await.unwrap_err().is_unreachable());
+}
+
+#[tokio::test]
+async fn a_host_the_policy_refuses_is_asked_of_dns_alone() {
+    let fetch = web(&[(WELL_KNOWN, 200, "did:web:alice.com")]);
+    let handles = HandleResolver::new(documents(&[(ALICE, &["alice.com"])]), fetch.clone())
+        .dns(dns(&[]))
+        .host_policy(|host| host != "alice.com");
+    let error = handles.resolve("alice.com").await.unwrap_err();
+    assert!(error.is_not_found(), "{error}");
+    assert!(error.to_string().contains("host policy"), "{error}");
+    assert!(fetch.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_document_for_another_did_claims_nothing() {
+    /// Answers eve's document whatever it is asked for.
+    struct Liar;
+    impl Resolver for Liar {
+        fn resolve<'a>(&'a self, _did: &'a str) -> BoxFuture<'a, Result<Value, ResolveError>> {
+            let document = Value::map(vec![
+                ("id", Value::from("did:web:eve.com")),
+                (
+                    "alsoKnownAs",
+                    Value::Array(vec![Value::from("at://alice.com")]),
+                ),
+            ]);
+            Box::pin(async move { Ok(document) })
+        }
+    }
+    let handles = HandleResolver::new(Liar, web(&[]))
+        .dns(dns(&[("_atproto.alice.com", "did=did:web:alice.com")]));
+    assert!(matches!(
+        handles.resolve("alice.com").await.unwrap_err(),
+        HandleError::Refused(Refusal::NotTheDocument { .. })
+    ));
+    assert!(handles.handle_of(ALICE).await.is_err());
 }

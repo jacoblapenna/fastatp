@@ -1,8 +1,8 @@
 //! Handle normalization against the vendored handle syntax vectors: a
 //! valid handle normalizes to itself lower-cased unless its top-level
 //! domain is one no handle may use, and an invalid one never normalizes
-//! (normalizing drops surrounding space and a leading `@`, so the cases
-//! that differ only by those are left out).
+//! (normalizing drops surrounding space and a leading `@`, so a case that
+//! is a valid handle once those are dropped is left out).
 
 mod common;
 
@@ -38,7 +38,7 @@ fn no_invalid_handle_normalizes() {
     for line in lines("handle_syntax_invalid.txt") {
         let bare = line.trim();
         let bare = bare.strip_prefix('@').unwrap_or(bare);
-        if bare != line {
+        if bare != line && fastatp_core::syntax::handle(&bare.to_ascii_lowercase()).is_ok() {
             continue;
         }
         assert!(normalize(&line).is_err(), "{line:?}");

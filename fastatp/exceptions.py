@@ -41,8 +41,15 @@ class HandleError(FastATPError):
 
 
 class HandleNotFound(HandleError):
-    """The domain names no DID for the handle: neither a ``did=`` TXT record
-    at ``_atproto.<handle>`` nor ``https://<handle>/.well-known/atproto-did``."""
+    """The domain names no DID for the handle: every lookup answered, and
+    neither a ``did=`` TXT record at ``_atproto.<handle>`` nor
+    ``https://<handle>/.well-known/atproto-did`` named one."""
+
+
+class HandleUnreachable(HandleError):
+    """DNS or HTTPS could not be asked (no answer, a refused connection, an
+    answer too long to read) and nothing else named a DID: not a verdict on
+    the handle, which may resolve a moment later."""
 
 
 class HandleNotClaimed(HandleError):

@@ -63,13 +63,31 @@ pub enum HandleError {
         /// What it answered.
         answer: String,
     },
-    /// Neither DNS nor HTTPS named a DID for the handle.
+    /// DNS or HTTPS could not be asked (no answer, a refused connection,
+    /// an answer too long to read), and nothing else named a DID: not a
+    /// verdict on the handle, which may resolve a moment later.
+    #[error("{handle} could not be resolved: {reason}")]
+    Unreachable {
+        /// The handle, normalized.
+        handle: String,
+        /// What each lookup answered.
+        reason: String,
+    },
+    /// Every lookup answered, and none named a DID for the handle.
     #[error("no DID is named for {handle}: {reason}")]
     NotFound {
         /// The handle, normalized.
         handle: String,
         /// What each lookup answered.
         reason: String,
+    },
+    /// The document resolved for a DID is another DID's.
+    #[error("the document resolved for {did} is {found:?}'s")]
+    NotTheDocument {
+        /// The DID resolved.
+        did: String,
+        /// The `id` the document has.
+        found: Option<String>,
     },
     /// The handle names a DID whose document does not claim it back.
     #[error("{handle} names {did}, but its document does not claim at://{handle}")]
@@ -163,42 +181,85 @@ pub fn did_from_well_known(
     Ok(Some(did.to_owned()))
 }
 
-/// The handles a DID document claims: each `alsoKnownAs` entry of the form
-/// `at://<handle>`, normalized. An entry that is not a handle is skipped.
-pub fn claimed_handles(document: &Value) -> Vec<String> {
+/// The handle a list of `alsoKnownAs` names claims: the first that is
+/// `at://` and a syntactically valid handle with nothing after it,
+/// lower-cased. The DID spec treats that one as the claimed handle even if
+/// it does not resolve, and ignores any other.
+pub fn claimed_handle_among<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    names.into_iter().find_map(|name| {
+        let handle = name.strip_prefix("at://")?;
+        syntax::handle(handle).ok()?;
+        Some(handle.to_ascii_lowercase())
+    })
+}
+
+fn field<'a>(document: &'a Value, key: &str) -> Option<&'a Value> {
     let Value::Map(fields) = document else {
-        return Vec::new();
+        return None;
     };
-    let Some((_, Value::Array(names))) = fields.iter().find(|(key, _)| key == "alsoKnownAs") else {
-        return Vec::new();
-    };
-    names
+    fields
         .iter()
-        .filter_map(|name| match name {
-            Value::String(text) => text.strip_prefix("at://"),
-            _ => None,
-        })
-        .filter_map(|handle| normalize(handle).ok())
-        .collect()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value)
 }
 
-/// Whether a DID document claims `handle` (normalized) back.
+/// The handle a DID document claims: see [`claimed_handle_among`].
+pub fn claimed_handle(document: &Value) -> Option<String> {
+    let Some(Value::Array(names)) = field(document, "alsoKnownAs") else {
+        return None;
+    };
+    claimed_handle_among(names.iter().filter_map(|name| match name {
+        Value::String(text) => Some(text.as_str()),
+        _ => None,
+    }))
+}
+
+/// Whether a DID document claims `handle` (normalized) as its handle.
 pub fn document_claims(document: &Value, handle: &str) -> bool {
-    claimed_handles(document)
-        .iter()
-        .any(|claimed| claimed == handle)
+    claimed_handle(document).as_deref() == Some(handle)
 }
 
-/// Check that `document`, the document of `did`, claims `handle` back:
-/// the last step of resolving a handle.
+/// Check that `document` is the document of `did` and claims `handle` as
+/// its handle: the last step of resolving a handle.
 pub fn check_claim(document: &Value, handle: &str, did: &str) -> Result<(), HandleError> {
-    if document_claims(document, handle) {
-        Ok(())
-    } else {
-        Err(HandleError::NotClaimed {
+    let id = match field(document, "id") {
+        Some(Value::String(id)) => Some(id.as_str()),
+        _ => None,
+    };
+    check_claim_among(id, claimed_handle(document).as_deref(), handle, did)
+}
+
+/// [`check_claim`] from a document's `id` and the handle it claims.
+pub fn check_claim_among(
+    id: Option<&str>,
+    claimed: Option<&str>,
+    handle: &str,
+    did: &str,
+) -> Result<(), HandleError> {
+    if id != Some(did) {
+        return Err(HandleError::NotTheDocument {
+            did: did.to_owned(),
+            found: id.map(str::to_owned),
+        });
+    }
+    if claimed != Some(handle) {
+        return Err(HandleError::NotClaimed {
             handle: handle.to_owned(),
             did: did.to_owned(),
-        })
+        });
+    }
+    Ok(())
+}
+
+/// Why no lookup named a DID: [`HandleError::Unreachable`] when one of
+/// them could not be asked, so the domain's answer is not known, and
+/// [`HandleError::NotFound`] when every one answered and named none.
+pub fn lookup_failed(handle: &str, reason: String, unreachable: bool) -> HandleError {
+    let handle = handle.to_owned();
+    if unreachable {
+        HandleError::Unreachable { handle, reason }
+    } else {
+        HandleError::NotFound { handle, reason }
     }
 }
 
@@ -283,13 +344,54 @@ mod tests {
     }
 
     #[test]
-    fn a_document_claims_a_handle_only_through_an_at_uri() {
-        let document = doc(&["at://Alice.com", "https://alice.com", "did:web:x.com"]);
-        assert_eq!(claimed_handles(&document), vec!["alice.com".to_owned()]);
+    fn a_document_claims_its_first_valid_at_handle_and_no_other() {
+        let document = doc(&[
+            "https://alice.com",
+            "at://@bob.com",
+            "at:// bob.com",
+            "at://Alice.com",
+            "at://carol.com",
+        ]);
+        assert_eq!(claimed_handle(&document).as_deref(), Some("alice.com"));
         assert!(document_claims(&document, "alice.com"));
+        // a later handle is not claimed, nor one malformed in the document
+        assert!(!document_claims(&document, "carol.com"));
         assert!(!document_claims(&document, "bob.com"));
-        assert!(check_claim(&doc(&[]), "alice.com", "did:web:alice.com").is_err());
-        assert!(claimed_handles(&Value::Null).is_empty());
+        assert_eq!(claimed_handle(&doc(&[])), None);
+        assert_eq!(claimed_handle(&Value::Null), None);
+    }
+
+    #[test]
+    fn a_claim_counts_only_in_the_document_of_the_did_named() {
+        let mut document = doc(&["at://alice.com"]);
+        assert!(matches!(
+            check_claim(&document, "alice.com", "did:web:alice.com").unwrap_err(),
+            HandleError::NotTheDocument { found: None, .. }
+        ));
+        if let Value::Map(fields) = &mut document {
+            fields.push(("id".to_owned(), Value::from("did:web:eve.com")));
+        }
+        assert!(matches!(
+            check_claim(&document, "alice.com", "did:web:alice.com").unwrap_err(),
+            HandleError::NotTheDocument { .. }
+        ));
+        assert!(check_claim(&document, "alice.com", "did:web:eve.com").is_ok());
+        assert!(matches!(
+            check_claim(&document, "bob.com", "did:web:eve.com").unwrap_err(),
+            HandleError::NotClaimed { .. }
+        ));
+    }
+
+    #[test]
+    fn a_lookup_that_could_not_ask_is_unreachable_not_absent() {
+        assert!(matches!(
+            lookup_failed("a.com", "x".into(), true),
+            HandleError::Unreachable { .. }
+        ));
+        assert!(matches!(
+            lookup_failed("a.com", "x".into(), false),
+            HandleError::NotFound { .. }
+        ));
     }
 
     #[test]
@@ -311,7 +413,7 @@ mod tests {
                 Value::from("did:web:alice.com:twin")
             ]
         );
-        assert!(document_claims(&built, "alice.com"));
+        assert_eq!(claimed_handle(&built).as_deref(), Some("alice.com"));
         assert!(DocumentBuilder::with_multikey("did:web:alice.com", "zKey")
             .handle("alice.local")
             .build()

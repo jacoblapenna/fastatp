@@ -87,8 +87,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         handle::handle_did_from_well_known,
         module
     )?)?;
-    module.add_function(wrap_pyfunction!(handle::handle_claimed_handles, module)?)?;
-    module.add_function(wrap_pyfunction!(handle::handle_not_found, module)?)?;
+    module.add_function(wrap_pyfunction!(handle::handle_claimed_handle, module)?)?;
+    module.add_function(wrap_pyfunction!(handle::handle_lookup_failed, module)?)?;
     module.add_function(wrap_pyfunction!(handle::handle_check_claim, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_did_web_url, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::resolve_chain_url, module)?)?;

@@ -164,7 +164,8 @@ Python to Rust.
 | `HandleResolver` | `handle::HandleResolver` |  |
 | `HandleResolver(dns=)` | `handle::HandleResolver::dns` | Python asks the system's DNS (`fastatp.did.handle.system_txt`) unless given another lookup or `None`; Rust asks DNS only when given a `handle::TxtLookup`, and `handle::SystemDns` (the `http` feature) is the system's. |
 | `HandleResolver(client=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
-| `HandleResolver(timeout=)` | `resolver::HttpFetch::with_timeout` |  |
+| `HandleResolver(timeout=)` | `resolver::HttpFetch::with_timeout` | Bounds the HTTPS request in both; a DNS lookup keeps to the system's resolver configuration. |
+| `HandleResolver(host_policy=)` | `handle::HandleResolver::host_policy` |  |
 | `HandleResolver.aclose` | none | Nothing to close: it is released when dropped. |
 | `HandleResolver.lookup` | `handle::HandleResolver::lookup` |  |
 | `HandleResolver.resolve` | `handle::HandleResolver::resolve` |  |
@@ -447,7 +448,10 @@ Python to Rust.
 | `CryptoError` | `crypto::CryptoError` |  |
 | `DIDDocumentInvalid` | `resolver::ResolveError::BadDocument` |  |
 | `DIDNotFound` | `resolver::ResolveError::is_not_found` |  |
-| `HandleError` | `handle::HandleError` | `HandleNotFound` and `HandleNotClaimed` (in `fastatp.exceptions`) are `handle::HandleError::is_not_found` and `is_not_claimed`. |
+| `HandleError` | `handle::HandleError` |  |
+| `HandleNotClaimed` | `handle::HandleError::is_not_claimed` |  |
+| `HandleNotFound` | `handle::HandleError::is_not_found` |  |
+| `HandleUnreachable` | `handle::HandleError::is_unreachable` |  |
 | `DIDResolutionTimeout` | `resolver::ResolveError::Timeout` |  |
 | `HeadMoved` | `repo::RepoError::HeadMoved` |  |
 | `LexiconError` | `lexicon::LexiconError` |  |

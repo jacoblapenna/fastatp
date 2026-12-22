@@ -14,7 +14,8 @@
 //!
 //! Scope: canonical DAG-CBOR, CIDv1, TID, MST with record-proof paths, signed
 //! commit v3, CARv1, a present-state repo, keys and signatures, did:web
-//! continuity chains and did:plc audit logs, whether a document is a lexicon
+//! continuity chains and did:plc audit logs, which DID a handle names and
+//! whether its document claims it back, whether a document is a lexicon
 //! and a record is valid for it, the overlay address a WireGuard key
 //! derives, and what a resolver, a shelf, a
 //! doorman and a peer server decide (where to fetch, who is admitted, which
