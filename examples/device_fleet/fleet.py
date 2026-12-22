@@ -10,9 +10,9 @@ signed, and refuses what does not verify.
   device's self-certifying chain and serves its twin-only DID,
   ``did:web:<backend's private name>:<slug>``, and the chain beside it.
 - The **host** (``PeerServer``) hosts each device's repo, frozen (no pen on
-  this host), from the full CAR the device pushes, verified against the
-  device's current chain head on the shelf; a replayed, older checkpoint is
-  refused.
+  this host), from the full CAR the device pushes to its ``RepoIntake``,
+  which checks it against the device's current chain head on the shelf and
+  refuses a replayed, older checkpoint.
 - A **device** mints its chain (twin-only: no pretty DID), shelves it,
   writes its repo with its own pen, pushes it, and rotates by adding a page
   and shelving the longer chain.
@@ -28,8 +28,7 @@ public to the fleet's network, which keeps the example short; for a repo
 that must stay confidential inside the fleet too, gate it as
 ``examples/hosted_peer`` does (capability records and the doorman).
 
-What this example writes by hand, because the library has no call for it
-yet, is listed in the README: each is a limit the library may close.
+What this example still writes by hand is listed in the README.
 
 Run ``python fleet.py`` for a local demo on 127.0.0.1, which stands in for
 the fleet's network.
@@ -40,32 +39,22 @@ from __future__ import annotations
 import asyncio
 import socket
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import httpx
 import uvicorn
-from cryptography.hazmat.primitives.asymmetric import ec
 from starlette.applications import Starlette
-from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
-from starlette.routing import Route
-from starlette.types import ASGIApp, Receive, Scope, Send
 
-from fastatp import Peer, PeerServer, build_did_document, crypto
-from fastatp.crypto import AnyPrivateKey, PublicKey
+from fastatp import Peer, PeerServer, RepoIntake, build_did_document, crypto
+from fastatp.crypto import AnyPrivateKey
 from fastatp.did.continuity import ContinuityChain, rotation_key_hash
 from fastatp.did.document import DIDDocument
 from fastatp.did.resolver import ContinuityResolver, WebResolver
-from fastatp.exceptions import FastATPError, StaleCheckpoint
 from fastatp.lexicon import Lexicon
 from fastatp.peerapp import Envelope
 from fastatp.repo.repo import Repo
-from fastatp.server.did_server import SHELF_INTAKE_PATH, DIDServer
-from fastatp.server.peer_server import RepoHandle
-
-PUSH_PATH = "/push-car"
-# the most a push may carry; a larger one is refused before it is held
-MAX_CAR_BYTES = 16 * 1024 * 1024
+from fastatp.server.did_server import DIDServer
+from fastatp.server.repo_intake import DEFAULT_PATH as PUSH_PATH
 
 
 class Reading(Lexicon):
@@ -85,56 +74,11 @@ class Backend:
     domain: str
     shelf: DIDServer
     host: PeerServer
-    chains: dict[str, dict] = field(default_factory=dict)
-    hosted: dict[str, RepoHandle] = field(default_factory=dict)
-    # one write at a time: a rotation shelved in the middle of a push could
-    # otherwise let a checkpoint the old pen signed become the hosted head
-    gate: asyncio.Lock = field(default_factory=asyncio.Lock)
-    app: ASGIApp = field(init=False)
+    app: Starlette
 
-    def head_key(self, did: str) -> PublicKey | None:
-        """The pen the device's chain names now, read from the shelf on every
-        push, so a rotation takes effect the moment the longer chain lands."""
-        entry = self.chains.get(did.rsplit(":", 1)[-1])
-        if entry is None:
-            return None
-        head = DIDDocument.from_json_dict(entry["chain"][-1]["document"])
-        if head.id != did:
-            return None
-        key = head.get_verification_method().public_key()
-        # a signing key is elliptic; the post-quantum pen only rotates
-        return key if isinstance(key, ec.EllipticCurvePublicKey) else None
-
-    async def push(self, request: Request) -> Response:
-        """A device's pen-signed repo in, verified, hosted or moved forward."""
-        did = request.query_params.get("did", "")
-        car = bytearray()
-        async for chunk in request.stream():
-            car += chunk
-            if len(car) > MAX_CAR_BYTES:
-                return JSONResponse({"error": "TooLarge"}, status_code=413)
-        async with self.gate:
-            return await self._take(did, bytes(car))
-
-    async def _take(self, did: str, car: bytes) -> Response:
-        key = self.head_key(did)
-        if key is None:
-            return JSONResponse({"error": "NotShelved"}, status_code=404)
-        handle = self.hosted.get(did)
-        try:
-            if handle is None:
-                repo = Repo(did, None)  # frozen: the device keeps its pen
-                await repo.import_car(car, verify_key=key)
-                handle = self.hosted[did] = await self.host.register(repo, public=True)
-            else:
-                # a signed checkpoint can be replayed: the head must move forward
-                await handle.repo.import_car(car, verify_key=key, newer_than=handle.repo.rev)
-        except StaleCheckpoint as exc:
-            return JSONResponse({"error": "Stale", "message": str(exc)}, status_code=409)
-        except FastATPError as exc:
-            return JSONResponse({"error": "BadCar", "message": str(exc)}, status_code=400)
-        await handle.emit_sync()  # followers hear the new head
-        return JSONResponse({"rev": handle.repo.rev})
+    def hosted(self) -> list[str]:
+        """The devices whose repos the backend hosts (not its own)."""
+        return sorted(did for did in self.host.hosts() if did != self.host.repo.did)
 
     def firehose_url(self, base: str, did: str) -> str:
         """Where a device's repo is followed. Its DID document does not say
@@ -164,24 +108,11 @@ async def make_backend(domain: str) -> Backend:
     # own repo
     own = f"did:web:{domain}"
     host = await PeerServer.create(Peer(did=own, signing_key=crypto.generate_keypair()))
-    backend = Backend(domain=domain, shelf=shelf, host=host, chains=chains)
-    app = Starlette(
-        routes=[
-            *shelf.app.routes,
-            *host.app.routes,
-            Route(PUSH_PATH, backend.push, methods=["POST"]),
-        ]
-    )
-
-    async def gated(scope: Scope, receive: Receive, send: Send) -> None:
-        # a chain shelved waits for a push in flight, and the reverse
-        if scope["type"] == "http" and scope["path"] == SHELF_INTAKE_PATH:
-            async with backend.gate:
-                return await app(scope, receive, send)
-        await app(scope, receive, send)
-
-    backend.app = gated
-    return backend
+    # each device pushes its whole repo here, checked against its chain on
+    # the shelf; the repos are public to the fleet's network
+    RepoIntake(chain, public=True).install(host)
+    app = Starlette(routes=[*shelf.app.routes, *host.app.routes])
+    return Backend(domain=domain, shelf=shelf, host=host, app=app)
 
 
 # --- a device -------------------------------------------------------------------
@@ -328,7 +259,7 @@ async def run_demo() -> dict[str, object]:
             )
             return {
                 "devices": [pump.did, valve.did],
-                "hosted": sorted(backend.hosted),
+                "hosted": backend.hosted(),
                 "heard": heard,
                 "rotated": crypto.encode_multikey(new_key) != crypto.encode_multikey(old_pen),
                 "foreign_push": replay.status_code,

@@ -23,7 +23,7 @@ both run as tests: `tests/test_device_fleet.py` and
 | --- | --- | --- |
 | Shelf | `DIDServer` / `DidServer` with the shelf intake on | takes each device's self-certifying chain and serves its DID, `did:web:<backend's private name>:<slug>`, with the chain beside it |
 | Host | `PeerServer` | hosts each device's repo, frozen (the backend holds no pen for it), from the full CAR the device pushes |
-| Push route | example code, `/push-car` | checks a pushed CAR against the device's current chain head on the shelf, and refuses an older checkpoint; a push and a shelved chain wait for each other |
+| Repo intake | `RepoIntake`, hosting in public | `/push-car`: checks a pushed CAR against the device's current chain head on the shelf, refuses an older checkpoint, and hosts the repo on its first push |
 | Device | a chain, a pen and a repo, `shelve_to` / `shelve_chain` | mints its chain, shelves it, writes its repo with its own pen, pushes it, and rotates by adding a page and shelving the longer chain |
 | Follower | `Peer` / `PeerApp`, `ContinuityResolver` | resolves a device's DID, which the resolver checks against the device's chain, and follows the device's repo at the backend |
 
@@ -50,7 +50,7 @@ capability records and the doorman.
 ## What this writes by hand
 
 Each of these is something this example does itself. The library now has
-a call for the first two, and the example has yet to be rebuilt on them.
+a call for both, and the example has yet to be rebuilt on them.
 
 1. **A device's identity.** A device here is built from the low-level
    parts: a twin-only chain (`ContinuityChain.create` / `Chain::create`
@@ -63,6 +63,3 @@ a call for the first two, and the example has yet to be rebuilt on them.
    `shelved` and `services` names its repo on its chain, and
    `follow_delegates` and admission read it from there. This example
    has yet to be rebuilt on it.
-3. **Taking in a repo.** The push route is example code, as it is in
-   `hosted_peer`'s builder. It checks the CAR against the shelved chain
-   head, refuses an older one, and hands the repo to the host.

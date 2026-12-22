@@ -10,8 +10,9 @@
 //!   device's self-certifying chain and serves its twin-only DID,
 //!   `did:web:<backend's private name>:<slug>`, and the chain beside it.
 //! - The **host** ([`PeerServer`]) hosts each device's repo, frozen, from
-//!   the full CAR the device pushes, verified against the device's current
-//!   chain head on the shelf; an older checkpoint is refused.
+//!   the full CAR the device pushes to its [`RepoIntake`], which checks it
+//!   against the device's current chain head on the shelf and refuses an
+//!   older checkpoint.
 //! - A **device** mints its chain (twin-only), shelves it, writes its repo
 //!   with its own pen, pushes it, and rotates by adding a page and shelving
 //!   the longer chain.
@@ -20,132 +21,47 @@
 //!
 //! The private network is a carrier only: every document is checked
 //! against its chain, and every repo against the pen its chain names. What
-//! this writes by hand, because the library has no call for it yet, is
-//! listed in `examples/device_fleet/README.md`.
+//! this still writes by hand is listed in `examples/device_fleet/README.md`.
 //!
 //! `cargo run --example device_fleet --features http,axum` runs the demo on
 //! 127.0.0.1, which stands in for the fleet's network; `cargo test` runs it
 //! too.
 
-use std::collections::HashMap;
 use std::error::Error;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::body::Bytes;
-use axum::http::{StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use fastatp::app::PeerApp;
-use fastatp::crypto::{AnyPrivateKey, AnyPublicKey, Signer, ROTATION_ALGORITHM, SIGNING_ALGORITHM};
+use fastatp::crypto::{AnyPrivateKey, Signer, ROTATION_ALGORITHM, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::did::{rotation_key_hash, shelve_chain, Chain, DocumentBuilder};
-use fastatp::repo::{Import, Repo, RepoError};
+use fastatp::repo::Repo;
 use fastatp::resolver::{signing_key, ContinuityResolver, HttpFetch, Resolver, WebResolver};
 use fastatp::server::{
-    DidServer, DidSource, Documents, Hosting, PeerServer, RepoHandle, SHELF_INTAKE_PATH,
+    DidServer, Documents, PeerServer, RepoIntake, REPO_INTAKE_PATH, SHELF_INTAKE_PATH,
 };
 use fastatp::source::WebSocketSource;
 use fastatp::storage::Storage;
 use tokio::net::TcpListener;
 
-const PUSH_PATH: &str = "/push-car";
-/// The most a push may carry; a larger one is refused before it is held.
-const MAX_CAR_BYTES: usize = 16 * 1024 * 1024;
+const PUSH_PATH: &str = REPO_INTAKE_PATH;
 const READING: &str = "com.example.fleet.reading";
 
-/// The fleet's backend: the shelf's chains and the repos it hosts.
+/// The fleet's backend: the host of its devices' repos.
 #[derive(Clone)]
 struct Backend {
-    shelved: Arc<Documents>,
     host: PeerServer,
-    hosted: Arc<Mutex<HashMap<String, RepoHandle>>>,
-    /// One write at a time: a rotation shelved in the middle of a push
-    /// could otherwise let a checkpoint the old pen signed become the
-    /// hosted head.
-    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Backend {
-    /// The pen the device's chain names now, read from the shelf on every
-    /// push, so a rotation counts the moment the longer chain lands.
-    fn head_key(&self, did: &str) -> Option<AnyPublicKey> {
-        let slug = did.rsplit(':').next()?;
-        // the table is in memory: this future is ready when it is made
-        let chain = pollster::block_on(self.shelved.chain(slug)).ok()??;
-        let head = chain.head();
-        let named = head.get("id").and_then(Value::as_str);
-        (named == Some(did)).then(|| signing_key(head).ok())?
+    /// The devices whose repos the backend hosts (not its own).
+    fn hosted(&self) -> Vec<String> {
+        let own = self.host.primary().did().to_owned();
+        let hosts = self.host.hosts().into_iter();
+        hosts.filter(|did| *did != own).collect()
     }
-
-    /// A device's pen-signed repo in, verified, hosted or moved forward.
-    async fn push(&self, did: &str, car: &[u8]) -> Response {
-        let _one_write = self.gate.lock().await;
-        let Some(key) = self.head_key(did) else {
-            return refused(StatusCode::NOT_FOUND, "NotShelved", "");
-        };
-        let held = {
-            let hosted = self.hosted.lock().unwrap_or_else(|p| p.into_inner());
-            hosted.get(did).cloned()
-        };
-        let handle = match held {
-            Some(handle) => {
-                // a signed checkpoint can be replayed: the head must move forward
-                let mut repo = handle.repo_mut().await;
-                let rev = repo.rev().to_owned();
-                let import = Import {
-                    verify_key: Some(&key),
-                    newer_than: Some(&rev),
-                    ..Import::default()
-                };
-                if let Err(error) = repo.import_car(car, import).await {
-                    return rejected(&error);
-                }
-                drop(repo);
-                handle
-            }
-            None => {
-                // frozen: the device keeps its pen
-                let repo = match Repo::from_car(did, car, &key, Storage::memory()).await {
-                    Ok(repo) => repo,
-                    Err(error) => return rejected(&error),
-                };
-                let Ok(handle) = self.host.register(repo, Hosting::public()).await else {
-                    return refused(StatusCode::CONFLICT, "AlreadyHosted", "");
-                };
-                let mut hosted = self.hosted.lock().unwrap_or_else(|p| p.into_inner());
-                hosted.insert(did.to_owned(), handle.clone());
-                handle
-            }
-        };
-        // followers hear the new head
-        if handle.emit_sync().await.is_err() {
-            return refused(StatusCode::SERVICE_UNAVAILABLE, "Unavailable", "");
-        }
-        (StatusCode::OK, "{}").into_response()
-    }
-}
-
-fn refused(status: StatusCode, error: &str, message: &str) -> Response {
-    let body = serde_json::json!({ "error": error, "message": message });
-    (status, body.to_string()).into_response()
-}
-
-fn rejected(error: &RepoError) -> Response {
-    match error {
-        RepoError::StaleCheckpoint { .. } => {
-            refused(StatusCode::CONFLICT, "Stale", &error.to_string())
-        }
-        _ => refused(StatusCode::BAD_REQUEST, "BadCar", &error.to_string()),
-    }
-}
-
-/// The `did` a request names in its query.
-fn did_of(uri: &Uri) -> String {
-    let query = uri.query().unwrap_or_default();
-    let mut asked = form_urlencoded::parse(query.as_bytes());
-    let did = asked.find(|(name, _)| name == "did");
-    did.map(|(_, did)| did.into_owned()).unwrap_or_default()
 }
 
 /// The `?did=` value for `did`: a `did:web` may hold a `%`.
@@ -162,41 +78,25 @@ async fn backend(domain: &str) -> Result<(Backend, axum::Router), Box<dyn Error>
     // its own repo
     let pen = Signer::generate(SIGNING_ALGORITHM);
     let own = Repo::create(format!("did:web:{domain}"), pen, Storage::memory()).await?;
-    let host = PeerServer::new(own);
-    let backend = Backend {
-        shelved,
-        host: host.clone(),
-        hosted: Arc::default(),
-        gate: Arc::default(),
-    };
-    let pushing = backend.clone();
-    let push =
-        post(move |uri: Uri, car: Bytes| async move { pushing.push(&did_of(&uri), &car).await });
-    let router = host.router().route(
-        PUSH_PATH,
-        push.layer(axum::extract::DefaultBodyLimit::max(MAX_CAR_BYTES)),
-    );
+    // each device pushes its whole repo here, checked against its chain on
+    // the shelf; the repos are public to the fleet's network
+    let intake = RepoIntake::new(shelved).public();
+    let host = PeerServer::builder(own).repo_intake(intake).build();
+    let backend = Backend { host: host.clone() };
     // the shelf answers its own paths; the host answers everything else
-    let gate = backend.gate.clone();
     let router = axum::Router::new()
-        .route("/{slug}/did.json", shelf_route(&shelf, None))
-        .route("/{slug}/chain.json", shelf_route(&shelf, None))
-        // a chain shelved waits for a push in flight, and the reverse
-        .route(SHELF_INTAKE_PATH, shelf_route(&shelf, Some(gate)))
-        .fallback_service(router);
+        .route("/{slug}/did.json", shelf_route(&shelf))
+        .route("/{slug}/chain.json", shelf_route(&shelf))
+        .route(SHELF_INTAKE_PATH, shelf_route(&shelf))
+        .fallback_service(host.router());
     Ok((backend, router))
 }
 
-/// The shelf as a route of the backend's one router, holding `gate` while
-/// it answers when given one.
-fn shelf_route(
-    shelf: &Arc<DidServer>,
-    gate: Option<Arc<tokio::sync::Mutex<()>>>,
-) -> axum::routing::MethodRouter {
+/// The shelf as a route of the backend's one router.
+fn shelf_route(shelf: &Arc<DidServer>) -> axum::routing::MethodRouter {
     let shelf = shelf.clone();
     axum::routing::any(move |incoming: axum::extract::Request| {
         let shelf = shelf.clone();
-        let gate = gate.clone();
         async move {
             let uri = incoming.uri().clone();
             let method = incoming.method().clone();
@@ -213,10 +113,6 @@ fn shelf_route(
             if !matches!(method, axum::http::Method::GET | axum::http::Method::POST) {
                 request.method = fastatp::server::Method::Other;
             }
-            let _one_write = match &gate {
-                Some(gate) => Some(gate.lock().await),
-                None => None,
-            };
             let answer = shelf.handle(request).await;
             let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut response = (status, answer.body).into_response();
@@ -396,8 +292,7 @@ async fn run() -> Result<Summary, Box<dyn Error>> {
         .send()
         .await?;
 
-    let mut hosted: Vec<String> = backend.hosted.lock().unwrap().keys().cloned().collect();
-    hosted.sort();
+    let hosted = backend.hosted();
     let summary = Summary {
         devices: vec![pump.did(), valve.did()],
         hosted,
