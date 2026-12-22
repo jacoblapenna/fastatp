@@ -535,7 +535,7 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fastatp"
-version = "0.5.3-dev.0"
+version = "0.6.0-dev.0"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-core"
-version = "0.5.3-dev.0"
+version = "0.6.0-dev.0"
 dependencies = [
  "bs58",
  "data-encoding",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-cross"
-version = "0.5.3-dev.0"
+version = "0.6.0-dev.0"
 dependencies = [
  "axum",
  "data-encoding",
@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-docs"
-version = "0.5.3-dev.0"
+version = "0.6.0-dev.0"
 dependencies = [
  "fastatp",
  "rusqlite",
@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-macros"
-version = "0.5.3-dev.0"
+version = "0.6.0-dev.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-py"
-version = "0.5.3-dev.0"
+version = "0.6.0-dev.0"
 dependencies = [
  "data-encoding",
  "fastatp-core",
@@ -628,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "fastatp-wasm"
-version = "0.5.3-dev.0"
+version = "0.6.0-dev.0"
 dependencies = [
  "data-encoding",
  "fastatp-core",
