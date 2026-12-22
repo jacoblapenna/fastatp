@@ -67,6 +67,10 @@ pub struct Cid {
 }
 
 impl Cid {
+    /// The longest CID string read: the limit of the Lexicon `cid` string
+    /// format, and of the Go reference (the TypeScript one stops at 128).
+    pub const MAX_STRING_LEN: usize = 256;
+
     /// Validate and wrap binary CIDv1 bytes (version, codec, multihash length).
     ///
     /// Each of the four numbers at the front must be in its shortest varint
@@ -122,7 +126,16 @@ impl Cid {
     }
 
     /// Parse a multibase CID string (`b…` base32 is atproto's native form).
+    /// A string over [`MAX_STRING_LEN`](Cid::MAX_STRING_LEN) is refused
+    /// before anything is decoded.
     pub fn parse(value: &str) -> Result<Cid, CidError> {
+        if value.len() > Self::MAX_STRING_LEN {
+            return Err(CidError::Malformed(format!(
+                "a CID string is at most {} characters, this is {}",
+                Self::MAX_STRING_LEN,
+                value.len()
+            )));
+        }
         let mut chars = value.chars();
         let prefix = chars
             .next()
@@ -215,6 +228,13 @@ fn hex_decode(s: &str) -> Result<Vec<u8>, CidError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cid_string_over_the_limit_is_refused_before_it_is_decoded() {
+        let long = format!("b{}", "a".repeat(Cid::MAX_STRING_LEN));
+        let refused = Cid::parse(&long).unwrap_err();
+        assert!(refused.to_string().contains("at most 256"), "{refused}");
+    }
+
     use super::*;
 
     const FIXTURE: &str = "bafyreiclp443lavogvhj3d2ob2cxbfuscni2k5jk7bebjzg7khl3esabwq";
