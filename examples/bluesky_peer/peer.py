@@ -2,8 +2,9 @@
 
 This is the segmentation rule demonstrated, not just documented:
 
-- the persona repo (``did:web:<domain>``) is PUBLIC — a Bluesky-visible repo
-  is by definition ungated; the relay's read path is unauthenticated;
+- the persona repo (``did:web:<domain>``) is PUBLIC: a repo a relay crawls
+  is one anyone can read, since the relay's read path is unauthenticated
+  (atproto's access-controlled spaces are kept outside the repo);
 - internal agents (here: the curator) are slug-DID twins hosted GATED on the
   SAME process — the doorman admits only capability holders, and these DIDs
   are never announced to any relay.

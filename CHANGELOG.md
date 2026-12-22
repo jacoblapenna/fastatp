@@ -317,6 +317,19 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- The `hygiene` example backed up and restored the signing pen, and said
+  to keep a copy of it in a password manager. A pen is never restored:
+  `backup.py` copies none, `restore.py` brings back only the state, and
+  the new `recover.py` puts a new pen on the restored identity with the
+  rotation pen (`Identity.recover`). `rotate.py` is routine rotation.
+- The examples use only public calls: `board_rendezvous` takes the
+  board's proofs through push intake and reaps with `reap_expired(now=)`;
+  `workorder` serves each peer's gated firehose for real, where it
+  replaced a private method to fake one; the `bluesky_peer` curator and
+  the `sensorthings_interop` station mint with
+  `Identity.bootstrap(shelved=True)`. `bluesky_signup` names the
+  non-strict resolver its verifying backend needs, where a bare `Peer()`
+  refuses every user it is for.
 - A server made by Python's `Identity.create_server` announces a
   rotation: the re-signed head goes out as a `#sync`, where it used to
   wait for the next record written.

@@ -3,7 +3,8 @@
 The operational companion to [`bluesky_peer`](../bluesky_peer/README.md): what
 lives on disk, which bytes are secret, what to put in a password manager, what
 to back up (and how, without corrupting a live SQLite file), and the two very
-different roads back when something is lost.
+different roads back when something is lost. No pen is ever in a backup:
+a lost pen is replaced through the rotation pen, never restored.
 
 Nothing here is Bluesky-specific — this is the custody story for any FastATP
 `did:web` identity.
@@ -12,7 +13,7 @@ Nothing here is Bluesky-specific — this is the custody story for any FastATP
 
 | Pen | File | Lives | Lost ⇒ |
 | --- | --- | --- | --- |
-| **Signing pen** | `state/signing.key` | on the box, `0600` | rotate to a new one (routine) |
+| **Signing pen** | `state/signing.key` | on the box, `0600`, and nowhere else | recover onto a new one with the rotation pen |
 | **Rotation pen** | *nowhere on the box* | password manager / cold | **recovery path 1 is gone forever** |
 
 The signing pen is everyday authority: it signs every record and commit. The
@@ -40,8 +41,7 @@ dead, and the chain refuses it.
 | `rotation.key` | **yes** | only exists if you opted in — it shouldn't | deleted by a rotation (spent) |
 | `identity.json` | no | DID + curve metadata; **the "I exist" marker** | never |
 | `chain.json` | no | the rotation-signed DID-document chain | only on rotation |
-| `repo_head` | no | current commit CID | **every commit** |
-| `blocks.sqlite` | no | records + MST + commits (SQLite, WAL) | every commit |
+| `blocks.sqlite` | no | records + MST + commits, and the repo's head (SQLite, WAL) | every commit |
 | `blobs.sqlite` | no | blob bytes (SQLite, WAL) | every blob |
 
 Two files people forget, and why they matter:
@@ -51,28 +51,28 @@ Two files people forget, and why they matter:
   identity** (new keys, new genesis, new twin) under your same domain. An
   incomplete restore therefore looks like a hostile key swap to everyone
   verifying continuity. `restore.py` refuses to proceed without it.
-- **`repo_head`** points at a commit that must exist in `blocks.sqlite` and
-  verify under `signing.key`. The three are one consistent unit; never back
-  them up at different instants.
+- **The repo's head** lives in `blocks.sqlite`, beside the blocks it points
+  at, so one consistent snapshot of that file is the whole repo. (A state
+  dir from before 0.3 also has a `repo_head` file; `backup.py` copies it
+  when it is there.)
 
 ## Custody plan
 
 **Password manager (cold, tiny, ~never changes):**
 
-- the **rotation pen** — its own entry, printed once at mint, and replaced
-  by the next pen `rotate.py` prints at every rotation;
-- `signing.key` (optional but recommended — survives losing the box between
-  backups; re-copy it after any rotation);
+- the **rotation pen**: its own entry, printed once at mint, and replaced
+  by the next pen `rotate.py` or `recover.py` prints each time it is spent;
 - `identity.json` and `chain.json` fit in a note field and cost nothing.
+
+`signing.key` goes in no password manager and no backup. It lives on the
+box and nowhere else; when the box is lost, `recover.py` mints a new one.
+A copy anywhere else is one more place it can leak from, and it buys
+nothing the rotation pen does not already give you.
 
 **Ordinary backups (rsync/NAS/whatever — the hot set):**
 
-- `blocks.sqlite` + `blobs.sqlite` + `repo_head`, snapshotted **together**
-  (`backup.py` below).
-
-If a backup archive contains `signing.key`, encrypt the archive (`age`,
-`gpg`); a plaintext copy on a NAS or in a private repo *is* the leaked-pen
-scenario.
+- `identity.json`, `chain.json`, `blocks.sqlite` and `blobs.sqlite`,
+  snapshotted **together** (`backup.py` below). None of them is a key.
 
 **The two assets beyond the state directory's own files:** the **domain registration** (for `did:web` the
 domain *is* the identity — no backup recovers a lapsed domain) and the
@@ -90,22 +90,29 @@ Both stores open with `PRAGMA journal_mode=WAL`: recent writes live in
 
 `backup.py` uses SQLite's online backup API, which folds the WAL in and emits
 one consistent file per database. That fixes per-file torn copies — but
-cross-file consistency (`repo_head` ↔ `blocks.sqlite`, and the store
-garbage-collects blocks unreachable from the current root on every commit)
-still requires that **nothing is writing during the snapshot**. Same
+a consistent snapshot (the store garbage-collects blocks unreachable from
+the current root on every commit) still requires that **nothing is writing during the snapshot**. Same
 single-writer discipline as `post.py`: stop the peer, snapshot, restart.
 
-## The two recovery paths
+## Rotating, and the two recovery paths
 
-**Path 1 — rotation (the designed path).** You still hold the rotation pen.
-`rotate.py` checks it against the hash the chain lists, prints the next pen,
-appends a page signed by the one you typed, swaps the signing key, and
-re-signs the repo head. Same DID, same twin, same record CIDs —
-every strong ref anyone holds to your posts still matches. Continuity
-verifiers see a legitimate, pre-authorized event, not an anomaly. This works
-even if the whole box burned down: `chain.json` was public (CDN, backups) and
-`rotate()` needs only the chain plus the cold pen; content comes back from
-the hot-set backup.
+**Rotation (routine).** You still hold both pens, and want a new signing
+pen: on a schedule, or because you suspect the old one was copied.
+`rotate.py` checks the rotation pen against the hash the chain lists, prints
+the next pen, appends a page signed by the one you typed, swaps the signing
+key, and re-signs the repo head.
+
+**Path 1 — recovery (the designed path).** The signing pen is gone (the box
+died, the disk failed, the TPM bricked), and you still hold the rotation
+pen. `restore.py` brings the hot-set backup onto the new box, with no pen in
+it, and `recover.py` does what `rotate.py` does without ever reading the old
+pen: it checks the rotation pen, prints the next one, mints a new signing
+pen, appends a page naming it, and re-signs the repo head after checking
+that every block of the restored repo was signed by the pen the chain
+named. Same DID, same twin, same record CIDs: every strong ref anyone holds
+to your posts still matches, and continuity verifiers see a legitimate,
+pre-authorized event, not an anomaly. If a thief holds the old pen, the
+chain no longer names it.
 
 **Path 2 — re-genesis (the honest fallback).** Rotation pen gone. Re-run
 `bootstrap_identity.py` against an empty state dir: new keys, new genesis,
@@ -139,19 +146,23 @@ The difference between the two paths is one cold key. Guard it accordingly.
 
 ## The scripts
 
-All three are standalone; run them from this directory with the peer
+All four are standalone; run them from this directory with the peer
 **stopped** (single writer).
 
 ```bash
 # consistent snapshot of state/ -> a fresh directory
+# (no pen goes into it)
 python backup.py --state ../bluesky_peer/state --dest /backups/alice-2026-07-19
-python backup.py --state ../bluesky_peer/state --dest ... --exclude-secrets
 
 # restore a snapshot into a (new) state dir; refuses incomplete backups
 python restore.py --backup /backups/alice-2026-07-19 --state ../bluesky_peer/state
 
-# path 1: new signing pen, same identity; prompts for the cold rotation pen
-# (domain and curve come from the state dir itself — nothing to retype wrong)
+# path 1: the pen is gone; a new one on the restored identity, from the
+# cold rotation pen (prompted for; takes --pds/--out as rotate.py does)
+python recover.py --state ../bluesky_peer/state
+
+# routine rotation: new signing pen, same identity; prompts for the cold
+# rotation pen (domain and curve come from the state dir itself)
 python rotate.py --state ../bluesky_peer/state
 # or, when a static host serves the documents: --out needs --pds, the same
 # URL of the peer that the published document names
@@ -159,8 +170,8 @@ python rotate.py --state ../bluesky_peer/state \
     --pds https://YOUR-TUNNEL-HOSTNAME --out ../bluesky_peer/static
 ```
 
-After `rotate.py`: replace the rotation pen in your password manager with
-the next one it printed (the pen you typed is spent), restart the peer (it
-serves the new documents; the old `did.json` and `chain.json` are stale the
-moment rotation succeeds), republish `--out` if a static host serves them,
-and update the password-manager copy of `signing.key` if you keep one.
+After `rotate.py` or `recover.py`: replace the rotation pen in your password
+manager with the next one it printed (the pen you typed is spent), start
+the peer (it serves the new documents; the old `did.json` and `chain.json`
+are stale the moment the page is added), and republish `--out` if a static
+host serves them.

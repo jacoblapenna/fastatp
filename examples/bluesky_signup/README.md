@@ -26,7 +26,23 @@ See `signup.example.js` for the composition. Note what it imports:
   substrate only ever sees the resulting signed record.
 - The delegation record fields are the shipped lexicon's
   (`fastatp/authz/delegation.py`): `issuer` (their DID), `subject` (your
-  app pen's `did:key`), optional `expires_at`, reserved `scope`.
+  app pen's `did:key`), optional `expires_at`, `note` (a line for people)
+  and `served_at` (where the app pen's repo is served), reserved `scope`.
+- The backend that verifies the proof needs a resolver that reads the
+  wider atproto network. A bare `Peer()` is strict (ADR 0014): it refuses
+  every `did:plc` and every `did:web` FastATP did not mint, which is every
+  user this flow is for. Name the choice:
+
+  ```python
+  from fastatp import ContinuityResolver, Peer, PLCResolver, chain, web_resolver
+
+  peer = Peer(
+      resolver=ContinuityResolver(
+          chain(web_resolver, PLCResolver(directory="https://plc.directory")),
+          strict=False,  # check a continuity chain where there is one
+      )
+  )
+  ```
 
 ## The custody caveat — disclose it, never hide it
 
@@ -34,9 +50,8 @@ Case-1 inherits the custody trust of the identity's home: a custodial host
 (all of `bsky.social`) *could* forge the delegation, because it holds the
 user's signing key. Sovereignty is total from the app's device pens down;
 the root is exactly as sovereign as the user's existing arrangement. Apps
-should say so. `did:plc` roots resolve via the sanctioned read-only
-`plc_resolver` plug-in — resolution only, never lifecycle
-writes.
+should say so. `did:plc` roots resolve through `PLCResolver`, pointed at the
+directory you choose: resolution only, never lifecycle writes.
 
 ## How this example is checked
 

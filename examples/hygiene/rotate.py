@@ -15,8 +15,10 @@ Store the next pen before you republish; the one you typed is dead.
 The documents published before are stale the instant rotation succeeds. A
 peer that serves its own documents serves the new ones when it restarts; a
 static host gets them from ``--out``, which exports them again: republish it
-as the site root. Restart the peer, and update any password-manager copy of
-``signing.key``.
+as the site root. Restart the peer.
+
+Rotating needs the current signing pen. When that pen is gone, ``recover.py``
+is the road back instead.
 
 Run with the peer STOPPED (single writer). The domain and curve come from the
 state dir itself; there is nothing to retype wrong.
@@ -70,7 +72,10 @@ async def main() -> None:
         # dir where bootstrap would mint a fresh one
         identity = await Identity.load(state_dir=state)
     except IdentityError as exc:
-        sys.exit(f"cannot open the identity in {state} to rotate it: {exc}")
+        sys.exit(
+            f"cannot open the identity in {state} to rotate it: {exc} "
+            "(if its signing pen is gone, recover.py replaces it)"
+        )
     if identity.chain is None or identity.domain is None:
         sys.exit(f"{identity.did} is a did:key — a did:key's name IS its key; nothing rotates")
 
@@ -120,7 +125,7 @@ async def main() -> None:
         documents.publish(identity, document)
         documents.export(args.out)
         print(f"exported: republish {args.out}/ as the site root of https://{identity.domain}/")
-    print("then: restart the peer; update any password-manager copy of signing.key")
+    print("then: restart the peer; it serves the new documents")
 
 
 if __name__ == "__main__":

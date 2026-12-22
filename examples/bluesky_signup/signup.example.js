@@ -46,7 +46,7 @@ await session.fetchHandler("/xrpc/com.atproto.repo.createRecord", {
 // 3. Your app (any side — this needs no auth at all) consumes BY PRESENCE:
 //    a fresh sync.getRecord proof, verified against their DID document.
 //    With FastATP server-side that is exactly Peer.verify() on the returned
-//    CAR slice (plc roots resolve via the read-only plc_resolver plug-in).
+//    CAR slice, with a resolver that reads did:plc and plain did:web (README).
 const proof = await fetch(
   `${theirPds}/xrpc/com.atproto.sync.getRecord` +
     `?did=${session.did}&collection=${DELEGATION_NSID}&rkey=your-app-pen`,

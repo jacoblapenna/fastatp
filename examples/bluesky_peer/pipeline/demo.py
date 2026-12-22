@@ -23,6 +23,7 @@ import base64
 import binascii
 import contextlib
 import socket
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -73,7 +74,8 @@ async def run_demo(domain: str, state_dir: str) -> dict[str, Any]:
         mint=True,  # the demo starts from nothing
         warn_on_proxy=False,  # the demo's stranger-read is deliberate, not a misconfig
     )
-    curator = await Curator.create(server, domain)
+    # the curator keeps its own state, beside the persona's
+    curator = await Curator.create(server, domain, Path(state_dir) / "curator")
     await curator.grant_subscribe(identity.did)  # presence IS authorization
 
     # what a verifier resolves: persona doc (pretty) + curator genesis (twin)
