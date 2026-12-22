@@ -240,6 +240,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - Data may nest 256 levels deep, the atproto reference's limit on what a
   record holds (`MAX_CBOR_NESTED_LEVELS`), where FastATP stopped at 128 and
   refused records a reference PDS writes. Both directions, both languages.
+  Only arrays and objects count, as the reference counts them, so a
+  scalar, bytes or a link at the bottom is no level.
 - A blob's `size` may not be negative and its `mimeType` may not be empty,
   as the data-model spec says and the Go reference checks. Refused by the
   data model and by Lexicon validation, in both languages. The legacy blob
