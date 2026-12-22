@@ -70,7 +70,9 @@ pub fn resolve_did_key_document<'py>(
 }
 
 /// The firehose of `did`'s repo, from the `#atproto_pds` service its
-/// document names, or `None` when it names none.
+/// document names. `None` when it names none, or names one that is not an
+/// origin alone (a path, a query, a fragment, userinfo, a backslash or
+/// whitespace), or names plain HTTP on a host that is not local.
 #[pyfunction]
 pub fn resolve_firehose_url(document: &Bound<'_, PyAny>, did: &str) -> PyResult<Option<String>> {
     let document = to_value(document, 0)?;

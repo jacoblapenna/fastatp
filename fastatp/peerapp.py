@@ -1557,8 +1557,31 @@ class PeerApp:
         source of your own that ends instead ends the follow, as any end
         of its stream does.
         """
+        await self._follow(
+            producer_did,
+            source=source,
+            firehose_url=firehose_url,
+            start_cursor=start_cursor,
+            newer_than=newer_than,
+            saved_copy=saved_copy,
+        )
+
+    async def _follow(
+        self,
+        producer_did: str,
+        *,
+        source: FrameSource | None = None,
+        firehose_url: str | None = None,
+        start_cursor: int | None = None,
+        newer_than: FollowStatus | None = None,
+        saved_copy: bytes | None = None,
+    ) -> bool:
+        """:meth:`follow`, answering whether this call began the follow:
+        False when one was already running, or when another follow of the
+        same producer got there while this one opened. A close that got
+        there raises."""
         if producer_did in self._followed:
-            return
+            return False
         if saved_copy is not None and newer_than is None:
             raise ValueError(
                 "a saved copy is given with the follow_status saved beside it, as newer_than"
@@ -1604,11 +1627,19 @@ class PeerApp:
             log.warning(
                 "peerapp: following %s from a saved copy: %s; trying again", producer_did, e
             )
+        if self._closed or producer_did in self._followed:
+            # a close, or another follow of the same producer, got there
+            # while this one opened: this one is let go
+            await source.close()
+            if self._closed:
+                raise RuntimeError("follow on a closed PeerApp")
+            return False
         task = asyncio.create_task(self._ingest(producer_did, source, mirror))
         self._mirrors[producer_did] = mirror
         self._followed[producer_did] = (task, source)
         self._follow_over[producer_did] = asyncio.Event()
         self._copy_moved[producer_did] = asyncio.Event()
+        return True
 
     def follow_status(self, producer_did: str) -> FollowStatus | None:
         """Where the follow of ``producer_did`` is: the commit its mirror
@@ -1790,7 +1821,8 @@ class PeerApp:
         follows each device a live delegation names, at the firehose its
         DID document's ``#atproto_pds`` service points to, and unfollows it
         when its delegation is deleted. Nothing else is needed to add or
-        remove a device.
+        remove a device. Following decides only what the app hears: it
+        grants nothing.
 
         A device found nowhere is not followed: a ``did:key``, or a document
         that names no repo host or cannot be read. A phone that serves no
@@ -1802,8 +1834,11 @@ class PeerApp:
         request is acted on. A producer the builder followed itself is left
         to the builder.
 
-        Returns once the devices delegated now are followed. Calling it
-        again does nothing more; ``aclose`` stops it.
+        Returns after one pass over the delegations there are now: a device
+        that could not be followed in it (its document unread, its host
+        unreachable) is tried again at the next change to the delegations,
+        and why it was not followed is logged. Calling it again does
+        nothing more; ``aclose`` stops it.
         """
         if self._closed:
             raise RuntimeError("follow_delegates on a closed PeerApp")
@@ -1811,7 +1846,10 @@ class PeerApp:
             return
         grants = self.server._grants
         since = grants.count
-        await self._follow_delegated_now()
+        try:
+            await self._follow_delegated_now()
+        except Exception:  # the watch below still starts, and tries again
+            log.exception("following this app's delegates")
         if self._closed or self._delegates is not None:
             return
 
@@ -1844,18 +1882,34 @@ class PeerApp:
             resolver = self._channel_resolver()
             try:
                 document = await resolver(device)
-            except Exception:
+            except Exception as exc:
+                log.warning(
+                    "not following delegated %s: its DID document: %s; tried again at the "
+                    "next change to the delegations",
+                    device,
+                    exc,
+                )
                 continue
             if isinstance(document, DIDDocument):
                 document = document.to_json_dict()
             url = _core.resolve_firehose_url(document, device) if document else None
             if url is None:
+                log.info("not following delegated %s: its document names no repo host", device)
                 continue
             try:
-                await self.follow(device, firehose_url=url)
-            except Exception:
+                began = await self._follow(device, firehose_url=url)
+            except Exception as exc:
+                log.warning(
+                    "not following delegated %s: %s; tried again at the next change to the "
+                    "delegations",
+                    device,
+                    exc,
+                )
                 continue
-            self._delegated.add(device)
+            # claimed only when this pass began it: a follow the builder
+            # began meanwhile stays the builder's
+            if began:
+                self._delegated.add(device)
 
     async def _let_go_attested(self, producer_did: str) -> None:
         """The follow of ``producer_did`` is over: if it was an attested

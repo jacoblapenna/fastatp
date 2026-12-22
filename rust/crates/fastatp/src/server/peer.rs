@@ -266,11 +266,6 @@ struct Stream {
     next_id: u64,
 }
 
-/// One hosted repo with its own seq, backfill and subscribers.
-///
-/// Each repo carries its own position: a repo that is retired must not
-/// tear its numbers out of a sequence other followers still read, so
-/// nothing here is shared between repos.
 /// A server's count of changes that may have changed who is admitted, or
 /// who a caller is, shared by every repo it hosts: a commit touching a
 /// capability or a delegation, a head replaced whole, a repo no longer
@@ -292,8 +287,9 @@ impl Grants {
         self.count.load(Ordering::SeqCst)
     }
 
-    /// Wait until the count is no longer `since`, and answer what it is.
-    // what `PeerApp::follow_delegates` waits on; the app needs `http`
+    /// Wait until the count is no longer `since`, and answer what it is:
+    /// what `PeerApp::follow_delegates` waits on, so built with the app's
+    /// `http` feature.
     #[cfg(feature = "http")]
     pub(crate) async fn changed_from(&self, since: u64) -> u64 {
         loop {
@@ -307,6 +303,12 @@ impl Grants {
     }
 }
 
+/// One hosted repo with its own seq, backfill and subscribers.
+///
+/// Each repo carries its own position: a repo that is retired must not
+/// tear its numbers out of a sequence other followers still read, so
+/// its seq, backfill and subscribers are its own (the server's
+/// [`Grants`] count is what repos share).
 struct Host {
     did: String,
     repo: async_lock::RwLock<Repo>,

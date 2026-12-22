@@ -1082,6 +1082,9 @@ impl Drop for Inner {
         if let Some((_, worker)) = &followed.pushed {
             worker.abort();
         }
+        if let Some(watch) = &followed.delegates {
+            watch.abort();
+        }
     }
 }
 
@@ -2020,7 +2023,7 @@ impl PeerApp {
         producer_did: &str,
         source: impl FrameSource + 'static,
     ) -> Result<(), AppError> {
-        self.follow_from(producer_did, Box::new(source), None, None)
+        self.follow_from(producer_did, Box::new(source), None, None, false)
             .await
     }
 
@@ -2046,8 +2049,14 @@ impl PeerApp {
         source: impl FrameSource + 'static,
         newer_than: &FollowStatus,
     ) -> Result<(), AppError> {
-        self.follow_from(producer_did, Box::new(source), Some(newer_than), None)
-            .await
+        self.follow_from(
+            producer_did,
+            Box::new(source),
+            Some(newer_than),
+            None,
+            false,
+        )
+        .await
     }
 
     /// Follow `producer_did` from a copy of its repo saved earlier, as
@@ -2088,8 +2097,14 @@ impl PeerApp {
         car: &[u8],
         at: &FollowStatus,
     ) -> Result<(), AppError> {
-        self.follow_from(producer_did, Box::new(source), Some(at), Some((car, at)))
-            .await
+        self.follow_from(
+            producer_did,
+            Box::new(source),
+            Some(at),
+            Some((car, at)),
+            false,
+        )
+        .await
     }
 
     /// Where the follow of `producer_did` is: the commit its mirror
@@ -2244,12 +2259,16 @@ impl PeerApp {
             .is_some()
     }
 
+    /// `delegated`: the follow is `follow_delegates`' own, claimed in the
+    /// same lock that puts it on the books, so a follow the builder began
+    /// first is never claimed (and never ended by a revocation).
     async fn follow_from(
         &self,
         producer_did: &str,
         mut source: Box<dyn FrameSource>,
         newer_than: Option<&FollowStatus>,
         saved: Option<(&[u8], &FollowStatus)>,
+        delegated: bool,
     ) -> Result<(), AppError> {
         {
             let followed = lock(&self.inner.followed);
@@ -2326,6 +2345,9 @@ impl PeerApp {
                 let worker =
                     tokio::spawn(work(Arc::downgrade(&self.inner), waiting)).abort_handle();
                 let ingest = tokio::spawn(following.run());
+                if delegated {
+                    followed.delegated.insert(producer_did.to_owned());
+                }
                 followed.live.insert(
                     producer_did.to_owned(),
                     Follow {
@@ -2402,7 +2424,8 @@ impl PeerApp {
     /// follows each device a live delegation names, at the firehose its
     /// DID document's `#atproto_pds` service points to, and unfollows it
     /// when its delegation is deleted. Nothing else is needed to add or
-    /// remove a device.
+    /// remove a device. Following decides only what the app hears: it
+    /// grants nothing.
     ///
     /// A device found nowhere is not followed: a `did:key`, or a document
     /// that names no repo host or cannot be read. A phone that serves no
@@ -2414,8 +2437,11 @@ impl PeerApp {
     /// whether a device's request is acted on. A producer the builder
     /// followed itself is left to the builder.
     ///
-    /// Answers once the devices delegated now are followed. Calling it
-    /// again does nothing more; [`close`](Self::close) stops it.
+    /// Answers after one pass over the delegations there are now: a device
+    /// that could not be followed in it (its document unread, its host
+    /// unreachable) is tried again at the next change to the delegations,
+    /// and why it was not followed is logged. Calling it again does
+    /// nothing more; [`close`](Self::close) stops it.
     pub async fn follow_delegates(&self) -> Result<(), AppError> {
         {
             let followed = lock(&self.inner.followed);
@@ -2476,18 +2502,26 @@ impl PeerApp {
             if known || device == me {
                 continue;
             }
-            let Ok(document) = self.inner.resolver.resolve(&device).await else {
-                continue;
+            let document = match self.inner.resolver.resolve(&device).await {
+                Ok(document) => document,
+                Err(error) => {
+                    log::warn!(
+                        "not following delegated {device}: its DID document: {error}; \
+                         tried again at the next change to the delegations"
+                    );
+                    continue;
+                }
             };
             let Some(url) = fastatp_core::resolve::firehose_url(&document, &device) else {
+                log::info!("not following delegated {device}: its document names no repo host");
                 continue;
             };
-            if self
-                .follow(&device, WebSocketSource::new(url))
-                .await
-                .is_ok()
-            {
-                lock(&self.inner.followed).delegated.insert(device);
+            let source = Box::new(WebSocketSource::new(url));
+            if let Err(error) = self.follow_from(&device, source, None, None, true).await {
+                log::warn!(
+                    "not following delegated {device}: {error}; tried again at the next \
+                     change to the delegations"
+                );
             }
         }
     }

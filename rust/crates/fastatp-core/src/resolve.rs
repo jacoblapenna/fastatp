@@ -554,7 +554,8 @@ pub fn signing_key_candidates(document: &Value) -> Result<Vec<PublicKey>, Resolv
 /// `com.atproto.sync.subscribeRepos` (`https` becomes `wss`, `http` becomes
 /// `ws`), with `?did=` naming the repo, as a host of several repos is asked.
 /// `None` when the document names no repo host, or names one that is not
-/// an HTTP(S) origin. A `did:key` has no document services, so it is never
+/// an origin alone (a path, a query, a fragment, userinfo, a backslash or
+/// whitespace), or names plain HTTP on a host that is not local. A `did:key` has no document services, so it is never
 /// found here: such a peer pushes its records instead.
 pub fn firehose_url(document: &Value, did: &str) -> Option<String> {
     let Some(Value::Array(services)) = document.get("service") else {
@@ -569,14 +570,22 @@ pub fn firehose_url(document: &Value, did: &str) -> Option<String> {
         }
         service.get("serviceEndpoint")?.as_str()
     })?;
-    let (scheme, rest) = match endpoint.strip_prefix("https://") {
-        Some(rest) => ("wss", rest),
-        None => ("ws", endpoint.strip_prefix("http://")?),
-    };
+    // a scheme is case-insensitive
+    let (written, rest) = endpoint.split_once("://")?;
     let origin = rest.trim_end_matches('/');
-    if origin.is_empty() || origin.contains(['/', '?', '#', ' ']) {
+    // an origin, and only one: no path, query or fragment, and nothing
+    // (userinfo, a backslash, a space) that could make the host differ
+    // from what was written
+    let crooked = |c: char| matches!(c, '/' | '?' | '#' | '@' | '\\') || c.is_whitespace();
+    if origin.is_empty() || origin.chars().any(|c| crooked(c) || c.is_control()) {
         return None;
     }
+    let scheme = match written.to_ascii_lowercase().as_str() {
+        "https" => "wss",
+        // plain HTTP only to a local host, as a did:web is resolved
+        "http" if LOCAL_HOSTS.contains(&bare_host(origin)) => "ws",
+        _ => return None,
+    };
     let mut query = String::with_capacity(did.len());
     for byte in did.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b':') {
@@ -787,6 +796,24 @@ mod tests {
             firehose_url(&with("#atproto_pds", "https://pds.example/sub"), did),
             None
         );
+        // a scheme is case-insensitive
+        assert_eq!(
+            firehose_url(&with("#atproto_pds", "HTTPS://pds.example"), did).as_deref(),
+            Some("wss://pds.example/xrpc/com.atproto.sync.subscribeRepos?did=did:web:a.example")
+        );
+        // plain HTTP only to a local host, and an origin alone
+        for refused in [
+            "http://pds.example",
+            "https://user@pds.example",
+            "https://pds.example\\evil.example",
+            "https://pds example",
+        ] {
+            assert_eq!(
+                firehose_url(&with("#atproto_pds", refused), did),
+                None,
+                "{refused}"
+            );
+        }
         let bare = Value::map(vec![("id", Value::from("did:key:z"))]);
         assert_eq!(firehose_url(&bare, "did:key:z"), None);
     }
