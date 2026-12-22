@@ -76,10 +76,10 @@ from fastatp.did.continuity import (
     rotation_key_hash,
 )
 from fastatp.did.document import DIDDocument
-from fastatp.exceptions import CryptoError, DIDDocumentInvalid, IdentityError
+from fastatp.exceptions import CryptoError, DIDDocumentInvalid, FastATPError, IdentityError
 from fastatp.repo.head import Head, HeadStore
 from fastatp.repo.repo import Repo
-from fastatp.repo.storage import MemoryStorage, SqliteStorage, Storage
+from fastatp.repo.storage import BLOCKS_FILE, MemoryStorage, SqliteStorage, Storage
 from fastatp.repo.store import BlockStore
 
 if TYPE_CHECKING:
@@ -167,6 +167,26 @@ def _write_secret(path: Path, raw: bytes) -> None:
     finally:
         os.close(fd)
     os.chmod(path, 0o600)  # tighten again in case the file pre-existed looser
+
+
+async def _finish_resign(did: str, chain: ContinuityChain, repo: Repo) -> None:
+    """A rotation or a recovery that wrote its chain page and stopped before
+    re-signing the repo head leaves the head signed by the pen the page
+    before names: re-sign it under the pen the chain names now. A head
+    neither pen signed is left as it is, for its readers to refuse."""
+    if len(chain.pages) < 2:
+        return
+    now = chain.head.get_verification_method().public_key()
+    if repo.commit.verify(now):
+        return
+    before = chain.pages[-2].document.get_verification_method().public_key()
+    if repo.commit.verify(before):
+        await repo.recommit()
+        warnings.warn(
+            f"{did}: the repo head was still signed by the pen before the chain's last page "
+            "(a rotation or recovery interrupted before re-signing it); re-signed it now",
+            stacklevel=3,
+        )
 
 
 def _storage_for(sdir: Path | None, storage: Storage | None) -> Storage:
@@ -517,8 +537,8 @@ class Identity:
         rotation key, when the old pen is gone: a TPM that bricked, a
         machine that died, a ``signing.key`` that was not copied.
 
-        ``state_dir`` holds the identity's public state, brought to the new
-        machine: ``identity.json``, ``chain.json`` and the repo (its SQLite
+        ``state_dir`` holds the identity's state (none of it the pen), brought
+        to the new machine: ``identity.json``, ``chain.json`` and the repo (its SQLite
         file, or ``storage`` holding it). The old pen is never needed and
         never read. The new pen is ``signer`` (a hardware pen), or one
         minted here (of ``algorithm``, else the default); a page naming it
@@ -530,10 +550,13 @@ class Identity:
         :meth:`rotate`.
 
         Every check runs before anything is written. A ``did:key`` cannot be
-        recovered (its name is its key), and a wrong or spent rotation key
-        is refused, with the state directory as it was. The new pen is
-        written before the chain page, so a recovery interrupted between
-        the two leaves the old chain, and recovering again finishes it."""
+        recovered (its name is its key); a wrong or spent rotation key, a
+        directory with no chain or no repo, and a repo whose blocks the old
+        pen did not sign are refused, with the state directory as it was.
+        The new pen is written before the chain page, so a recovery
+        interrupted between the two leaves the old chain, and recovering
+        again finishes it; one interrupted after the chain page and before
+        the head was re-signed is finished by the next :meth:`load`."""
         sdir = Path(state_dir)
         try:
             meta = json.loads((sdir / _META).read_text())
@@ -550,8 +573,23 @@ class Identity:
         did = meta["did"]
         if not next_rotation_keys:
             raise IdentityError("recover() needs at least one next rotation key")
-        chain = ContinuityChain.from_json(json.loads((sdir / _CHAIN).read_text()))
+        try:
+            chain = ContinuityChain.from_json(json.loads((sdir / _CHAIN).read_text()))
+        except FileNotFoundError:
+            raise IdentityError(
+                f"state_dir {sdir} holds no chain.json to recover: bring it with identity.json "
+                "and the repo"
+            ) from None
         chain.verify()  # fail closed on a corrupt or tampered chain
+        # the pen whose signature the brought repo must carry: the chain's
+        # head before this recovery adds a page
+        old_pen = chain.head.get_verification_method().public_key()
+        if storage is None and not (sdir / BLOCKS_FILE).exists():
+            # checked before the store is opened, which would create it
+            raise IdentityError(
+                f"state_dir {sdir} holds no repo to recover: bring blocks.sqlite (and "
+                "blobs.sqlite, with their -wal files), or pass the storage that holds it"
+            )
         pen: AnyPrivateKey | Signer = signer if signer is not None else _mint_pen(algorithm)
         new_signer = as_signer(pen)
         # a hardware pen that is unavailable fails here, with nothing written
@@ -568,9 +606,20 @@ class Identity:
         # the repo is opened before anything is written: one that was not
         # brought is refused with the state directory as it was
         repo = await Repo.open(did, new_signer, storage=kept)
+        # the whole repo, every block, must be what the old pen signed:
+        # re-signing a head endorses everything under it
+        try:
+            await Repo(did, None).import_car(repo.export_car(), verify_key=old_pen)
+        except FastATPError as exc:
+            raise IdentityError(
+                f"the repo brought to recover {did} does not verify under the pen its chain "
+                f"names: {exc}; nothing was written"
+            ) from exc
 
         # the new pen first, then the page that names it: a crash between
-        # them leaves the old chain, which this can recover again
+        # them leaves the old chain, which this can recover again; a crash
+        # after the page and before the head is re-signed is finished by
+        # the next load
         _write_pen(sdir, pen, meta)
         (sdir / _CHAIN).write_text(json.dumps(chain.to_json()))
         persisted = sdir / _ROTATION_KEY
@@ -823,6 +872,8 @@ class Identity:
         kept = _storage_for(sdir, storage)
         await _fold_legacy_head(sdir, did, kept.heads)
         repo = await Repo.open(did, signing, storage=kept)
+        if chain is not None:
+            await _finish_resign(did, chain, repo)
         return cls(
             did=did,
             signer=signing,
