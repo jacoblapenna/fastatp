@@ -50,6 +50,8 @@ CASES = [
     ("nsid", "nsid_syntax_invalid", False),
     ("aturi", "aturi_syntax_valid", True),
     ("aturi", "aturi_syntax_invalid", False),
+    ("aturi", "spaceuri_syntax_valid", True),
+    ("aturi", "spaceuri_syntax_invalid", False),
     ("cid", "cid_syntax_valid", True),
     ("cid", "cid_syntax_invalid", False),
     ("tid", "tid_syntax_valid", True),
@@ -134,6 +136,15 @@ def test_datetime_offsets_match_ts_reference():
             validate_datetime(f"1985-04-12T23:20:50.123{offset}")
 
 
+# FASTATP-CONFLICT: indigo's space URI vectors call these valid. The
+# TypeScript reference and the spaces spec take a space, or a whole record in
+# it, and nothing in between; FastATP follows them (tests/vectors/PROVENANCE.md).
+SPACE_URI_CONFLICTS = {
+    "at:space/did:plc:asdf123/com.example.space/skey/did:plc:xyz",
+    "at:space/did:plc:asdf123/com.example.space/skey/did:plc:xyz/com.example.record",
+}
+
+
 @pytest.mark.parametrize(("fmt", "stem", "expect_ok"), CASES)
 def test_syntax_vectors(interop_dir, fmt, stem, expect_ok):
     validator = VALIDATORS[fmt]
@@ -146,6 +157,7 @@ def test_syntax_vectors(interop_dir, fmt, stem, expect_ok):
             ok = True
         except ValueError:
             ok = False
-        if ok != expect_ok:
+        expected = expect_ok and value not in SPACE_URI_CONFLICTS
+        if ok != expected:
             failures.append(value)
     assert not failures, f"{fmt}/{stem}: {len(failures)} mismatches: {failures[:10]!r}"
