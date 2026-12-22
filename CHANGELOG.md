@@ -55,10 +55,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
   storage of its own: `state_dir` keeps each in a SQLite directory under
   it, `storage` is a factory called once per DID, and `restore` hosts a
   repo again after a restart. A shelf or storage that fails answers 503,
-  and a first push whose hosting failed is hosted when it comes again. `examples/hosted_peer` and
-  `examples/device_fleet` use it in both languages and no longer write
-  their own push routes; the hosted peer's sign-up is its genesis repo's
-  first push.
+  and a first push whose hosting failed is hosted when it comes again. `examples/hosted_peer` uses it in both
+  languages and no longer writes its own push route; its sign-up is the
+  genesis repo's first push.
+- A peer is followed from its DID alone: Python `PeerApp.follow(did)`
+  with neither `source` nor `firehose_url`, Rust
+  `PeerApp::follow_resolved`. The DID document, read with the app's
+  resolver (a strict one checks it against its chain first), names the
+  repo host as an `#atproto_pds` service, and the follow reads the
+  firehose there. A document that names none (a `did:key`'s) is refused:
+  Python raises `ValueError`, Rust answers `AppError::NoRepoHost`, and
+  `AppError::NoDocument` when the document cannot be had.
 - `docs/TOPOLOGIES.md` says which shape to build and what each needs:
   hub and spoke or mesh, with each peer serving its own repo or a host
   serving it, which DIDs must resolve in each, what each shows to other
@@ -189,12 +196,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
   device follows the hub's repo for the answer. Deleting the delegation
   revokes the device and ends the follow.
 - The device-fleet example (`examples/device_fleet/`, and
-  `examples/device_fleet.rs` in the `fastatp` crate) is a backend that
-  privately hosts its native devices' DIDs and repos from shipped parts:
-  a shelf serves each device's twin-only `did:web`, a frozen host serves
-  its repo, and a follower checks each document against its chain and
-  keeps hearing a device across a rotation. The backend never holds a
-  device's pen. Its README lists what it still writes by hand.
+  `examples/device_fleet.rs` in the `fastatp` crate) is a mesh of native
+  devices that find each other by DID: each is a shelved `Identity` that
+  serves its own repo and names it on its chain, one backend's shelf
+  serves every device's `did:web` and no repo, a device follows another
+  from its DID alone and keeps hearing it across a rotation, and the
+  backend's hub follows every device it delegates to. The backend never
+  holds a device's pen.
 - A handler can ask whether a record's writer speaks for an identity:
   Rust `PeerApp::speaks_for` and Python `PeerApp.speaks_for(writer, did)`
   walk the delegation records in the repos the app holds, the ones its
