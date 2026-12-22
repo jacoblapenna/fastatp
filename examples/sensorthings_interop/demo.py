@@ -24,12 +24,11 @@ the market above it defines the records.
 from __future__ import annotations
 
 import asyncio
+import tempfile
 from pathlib import Path
 from typing import Any
 
-from fastatp import crypto
-from fastatp.did.continuity import build_genesis, rotation_key_hash
-from fastatp.repo.repo import Repo
+from fastatp.identity import Identity
 
 NS = "dev.sensorthings"
 
@@ -38,17 +37,13 @@ def _uri(did: str, collection: str, rkey: str) -> str:
     return f"at://{did}/{collection}/{rkey}"
 
 
-async def build_station_repo(domain: str = "sensors.example.com") -> Repo:
-    """A FastATP repo holding one river-gauge station's SensorThings records."""
-    pen = crypto.generate_keypair("k256")
-    rotation = crypto.generate_key(crypto.ROTATION_ALGORITHM)
-    did, _genesis = build_genesis(
-        domain,
-        pen.public_key(),
-        [rotation_key_hash(rotation.public_key())],
-        bind_pretty=False,  # a twin-only slug DID: the on-device sensor identity
-    )
-    repo = await Repo.create(did, pen)
+async def build_station(state_dir: str | Path, domain: str = "sensors.example.com") -> Identity:
+    """One river-gauge station's identity, kept in ``state_dir``, its repo
+    holding the station's SensorThings records."""
+    # shelved: a slug DID under the operator's domain, the on-device sensor
+    # identity, with no did:web of the domain's own beside it
+    station = await Identity.bootstrap(domain=domain, state_dir=state_dir, shelved=True)
+    repo, did = station.repo, station.did
 
     thing: dict[str, Any] = {
         "$type": f"{NS}.thing",
@@ -95,7 +90,7 @@ async def build_station_repo(domain: str = "sensors.example.com") -> Repo:
         ],
     }
     await repo.put_record(f"{NS}.observationBatch", "batch-1", batch)
-    return repo
+    return station
 
 
 def _numeric(value: int) -> dict[str, Any]:
@@ -105,9 +100,16 @@ def _numeric(value: int) -> dict[str, Any]:
 async def main(out_dir: str | Path = ".") -> dict[str, Any]:
     """Build, export, and flatten with the unmodified atproto-sensorthings."""
     out = Path(out_dir)
-    repo = await build_station_repo()
     car_path = out / "station.car"
-    car_path.write_bytes(repo.export_car())
+    # a real station keeps its state on the device; this demo keeps only the
+    # export, and lets the station's state go with the temporary directory
+    with tempfile.TemporaryDirectory() as station_state:
+        station = await build_station(station_state)
+        repo = station.repo
+        try:
+            car_path.write_bytes(repo.export_car())
+        finally:
+            station.storage.close()  # before its directory goes
 
     # ---- the other implementation's turn: nothing below is FastATP ----
     from atproto_sensorthings import core

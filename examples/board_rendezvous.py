@@ -13,14 +13,16 @@ then the conversation goes dark down an ephemeral WireGuard-reachable channel.
             (a second board lurker is REFUSED the reply)  writes the reply into it)
 
 What is LIBRARY vs EXAMPLE:
-- Library (under test): open_private_channel / attest / reply_private /
-  follow_attested, the Attestation record, the per-repo doorman that enforces
-  isolation, and whole-repo TTL.
+- Library (under test): push intake / reply_private / follow_attested, the
+  Attestation record, the per-repo doorman that enforces isolation, and
+  whole-repo TTL.
 - Example (yours to shape): the Board, the WantAd/Inspection lexicons, and any
   admission/reputation policy. The board here is a faithful **proof relay** — it
   forwards each poster's ORIGINAL signed proof, so every lurker verifies against
   the poster's own DID; the board never re-signs and is never trusted for
-  content.
+  content. The service, which exposes no private intake, lurks it by
+  having the board POST each proof to its push intake, a public door that
+  takes signed proofs and nothing else.
 
 Run: python examples/board_rendezvous.py
 """
@@ -39,7 +41,7 @@ from fastatp.authz import MemoryWireGuardInterface
 from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.authz.wireguard import generate_wireguard_keypair
 from fastatp.lexicon import Lexicon
-from fastatp.peerapp import Envelope, PeerApp
+from fastatp.peerapp import Envelope, PeerApp, push_proof
 from fastatp.repo.sync import decode_frame
 from fastatp.server.peer_server import FIREHOSE_PATH
 
@@ -81,10 +83,6 @@ class Board:
         self.posts.append(proof)
         for callback in list(self._lurkers):
             await callback(proof)
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _bind() -> tuple[socket.socket, int]:
@@ -141,6 +139,10 @@ async def run_board_rendezvous() -> dict:
         channel_endpoint=host_port,
         wg_interface=MemoryWireGuardInterface(),
     )
+    # the door the board's proofs come in by: each POSTed proof is verified
+    # against its poster's DID and handed to the handlers below, and a
+    # requester's self-attestation is kept for reply_private to find
+    intake_url = f"http://{host_port}{service.enable_push_intake()}"
     uv = uvicorn.Server(uvicorn.Config(service_server.app, log_level="error"))
     serve_task = asyncio.create_task(uv.serve(sockets=[sock]))
     while not uv.started:
@@ -150,29 +152,21 @@ async def run_board_rendezvous() -> dict:
     result: dict = {"verified_hops": []}
 
     # --- the service lurks the board, engages want ads privately ------------
+    @service.on(WantAd)
+    async def engage(ad: WantAd, ctx: Envelope) -> None:
+        # verified against the poster's own DID before it got here
+        result["verified_hops"].append(("service verified want ad from", ctx.issuer_did))
+        # ONE call: spin an ephemeral channel admitting only this requester,
+        # write the reply into it, and publish the signed engagement.
+        channel = await service.reply_private(
+            ctx, Inspection(context_id=ad.context_id, finding="all clear"), ttl=CHANNEL_TTL
+        )
+        result["channel_did"] = channel.did
+        # faithfully relay the service-signed engagement to the board
+        await board.post(_latest_engagement(service_server, ad.context_id, channel.did))
+
     async def service_reads_board(proof: bytes) -> None:
-        vr = await service.peer.verify_detailed(proof)  # against the poster's own DID
-        record = vr.record
-        if isinstance(record, Attestation):
-            service._cache_attestation(vr.issuer_did, record)  # requester's coordinates
-        elif isinstance(record, WantAd):
-            result["verified_hops"].append(("service verified want ad from", vr.issuer_did))
-            ctx = Envelope(
-                issuer_did=vr.issuer_did,
-                record_cid=vr.record_cid,
-                received_at=_now(),
-                record=record,
-                collection=WantAd.nsid,
-                rkey=vr.path.split("/", 1)[1],
-            )
-            # ONE call: spin an ephemeral channel admitting only this requester,
-            # write the reply into it, and publish the signed engagement.
-            channel = await service.reply_private(
-                ctx, Inspection(context_id=record.context_id, finding="all clear"), ttl=CHANNEL_TTL
-            )
-            result["channel_did"] = channel.did
-            # faithfully relay the service-signed engagement to the board
-            await board.post(_latest_engagement(service_server, record.context_id, channel.did))
+        await push_proof(intake_url, proof)
 
     board.lurk(service_reads_board)
 
@@ -244,12 +238,12 @@ async def run_board_rendezvous() -> dict:
         result["snoop_refused"] = "RepoNotFound" in str(e)
 
     # --- lifetime: past its TTL the channel is unroutable -------------------
-    host = service_server._hosts[engagement.ephemeral_did]
-    host.expires_at = datetime.now(UTC) - timedelta(seconds=1)
-    reaped = await service_server.reap_expired()
+    # reaping as of a moment past the TTL, rather than waiting it out
+    after_ttl = datetime.now(UTC) + timedelta(seconds=CHANNEL_TTL + 1)
+    reaped = await service_server.reap_expired(now=after_ttl)
     result["channel_expired"] = engagement.ephemeral_did in reaped
     result["channel_unroutable_after_ttl"] = (
-        service_server._resolve_host(engagement.ephemeral_did) is None
+        service_server.hosted_repo(engagement.ephemeral_did) is None
     )
 
     # --- teardown -----------------------------------------------------------

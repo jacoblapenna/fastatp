@@ -11,10 +11,13 @@ This is the async, signed, provenance-carrying substitute for "call a tool and
 block": no connection is held, every record is a signed durable object, and the
 tool's reply is verifiable by anyone against the tool's DID.
 
-The transport here is an in-process WireGuard-reachability model (real signed
-records + real did:web resolution over HTTP; the tunnel itself is simulated so
-this runs without root). Kernel enforcement is proven separately in
-tests/test_wireguard_netns.py.
+Everything but the tunnel is real: signed records, did:web resolution over
+HTTP, and each peer's gated firehose served on a socket, where the doorman
+lets a reader in only while the peer's capability record for it is present.
+The tunnel is simulated so this runs without root: the WireGuard interface
+is the in-memory one, and a reader names itself with ``?as=``, where a
+deployed peer knows it by the tunnel it arrived through. Kernel enforcement
+is proven separately in tests/test_wireguard_netns.py.
 
 Run: python examples/workorder.py
 """
@@ -23,16 +26,17 @@ import asyncio
 import base64
 import socket
 from datetime import UTC, datetime
+from urllib.parse import urlencode
 
 import uvicorn
 
 from fastatp import DIDServer, Peer, PeerApp, PeerServer, WebResolver, build_did_document
 from fastatp.authz import MemoryWireGuardInterface, WireGuardReconciler, build_wireguard_service
 from fastatp.crypto import generate_keypair
+from fastatp.exceptions import FirehoseErrorFrame
 from fastatp.lex.types import Datetime, Tid
 from fastatp.lexicon import Lexicon
-from fastatp.peerapp import FrameSource
-from fastatp.repo.sync import commit_frame_body, encode_frame, sync_frame_body
+from fastatp.server.peer_server import FIREHOSE_PATH
 from fastatp.tid import generate_tid
 
 # --- the developer's own lexicons (com.example.*, not shipped by FastATP) -----
@@ -60,44 +64,16 @@ def now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
-# --- in-process gated firehose transport (see the module docstring) -----------
+def _as_resolver(conn):
+    # loopback stand-in for WireGuard cryptokey routing: a connection's identity
+    # is the DID it presents via ?as= (in production this is the unspoofable
+    # source tunnel IP the kernel bound at handshake).
+    return conn.query_params.get("as")
 
 
-class GatedSource(FrameSource):
-    def __init__(self, producer, interface, follower_pubkey):
-        self.p, self.iface, self.fpk = producer, interface, follower_pubkey
-        self.q: asyncio.Queue = asyncio.Queue()
-        self.seq = 0
-        self.orig = None
-
-    def admitted(self):
-        return self.fpk in self.iface.peers()
-
-    async def open(self):
-        if self.admitted():
-            r = self.p.repo
-            body = sync_frame_body(r.did, self.p.seq, r.rev, r.export_car(), now())
-            self.q.put_nowait(encode_frame("#sync", body))
-        self.orig = self.p._emit
-
-        def hook(event):
-            result = self.orig(event)
-            if self.admitted():
-                self.seq += 1
-                self.q.put_nowait(
-                    encode_frame("#commit", commit_frame_body(self.p.repo.did, self.seq, event))
-                )
-            return result
-
-        self.p._emit = hook
-
-    async def __aiter__(self):
-        while True:
-            yield await self.q.get()
-
-    async def close(self):
-        if self.orig is not None:
-            self.p._emit = self.orig
+def _reading(firehose, did, *, as_):
+    """``did``'s gated firehose, as the reader ``as_`` reaches it."""
+    return f"{firehose}?{urlencode({'did': did, 'as': as_})}"
 
 
 def _bind():
@@ -107,16 +83,19 @@ def _bind():
     return sock, sock.getsockname()[1]
 
 
-async def _serve(doc, port, sock):
-    async def resolver(slug):
-        return doc if slug == "" else None
-
-    server = DIDServer(domain=f"localhost:{port}", resolver=resolver)
-    uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error"))
+async def _serve(app, sock):
+    uv = uvicorn.Server(uvicorn.Config(app, log_level="error"))
     task = asyncio.create_task(uv.serve(sockets=[sock]))  # keep the bound socket: no rebind race
     while not uv.started:
         await asyncio.sleep(0.01)
     return uv, task
+
+
+def _documents(doc):
+    async def resolver(slug):
+        return doc if slug == "" else None
+
+    return resolver
 
 
 async def main() -> None:
@@ -137,19 +116,38 @@ async def main() -> None:
         signing_key=sk_t.public_key(),
         extra_services=[build_wireguard_service(wg_t)],
     )
-    uv_a, ta = await _serve(doc_a, port_a, sock_a)
-    uv_t, tt = await _serve(doc_t, port_t, sock_t)
+    # each peer's did:web documents, where its DID says they are
+    served = [
+        await _serve(DIDServer(domain=f"localhost:{port}", resolver=_documents(doc)).app, sock)
+        for doc, port, sock in ((doc_a, port_a, sock_a), (doc_t, port_t, sock_t))
+    ]
     resolver = WebResolver()
 
-    agent_srv = await PeerServer.create(Peer(did=did_agent, signing_key=sk_a))
-    agent_if = MemoryWireGuardInterface()
-    agent = PeerApp(
-        agent_srv, WireGuardReconciler(agent_srv, agent_if, resolver), resolver=resolver
-    )
+    # each peer's firehose, gated: public=False, so the doorman admits a
+    # reader only while a capability record for it is in the peer's repo
+    async def gated_peer(did, key):
+        server = await PeerServer.create(
+            Peer(did=did, signing_key=key),
+            public=False,
+            identity_resolver=_as_resolver,
+            warn_on_proxy=False,  # loopback on purpose: the ?as= stand-in names the reader
+        )
+        sock, port = _bind()
+        served.append(await _serve(server.app, sock))
+        return server, f"ws://127.0.0.1:{port}{FIREHOSE_PATH}"
 
-    tool_srv = await PeerServer.create(Peer(did=did_tool, signing_key=sk_t))
-    tool_if = MemoryWireGuardInterface()
-    tool = PeerApp(tool_srv, WireGuardReconciler(tool_srv, tool_if, resolver), resolver=resolver)
+    agent_srv, agent_hose = await gated_peer(did_agent, sk_a)
+    agent = PeerApp(
+        agent_srv,
+        WireGuardReconciler(agent_srv, MemoryWireGuardInterface(), resolver),
+        resolver=resolver,
+    )
+    tool_srv, tool_hose = await gated_peer(did_tool, sk_t)
+    tool = PeerApp(
+        tool_srv,
+        WireGuardReconciler(tool_srv, MemoryWireGuardInterface(), resolver),
+        resolver=resolver,
+    )
 
     # the tool's handler: acknowledge (liveness), work, return a result
     @tool.on(InspectionRequest)
@@ -163,13 +161,30 @@ async def main() -> None:
             InspectionResult(context_id=req.context_id, finding=f"{req.asset}: nominal"),
         )
 
+    # the tool's say when a peer it follows refuses it: a gated repo answers
+    # a reader it no longer admits with RepoNotFound, which by default reads
+    # as "fetch the whole repo again"; for this tool it means it was evicted
+    @tool.on_refusal("producer-error")
+    async def cut_off(refusal) -> str:
+        if isinstance(refusal.error, FirehoseErrorFrame) and refusal.error.error == "RepoNotFound":
+            print(f"tool: {refusal.did} no longer admits it; unfollowing")
+            return "unfollow"
+        return "recover"
+
     # mutual admission: tool may reach agent (to reply), agent may reach tool (to ask)
     await agent.admit(did_tool)
     await tool.admit(did_agent)
-    await tool.follow(did_agent, source=GatedSource(agent_srv, agent_if, wg_t))
+    # each follows the other from the start of its firehose (cursor 0), so
+    # it holds the whole repo and every commit after builds on what it has
+    await tool.follow(
+        did_agent, firehose_url=_reading(agent_hose, did_agent, as_=did_tool), start_cursor=0
+    )
+    await agent.follow(
+        did_tool, firehose_url=_reading(tool_hose, did_tool, as_=did_agent), start_cursor=0
+    )
     print(f"agent {did_agent}")
     print(f"tool  {did_tool}")
-    print("mutually admitted; tool following agent's firehose")
+    print("mutually admitted; each following the other's gated firehose")
 
     # the agent correlates the ack (liveness) as it streams, and calls for the result
     ctx = generate_tid()
@@ -184,7 +199,7 @@ async def main() -> None:
         did_tool,
         InspectionRequest(context_id=ctx, asset="pump-7"),
         reply_type=InspectionResult,
-        source=GatedSource(tool_srv, tool_if, wg_a),
+        firehose_url=_reading(tool_hose, did_tool, as_=did_agent),
         timeout=5,
     )
     assert acks == [ctx], "liveness: the ack must precede the result"
@@ -203,17 +218,17 @@ async def main() -> None:
             did_tool,
             InspectionRequest(context_id=generate_tid(), asset="pump-8"),
             reply_type=InspectionResult,
-            source=GatedSource(tool_srv, tool_if, wg_a),
+            firehose_url=_reading(tool_hose, did_tool, as_=did_agent),
             timeout=1.0,
         )
         raise SystemExit("BUG: reply arrived after eviction")
     except TimeoutError:
-        print("post-eviction request timed out locally — tool is cryptographically unreachable")
+        print("post-eviction request timed out locally — the doorman no longer lets the tool read")
 
     await agent.aclose()
     await tool.aclose()
     await resolver.aclose()
-    for uv, task in ((uv_a, ta), (uv_t, tt)):
+    for uv, task in served:
         uv.should_exit = True
         await task
     print("done: admitted, asked, verified reply, evicted, unreachable.")

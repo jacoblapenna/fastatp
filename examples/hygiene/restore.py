@@ -9,10 +9,12 @@ exist opens itself with ``Identity.load``, which refuses instead. This script
 also hard-refuses a backup without ``identity.json``, and refuses to
 overwrite an existing identity without ``--force``.
 
-After copying, it verifies the restore by actually loading the identity
-(which fail-closes on a corrupt head or tampered chain) and prints the DID.
-If the backup was taken with ``--exclude-secrets``, place ``signing.key``
-from your password manager into the state dir when prompted.
+A backup carries no pen, and a pen is never restored. If this machine still
+holds the identity's pen (``signing.key`` in ``--state``: the database was
+lost, the pen was not), the restore is verified by loading the identity,
+which fail-closes on a corrupt head or tampered chain. If it holds none (a
+new machine, a pen that is gone), the next step is ``recover.py``: the
+rotation pen puts a new signing pen on the restored identity.
 
 Usage:
   python restore.py --backup /backups/alice-2026-07-19 --state ../bluesky_peer/state
@@ -22,23 +24,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import shutil
 import sys
 from pathlib import Path
 
+from fastatp.exceptions import FastATPError
 from fastatp.identity import Identity
 
-SECRET_FILES = ("signing.key", "rotation.key")
 PLAIN_FILES = ("identity.json", "chain.json", "repo_head", "blocks.sqlite", "blobs.sqlite")
-
-
-def copy_secret(src: Path, dst: Path) -> None:
-    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, src.read_bytes())
-    finally:
-        os.close(fd)
 
 
 async def main() -> None:
@@ -69,10 +62,6 @@ async def main() -> None:
         if (backup / name).exists():
             shutil.copy2(backup / name, state / name)
             print(f"restored {name}")
-    for name in SECRET_FILES:
-        if (backup / name).exists():
-            copy_secret(backup / name, state / name)
-            print(f"restored {name} (0600)")
     # stale WAL/SHM sidecars from a previous occupant would shadow the
     # restored databases; the snapshot is self-contained, so drop them
     for stale in (*state.glob("*.sqlite-wal"), *state.glob("*.sqlite-shm")):
@@ -80,15 +69,20 @@ async def main() -> None:
         print(f"removed stale {stale.name}")
 
     if not (state / "signing.key").exists():
-        sys.exit(
-            "restore is on disk, but the backup carried no signing.key "
-            "(--exclude-secrets). Place it from your password manager at "
-            f"{state / 'signing.key'} (mode 0600), then rerun this script to verify."
-        )
+        # the usual case on a new machine: no pen came with the backup
+        print(f"restored, with no pen: run recover.py --state {state} with your rotation pen")
+        return
 
-    # the real test: load it. _load fail-closes on a head that doesn't hash
-    # or a tampered chain, so surviving this means the restore is coherent.
-    identity = await Identity.load(state_dir=state)
+    # the pen survived here: load the identity, which fail-closes on a head
+    # that doesn't verify or a tampered chain, so surviving it means the
+    # restore is coherent
+    try:
+        identity = await Identity.load(state_dir=state)
+    except FastATPError as exc:
+        sys.exit(
+            f"the pen in {state} does not open the restored identity ({exc}); if the pen "
+            f"is not this identity's, move it aside and run recover.py --state {state}"
+        )
     print(f"verified: {identity.did} loads from {state}")
 
 

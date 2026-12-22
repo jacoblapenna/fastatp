@@ -1,4 +1,4 @@
-"""v0.4 authorization end to end, runnable without root or WireGuard.
+"""Capability-record authorization end to end, runnable without root or WireGuard.
 
 The MemoryWireGuardInterface stands in for the kernel; swap in
 WgToolInterface("wg-fastatp") on a real host (requires wireguard-tools and
