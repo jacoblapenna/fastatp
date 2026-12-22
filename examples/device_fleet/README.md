@@ -57,11 +57,12 @@ limit the library may close.
    low-level parts instead: a twin-only chain (`ContinuityChain.create` /
    `Chain::create` with no pretty DID), a pen and a repo. Rotation is also
    done by hand.
-2. **Where a device's repo is.** A twin-only DID's document is its chain
-   head, and chain pages carry no services. The document therefore names
-   no repo endpoint, and followers find the repo by convention: at the
-   backend. For the same reason, `follow_delegates` cannot find a delegated
-   device's repo, and admission cannot read a WireGuard service for it.
+2. **Where a device's repo is.** This example's devices name no repo
+   endpoint, so followers find the repo by convention: at the backend.
+   The library no longer forces that: an identity minted with
+   `shelved` and `services` names its repo on its chain, and
+   `follow_delegates` and admission read it from there. This example
+   has yet to be rebuilt on it.
 3. **Taking in a repo.** The push route is example code, as it is in
    `hosted_peer`'s builder. It checks the CAR against the shelved chain
    head, refuses an older one, and hands the repo to the host.
