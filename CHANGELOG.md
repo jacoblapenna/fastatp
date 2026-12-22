@@ -17,6 +17,22 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A peer serves its own identity documents, and can export them for a
+  static host: Rust `PeerServerBuilder::identity_documents` and Python
+  `PeerServer(identity_documents=)` answer `/.well-known/did.json`, the
+  twin's `/<slug>/did.json` and `/<slug>/chain.json`, and
+  `/.well-known/atproto-did` when the DID claims a handle, beside the
+  repo, so a public peer is its own website. They are published from an
+  `Identity` into Rust `server::Documents` (`publish`, or `publish_with`
+  a document naming a handle and where the repo is served) or Python
+  `IdentityDocuments.publish`, again after a rotation, and the server
+  answers the new ones without a restart. `export` writes the same files,
+  byte for byte, into a directory for a static host, keeping DID lookups
+  off a peer behind something private. Every server and export writes
+  documents as the core does (compact JSON, keys in order), so a resolver
+  sees no difference. Python `Identity.pretty_document` takes
+  `pds_endpoint=`. The `bluesky_peer` example serves them from the peer
+  by default, and its scripts export them instead of writing paths.
 - A handle resolves to a DID, checked both ways: Rust
   `handle::HandleResolver` and Python `HandleResolver` resolve a domain to
   the DID it names (a `did=` DNS TXT record at `_atproto.<handle>`, or
