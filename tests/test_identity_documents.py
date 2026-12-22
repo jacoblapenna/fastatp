@@ -10,8 +10,7 @@ from pathlib import Path
 
 import httpx
 
-from fastatp import ContinuityResolver, HandleResolver, Identity, IdentityDocuments, crypto
-from fastatp import _core
+from fastatp import ContinuityResolver, HandleResolver, Identity, IdentityDocuments, _core, crypto
 from fastatp.did.resolver import WebResolver
 
 DOMAIN = "alice.test"
@@ -30,9 +29,7 @@ async def _looked_up(transport: httpx.AsyncBaseTransport) -> tuple[crypto.AnyPub
         response = await client.get(_core.resolve_chain_url(twin))
         return response.json() if response.status_code == 200 else None
 
-    resolver = ContinuityResolver(
-        WebResolver(client=client), strict=True, chain_fetch=chain_fetch
-    )
+    resolver = ContinuityResolver(WebResolver(client=client), strict=True, chain_fetch=chain_fetch)
     document = await resolver(f"did:web:{DOMAIN}")
     assert document is not None
     handles = HandleResolver(resolver, dns=_no_dns, client=client)
