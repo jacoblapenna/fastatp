@@ -31,7 +31,10 @@
 ---
 
 FastATP has no shared secrets. No password, token, or session crosses the
-wire, and a signing key never leaves the device it was made on. A private repo
+wire, and no call sends a signing key anywhere: FastATP recommends a hardware
+key that cannot leave its device, and a software key is a file on the
+machine that made it, which that machine's administrator can read or copy.
+A private repo
 is reachable only by the peers its owner admits, and admitting one is a signed
 record that deleting revokes. Work is signed records too, so it needs no call
 held open, and every step can be checked later by anyone.

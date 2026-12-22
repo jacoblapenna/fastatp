@@ -542,8 +542,9 @@ lexicon, and the admission policy are the developer's.
 
 ## Many devices, one repo: the phone asks, the Pi signs
 
-A repo has one signing key, and its pen never leaves the device it was
-minted on. So a person with a phone and a Pi does not hand the Pi's pen to
+A repo has one signing key, and no FastATP call moves its pen off the
+device it was minted on (a hardware pen cannot leave at all). So a person
+with a phone and a Pi does not hand the Pi's pen to
 the phone: the phone writes a request record in its own repo, the Pi's app
 follows the phone, and the Pi writes what was asked into its own repo when
 the phone speaks for it. "Speaks for" is a delegation record the Pi keeps
