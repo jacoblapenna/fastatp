@@ -84,6 +84,41 @@ A peer with its own domain, such as a person's site, is the plain case
 under all of this: a `did:web` at its own name, serving its own document
 and repo. It can be a hub, a spoke, or a peer in a mesh.
 
+## Strict by default: which identities a peer talks to
+
+Out of the box, every peer checks each DID it resolves against that DID's
+continuity chain, and refuses a DID that has none
+([ADR 0014](decisions/0014-peers-check-continuity-strictly-by-default.md)).
+**That refuses the rest of atproto**: every `did:web` FastATP did not
+mint, and every `did:plc`, which is nearly every Bluesky account. A
+`did:key` is still taken, because its key is its name.
+
+This is the reason. A `did:web` document is whatever its host serves.
+A host that is evil or broken into can put a key of its own in the
+document and become the user, and a reader that only fetches the document
+sees an ordinary key rotation. A continuity chain is signed by keys the
+host never holds, so a strict reader catches the swap. Without one, the
+user has to trust the host, and that trust never goes away: a rotation
+the user makes to take the identity back can be swapped the same way.
+
+So whether a peer stays strict is part of choosing the shape.
+
+- **Hub and spoke with `did:key` spokes** costs nothing: no spoke has a
+  document to swap.
+- **A mesh of FastATP peers** stays strict: every peer's slug DID has a
+  chain.
+- **A mesh that also wants the wider atproto network** (a dating app
+  whose users bring Bluesky accounts, an enterprise with existing
+  identities) keeps the mesh strict and runs one FastATP peer of its own
+  that reads regular atproto, with a resolver that is not strict, and
+  re-signs what it brings in. The mesh then trusts one peer it runs, in
+  place of trusting every outside host not to take over its users.
+- **A peer that must read atproto directly** names a resolver that is not
+  strict and takes on that trust. `ContinuityResolver(strict=False)`
+  (Rust `.strict(false)`) still checks a slug DID against its chain, and
+  a DID whose document names one, but cannot notice a host that drops
+  the chain from a document. `web_resolver` checks no chain at all.
+
 ## What each shape shows to others
 
 Say this out loud when you design: **the shape decides what other peers
