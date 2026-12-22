@@ -82,6 +82,7 @@ Python to Rust.
 | `Identity.bootstrap(signer=)` | `identity::IdentityBuilder::signer` |  |
 | `Identity.bootstrap(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.bootstrap(algorithm=)` | `identity::IdentityBuilder::algorithm` |  |
+| `Identity.bootstrap(shelved=)` | `identity::IdentityBuilder::shelved` | Asking a shelved identity for its `did:web:<domain>` document is refused: Python raises `IdentityError`, Rust returns `IdentityError::Shelved`. |
 | `Identity.load` | `identity::IdentityBuilder::load`, `identity::Identity::builder` | An empty directory is refused: Python raises `IdentityError`, Rust returns `IdentityError::NoIdentity`. |
 | `Identity.load(signer=)` | `identity::IdentityBuilder::signer` |  |
 | `Identity.load(storage=)` | `identity::IdentityBuilder::storage` |  |
