@@ -17,6 +17,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- An identity can be minted under its slug alone: `Identity.bootstrap(
+  domain=..., shelved=True)` in Python and `IdentityBuilder::shelved(true)`
+  in Rust. Its DID is `did:web:<domain>:<slug>`, the name a shelf at that
+  domain serves it by, with no `did:web:<domain>` beside it: the identity
+  of a peer on someone else's domain, such as a device in a fleet or a
+  user of an app. It keeps the state directory, `rotate` and `recover` of
+  any other identity. Until now such an identity was put together by hand
+  from a chain, a pen and a repo, and rotated by hand. Asking it for the
+  `did:web:<domain>` document is refused (`IdentityError`; Rust
+  `IdentityError::Shelved`): its one document is its chain's head.
 - A peer sends its continuity chain to the shelf that serves it with one
   call: Python `ContinuityChain.shelve_to(origin)` and
   `Identity.shelve_to(origin)`, Rust `did::shelve_chain(origin, &chain)`

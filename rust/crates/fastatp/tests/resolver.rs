@@ -416,6 +416,40 @@ fn a_self_certifying_did_is_checked_against_its_own_chain() {
     });
 }
 
+// what `Identity` mints with `shelved(true)` is such a DID: its document
+// and chain, served as its shelf would, pass the strict resolver
+#[test]
+fn a_shelved_identity_resolves_against_its_own_chain() {
+    use fastatp::identity::Identity;
+
+    run(async {
+        let identity = Identity::builder()
+            .domain("fleet.example")
+            .ephemeral_ok(true)
+            .shelved(true)
+            .bootstrap()
+            .await
+            .unwrap();
+        let did = identity.did().to_owned();
+        let slug = did.rsplit(':').next().unwrap();
+        let net = Arc::new(Net::default());
+        let at = |file: &str| format!("https://fleet.example/{slug}/{file}");
+        let chain = identity.chain().unwrap();
+        net.serve(
+            &at("did.json"),
+            200,
+            None,
+            identity.twin_document().unwrap(),
+        );
+        net.serve(&at("chain.json"), 200, None, &chain.to_value());
+        let resolved = continuity(&net).strict(true).resolve(&did).await.unwrap();
+        assert_eq!(
+            signing_key(&resolved).unwrap(),
+            identity.signer().public_key()
+        );
+    });
+}
+
 #[test]
 fn a_plain_did_web_passes_unless_continuity_is_required() {
     run(async {

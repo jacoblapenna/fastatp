@@ -259,3 +259,57 @@ async def test_a_recovery_interrupted_before_the_head_was_re_signed_is_finished_
         loaded = await Identity.load(state_dir=new)
     assert loaded.repo.commit.verify(new_pen)
     assert not loaded.repo.commit.verify(old_pen)
+
+
+async def test_a_shelved_identity_mints_reopens_rotates_and_recovers(tmp_path):
+    """An identity minted under its slug alone: the slug DID is the DID, and
+    the state directory, rotation and recovery work as for any other."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old, shelved=True)
+    assert identity.chain is not None
+    did = identity.did
+    assert did == identity.chain.twin_did == f"did:web:{DOMAIN}:{identity.chain.slug}"
+    # one DID, one document: the head of its chain, which names nothing else
+    assert identity.twin_document().id == did
+    assert identity.twin_document().also_known_as == []
+    with pytest.raises(IdentityError, match="only DID"):
+        identity.pretty_document()
+    assert identity.repo.did == did
+    await identity.repo.put_record(NOTE, "a", {"text": "before"})
+    first_cold = identity.rotation_private_key
+    assert first_cold is not None
+
+    # reopened: bootstrap loads what is there, whatever it is asked to mint
+    for shelved in (True, False):
+        again = await Identity.bootstrap(domain=DOMAIN, state_dir=old, shelved=shelved)
+        assert again.did == did
+
+    # rotated: the page is the same DID under a new pen
+    second_cold = _cold_key()
+    new_pen = crypto.generate_keypair()
+    await again.rotate(
+        new_pen, first_cold, next_rotation_keys=[crypto.encode_did_key(second_cold.public_key())]
+    )
+    assert again.did == did and again.chain is not None
+    again.chain.verify()
+    assert again.chain.twin_did == did and again.twin_document().id == did
+    assert again.twin_document().also_known_as == []
+    held = ContinuityChain.from_json(again.chain.to_json())
+
+    # recovered onto a new pen, with the pen gone
+    shutil.copytree(old, new)
+    (new / "signing.key").unlink()
+    recovered = await Identity.recover(
+        state_dir=new, rotation_private_key=second_cold, next_rotation_keys=_next()
+    )
+    assert recovered.did == did and recovered.chain is not None
+    _extends(held, recovered.chain)
+    assert len(recovered.chain.pages) == 3
+    assert recovered.repo.get_record(NOTE, "a") == {"text": "before"}
+    loaded = await Identity.load(state_dir=new)
+    assert loaded.did == did
+
+    # with no domain it mints nothing, and still opens what is there
+    with pytest.raises(IdentityError, match="needs a domain"):
+        await Identity.bootstrap(state_dir=tmp_path / "none", shelved=True)
+    assert (await Identity.bootstrap(state_dir=new, shelved=True)).did == did
