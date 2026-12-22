@@ -42,6 +42,7 @@ signing, with a key the core never holds.
 from __future__ import annotations
 
 import base64
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -66,6 +67,9 @@ SCID_PLACEHOLDER = "scid" * 8
 #: The ML-DSA context every rotation signature is made under, so a rotation
 #: signature can never be mistaken for any other signature the key could make.
 ROTATION_CONTEXT = b"fastatp/continuity"
+
+#: The most of a shelf's answer that is read: a refusal is a few words.
+_SHELF_ANSWER_MAX = 64 * 1024
 
 
 def rotation_key_hash(public_key: AnyPublicKey) -> str:
@@ -299,19 +303,33 @@ class ContinuityChain:
         from fastatp.server.did_server import SHELF_INTAKE_PATH
 
         url = shelf.rstrip("/") + SHELF_INTAKE_PATH
+        body = b""
         try:
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-                answer = await client.post(url, json=self.to_json())
+            async with (
+                httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client,
+                client.stream("POST", url, json=self.to_json()) as answer,
+            ):
+                status = answer.status_code
+                if status == 201:
+                    return
+                # a refusal is a few words: read no more than that
+                async for chunk in answer.aiter_bytes():
+                    body += chunk
+                    if len(body) > _SHELF_ANSWER_MAX:
+                        raise ShelfUnreachable(f"the host answered {status} at length")
         except httpx.HTTPError as exc:
             raise ShelfUnreachable(f"the chain did not reach the shelf: {exc}") from None
-        if answer.is_success:
-            return
+        # a shelf's refusal names itself; anything else at that address,
+        # another success included, is not a shelf's intake
         try:
-            said = answer.json()
-            error, message = said["error"], said.get("message", "")
-        except (ValueError, KeyError, TypeError, AttributeError):
-            raise ShelfUnreachable(f"the host answered {answer.status_code}") from None
-        raise ShelfRefused(answer.status_code, str(error), str(message))
+            said = json.loads(body)
+        except ValueError:
+            said = None
+        error = said.get("error") if isinstance(said, dict) else None
+        if not isinstance(error, str) or 200 <= status < 300:
+            raise ShelfUnreachable(f"the host answered {status}")
+        message = said.get("message")
+        raise ShelfRefused(status, error, message if isinstance(message, str) else "")
 
     def to_json(self) -> dict[str, Any]:
         return {

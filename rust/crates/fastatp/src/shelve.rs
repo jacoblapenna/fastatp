@@ -28,6 +28,9 @@ pub enum ShelveError {
     NoChain,
 }
 
+/// The most of a shelf's answer that is read: a refusal is a few words.
+const ANSWER_MAX: usize = 64 * 1024;
+
 /// Send `chain` to the shelf at `shelf`, the origin of a
 /// [`DidServer`](crate::server::DidServer) with its shelf intake on
 /// (`https://fleet.example`): a POST to its
@@ -58,22 +61,30 @@ pub async fn shelve_chain(shelf: &str, chain: &Chain) -> Result<(), ShelveError>
         .await
         .map_err(failed)?;
     let status = answer.status();
-    if status.is_success() {
+    if status == reqwest::StatusCode::CREATED {
         return Ok(());
     }
-    // a shelf's refusal names itself; anything else at that address is
-    // not a shelf
-    let said: Option<serde_json::Value> = match answer.bytes().await {
-        Ok(body) => serde_json::from_slice(&body).ok(),
-        Err(_) => None,
-    };
+    // a shelf's refusal names itself, in a few words; anything else at
+    // that address, another success included, is not a shelf's intake
+    let mut answer = answer;
+    let mut body = Vec::new();
+    while let Some(chunk) = answer.chunk().await.map_err(failed)? {
+        if body.len() + chunk.len() > ANSWER_MAX {
+            return Err(ShelveError::Failed(format!(
+                "the host answered {} at length",
+                status.as_u16()
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let said: Option<serde_json::Value> = serde_json::from_slice(&body).ok();
     let field = |name: &str| {
         said.as_ref()
             .and_then(|body| body.get(name))
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
     };
-    match field("error") {
+    match field("error").filter(|_| !status.is_success()) {
         Some(name) => Err(ShelveError::Refused {
             status: status.as_u16(),
             name,
