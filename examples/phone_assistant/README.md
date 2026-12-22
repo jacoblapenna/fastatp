@@ -89,11 +89,3 @@ because of the address it came from.
    written next, so the demo writes the laptop's request again until the
    Pi answers, and fails if it never does. A device the Pi has long
    followed writes once and reads the answer later.
-
-## A limit this found
-
-`follow_delegates` resolves every delegated device, a `did:key` phone
-included. A `did:key` has no DID document to name a repo host, so the phone
-is never followed, which is right, but the Pi logs a warning for it and
-tries again at every change to its delegations. A `did:key` device should
-be skipped before resolving.
