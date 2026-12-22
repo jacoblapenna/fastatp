@@ -130,6 +130,7 @@ async def test_a_chain_that_reaches_no_shelf_says_so() -> None:
             (204, b""),
             (200, b'{"error": "InvalidChain"}'),
             (502, b'{"error": {"proxy": "down"}}'),
+            (502, b'{"error": ""}'),
             (409, b'{"error": "ChainRollback", "message": "' + b"x" * 70_000 + b'"}'),
         ):
             says.update(status=status, body=body)

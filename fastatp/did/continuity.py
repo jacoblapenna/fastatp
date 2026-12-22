@@ -41,6 +41,7 @@ signing, with a key the core never holds.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from dataclasses import dataclass
@@ -305,7 +306,9 @@ class ContinuityChain:
         url = shelf.rstrip("/") + SHELF_INTAKE_PATH
         body = b""
         try:
+            # the whole call is bounded, not only each read of it
             async with (
+                asyncio.timeout(timeout),
                 httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client,
                 client.stream("POST", url, json=self.to_json()) as answer,
             ):
@@ -319,6 +322,8 @@ class ContinuityChain:
                         raise ShelfUnreachable(f"the host answered {status} at length")
         except httpx.HTTPError as exc:
             raise ShelfUnreachable(f"the chain did not reach the shelf: {exc}") from None
+        except TimeoutError:
+            raise ShelfUnreachable(f"the shelf did not answer in {timeout} seconds") from None
         # a shelf's refusal names itself; anything else at that address,
         # another success included, is not a shelf's intake
         try:
@@ -326,7 +331,7 @@ class ContinuityChain:
         except ValueError:
             said = None
         error = said.get("error") if isinstance(said, dict) else None
-        if not isinstance(error, str) or 200 <= status < 300:
+        if not isinstance(error, str) or not error or 200 <= status < 300:
             raise ShelfUnreachable(f"the host answered {status}")
         message = said.get("message")
         raise ShelfRefused(status, error, message if isinstance(message, str) else "")

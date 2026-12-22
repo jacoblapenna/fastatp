@@ -121,6 +121,7 @@ async fn a_chain_that_reaches_no_shelf_says_so() {
         (204, String::new()),
         (200, r#"{"error": "InvalidChain"}"#.to_owned()),
         (502, r#"{"error": {"proxy": "down"}}"#.to_owned()),
+        (502, r#"{"error": ""}"#.to_owned()),
         (409, long),
     ] {
         let code = axum::http::StatusCode::from_u16(status).unwrap();

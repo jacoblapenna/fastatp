@@ -84,7 +84,7 @@ pub async fn shelve_chain(shelf: &str, chain: &Chain) -> Result<(), ShelveError>
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
     };
-    match field("error").filter(|_| !status.is_success()) {
+    match field("error").filter(|name| !name.is_empty() && !status.is_success()) {
         Some(name) => Err(ShelveError::Refused {
             status: status.as_u16(),
             name,
