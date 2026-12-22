@@ -38,6 +38,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- `docs/TOPOLOGIES.md` says which shape to build and what each needs:
+  hub and spoke or mesh, with each peer serving its own repo or a host
+  serving it, which DIDs must resolve in each, what each shows to other
+  peers, and an example for each. The README and the three examples point
+  at it.
 - The Lexicon `at-uri` format reads atproto's space form too:
   `at:space/<space DID>/<space type>/<space key>`, and the same followed by
   `/<author DID>/<collection>/<record key>` for a record in a space
