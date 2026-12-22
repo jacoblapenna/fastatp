@@ -27,6 +27,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   Rotation and recovery carry the services to their own pages. A
   follower, `follow_delegates` and admission find such a peer's repo
   from its DID alone. Chains written before this verify as they did.
+- The Lexicon string format `space-ref`, which atproto added on
+  2026-11-30 for references to its permissioned spaces
+  (`at:space/<did>/<nsid>/<key>`): `fastatp.lex.types.SpaceRef` and
+  `validate_space_ref` in Python, `syntax::space_ref` in the Rust core,
+  and `format: "space-ref"` in a lexicon document. Without it the
+  protocol's own newer lexicons (`com.atproto.space.*`) could not be
+  read. This is the string's syntax only; FastATP does not implement
+  spaces.
 - An identity can be minted under its slug alone: `Identity.bootstrap(
   domain=..., shelved=True)` in Python and `IdentityBuilder::shelved(true)`
   in Rust. Its DID is `did:web:<domain>:<slug>`, the name a shelf at that
