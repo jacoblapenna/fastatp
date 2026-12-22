@@ -372,8 +372,8 @@ define your own request/reply lexicons.
 
 Before you build, pick a shape: a hub its spokes report to, or a mesh of
 peers that find each other, with each peer serving its own repo or a host
-serving it. The shape decides what kind of DID each peer needs and what
-other peers can learn.
+serving it. The shape decides which DIDs must resolve for others, and
+so which kind each peer can use, and what other peers can learn.
 [`docs/TOPOLOGIES.md`](https://github.com/jacoblapenna/fastatp/blob/main/docs/TOPOLOGIES.md)
 has the table and an example for each.
 

@@ -41,19 +41,24 @@ Peers that find and talk to *each other*, with nothing in the middle.
 - Examples: the users of a dating app, each on a native app, talking to
   one another; a field of devices that coordinate without a central
   controller.
-- **Any peer may need to look at any other peer's DID.** So every DID
-  must resolve. Each peer gets a `did:web`.
+- **Any peer may need to look at any other peer's DID, and find its repo
+  from the DID alone.** A `did:key` resolves from itself but cannot say
+  where its repo is, so a mesh of `did:key` peers works only when the app
+  tells every peer where the others are. A `did:web` says both, so each
+  peer here gets one.
 - **One domain can serve all of them.** Nobody hands a domain to each of
   a thousand peers. The app's servers serve every peer's document under
   one name: `did:web:<app's domain>:<slug>`. The slug is a hash of the
-  peer's own first key record, so the host cannot swap in a different
-  key: a reader checks the document against the peer's chain and would
-  see the change.
-- **The document should say where the peer's repo is**, so another peer
-  that resolves the DID also learns where to follow it. This part is not
-  finished: today a document served under a shared domain names the
-  peer's key and nothing else, so peers find each other's repos by an
-  agreed layout on the host, as `device_fleet` does.
+  peer's genesis document, the first page of its chain, so the host
+  cannot swap in a different key: a reader checks the document against
+  the peer's chain and would see the change.
+- **The document says where the peer's repo is**, so another peer that
+  resolves the DID also learns where to follow it. A shelved identity
+  names its services on its chain (`services=` when it is made, or
+  `name_services` later; Rust `services` and `name_services`), and the
+  shelf serves them in its document. `device_fleet` has not moved onto
+  this yet: its peers find each other's repos by an agreed layout on the
+  host.
 
 ## Who serves the repo
 
@@ -64,10 +69,12 @@ Either topology can be built either way. It depends on who the peers are.
   native app while it is open. Only its DID document, if it needs one, is
   served for it. Machines do not mind this.
 - **A host serves the repo too (a hosted peer).** The user keeps nothing
-  but a pen, in a browser or a native app, often a hardware key. The peer
+  but a pen, in a browser or a native app, often a hardware key, and the
+  paper rotation root that recovers the identity if every device is lost. The peer
   writes and signs its repo locally and sends the signed copy to a host,
-  which serves it and cannot change it. People often want this: nothing
-  to keep running.
+  which serves it and cannot change it unnoticed: the host holds no pen,
+  and a reader checks every commit against the peer's own. People often
+  want this: nothing to keep running.
 
   This is what makes an app a true hardware-key app. The key signs the
   records themselves. It is not used once to log in and fetch a token
@@ -137,8 +144,10 @@ can learn.**
   and where its repo is. What is in the repo is still the peer's to gate.
 - **Either way, gating is by records, not secrets.** A repo that must
   stay private is gated with capability records and the doorman
-  ([`docs/HOSTED-PEERS.md`](HOSTED-PEERS.md)): a reader is let in because
-  a record names it, and removing the record removes the reader.
+  ([`docs/HOSTED-PEERS.md`](HOSTED-PEERS.md)): the doorman of whoever
+  serves the repo reads the records on every request, and lets a reader
+  in because a record names it. Seeing a record grants nothing; removing
+  it removes the reader.
 - **An address is only where to connect.** No peer is trusted because of
   the address it came from or was found at.
 
