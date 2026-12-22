@@ -160,6 +160,28 @@ pub fn record_key(v: &str) -> Check {
     }
 }
 
+/// A reference to a permissioned space: `at:space/`, then the DID of the
+/// space's authority, the NSID of its type and its key (a record key),
+/// each after a slash and with nothing after the key.
+pub fn space_ref(v: &str) -> Check {
+    if longer_than(v, 8192) {
+        return fail("space ref is too long (8192 chars max)");
+    }
+    let ok = (|| {
+        let mut parts = v.strip_prefix("at:space/")?.split('/');
+        let (authority, kind, key) = (parts.next()?, parts.next()?, parts.next()?);
+        let whole = parts.next().is_none()
+            && did(authority).is_ok()
+            && nsid(kind).is_ok()
+            && record_key(key).is_ok();
+        whole.then_some(())
+    })();
+    match ok {
+        Some(()) => Ok(()),
+        None => fail("space ref syntax not valid"),
+    }
+}
+
 /// A scheme, a colon, and something after it with no whitespace anywhere.
 pub fn uri(v: &str) -> Check {
     if longer_than(v, 8192) {

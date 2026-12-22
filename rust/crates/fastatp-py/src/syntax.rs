@@ -80,6 +80,12 @@ pub fn syntax_record_key(value: &Bound<'_, PyString>) -> PyResult<()> {
     Ok(syntax::record_key(&text(value)?).map_err(Error::from)?)
 }
 
+/// A reference to a permissioned space, `at:space/<did>/<nsid>/<key>`.
+#[pyfunction]
+pub fn syntax_space_ref(value: &Bound<'_, PyString>) -> PyResult<()> {
+    Ok(syntax::space_ref(&text(value)?).map_err(Error::from)?)
+}
+
 /// Raise `ValueError` unless `value` is a URI.
 #[pyfunction]
 pub fn syntax_uri(value: &Bound<'_, PyString>) -> PyResult<()> {

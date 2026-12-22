@@ -259,6 +259,9 @@ def syntax_nsid(value: str) -> None:
 def syntax_tid(value: str) -> None:
     """ValueError unless ``value`` is a TID in the Lexicon string format."""
 
+def syntax_space_ref(value: str) -> None:
+    """ValueError unless ``value`` is a space ref in the Lexicon string format."""
+
 def syntax_record_key(value: str) -> None:
     """ValueError unless ``value`` is a record key in the Lexicon string format."""
 
