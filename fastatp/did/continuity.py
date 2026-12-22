@@ -184,7 +184,7 @@ def build_pretty(
 def page_payload(document: DIDDocument, previous: DIDDocument) -> bytes:
     """The bytes a page's rotation key signs: the page's document, tied to the
     exact page before it by that document's CID."""
-    return _core.continuity_page_payload(document.to_json_dict(), previous.to_json_dict())
+    return _core.continuity_page_payload(document._served_json(), previous._served_json())
 
 
 @dataclass
@@ -281,7 +281,7 @@ class ContinuityChain:
     def _pages(self) -> list[tuple[dict[str, Any], str | None, bytes | None]]:
         """The chain as the core takes it: plain data, a page at a time."""
         return [
-            (page.document.to_json_dict(), page.rotation_key, page.signature) for page in self.pages
+            (page.document._served_json(), page.rotation_key, page.signature) for page in self.pages
         ]
 
     # --- serialization --------------------------------------------------------
@@ -340,7 +340,7 @@ class ContinuityChain:
         return {
             "chain": [
                 {
-                    "document": page.document.to_json_dict(),
+                    "document": page.document._served_json(),
                     "rotationKey": page.rotation_key,
                     "signature": (
                         base64.b64encode(page.signature).decode("ascii")
