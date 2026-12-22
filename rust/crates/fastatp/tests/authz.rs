@@ -979,10 +979,8 @@ fn the_doorman_names_a_caller_by_the_tunnel_address_a_capability_derives() {
 
 async fn vouch(repo: &mut Repo, subject: &str, expires_at: Option<&str>) -> String {
     let rkey = fastatp::tid::generate_tid();
-    let delegation = Delegation {
-        expires_at: expires_at.map(str::to_owned),
-        ..Delegation::new(repo.did(), subject)
-    };
+    let mut delegation = Delegation::new(repo.did(), subject);
+    delegation.expires_at = expires_at.map(str::to_owned);
     repo.put_record(DELEGATION_COLLECTION, &rkey, delegation.to_value())
         .await
         .unwrap();

@@ -15,6 +15,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+### Breaking
+
+- Rust: `authz::Delegation` is `#[non_exhaustive]`, so code outside the
+  crate no longer builds one as a struct literal (`Delegation { .. }`,
+  `..Delegation::new(..)` included). Adding `served_at` would have broken
+  every such literal, and the record may gain optional fields again.
+  Build one with `Delegation::new(issuer, subject)` and the builder
+  methods `expires_at`, `note` and `served_at`; the fields stay public to
+  read and to set. Python is unchanged: its new field has a default.
+
 ### Added
 
 - A delegation can say where its device's repo is served: `served_at`

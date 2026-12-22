@@ -359,7 +359,12 @@ impl Revocation {
 /// everything below it. A record whose `issuer` is not the DID of the
 /// repo it sits in vouches for nobody: a repo cannot vouch in another's
 /// name.
+///
+/// Build one with [`Delegation::new`] and its builder methods; the record
+/// may gain optional fields, so it is not built as a struct literal
+/// outside this crate. Its fields stay public to read and to set.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Delegation {
     /// The pen, or the DID, vouched for.
     pub subject: String,
@@ -390,6 +395,19 @@ impl Delegation {
             note: None,
             served_at: None,
         }
+    }
+
+    /// The same delegation, ending at `datetime` (an atproto datetime,
+    /// such as `2027-01-01T00:00:00.000Z`).
+    pub fn expires_at(mut self, datetime: impl Into<String>) -> Self {
+        self.expires_at = Some(datetime.into());
+        self
+    }
+
+    /// The same delegation, with a note for people.
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
     }
 
     /// The same delegation, saying where the subject's repo is served.

@@ -510,11 +510,11 @@ Python to Rust.
 | `authz.ChainLink.issuer` | `authz::ChainLink::issuer` |  |
 | `authz.ChainLink.rkey` | `authz::ChainLink::rkey` |  |
 | `authz.Delegation` | `authz::Delegation` |  |
-| `authz.Delegation.expires_at` | `authz::Delegation::expires_at` |  |
+| `authz.Delegation.expires_at` | `authz::Delegation::expires_at` | Rust's builder method of the same name sets it; Python takes it as a field. |
 | `authz.Delegation.is_expired` | `authz::Delegation::is_expired` |  |
 | `authz.Delegation.is_expired(now=)` | `authz::Delegation::is_expired` | Rust always takes the time, in microseconds since the Unix epoch. |
 | `authz.Delegation.issuer` | `authz::Delegation::issuer` |  |
-| `authz.Delegation.note` | `authz::Delegation::note` |  |
+| `authz.Delegation.note` | `authz::Delegation::note` | Rust's builder method of the same name sets it; Python takes it as a field. |
 | `authz.Delegation.nsid` | `authz::DELEGATION_COLLECTION` | The collection is a constant in Rust; a record type has no class attribute. |
 | `authz.Delegation.scope` | `authz::Delegation::scope` |  |
 | `authz.Delegation.served_at` | `authz::Delegation::served_at` | Rust's builder method of the same name sets it; Python takes it as a field. |
