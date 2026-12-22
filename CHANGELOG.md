@@ -23,7 +23,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
   a shelf serves each device's twin-only `did:web`, a frozen host serves
   its repo, and a follower checks each document against its chain and
   keeps hearing a device across a rotation. The backend never holds a
-  pen. Its README lists what it still writes by hand.
+  device's pen. Its README lists what it still writes by hand.
 - An identity can be opened without any chance of minting one: Rust
   `IdentityBuilder::load` and Python `Identity.load(state_dir=)` open the
   identity in the state directory and refuse one that holds no identity

@@ -52,6 +52,8 @@ use fastatp::BoxFuture;
 use tokio::net::TcpListener;
 
 const PUSH_PATH: &str = "/push-car";
+/// The most a push may carry; a larger one is refused before it is held.
+const MAX_CAR_BYTES: usize = 16 * 1024 * 1024;
 const READING: &str = "com.example.fleet.reading";
 
 /// The fleet's backend: the shelf's chains and the repos it hosts.
@@ -60,6 +62,10 @@ struct Backend {
     shelved: Arc<Documents>,
     host: PeerServer,
     hosted: Arc<Mutex<HashMap<String, RepoHandle>>>,
+    /// One write at a time: a rotation shelved in the middle of a push
+    /// could otherwise let a checkpoint the old pen signed become the
+    /// hosted head.
+    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Backend {
@@ -76,6 +82,7 @@ impl Backend {
 
     /// A device's pen-signed repo in, verified, hosted or moved forward.
     async fn push(&self, did: &str, car: &[u8]) -> Response {
+        let _one_write = self.gate.lock().await;
         let Some(key) = self.head_key(did) else {
             return refused(StatusCode::NOT_FOUND, "NotShelved", "");
         };
@@ -162,41 +169,65 @@ async fn backend(domain: &str) -> Result<(Backend, axum::Router), Box<dyn Error>
         shelved,
         host: host.clone(),
         hosted: Arc::default(),
+        gate: Arc::default(),
     };
     let pushing = backend.clone();
+    let push =
+        post(move |uri: Uri, car: Bytes| async move { pushing.push(&did_of(&uri), &car).await });
     let router = host.router().route(
         PUSH_PATH,
-        post(move |uri: Uri, car: Bytes| async move { pushing.push(&did_of(&uri), &car).await }),
+        push.layer(axum::extract::DefaultBodyLimit::max(MAX_CAR_BYTES)),
     );
     // the shelf answers its own paths; the host answers everything else
+    let gate = backend.gate.clone();
     let router = axum::Router::new()
-        .route("/{slug}/did.json", shelf_route(&shelf))
-        .route("/{slug}/chain.json", shelf_route(&shelf))
-        .route(SHELF_INTAKE_PATH, shelf_route(&shelf))
+        .route("/{slug}/did.json", shelf_route(&shelf, None))
+        .route("/{slug}/chain.json", shelf_route(&shelf, None))
+        // a chain shelved waits for a push in flight, and the reverse
+        .route(SHELF_INTAKE_PATH, shelf_route(&shelf, Some(gate)))
         .fallback_service(router);
     Ok((backend, router))
 }
 
-/// The shelf as a route of the backend's one router.
-fn shelf_route(shelf: &Arc<DidServer>) -> axum::routing::MethodRouter {
+/// The shelf as a route of the backend's one router, holding `gate` while
+/// it answers when given one.
+fn shelf_route(
+    shelf: &Arc<DidServer>,
+    gate: Option<Arc<tokio::sync::Mutex<()>>>,
+) -> axum::routing::MethodRouter {
     let shelf = shelf.clone();
     axum::routing::any(move |incoming: axum::extract::Request| {
         let shelf = shelf.clone();
+        let gate = gate.clone();
         async move {
             let uri = incoming.uri().clone();
             let method = incoming.method().clone();
             let body = axum::body::to_bytes(incoming.into_body(), 1 << 20)
                 .await
                 .unwrap_or_default();
-            let request = match method {
+            let mut request = match method {
                 axum::http::Method::POST => {
                     fastatp::server::Request::post(uri.path(), body.to_vec())
                 }
                 _ => fastatp::server::Request::get(uri.path()),
             };
+            // the shelf answers any other method with its own 405
+            if !matches!(method, axum::http::Method::GET | axum::http::Method::POST) {
+                request.method = fastatp::server::Method::Other;
+            }
+            let _one_write = match &gate {
+                Some(gate) => Some(gate.lock().await),
+                None => None,
+            };
             let answer = shelf.handle(request).await;
             let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY);
-            (status, answer.body).into_response()
+            let mut response = (status, answer.body).into_response();
+            for (name, value) in answer.headers {
+                if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+                    response.headers_mut().insert(name, value);
+                }
+            }
+            response
         }
     })
 }
@@ -241,11 +272,12 @@ impl Device {
     }
 
     /// Hand the backend this device's whole repo, signed by its pen.
-    async fn push(&self, base: &str) -> Result<u16, Box<dyn Error>> {
+    async fn push(&self, base: &str) -> Result<(), Box<dyn Error>> {
         let url = format!("{base}{PUSH_PATH}?did={}", query_did(&self.did()));
         let car = self.repo.export_car()?;
         let answer = reqwest::Client::new().post(url).body(car).send().await?;
-        Ok(answer.status().as_u16())
+        answer.error_for_status()?;
+        Ok(())
     }
 
     /// A new pen: a page naming it, signed by the rotation key, shelved;

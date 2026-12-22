@@ -38,10 +38,8 @@ the fleet's network.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import socket
 import urllib.parse
-from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 import httpx
@@ -51,6 +49,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from fastatp import Peer, PeerServer, build_did_document, crypto
 from fastatp.crypto import AnyPrivateKey, PublicKey
@@ -64,6 +63,8 @@ from fastatp.server.did_server import SHELF_INTAKE_PATH, DIDServer
 from fastatp.server.peer_server import RepoHandle
 
 PUSH_PATH = "/push-car"
+# the most a push may carry; a larger one is refused before it is held
+MAX_CAR_BYTES = 16 * 1024 * 1024
 
 
 class Reading(Lexicon):
@@ -85,7 +86,10 @@ class Backend:
     host: PeerServer
     chains: dict[str, dict] = field(default_factory=dict)
     hosted: dict[str, RepoHandle] = field(default_factory=dict)
-    app: Starlette = field(init=False)
+    # one write at a time: a rotation shelved in the middle of a push could
+    # otherwise let a checkpoint the old pen signed become the hosted head
+    gate: asyncio.Lock = field(default_factory=asyncio.Lock)
+    app: ASGIApp = field(init=False)
 
     def head_key(self, did: str) -> PublicKey | None:
         """The pen the device's chain names now, read from the shelf on every
@@ -103,10 +107,18 @@ class Backend:
     async def push(self, request: Request) -> Response:
         """A device's pen-signed repo in, verified, hosted or moved forward."""
         did = request.query_params.get("did", "")
+        car = bytearray()
+        async for chunk in request.stream():
+            car += chunk
+            if len(car) > MAX_CAR_BYTES:
+                return JSONResponse({"error": "TooLarge"}, status_code=413)
+        async with self.gate:
+            return await self._take(did, bytes(car))
+
+    async def _take(self, did: str, car: bytes) -> Response:
         key = self.head_key(did)
         if key is None:
             return JSONResponse({"error": "NotShelved"}, status_code=404)
-        car = await request.body()
         handle = self.hosted.get(did)
         try:
             if handle is None:
@@ -152,13 +164,22 @@ async def make_backend(domain: str) -> Backend:
     own = f"did:web:{domain}"
     host = await PeerServer.create(Peer(did=own, signing_key=crypto.generate_keypair()))
     backend = Backend(domain=domain, shelf=shelf, host=host, chains=chains)
-    backend.app = Starlette(
+    app = Starlette(
         routes=[
             *shelf.app.routes,
             *host.app.routes,
             Route(PUSH_PATH, backend.push, methods=["POST"]),
         ]
     )
+
+    async def gated(scope: Scope, receive: Receive, send: Send) -> None:
+        # a chain shelved waits for a push in flight, and the reverse
+        if scope["type"] == "http" and scope["path"] == SHELF_INTAKE_PATH:
+            async with backend.gate:
+                return await app(scope, receive, send)
+        await app(scope, receive, send)
+
+    backend.app = gated
     return backend
 
 
@@ -245,35 +266,19 @@ async def checked_document(client: httpx.AsyncClient, did: str) -> DIDDocument:
 # --- the demo -------------------------------------------------------------------
 
 
-@contextlib.asynccontextmanager
-async def serving(app: Starlette) -> AsyncIterator[str]:
-    """Serve ``app`` on 127.0.0.1, the stand-in for the fleet's network."""
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
-    task = asyncio.create_task(server.serve(sockets=[sock]))
-    while not server.started:
-        await asyncio.sleep(0.01)
-    try:
-        yield f"http://localhost:{sock.getsockname()[1]}"
-    finally:
-        server.should_exit = True
-        await task
-
-
 async def run_demo() -> dict[str, object]:
     """Two devices on one backend; a follower hears one, through a rotation."""
     from fastatp import PeerApp
 
+    # bound here and kept, so no other process can take the port between
+    # naming the backend after it and serving on it
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
-    sock.close()
     domain = f"localhost%3A{port}"  # as a did:web writes localhost:<port>
     backend = await make_backend(domain)
-    config = uvicorn.Config(backend.app, host="127.0.0.1", port=port, log_level="error")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
+    server = uvicorn.Server(uvicorn.Config(backend.app, log_level="error"))
+    task = asyncio.create_task(server.serve(sockets=[sock]))
     while not server.started:
         await asyncio.sleep(0.01)
     base = f"http://localhost:{port}"
@@ -325,7 +330,7 @@ async def run_demo() -> dict[str, object]:
                 while "2 bar" not in heard:
                     await asyncio.sleep(0.05)
 
-            # a checkpoint signed by the old pen, or an older one, is refused
+            # another device's checkpoint does not verify under the pump's pen
             replay = await client.post(
                 PUSH_PATH, params={"did": pump.did}, content=valve.repo.export_car()
             )

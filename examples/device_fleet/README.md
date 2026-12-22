@@ -3,9 +3,9 @@
 A fleet of native devices (field units, or service peers in containers)
 where each device mints its own identity and keeps its own pen. One backend
 serves their DID documents and hosts their repos on a network only the
-fleet can reach. The backend never holds a device's pen and never signs for
-one. It serves what each device signed and refuses anything that does not
-verify.
+fleet can reach. The backend is a peer too, with its own pen for its own
+repo, but it never holds a device's pen and never signs for one. It serves
+what each device signed and refuses anything that does not verify.
 
 The same example is written in both languages:
 
@@ -22,8 +22,8 @@ both run as tests: `tests/test_device_fleet.py` and
 | Part | Built from | What it does |
 | --- | --- | --- |
 | Shelf | `DIDServer` / `DidServer` with the shelf intake on | takes each device's self-certifying chain and serves its DID, `did:web:<backend's private name>:<slug>`, with the chain beside it |
-| Host | `PeerServer` | hosts each device's repo, frozen (there is no pen on this host), from the full CAR the device pushes |
-| Push route | example code, `/push-car` | checks a pushed CAR against the device's current chain head on the shelf, and refuses an older checkpoint |
+| Host | `PeerServer` | hosts each device's repo, frozen (the backend holds no pen for it), from the full CAR the device pushes |
+| Push route | example code, `/push-car` | checks a pushed CAR against the device's current chain head on the shelf, and refuses an older checkpoint; a push and a shelved chain wait for each other |
 | Device | a chain, a pen and a repo | mints its chain, shelves it, writes its repo with its own pen, pushes it, and rotates by adding a page and shelving the longer chain |
 | Follower | `Peer` / `PeerApp` | resolves a device's DID, checks it against the chain, and follows the device's repo at the backend |
 
@@ -36,7 +36,9 @@ DID is refused with a 400.
 
 Nothing here trusts the network's addresses or its control plane. Every
 document is checked against its chain, and every repo against the pen its
-chain names. A real deployment gives the backend a name that resolves only
+chain names. That check is the reader's: a follower's `RepoMirror` (what
+`follow` keeps) verifies every commit, as does `import_car(..., verify_key=)`.
+A reader that skips it has chosen to trust the backend. A real deployment gives the backend a name that resolves only
 inside the network, with a real certificate there. `WebResolver` resolves a
 `did:web` on a private name over HTTPS like any other.
 
