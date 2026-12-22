@@ -1879,6 +1879,10 @@ class PeerApp:
         for device in sorted(live):
             if device in self._followed or device == me:
                 continue
+            if device.startswith("did:key:"):
+                # its document is derived from the key and names no repo host: it can push
+                log.debug("not following delegated %s: a did:key names no repo host", device)
+                continue
             resolver = self._channel_resolver()
             try:
                 document = await resolver(device)
