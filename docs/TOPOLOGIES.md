@@ -78,6 +78,17 @@ Peers that find and talk to *each other*, with nothing in the middle.
   shelf serves them in its document. A peer follows another from its
   DID alone (`follow(did)`, Rust `follow_resolved`), as the devices in
   `device_fleet` do.
+- **On a private network, plain HTTP is the operator's to allow.** A
+  document that names its repo over plain HTTP is followed only on the
+  local host, unless the operator names the network's hosts
+  (`PeerApp(plain_http_hosts=[".plant.lan"])`, Rust
+  `PeerAppBuilder::plain_http_hosts`). Then a peer on a home lab, an
+  office LAN or a plant floor follows its neighbours by DID alone. The
+  list judges the host a document names for its repo, not where the
+  document came from, so any document can point a follow at a named
+  host, and at no other over plain HTTP. What is read from a named host
+  can be read in transit, as anything on a plain-HTTP network can;
+  records are still checked against the producer's key.
 
 ## Who serves the repo
 

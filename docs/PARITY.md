@@ -407,6 +407,7 @@ Python to Rust.
 | `PeerApp(wg_interface=)` | `app::PeerAppBuilder::wireguard` | With no interface given, every private-channel call is refused before anything is made (opening one, replying on one, following one, a private call, asking for the interface's key): Python raises `EnforcementError`, Rust returns `AppError::NoWireGuard`. A reconciler's interface counts as given. |
 | `PeerApp(channel_endpoint=)` | `app::PeerAppBuilder::channel_endpoint` |  |
 | `PeerApp(accept_algorithms=)` | `app::PeerAppBuilder::accepting` |  |
+| `PeerApp(plain_http_hosts=)` | `app::PeerAppBuilder::plain_http_hosts` |  |
 | `PeerApp.aclose` | `app::PeerApp::close` |  |
 | `PeerApp.admit` | `app::PeerApp::admit` |  |
 | `PeerApp.attest` | `app::PeerApp::attest` |  |

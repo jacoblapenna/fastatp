@@ -616,9 +616,17 @@ pub fn signing_key_candidates(document: &Value) -> Result<Vec<PublicKey>, Resolv
 /// `ws`), with `?did=` naming the repo, as a host of several repos is asked.
 /// `None` when the document names no repo host, or names one that is not
 /// an origin alone (a path, a query, a fragment, userinfo, a backslash or
-/// whitespace), or names plain HTTP on a host that is not local. A `did:key` has no document services, so it is never
-/// found here: such a peer pushes its records instead.
-pub fn firehose_url(document: &Value, did: &str) -> Option<String> {
+/// whitespace), or names plain HTTP on a host that is neither local nor
+/// one of `plain_http_hosts`. A `did:key` has no document services, so it
+/// is never found here: such a peer pushes its records instead.
+///
+/// `plain_http_hosts` is the operator's word that plain HTTP is fine on
+/// those hosts, as on a private network it runs: a name (`alice.lan`), an
+/// address (`10.0.0.5`, `fd00::5`), or a name with a leading dot for every
+/// host under it (`.plant.lan` takes `pump.plant.lan`, not `plant.lan`).
+/// Names match whatever the case and port. Empty, a fetched document can
+/// never move a follow onto plain HTTP away from the local host.
+pub fn firehose_url(document: &Value, did: &str, plain_http_hosts: &[String]) -> Option<String> {
     let Some(Value::Array(services)) = document.get("service") else {
         return None;
     };
@@ -631,7 +639,28 @@ pub fn firehose_url(document: &Value, did: &str) -> Option<String> {
         }
         service.get("serviceEndpoint")?.as_str()
     })?;
-    firehose_at(endpoint, did, false)
+    firehose_where(endpoint, did, |host| {
+        plain_http_named(host, plain_http_hosts)
+    })
+}
+
+/// Whether `host` (as an origin writes it, port and brackets and all) is
+/// one the operator named for plain HTTP.
+fn plain_http_named(host: &str, names: &[String]) -> bool {
+    let host = bare_host(host)
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let host = host.to_ascii_lowercase();
+    names.iter().any(|name| {
+        let name = name.trim().trim_start_matches('[').trim_end_matches(']');
+        let name = name.to_ascii_lowercase();
+        match name.strip_prefix('.') {
+            // a dot alone names nothing
+            Some(under) if !under.is_empty() => host.ends_with(&name),
+            Some(_) => false,
+            None => !name.is_empty() && host == name,
+        }
+    })
 }
 
 /// The firehose of `did`'s repo at `endpoint`, the origin its repo is
@@ -642,6 +671,12 @@ pub fn firehose_url(document: &Value, did: &str) -> Option<String> {
 /// operator wrote down (a private network's), never for one a fetched
 /// document names.
 pub fn firehose_at(endpoint: &str, did: &str, plain_http_anywhere: bool) -> Option<String> {
+    firehose_where(endpoint, did, |_| plain_http_anywhere)
+}
+
+/// [`firehose_at`], taking plain HTTP on a local host and on any host
+/// `plain_http` says yes to.
+fn firehose_where(endpoint: &str, did: &str, plain_http: impl Fn(&str) -> bool) -> Option<String> {
     // a scheme is case-insensitive
     let (written, rest) = endpoint.split_once("://")?;
     let origin = rest.trim_end_matches('/');
@@ -652,10 +687,23 @@ pub fn firehose_at(endpoint: &str, did: &str, plain_http_anywhere: bool) -> Opti
     if origin.is_empty() || origin.chars().any(|c| crooked(c) || c.is_control()) {
         return None;
     }
+    // a host, then at most a port of digits: `alice.lan:not-a-port`, or an
+    // IPv6 address outside brackets, is not an origin
+    let host = bare_host(origin);
+    if host.is_empty() || (host.starts_with('[') && !host.ends_with(']')) {
+        return None;
+    }
+    let port = &origin[host.len()..];
+    if !port.is_empty() {
+        let digits = port.strip_prefix(':')?;
+        if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
     let scheme = match written.to_ascii_lowercase().as_str() {
         "https" => "wss",
         // plain HTTP only to a local host, as a did:web is resolved
-        "http" if plain_http_anywhere || LOCAL_HOSTS.contains(&bare_host(origin)) => "ws",
+        "http" if LOCAL_HOSTS.contains(&bare_host(origin)) || plain_http(origin) => "ws",
         _ => return None,
     };
     let mut query = String::with_capacity(did.len());
@@ -921,7 +969,7 @@ mod tests {
         };
         let did = "did:web:a.example";
         assert_eq!(
-            firehose_url(&with("#atproto_pds", "https://pds.example/"), did).as_deref(),
+            firehose_url(&with("#atproto_pds", "https://pds.example/"), did, &[]).as_deref(),
             Some("wss://pds.example/xrpc/com.atproto.sync.subscribeRepos?did=did:web:a.example")
         );
         assert_eq!(
@@ -930,7 +978,8 @@ mod tests {
                     "did:web:localhost%3A8080#atproto_pds",
                     "http://127.0.0.1:8080"
                 ),
-                "did:web:localhost%3A8080"
+                "did:web:localhost%3A8080",
+                &[]
             )
             .as_deref(),
             Some(
@@ -939,20 +988,20 @@ mod tests {
             )
         );
         assert_eq!(
-            firehose_url(&with("#other", "https://pds.example"), did),
+            firehose_url(&with("#other", "https://pds.example"), did, &[]),
             None
         );
         assert_eq!(
-            firehose_url(&with("#atproto_pds", "ftp://pds.example"), did),
+            firehose_url(&with("#atproto_pds", "ftp://pds.example"), did, &[]),
             None
         );
         assert_eq!(
-            firehose_url(&with("#atproto_pds", "https://pds.example/sub"), did),
+            firehose_url(&with("#atproto_pds", "https://pds.example/sub"), did, &[]),
             None
         );
         // a scheme is case-insensitive
         assert_eq!(
-            firehose_url(&with("#atproto_pds", "HTTPS://pds.example"), did).as_deref(),
+            firehose_url(&with("#atproto_pds", "HTTPS://pds.example"), did, &[]).as_deref(),
             Some("wss://pds.example/xrpc/com.atproto.sync.subscribeRepos?did=did:web:a.example")
         );
         // plain HTTP only to a local host, and an origin alone
@@ -963,12 +1012,70 @@ mod tests {
             "https://pds example",
         ] {
             assert_eq!(
-                firehose_url(&with("#atproto_pds", refused), did),
+                firehose_url(&with("#atproto_pds", refused), did, &[]),
                 None,
                 "{refused}"
             );
         }
         let bare = Value::map(vec![("id", Value::from("did:key:z"))]);
-        assert_eq!(firehose_url(&bare, "did:key:z"), None);
+        assert_eq!(firehose_url(&bare, "did:key:z", &[]), None);
+    }
+
+    #[test]
+    fn plain_http_is_taken_on_the_hosts_the_operator_names() {
+        let with = |endpoint: &str| {
+            Value::map(vec![(
+                "service",
+                Value::Array(vec![Value::map(vec![
+                    ("id", Value::from("#atproto_pds")),
+                    ("type", Value::from("AtprotoPersonalDataServer")),
+                    ("serviceEndpoint", Value::from(endpoint)),
+                ])]),
+            )])
+        };
+        let did = "did:web:alice.lan";
+        let named: Vec<String> = ["Alice.LAN", ".plant.lan", "10.0.0.5", "[fd00::5]"]
+            .map(String::from)
+            .to_vec();
+        for taken in [
+            "http://alice.lan",
+            "http://ALICE.lan:8080",
+            "http://pump.plant.lan",
+            "http://a.b.plant.lan:80",
+            "http://10.0.0.5:2583",
+            "http://[fd00::5]:2583",
+        ] {
+            let url = firehose_url(&with(taken), did, &named);
+            assert!(
+                url.as_deref().is_some_and(|url| url.starts_with("ws://")),
+                "{taken}: {url:?}"
+            );
+        }
+        for refused in [
+            "http://bob.lan",
+            "http://plant.lan",
+            "http://evilalice.lan",
+            "http://notplant.lan",
+            "http://10.0.0.50",
+            "http://alice.lan.evil.example",
+            // not an origin, named host or not
+            "http://alice.lan:not-a-port",
+            "http://alice.lan:",
+            "http://alice.lan:123456",
+            "http://[fd00::5",
+            "http://fd00::5:2583",
+        ] {
+            assert_eq!(firehose_url(&with(refused), did, &named), None, "{refused}");
+        }
+        // with no names, a document's plain HTTP is refused, as before;
+        // a dot or an empty name names nothing
+        assert_eq!(firehose_url(&with("http://alice.lan"), did, &[]), None);
+        let nothing: Vec<String> = [".", "", " "].map(String::from).to_vec();
+        assert_eq!(firehose_url(&with("http://alice.lan"), did, &nothing), None);
+        // https is untouched
+        assert_eq!(
+            firehose_url(&with("https://alice.lan"), did, &named).as_deref(),
+            Some("wss://alice.lan/xrpc/com.atproto.sync.subscribeRepos?did=did:web:alice.lan")
+        );
     }
 }

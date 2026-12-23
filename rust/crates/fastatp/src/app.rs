@@ -277,10 +277,15 @@ pub enum AppError {
         /// Why the resolver could not answer.
         error: ResolveError,
     },
-    /// A producer followed by its DID alone has a document that names no
-    /// repo host (no `#atproto_pds` service): a `did:key`, or a document
-    /// that says nothing of where its repo is. Give the firehose instead.
-    #[error("{0}'s DID document names no repo host: give its firehose")]
+    /// The producer's DID document names no repo host this app may
+    /// follow: no `#atproto_pds` service (a `did:key`, or a document that
+    /// says nothing of where its repo is), or one this app does not take,
+    /// such as plain HTTP on a host the operator did not name
+    /// ([`PeerAppBuilder::plain_http_hosts`]). Give the firehose instead.
+    #[error(
+        "{0}'s DID document names no repo host this app follows (none, or plain HTTP \
+         on a host not in plain_http_hosts): give its firehose"
+    )]
     NoRepoHost(String),
 }
 
@@ -741,9 +746,31 @@ pub struct PeerAppBuilder {
     wireguard: Option<Arc<dyn WireGuardInterface>>,
     pinned: BTreeSet<String>,
     channel_endpoint: Option<String>,
+    plain_http_hosts: Vec<String>,
 }
 
 impl PeerAppBuilder {
+    /// Hosts where a followed peer's DID document may name its repo over
+    /// plain HTTP, for a follow by DID alone
+    /// ([`PeerApp::follow_resolved`], and the devices a delegation
+    /// names): a private network the operator runs, from a home lab to a
+    /// plant floor. A name (`alice.lan`), an address (`10.0.0.5`,
+    /// `fd00::5`), or a name with a leading dot for every host under it
+    /// (`.plant.lan` takes `pump.plant.lan`, not `plant.lan`), whatever
+    /// the case and port.
+    ///
+    /// None unless set: otherwise a document's plain HTTP is taken on the
+    /// local host only, so a fetched document can never move a follow
+    /// onto a connection anyone between could read and rewrite. Records
+    /// are still verified against the producer's key, so plain HTTP
+    /// exposes what is read, not who signed it; how the DID document
+    /// itself is fetched is the resolver's.
+    pub fn plain_http_hosts<H: Into<String>>(mut self, hosts: impl IntoIterator<Item = H>) -> Self {
+        self.plain_http_hosts
+            .extend(hosts.into_iter().map(Into::into));
+        self
+    }
+
     /// Where this host's WireGuard interface is sent to, as `host:port`:
     /// what the attestation of a private channel says, so a counterpart
     /// that has never reached this host knows where to send its first
@@ -829,6 +856,7 @@ impl PeerAppBuilder {
                 wireguard: self.wireguard,
                 pinned: self.pinned,
                 channel_endpoint: self.channel_endpoint,
+                plain_http_hosts: self.plain_http_hosts,
                 channels: Mutex::new(BTreeMap::new()),
                 attestations: Mutex::new(Attestations::default()),
                 attested: Mutex::new(BTreeMap::new()),
@@ -884,6 +912,8 @@ struct Inner {
     queue_size: usize,
     dedupe: bool,
     accepted: AcceptedAlgorithms,
+    /// Where a document's plain HTTP is taken besides the local host.
+    plain_http_hosts: Vec<String>,
     next_follow: AtomicU64,
 }
 
@@ -1206,6 +1236,7 @@ impl PeerApp {
             wireguard: None,
             pinned: BTreeSet::new(),
             channel_endpoint: None,
+            plain_http_hosts: Vec::new(),
         }
     }
 
@@ -2043,8 +2074,12 @@ impl PeerApp {
                 did: producer_did.to_owned(),
                 error,
             })?;
-        let url = fastatp_core::resolve::firehose_url(&document, producer_did)
-            .ok_or_else(|| AppError::NoRepoHost(producer_did.to_owned()))?;
+        let url = fastatp_core::resolve::firehose_url(
+            &document,
+            producer_did,
+            &self.inner.plain_http_hosts,
+        )
+        .ok_or_else(|| AppError::NoRepoHost(producer_did.to_owned()))?;
         self.follow_url(producer_did, url).await
     }
 
@@ -2583,8 +2618,15 @@ impl PeerApp {
                         continue;
                     }
                 };
-                let Some(url) = fastatp_core::resolve::firehose_url(&document, &device) else {
-                    log::info!("not following delegated {device}: its document names no repo host");
+                let Some(url) = fastatp_core::resolve::firehose_url(
+                    &document,
+                    &device,
+                    &self.inner.plain_http_hosts,
+                ) else {
+                    log::info!(
+                        "not following delegated {device}: its document names no repo host this \
+                         app follows (none, or plain HTTP on a host not in plain_http_hosts)"
+                    );
                     continue;
                 };
                 url
