@@ -70,7 +70,7 @@ jobs:
           git diff --name-only "$BASE"...HEAD > "$RUNNER_TEMP/changed"
           cat "$RUNNER_TEMP/changed"
           # how the package builds: manifests, locks, toolchain, build scripts, workflows
-          build='^(pyproject\.toml|uv\.lock|rust-toolchain\.toml|(.*/)?Cargo\.(toml|lock)|scripts/(build-|test-wheel|test-arm-wheels|install-wasm-tools|wasm-tools\.env|ci-arm32-emulator|set_version)|\.github/workflows/(test|release)\.yml$)'
+          build='^(pyproject\.toml|uv\.lock|rust-toolchain\.toml|(.*/)?Cargo\.(toml|lock)|rust/\.cargo/|scripts/(build-|test-wheel|smoke-wheel|test-arm-wheels|install-wasm-tools|wasm-tools\.env|ci-arm32-emulator|set_version)|\.github/workflows/(test|release)\.yml$)'
           # what the rust job reads: the workspace, its toolchain, the shared vectors
           rust='^(rust/|rust-toolchain\.toml$|tests/(vectors|lexicon_cases)/|\.github/workflows/test\.yml$)'
           grep -qE "$build" "$RUNNER_TEMP/changed" && echo "build=true" >> "$GITHUB_OUTPUT" || echo "build=false" >> "$GITHUB_OUTPUT"
