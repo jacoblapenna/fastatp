@@ -296,6 +296,16 @@ pub trait FrameSource: Send {
         let _ = cursor;
     }
 
+    /// Whether the stream starts at the producer's live tail, with no
+    /// cursor to replay from. A follow that holds nothing then fetches
+    /// the repo first, through [`checkpoint`](Self::checkpoint), so
+    /// records written before it began are not missed. False unless the
+    /// source says so; [`WebSocketSource`] does when it was given no
+    /// [`start_cursor`](WebSocketSource::start_cursor).
+    fn starts_live(&self) -> bool {
+        false
+    }
+
     /// The producer's whole repo, for a follower that fell behind. None
     /// when this source has no way to fetch one. The follower verifies
     /// it (`RepoMirror::load_checkpoint`) and only then resumes from its
@@ -804,6 +814,16 @@ mod websocket {
                     }
                 }
             })
+        }
+
+        fn starts_live(&self) -> bool {
+            // a cursor written into the url resumes as one given does
+            let written = self.url.split_once('?').is_some_and(|(_, query)| {
+                query
+                    .split('&')
+                    .any(|pair| pair.split('=').next() == Some("cursor"))
+            });
+            self.cursor.is_none() && !written
         }
 
         fn advance(&mut self, cursor: i64) {

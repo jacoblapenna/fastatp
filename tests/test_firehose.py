@@ -669,6 +669,145 @@ async def test_a_follow_starts_from_a_copy_it_saved(tmp_path):
         await task
 
 
+async def test_a_new_follow_reads_what_a_quiet_repo_already_holds(tmp_path):
+    """A repo written once and then left quiet: a follow begun after the
+    write still hands the record over, and holds it, without waiting for
+    the producer to write again. A follow from a cursor fetches nothing
+    first, and replays the stream instead."""
+    from fastatp.peerapp import PeerApp, WebSocketFrameSource
+
+    key = crypto.generate_keypair("k256")
+    srv = await PeerServer.create(Peer(did=DID, signing_key=key))
+    path = str(tmp_path / "peer.sock")
+    uv_server = uvicorn.Server(uvicorn.Config(srv.app, uds=path, log_level="error"))
+    task = asyncio.create_task(uv_server.serve())
+    while not uv_server.started:
+        await asyncio.sleep(0.01)
+    doc = build_did_document(did=DID, signing_key=key.public_key())
+
+    async def resolver(did):
+        return doc if did == DID else None
+
+    async def connector(host: str, port: int) -> socket.socket:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(sock, path)
+        return sock
+
+    url = f"ws://[fd5a::1]:2583{FIREHOSE_PATH}"
+    own = crypto.generate_keypair("k256")
+    peer = PeerApp(
+        await PeerServer.create(Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own)),
+        resolver=resolver,
+    )
+    try:
+        await srv.put_record(Reading.nsid, "early", _reading(0))
+        heard: asyncio.Queue[str] = asyncio.Queue()
+
+        @peer.on(Reading)
+        async def on_reading(record, envelope):
+            await heard.put(envelope.rkey)
+
+        source = WebSocketFrameSource(url, connector=connector)
+        assert source.starts_live
+        await peer.follow(DID, source=source)
+        assert await asyncio.wait_for(heard.get(), 5) == "early"
+        view = peer.mirror(DID)
+        assert view is not None
+        assert view.get_record(Reading.nsid, "early") is not None
+
+        # a write after the fetch arrives on the stream as before, and the
+        # follow learns where the stream is
+        await srv.put_record(Reading.nsid, "later", _reading(1))
+        assert await asyncio.wait_for(heard.get(), 5) == "later"
+        status = peer.follow_status(DID)
+        assert status is not None and status.seq is not None
+        assert heard.empty()
+
+        # a source that resumes from a cursor does not start live
+        assert not WebSocketFrameSource(url, 0, connector=connector).starts_live
+    finally:
+        await peer.aclose()
+        uv_server.should_exit = True
+        await task
+
+
+async def test_writes_during_the_first_fetch_are_neither_missed_nor_refused(tmp_path):
+    """The subscription opens before the repo is fetched. A write just
+    before the fetch is in the copy and on the stream: its event only tells
+    the follow where the stream is. A write just after is on the stream
+    alone, and applies on top of the copy. Each record reaches the handler
+    once, and nothing is refused."""
+    from fastatp.peerapp import PeerApp, WebSocketFrameSource
+
+    key = crypto.generate_keypair("k256")
+    srv = await PeerServer.create(Peer(did=DID, signing_key=key))
+    path = str(tmp_path / "peer.sock")
+    uv_server = uvicorn.Server(uvicorn.Config(srv.app, uds=path, log_level="error"))
+    task = asyncio.create_task(uv_server.serve())
+    while not uv_server.started:
+        await asyncio.sleep(0.01)
+    doc = build_did_document(did=DID, signing_key=key.public_key())
+
+    async def resolver(did):
+        return doc if did == DID else None
+
+    async def connector(host: str, port: int) -> socket.socket:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(sock, path)
+        return sock
+
+    class Busy(WebSocketFrameSource):
+        async def checkpoint(self, did: str) -> bytes | None:
+            await srv.put_record(Reading.nsid, "before", _reading(1))
+            car = await super().checkpoint(did)
+            await srv.put_record(Reading.nsid, "after", _reading(2))
+            return car
+
+    own = crypto.generate_keypair("k256")
+    peer = PeerApp(
+        await PeerServer.create(Peer(did=crypto.encode_did_key(own.public_key()), signing_key=own)),
+        resolver=resolver,
+    )
+    refused: list[object] = []
+    for kind in ("bad-event", "commit-gap", "recovery-failed"):
+        peer.on_refusal(kind)(lambda refusal: refused.append(refusal) or "ignore")
+    try:
+        await srv.put_record(Reading.nsid, "early", _reading(0))
+        heard: asyncio.Queue[str] = asyncio.Queue()
+
+        @peer.on(Reading)
+        async def on_reading(record, envelope):
+            await heard.put(envelope.rkey)
+
+        url = f"ws://[fd5a::1]:2583{FIREHOSE_PATH}"
+        await peer.follow(DID, source=Busy(url, connector=connector))
+        got = [await asyncio.wait_for(heard.get(), 5) for _ in range(3)]
+        assert sorted(got) == ["after", "before", "early"]
+        await asyncio.sleep(0.2)
+        assert heard.empty()
+        assert refused == []
+        view = peer.mirror(DID)
+        assert view is not None
+        assert {
+            rkey for rkey in ("early", "before", "after") if view.get_record(Reading.nsid, rkey)
+        } == {
+            "early",
+            "before",
+            "after",
+        }
+        status = peer.follow_status(DID)
+        assert status is not None and status.seq is not None
+
+        # a cursor written into the url is a cursor too
+        assert not WebSocketFrameSource(f"{url}?cursor=5", connector=connector).starts_live
+    finally:
+        await peer.aclose()
+        uv_server.should_exit = True
+        await task
+
+
 async def test_a_driver_waits_for_a_followed_copy_to_change_with_no_timer(tmp_path):
     from fastatp.peerapp import FrameSource, PeerApp, WebSocketFrameSource
 
@@ -712,8 +851,13 @@ async def test_a_driver_waits_for_a_followed_copy_to_change_with_no_timer(tmp_pa
 
         await peer.follow(DID, source=WebSocketFrameSource(url, connector=connector))
 
-        # a record written wakes a wait on a follow that held nothing
-        waiting = asyncio.create_task(peer.follow_changed(DID, None))
+        # a follow that held nothing fetches the repo first, empty as it is,
+        # and a wait on it wakes with that
+        fetched = await asyncio.wait_for(peer.follow_changed(DID, None), 5)
+        assert fetched is not None
+
+        # a record written wakes a wait on it
+        waiting = asyncio.create_task(peer.follow_changed(DID, fetched))
         await asyncio.sleep(0.05)
         assert not waiting.done()
         await srv.put_record(Reading.nsid, "kept", _reading(0))
