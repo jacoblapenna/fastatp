@@ -567,6 +567,13 @@ def language_tabs(body: str, url: str) -> str:
     return PAIR.sub(tabs, body)
 
 
+def leaves_site(href: str) -> bool:
+    """A link to somewhere other than this site (GitHub included)."""
+    return bool(re.match(r"^(https?:)?//", href)) and not re.match(
+        rf"^(https?:)?//{re.escape(SITE.split('//', 1)[1])}(/|$)", href
+    )
+
+
 def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
     # a docstring is text, never markup: `<did>` in one must show, not vanish
     md = MarkdownIt("commonmark", {"html": not page.generated})
@@ -583,7 +590,12 @@ def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
             page.ids.update(HTML_ID.findall(tok.content))
         for child in tok.children or []:
             if child.type == "link_open":
-                child.attrSet("href", link(str(child.attrGet("href"))))
+                href = link(str(child.attrGet("href")))
+                child.attrSet("href", href)
+                if page.url.startswith("/essays/") and leaves_site(href):
+                    # an essay keeps its place: what it cites opens beside it
+                    child.attrSet("target", "_blank")
+                    child.attrSet("rel", "noopener")
             elif child.type == "image":
                 child.attrSet("src", link(str(child.attrGet("src")), picture=True))
             elif child.type == "html_inline":
@@ -1126,6 +1138,10 @@ DESCRIPTIONS = {
     "/resources/no-labels/": (
         "How to read a Lean theorem, and what the proofs behind The switch with no labels "
         "say about any number of switches and any number of wells."
+    ),
+    "/essays/atproto-for-agents/": (
+        "Why are we signing a token when we can just sign the thing? Agents on atproto "
+        "can hold their own key, sign their own records, and never log in."
     ),
     "/essays/local-cud-not-remote-crud/": (
         "FastATP flips CRUD: create, update and delete stay local and signed by a key that "

@@ -550,3 +550,25 @@ def test_what_only_looks_like_a_footnote_stays_text(tmp_path: Path) -> None:
     assert "[^z]: still code" in page.body
     # HTML in a note has its links rewritten like any other
     assert '<a href="/philosophy/">the philosophy</a>' in page.body
+
+
+def test_an_essay_opens_what_it_cites_in_a_new_tab(tmp_path: Path) -> None:
+    site = _site()
+    source = (
+        "# T\n\nSee [a post](https://example.com/post), [the philosophy](../../PHILOSOPHY.md),"
+        " [the home page](https://fastatp.com/), [a file](../../fastatp/peer.py) and a"
+        " note.[^a]\n\n[^a]: From [a source](https://example.org/).\n"
+    )
+    page = site.Page("/essays/t/", "", "", source, src="website/essays/t.md")
+    assert not site.render(page, site.source_pages(), tmp_path).errors
+    new_tab = 'target="_blank" rel="noopener"'
+    assert f'<a href="https://example.com/post" {new_tab}>' in page.body
+    assert f'<a href="https://example.org/" {new_tab}>' in page.body  # in a note too
+    assert f'peer.py" {new_tab}>' in page.body  # a repo file is on GitHub
+    assert '<a href="/philosophy/">' in page.body
+    assert '<a href="https://fastatp.com/">' in page.body
+    assert '<a href="#sn-1" aria-describedby="sn-1">' in page.body
+    # a page that isn't an essay leaves links as they are
+    doc = site.Page("/docs/t/", "", "", source, src="docs/T.md")
+    site.render(doc, site.source_pages(), tmp_path)
+    assert "_blank" not in doc.body
