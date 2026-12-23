@@ -299,14 +299,14 @@ is through WireGuard.
 
 <!-- @demo point bob.terminal eve.terminal -->
 
-That gate is the only thing FastATP adds to what atproto already is:
+That gate is what FastATP adds to the atproto repo:
 
-> 🔑 **Key concept: in atproto, all of your data is public.** Every record
-> in an atproto repo is readable by anyone, and the only thing that hides a
-> transfer is the TLS on the connection. Private data is on atproto's
-> roadmap, not in the protocol. FastATP keeps that rule for public repos
-> and adds one thing: a repo whose gate is "which network did you arrive
-> from". You do not have to learn WireGuard to use it safely. If you
+> 🔑 **Key concept: an atproto repo is public, and private data lives outside it.**
+> Every record in an atproto repo is readable by anyone, and the only thing
+> that hides a transfer is the TLS on the connection. atproto's own private
+> data, its permissioned spaces, sits outside the repo, on hosts that check
+> who is asking. FastATP keeps the public rule for public repos and adds
+> one thing: a repo whose gate is "which network did you arrive from". You do not have to learn WireGuard to use it safely. If you
 > already have a VPN, a WireGuard mesh, Tailscale, or your office network,
 > put the peer on it and write capability records naming the callers' VPN
 > addresses. The gated repo is then public to the VPN, governed by the

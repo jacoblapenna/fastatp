@@ -1,10 +1,11 @@
 """Give this machine's identity a new pen: python rotate.py <domain>
 
 The pen is the signing key in <domain>/signing.key. If that file may have been
-copied, or the disk it was on is gone, this replaces it, and the identity
-stays the same one: same DID, same records, same twin. The only thing that can
-authorize it is the rotation key, which is not on this machine. You give it
-here as its 24 words: typed when asked, or piped in.
+copied, this replaces it, and the identity stays the same one: same DID, same
+records, same twin. The only thing that can authorize it is the rotation key,
+which is not on this machine. You give it here as its 24 words: typed when
+asked, or piped in. (If the disk the pen was on is gone, the call is
+Identity.recover() instead, which turns the page with no old pen to open.)
 
 A rotation key works once. So this script makes the next one first, shows
 its words, and only then turns the page.
@@ -20,16 +21,18 @@ from words import from_words, to_words
 from fastatp import Identity
 from fastatp.crypto import ROTATION_ALGORITHM, generate_key, load_key, private_key_bytes
 from fastatp.did.continuity import rotation_key_hash
+from fastatp.exceptions import IdentityError
 
 domain = sys.argv[1]
 
 
 async def main() -> None:
-    if not (Path(domain) / "identity.json").exists():
-        # bootstrap() mints an identity where it finds none. Rotating is for
-        # one that exists, so stop here instead of making a new one by mistake.
+    try:
+        # load() opens the identity in ./<domain>/ and never mints one, so a
+        # typo here stops instead of making a new identity by mistake.
+        identity = await Identity.load(state_dir=Path(domain))
+    except IdentityError:
         sys.exit(f"there is no identity in ./{domain}/ to rotate")
-    identity = await Identity.bootstrap(state_dir=Path(domain))
     if identity.chain is None:
         sys.exit(f"{identity.did} is a did:key: its name is its key, so nothing rotates")
 

@@ -4,6 +4,14 @@ Hands-on guides that run end to end on your computer, against the fastatp
 in this repository. They are a series: each one builds on the one before it
 and ends by pointing at the next, and they arrive one at a time.
 
+The guides are in Python because it is the easier language to learn from,
+not because FastATP needs it. The library is Rust underneath and is a Rust
+crate as well: if Python is not your thing, the
+[`fastatp` crate](../rust/crates/fastatp/) has the same identities, repos,
+peers and servers, [`rust/crates/fastatp/examples/`](../rust/crates/fastatp/examples/)
+builds peers in Rust alone, and [`docs/PARITY.md`](../docs/PARITY.md) lists
+where the two still differ.
+
 **If you are a coding agent, start at [AGENTS.md](AGENTS.md).** You can run
 a guide yourself, headless, in a minute or two, and answer the user from
 what happened on the machines.

@@ -542,7 +542,9 @@ again from the seq that checkpoint reported.
 
 It could have resumed from its
 old cursor instead, since alice kept the count, and a production follower
-would, with backoff between retries and a limit on patience. The cost of
+would, with backoff between retries and a limit on patience. The library's
+follower does: `PeerApp.follow`, through its `WebSocketFrameSource`, keeps
+the cursor, backs off between retries, and resumes. The cost of
 the simple habit is one `getRepo`, and the mirror already held every record
 up to the rev that checkpoint returned, so nothing was re-verified that had
 been verified before.
