@@ -58,7 +58,8 @@ You need a Rust toolchain ([rustup](https://rustup.rs); `rust-toolchain.toml`
 picks the version). The install compiles `rust/crates/fastatp-py` into
 `fastatp/_core`, the module the Python package runs on, and `uv` rebuilds it
 when the Rust changes. After editing Rust, `uv sync --extra dev` (or the
-install line again) picks it up.
+install line again) picks it up. The browser peer ships pre-built in every
+wheel; building it from the tree is in [`docs/TESTING.md`](docs/TESTING.md).
 
 `uv` is a convenience for development only. The package must always install
 with plain `pip install -e .`, and CI checks that it does.
@@ -206,6 +207,17 @@ all of them in one go, taking either spelling, and a version change is
 those three files and nothing else. `tests/test_release_tag_version.py`
 fails when any of them is left behind, and when a new lock starts recording
 one of the crates without the script knowing it.
+
+### How a release is built
+
+Releases are built in CI from a version tag (`release.yml`): the workflow
+builds the browser bundle, runs the full suite, builds the sdist and a
+wheel for every supported platform, checks what each one holds, and
+publishes to PyPI, and then to crates.io once the repository variable
+`CRATES_TRUSTED_PUBLISHING` is `true`, through trusted publishing. There are no
+API tokens and no shared secrets anywhere in the pipeline, the same rule
+the library lives by. Release candidates go to TestPyPI first, and each
+publish waits for a maintainer's approval.
 
 ### The crates
 

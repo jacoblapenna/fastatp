@@ -128,8 +128,10 @@ Out of the box, every peer checks each DID it resolves against that DID's
 continuity chain, and refuses a DID that has none
 ([ADR 0014](decisions/0014-peers-check-continuity-strictly-by-default.md)).
 **That refuses the rest of atproto**: every `did:web` FastATP did not
-mint, and every `did:plc`, which is nearly every Bluesky account. A
-`did:key` is still taken, because its key is its name.
+mint (a Bluesky account on a `did:web` among them), and every `did:plc`,
+which is nearly every Bluesky account. A `did:key` is still taken, because
+its key is its name. This is deliberate: Bluesky is to `did:plc` as
+FastATP is to `did:web`.
 
 This is the reason. A `did:web` document is whatever its host serves.
 A host that is evil or broken into can put a key of its own in the
@@ -156,6 +158,12 @@ So whether a peer stays strict is part of choosing the shape.
   (Rust `.strict(false)`) still checks a slug DID against its chain, and
   a DID whose document names one, but cannot notice a host that drops
   the chain from a document. `web_resolver` checks no chain at all.
+
+A peer that should read the wider network names its resolver, so the
+choice shows in its code. In Python that is
+`PeerApp(server, resolver=ContinuityResolver(strict=False))`, or
+`resolver=web_resolver`. In Rust, `resolver::default_resolver()` is the
+strict one, and `ContinuityResolver::new(..).strict(false)` opts out.
 
 ## What each shape shows to others
 

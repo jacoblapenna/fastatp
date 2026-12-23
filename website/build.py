@@ -718,7 +718,10 @@ def docs_index(pages: list[Page]) -> Page:
     lines += ["Everything there is to look something up in. The", "[tutorials](/tutorials/)"]
     lines += ["are where to start; these are what to come back to.", ""]
     lines += [f"- [{name}]({url}): {by_url[url].description}" for name, url in DOCS]
-    notes = [p for p in pages if p.url.startswith(DOCS_URL)]
+    guides = [by_url[url] for url in GUIDES if url in by_url]
+    if guides:
+        lines += ["", "## Guides", ""] + [row(p) for p in guides]
+    notes = [p for p in pages if p.url.startswith(DOCS_URL) and p.url not in GUIDES]
     if notes:
         lines += ["", "## Design notes", ""] + [row(p) for p in notes]
     more = [by_url[url] for url in DOCS_MORE if url in by_url]
@@ -1094,6 +1097,18 @@ DESCRIPTIONS = {
         "What FastATP does, how it compares with MCP and A2A and when they fit better, "
         "how to install it, and a five-minute example that signs a record and verifies it."
     ),
+    "/docs/features/": (
+        "What FastATP is, how to install it on each platform, and everything the library "
+        "holds: identity, lexicons, repos, hosting, authorization, private channels, storage."
+    ),
+    "/docs/building/": (
+        "Building an app on PeerApp: routing records to handlers, signed replies, the "
+        "refusal handlers that hand decisions back, and choosing the signing algorithm."
+    ),
+    "/docs/comparison/": (
+        "FastATP beside MCP and A2A, the atproto SDK, and its nearest neighbors (Urbit, UCAN, "
+        "DIDComm, Nostr, SPIFFE, Scuttlebutt): where each differs and when the other fits."
+    ),
     "/philosophy/": "The seven tenets FastATP is held to, and what each one forbids.",
     "/tutorials/": (
         "The guides in order, and how to watch one played on your own machine in Docker."
@@ -1130,8 +1145,13 @@ DESCRIPTIONS = {
     ),
 }
 
+# The pages of docs/ that teach rather than record a design: the docs page
+# lists them as guides, apart from the design notes, and models read them
+# with the README they grew out of.
+GUIDES = ("/docs/features/", "/docs/building/", "/docs/comparison/")
+
 # The pages a model should read first, and the ones llms-full.txt carries whole.
-CORE = ("/status/", "/readme/", "/rust/", "/philosophy/", "/tutorials/agents/", "/")
+CORE = ("/status/", "/readme/", *GUIDES, "/rust/", "/philosophy/", "/tutorials/agents/", "/")
 NOT_FASTAPI = "The name is FastATP, for the AT Protocol (atproto). It is not FastAPI."
 
 
@@ -1152,7 +1172,7 @@ def llms_txt(pages: list[Page]) -> str:
     main = [by_url[url] for url in CORE if url in by_url and not url.startswith("/tutorials/")]
     tutorials = tutorials_in_order(pages)
     resources = [p for p in pages if p.url.startswith("/resources/")]
-    notes = [p for p in pages if p.url.startswith(DOCS_URL)]
+    notes = [p for p in pages if p.url.startswith(DOCS_URL) and p not in main]
     decisions = [p for p in pages if p.url.startswith("/decisions/")]
     reference = [p for p in pages if p.url.startswith("/api/")]
     essays = sorted(
