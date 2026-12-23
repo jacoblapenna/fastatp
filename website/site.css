@@ -114,3 +114,46 @@ body { font-size: 17px; line-height: 1.65; }
   .film video { display: none; }
   .film .still { display: block; }
 }
+
+/* Sidenotes, from a page's markdown footnotes (build.py, `sidenotes`). The
+   build wraps a paragraph that refers to a note in .sn-para, notes first. On
+   a narrow window the wrapper is a column that puts each note after its
+   paragraph, as a small callout. On a wide one the page grows a margin
+   column and each note floats into it level with the top of its paragraph;
+   a float that meets the one above it moves down instead of covering it.
+   Printed, an indented aside under its paragraph. */
+.page .sn-para { display: flex; flex-direction: column; }
+.page .sn-para > .sidenote { order: 1; }
+.page .sn-ref { font-size: 0.75em; line-height: 0; margin-left: 1px; }
+.page .sn-ref a { text-decoration: none; font-weight: 600; }
+.page .sidenote {
+  display: block; margin: -4px 0 16px; padding: 8px 12px;
+  font-size: 14.5px; line-height: 1.55; color: var(--color-text-muted);
+  background: var(--color-surface); border-left: 2px solid var(--color-border);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+.page .sidenote p { display: inline; margin: 0; color: inherit; }
+.page .sidenote p + p::before { content: ""; display: block; margin-top: 8px; }
+.page .sidenote .sn-num { font-weight: 600; color: var(--color-text-soft); margin-right: 6px; }
+.page .sidenote .sn-back { text-decoration: none; margin-left: 2px; }
+.page .sidenote:target { border-left-color: var(--color-primary); }
+
+@media (min-width: 1180px) {
+  .page.has-notes { max-width: 1060px; }
+  .page .sn-para { display: block; }
+  .page.has-notes article, .page.has-notes footer { max-width: 760px; }
+  .page.has-notes .sidenote {
+    float: right; clear: right; width: 260px; margin: 0 -300px 16px 0;
+    padding: 0 0 0 12px; background: none; border-radius: 0;
+  }
+}
+
+@media print {
+  .page.has-notes { max-width: none; }
+  .page .sn-para { display: flex; }
+  .page .sidenote, .page.has-notes .sidenote {
+    position: static; float: none; width: auto; margin: 0 0 16px 24px;
+    padding: 0 0 0 12px; background: none;
+  }
+  .page .sidenote .sn-back { display: none; }
+}

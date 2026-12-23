@@ -459,3 +459,94 @@ def test_the_landing_page_video_is_the_picture_its_script_draws(built: tuple[Pat
         assert (out / "website" / "video" / name).stat().st_size > 0
     # the README shows the same picture, playing as an image
     assert "/website/video/crud-flipped.svg" in (out / "readme" / "index.html").read_text()
+
+
+NOTED = """# Notes
+
+A first claim.[^first] Then `code [^not-a-note]` stays code.
+
+A second paragraph names the first note again[^first] and a second.[^second]
+
+```text
+[^fenced]: a fenced line is code, not a note
+```
+
+[^first]: The first note, with a link to [the philosophy](../../PHILOSOPHY.md).
+
+[^second]: The second note.
+
+    It runs to a second paragraph.
+"""
+
+
+def test_footnotes_become_numbered_sidenotes_beside_their_paragraph(tmp_path: Path) -> None:
+    site = _site()
+    page = site.Page("/essays/notes/", "", "", NOTED, src="website/essays/notes.md")
+    link = site.render(page, site.source_pages(), tmp_path)
+    assert not link.errors
+    body = page.body
+    assert page.notes == 2
+    # each reference is numbered, the first of each with an id to come back to
+    assert body.count('class="sn-ref"') == 3
+    assert body.count('id="sn-ref-1"') == 1 and body.count('id="sn-ref-2"') == 1
+    assert '<a href="#sn-1" aria-describedby="sn-1">1</a>' in body
+    # the paragraph that first refers to a note is wrapped with it, the note
+    # first, so a float starts level with the paragraph; once per note
+    wraps = [m.start() for m in re.finditer('<div class="sn-para">', body)]
+    note1 = body.index('<aside class="sidenote" id="sn-1"')
+    first_para = body.index("A first claim.")
+    note2 = body.index('<aside class="sidenote" id="sn-2"')
+    second_para = body.index("A second paragraph")
+    assert len(wraps) == 2
+    assert wraps[0] < note1 < first_para < wraps[1] < note2 < second_para
+    assert body[first_para : wraps[1]].count("</p>\n</div>") == 1
+    assert body.count('<aside class="sidenote"') == 2
+    # the link back resolves, and a link in a note is rewritten like any other
+    assert 'href="#sn-ref-1"' in body and 'href="#sn-ref-2"' in body
+    assert {"sn-1", "sn-2", "sn-ref-1", "sn-ref-2"} <= page.ids
+    assert 'href="/philosophy/"' in body
+    assert "It runs to a second paragraph." in body
+    # code is left alone, and no definition reaches the page as text
+    assert "<code>code [^not-a-note]</code>" in body
+    assert "[^fenced]: a fenced line is code" in body
+    assert "[^first]" not in body and "[^second]" not in body
+    # the description carries no reference, and the page widens for its notes
+    assert page.description == "A first claim. Then code [^not-a-note] stays code."
+    assert '<main class="page has-notes">' in site.layout(page)
+    # the markdown copy keeps the footnotes as written
+    assert "[^first]: The first note" in site.twin_text(page, site.source_pages(), tmp_path)
+
+
+def test_a_footnote_without_its_other_half_stops_the_build(tmp_path: Path) -> None:
+    site = _site()
+    for source, said in (
+        ("# T\n\nText.[^gone]\n", "[^gone] has no definition"),
+        ("# T\n\nText.\n\n[^idle]: never used\n", "[^idle] is never referred to"),
+        ("# T\n\nText.[^a]\n\n[^a]: one\n\n[^a]: two\n", "[^a] is defined twice"),
+        ("# T [^a]\n\nText.\n\n[^a]: one\n", "[^a] is in a heading"),
+        ("# T\n\n| a |\n| - |\n| b[^a] |\n\n[^a]: one\n", "[^a] is in a td"),
+    ):
+        page = site.Page("/essays/t/", "", "", source, src="website/essays/t.md")
+        with pytest.raises(site.BuildError, match=re.escape(said)):
+            site.render(page, site.source_pages(), tmp_path)
+
+
+def test_what_only_looks_like_a_footnote_stays_text(tmp_path: Path) -> None:
+    site = _site()
+    source = (
+        "# T\n\nA \\[^x] is written out, and so is this.[^a]\n\n"
+        "```\ncode\n```not-a-close\n[^z]: still code\n```\n\n"
+        "[^a]: A note with raw HTML:\n\n"
+        '    <div><a href="../../PHILOSOPHY.md">the philosophy</a></div>\n'
+    )
+    page = site.Page("/essays/t/", "", "", source, src="website/essays/t.md")
+    link = site.render(page, site.source_pages(), tmp_path)
+    assert not link.errors
+    assert page.notes == 1
+    # an escaped reference is literal text, on the page and in the description
+    assert "A &#91;^x] is written out" in page.body
+    assert page.description.startswith("A [^x] is written out")
+    # a fence closes only on the marker alone, so the line inside stays code
+    assert "[^z]: still code" in page.body
+    # HTML in a note has its links rewritten like any other
+    assert '<a href="/philosophy/">the philosophy</a>' in page.body
