@@ -45,6 +45,9 @@ VISIBLE = (
     "you",
 )  # one press of Next each
 WIDTH, HEIGHT = 1500, 1000
+# How long the page has to answer one request. A page busy for longer is a
+# page a viewer sees frozen: the check fails, and says which request it was.
+ANSWER = 10
 
 CARD = "document.querySelector('.gotit')?.closest('.card')"
 
@@ -57,18 +60,23 @@ class Page:
         self.sent = 0
         self.errors: list[str] = []
 
-    async def call(self, method: str, **params) -> dict:
+    async def call(self, method: str, seconds: float = ANSWER, **params) -> dict:
         self.sent += 1
         mine = self.sent
         await self.socket.send(json.dumps({"id": mine, "method": method, "params": params}))
-        while True:
-            # bounded, so a page that stops answering fails the check instead of hanging it
-            message = json.loads(await asyncio.wait_for(self.socket.recv(), timeout=10))
-            if message.get("id") == mine:
-                if "error" in message:  # Chrome refused the request: say what it said
-                    raise RuntimeError(f"{method}: {message['error'].get('message', message)}")
-                return message.get("result", {})
-            self.note(message)
+        # bounded, so a page that stops answering fails the check instead of hanging it
+        try:
+            async with asyncio.timeout(seconds):
+                while True:
+                    message = json.loads(await self.socket.recv())
+                    if message.get("id") == mine:
+                        if "error" in message:  # Chrome refused the request: say what it said
+                            said = message["error"].get("message", message)
+                            raise RuntimeError(f"{method}: {said}")
+                        return message.get("result", {})
+                    self.note(message)
+        except TimeoutError:
+            raise TimeoutError(f"{method} had no answer in {seconds:g}s") from None
 
     def note(self, message: dict) -> None:
         """Keep what the page threw or logged as an error while we were waiting."""
