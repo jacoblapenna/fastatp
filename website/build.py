@@ -100,6 +100,7 @@ class Page:
     mounted: bool = False  # the live parts' script is in the site, so the page links it
     body: str = ""
     ids: set[str] = field(default_factory=set)
+    notes: int = 0  # how many sidenotes its footnotes became
 
 
 # The one page that is a tool, not a document: Pagefind's box, in the site's
@@ -235,11 +236,155 @@ def github_slug(text: str, seen: dict[str, int]) -> str:
 def plain(inline: Token) -> str:
     out = []
     for child in inline.children or []:
-        if child.type in ("text", "code_inline", "image"):
+        if child.type == "text":
+            out.append(NOTE_REF.sub("", child.content))
+        elif child.type in ("code_inline", "image"):
             out.append(child.content)
         elif child.type in ("softbreak", "hardbreak"):
             out.append(" ")
     return "".join(out)
+
+
+# Footnotes become sidenotes. An author writes ordinary markdown footnotes,
+# `[^name]` in the text and `[^name]: ...` below it, as GitHub renders them;
+# the page numbers each reference and puts its note in an aside right after
+# the paragraph that first refers to it, which the stylesheet sets in the
+# margin on a wide window and under the paragraph on a narrow one. The
+# markdown copy keeps the footnotes as written.
+NOTE_REF = re.compile(r"\[\^([\w-]+)\]")
+NOTE_DEF = re.compile(r"^\[\^([\w-]+)\]:[ \t]?(.*)$")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def take_notes(source: str, where: str) -> tuple[str, dict[str, str]]:
+    """The source without its footnote definitions, and each definition's
+    markdown by name. A definition is a `[^name]:` line and the indented
+    lines after it (blank lines between them included); fenced code is
+    left alone."""
+    kept: list[str] = []
+    notes: dict[str, str] = {}
+    lines = source.split("\n")
+    fence = ""
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        opened = FENCE.match(line)
+        if fence:
+            if opened and opened.group(1)[0] == fence[0] and len(opened.group(1)) >= len(fence):
+                fence = ""
+            kept.append(line)
+            i += 1
+            continue
+        if opened:
+            fence = opened.group(1)
+            kept.append(line)
+            i += 1
+            continue
+        found = NOTE_DEF.match(line)
+        if not found:
+            kept.append(line)
+            i += 1
+            continue
+        name, body = found.group(1), [found.group(2)]
+        if name in notes:
+            raise BuildError(f"{where}: footnote [^{name}] is defined twice")
+        i += 1
+        while i < len(lines):
+            nxt = lines[i]
+            if nxt.startswith(("    ", "\t")):
+                body.append(nxt[4:] if nxt.startswith("    ") else nxt[1:])
+            elif not nxt.strip() and i + 1 < len(lines) and lines[i + 1].startswith(("    ", "\t")):
+                body.append("")
+            else:
+                break
+            i += 1
+        notes[name] = "\n".join(body).strip()
+    return "\n".join(kept), notes
+
+
+def sidenotes(
+    tokens: list[Token],
+    notes: dict[str, str],
+    md: MarkdownIt,
+    fix: Callable[[Token], None],
+    where: str,
+) -> int:
+    """Number each footnote reference in `tokens` and wrap the paragraph that
+    first refers to a note with it: the notes come first in the wrapper, so
+    a wide window floats them level with the paragraph's top, and the style
+    sheet shows them after it on a narrow one. Answers how many notes there
+    are."""
+    numbers: dict[str, int] = {}
+    pending: list[int] = []  # notes first referred to in the open paragraph
+    opened = 0  # where in `out` the open paragraph starts
+    out: list[Token] = []
+    for tok in tokens:
+        if tok.type == "paragraph_open":
+            opened = len(out)
+        if tok.type == "inline" and tok.children:
+            children: list[Token] = []
+            for child in tok.children:
+                if child.type != "text" or not NOTE_REF.search(child.content):
+                    children.append(child)
+                    continue
+                at = 0
+                for ref in NOTE_REF.finditer(child.content):
+                    name = ref.group(1)
+                    if name not in notes:
+                        raise BuildError(f"{where}: footnote [^{name}] has no definition")
+                    if ref.start() > at:
+                        children.append(_text(child.content[at : ref.start()]))
+                    first = name not in numbers
+                    n = numbers.setdefault(name, len(numbers) + 1)
+                    if first:
+                        pending.append(n)
+                    ident = f' id="sn-ref-{n}"' if first else ""
+                    sup = Token("html_inline", "", 0)
+                    sup.content = (
+                        f'<sup class="sn-ref"{ident}>'
+                        f'<a href="#sn-{n}" aria-describedby="sn-{n}">{n}</a></sup>'
+                    )
+                    children.append(sup)
+                    at = ref.end()
+                if at < len(child.content):
+                    children.append(_text(child.content[at:]))
+            tok.children = children
+        out.append(tok)
+        if tok.type == "paragraph_close" and pending:
+            asides = []
+            for n in pending:
+                name = next(k for k, v in numbers.items() if v == n)
+                inner = md.parse(notes[name])
+                for t in inner:
+                    fix(t)
+                body = md.renderer.render(inner, md.options, {}).strip()
+                aside = Token("html_block", "", 0)
+                aside.content = (
+                    f'<aside class="sidenote" id="sn-{n}" role="doc-footnote"'
+                    f">"
+                    f'<span class="sn-num">{n}</span>{body}'
+                    f' <a class="sn-back" href="#sn-ref-{n}" aria-label="Back to the text">↩</a>'
+                    "</aside>\n"
+                )
+                asides.append(aside)
+            start = Token("html_block", "", 0)
+            start.content = '<div class="sn-para">\n'
+            end = Token("html_block", "", 0)
+            end.content = "</div>\n"
+            out[opened:opened] = [start, *asides]
+            out.append(end)
+            pending = []
+    unused = [name for name in notes if name not in numbers]
+    if unused:
+        raise BuildError(f"{where}: footnote [^{unused[0]}] is never referred to")
+    tokens[:] = out
+    return len(numbers)
+
+
+def _text(content: str) -> Token:
+    tok = Token("text", "", 0)
+    tok.content = content
+    return tok
 
 
 def clip(text: str, limit: int = 160) -> str:
@@ -405,7 +550,19 @@ def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
     md.enable(["table", "strikethrough"])
     assert page.src is not None
     link = Linker(page.src, pages, out)
-    tokens = md.parse(live_markup(page))
+    source, notes = take_notes(live_markup(page), page.src)
+    tokens = md.parse(source)
+
+    def fix(tok: Token) -> None:
+        for child in tok.children or []:
+            if child.type == "link_open":
+                child.attrSet("href", link(str(child.attrGet("href"))))
+            elif child.type == "image":
+                child.attrSet("src", link(str(child.attrGet("src")), picture=True))
+            elif child.type == "html_inline":
+                child.content = rewrite_html(DEMO_CUE.sub("", child.content), link)
+                page.ids.update(HTML_ID.findall(child.content))
+
     seen: dict[str, int] = {}
     title = description = ""
     for i, tok in enumerate(tokens):
@@ -427,14 +584,10 @@ def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
         elif tok.type == "inline":
             if not description and tokens[i - 1].type == "paragraph_open" and title:
                 description = plain(tok)
-            for child in tok.children or []:
-                if child.type == "link_open":
-                    child.attrSet("href", link(str(child.attrGet("href"))))
-                elif child.type == "image":
-                    child.attrSet("src", link(str(child.attrGet("src")), picture=True))
-                elif child.type == "html_inline":
-                    child.content = rewrite_html(DEMO_CUE.sub("", child.content), link)
-                    page.ids.update(HTML_ID.findall(child.content))
+            fix(tok)
+    page.notes = sidenotes(tokens, notes, md, fix, page.src)
+    page.ids.update(f"sn-{n}" for n in range(1, page.notes + 1))
+    page.ids.update(f"sn-ref-{n}" for n in range(1, page.notes + 1))
     page.body = language_tabs(md.renderer.render(tokens, md.options, {}), page.url)
     page.title = page.title or title or page.src
     page.description = page.description or clip(description)
@@ -846,7 +999,7 @@ def layout(page: Page) -> str:
 </head>
 <body>
 {header(page.url)}
-<main class="page">
+<main class="page{" has-notes" if page.notes else ""}">
 <article{"" if page.url in TOOLS else " data-pagefind-body"}>
 {page.body}</article>
 <footer>{footer}</footer>
