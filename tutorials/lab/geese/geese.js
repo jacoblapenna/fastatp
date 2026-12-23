@@ -46,7 +46,7 @@ export async function signUp(fastatp, base) {
   // is handed back once, for the page to show once; nothing keeps or sends it.
   me.paper = born.rotation_secret;
   await post(base, 'xrpc/dev.fastatp.shelf.putChain', born.chain_json, 'application/json');
-  await post(base, `signup?did=${encodeURIComponent(me.did)}`, born.genesis_car, CAR);
+  await post(base, `push-car?did=${encodeURIComponent(me.did)}`, born.genesis_car, CAR);
   return me;
 }
 
