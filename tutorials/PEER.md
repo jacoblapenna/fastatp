@@ -984,8 +984,8 @@ with alice, and pairing grants nothing.
 
 > 🔑 **Key concept: a did:web is a hostname you control.** `did:web:alice.lan`
 > means nothing more than "fetch `alice.lan/.well-known/did.json`". Other
-> kinds of DID exist: most Bluesky accounts use one that doesn't depend on
-> a domain. The
+> kinds of DID exist: most Bluesky accounts use `did:plc`, which doesn't
+> depend on a domain. The
 > identity is permanent only as long as you control that name, so in
 > production it is a domain you own, served over HTTPS, and the document is
 > a static file there. Everything a stranger needs to verify you, or to

@@ -502,8 +502,9 @@ nothing kept on that device.
 > compose. How often someone reaches out could be public while whom they
 > reach stays private, so ten times anyone's normal rate would be visible to
 > all. Free accounts with scarce reach-outs would make a bot expensive.
-> Reports could be signed records anyone can count, since a report is
-> signed by the person who was contacted, not by the one who reached out. What's good for the
+> Reports could be signed records anyone can count. The signature says
+> only who wrote a report; which reports count, such as only those from
+> someone who was reached out to, is the app's rule. What's good for the
 > goose: each person's behaviour adds up to a safer place for everyone.
 
 ![what each person does could be counted, by the others it touches; who they do it to stays private](sketches/incentives.svg)

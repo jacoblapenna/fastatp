@@ -2154,13 +2154,13 @@ The last thing alice checked was a photo of the curb, signed by the car.
 <!-- @demo ask The car signed the photo. Does that prove the car was at alice's curb? -->
 
 > 🔑 **Key concept: a signature proves who; your eyes check what.** No: it
-> proves who took it. The signature proves cab-17 signed the photo, and the
+> proves who signed it. The signature proves cab-17 signed the photo, and the
 > hash proves it is the photo the car named. A car can sign any picture,
 > an old one or a made-up one. Whether it shows alice's curb, as it looks
-> right now, only alice can say. To prove the photo is fresh, see the
-> one-time code below.
+> right now, only alice can say. The one-time code below dates the
+> signing, not the picture.
 
-![the curb photo, signed by cab-17, its hash matching; who took it the signature says, what it shows only alice can say](sketches/curb-photo.svg)
+![the curb photo, signed by cab-17, its hash matching; who signed it the signature says, what it shows only alice can say](sketches/curb-photo.svg)
 
 > 💡 **Did you know: privacy and security compose as deep as the builder
 > needs.** This lab does the simplest private thing. Each of these is one
@@ -2174,7 +2174,8 @@ The last thing alice checked was a photo of the curb, signed by the car.
 >   next ride never reads the last one.
 > - The award carries a fresh nonce, for the winner only. The car's arrival
 >   must repeat it, and alice's peer doesn't even show a photo whose nonce is
->   wrong.
+>   wrong. That proves the car signed after the award, not that the picture
+>   is new: the camera itself would have to sign the code into the shot.
 > - For a robotaxi, alice photographs the car as the car photographs the
 >   curb, each signing its own and checking the other's, and the door stays
 >   locked until alice signs as walking up. A door is a follower like the
@@ -2205,8 +2206,8 @@ in your browser, and your browser holds your key.
 
 The show's comparison, as a table. MCP and A2A are both moving quickly;
 this is as of December 2026, from their current specifications:
-[MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/changelog)
-and [A2A 1.0.0](https://a2a-protocol.org/latest/specification/).
+[MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)
+and [A2A 1.0.0](https://a2a-protocol.org/v1.0.0/specification/).
 
 | | MCP | A2A | Signed records (this guide) |
 | --- | --- | --- | --- |
