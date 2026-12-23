@@ -170,8 +170,11 @@ machine.
 
 ### `verify.py`: anyone, later, offline
 
-`verify.py` fetches one record with its proof and checks it against
-what its author publishes. Anyone can run it, later, with no connection to
-the author.
+`verify.py` fetches one record with its proof and checks it against what its
+author publishes now. With `--offline` it checks a saved proof against the
+copy of the author's public key saved beside it.
+
+An offline pass says the record was signed under that saved key, not that
+the key still counts.
 
 [Part 1](PEER.md#verifypy-anyone-later-offline) has it.
