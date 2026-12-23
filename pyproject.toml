@@ -203,6 +203,9 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 filterwarnings = ["error::DeprecationWarning:fastatp.*"]
+# a test still running after five minutes is stuck: print where every thread
+# is. (CI also stops there; the slowest honest wait is a cold cargo build.)
+faulthandler_timeout = 300
 
 [tool.coverage.run]
 source = ["fastatp"]

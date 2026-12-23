@@ -1243,3 +1243,53 @@ async def test_a_shelved_peer_is_followed_from_its_did_alone() -> None:
         await peer.aclose()
         serving.should_exit = True
         await task
+
+
+async def test_an_app_closed_while_it_lets_a_device_go_still_closes() -> None:
+    """Closing cancels the watch over the app's delegations. When that lands
+    while the watch is ending a follow, the watch must still end: it once took
+    the cancel for the follow's own, went on watching, and the close never
+    returned."""
+    from fastatp.authz import Delegation
+
+    unwinding = asyncio.Event()
+
+    class Source:
+        closed = False
+
+        async def open(self) -> None: ...
+        async def __aiter__(self):
+            try:
+                await asyncio.Event().wait()
+                yield b""
+            finally:
+                unwinding.set()
+                await asyncio.sleep(0.05)  # long enough for the close to land
+
+        def advance(self, cursor: int) -> None: ...
+        async def checkpoint(self, did: str):
+            return None
+
+        async def close(self) -> None:
+            self.closed = True
+
+    app = await _solo_app()
+    device, source = "did:web:pump.example", Source()
+    await app.emit(Delegation.nsid, "pump", Delegation(issuer=app.did, subject=device))
+    await app.follow(device, source=source)
+    app._delegated[device] = None  # as if the watch had begun it
+    await app.follow_delegates()
+    watch = app._delegates
+    assert watch is not None
+
+    await app.server.delete_record(Delegation.nsid, "pump")
+    async with asyncio.timeout(5):
+        await unwinding.wait()
+    # not asyncio.timeout: what this looks for is a close that swallows cancels
+    closing = asyncio.create_task(app.aclose())
+    done, _ = await asyncio.wait({closing}, timeout=5)
+    if not done:
+        watch.cancel()  # so the test ends, and says why
+        await closing
+    assert done, "aclose never returned"
+    assert watch.cancelled() and source.closed

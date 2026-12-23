@@ -32,6 +32,9 @@ env:
   # build exactly what rust/Cargo.lock says (the setting is not in
   # pyproject.toml because an sdist must be free to prune that lock)
   MATURIN_PEP517_ARGS: --locked
+  # a stuck test ends the run (after faulthandler_timeout, in pyproject.toml),
+  # and -v has already printed its name: an async test's stack would not say
+  PYTEST_ADDOPTS: -v -o faulthandler_exit_on_timeout=true
 
 concurrency:
   # named here, not from github.workflow: release.yml runs this workflow
@@ -51,6 +54,7 @@ jobs:
     # (a push to main, a release tag), both flags are true and everything runs.
     name: what changed
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     outputs:
       build: ${{ steps.diff.outputs.build }}
       rust: ${{ steps.diff.outputs.rust }}
@@ -80,6 +84,7 @@ jobs:
   python:
     name: python ${{ matrix.python }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -132,6 +137,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.build == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -165,6 +171,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.build == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -204,6 +211,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.build == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -243,6 +251,7 @@ jobs:
     name: wheels (ARM Linux, run on ARM)
     needs: arm-wheels-build
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -270,10 +279,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' }}
     runs-on: ubuntu-24.04
-    env:
-      # incremental files only help a second build in the same folder, and
-      # would bloat the cache below
-      CARGO_INCREMENTAL: "0"
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: rust
@@ -283,16 +289,6 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install --no-self-update && rustc --version
-      - name: Keep compiled dependencies between runs
-        # The dependencies change only with this key, so a hit has them all.
-        # Our own crates are compiled again every run: the checkout's files
-        # are newer than anything in the cache.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'rust/Cargo.lock', 'rust/**/Cargo.toml', 'rust/.cargo/config.toml') }}
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
@@ -323,6 +319,7 @@ jobs:
     # Python<->Rust cross-implementation check
     name: browser peer bundle
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -368,6 +365,7 @@ jobs:
     # unmodified atproto-sensorthings package flattens an exported repo CAR.
     name: interop oracles
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -411,6 +409,7 @@ jobs:
     # requires it by that name.
     name: wireguard enforcement (rootless netns)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -642,6 +641,7 @@ jobs:
     # run even when a test job failed, so the report names what never ran
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

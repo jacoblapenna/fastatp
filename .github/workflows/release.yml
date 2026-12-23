@@ -34,6 +34,8 @@ env:
   UV_VERSION: "0.13.7"
   # build fastatp._core exactly as rust/Cargo.lock says (see test.yml)
   MATURIN_PEP517_ARGS: --locked
+  # a stuck test ends the run, and -v says which it was (see test.yml)
+  PYTEST_ADDOPTS: -v -o faulthandler_exit_on_timeout=true
 
 jobs:
   build:

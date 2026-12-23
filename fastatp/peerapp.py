@@ -728,6 +728,18 @@ async def _fetch_dialed(
             await writer.wait_closed()
 
 
+async def _end(task: asyncio.Task[None]) -> None:
+    """Cancel ``task`` and wait for it to finish.
+
+    Not ``await task`` with ``CancelledError`` suppressed: that also swallows
+    a cancel meant for the caller, which would then carry on for ever.
+    """
+    task.cancel()
+    await asyncio.wait({task})
+    if not task.cancelled():
+        task.result()  # a failure of its own is still raised
+
+
 class PeerApp:
     """One DID's peer + PeerServer + reconciler, wrapped as a dispatch app.
 
@@ -1913,11 +1925,11 @@ class PeerApp:
         self._mirrors.pop(producer_did, None)
         self._over(producer_did)
         task, source = entry
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
-        await source.close()
-        await self._let_go_attested(producer_did)
+        try:
+            await _end(task)
+        finally:  # the follow is already forgotten: nothing else would do this
+            await source.close()
+            await self._let_go_attested(producer_did)
 
     async def follow_delegates(self) -> None:
         """Follow every device this app delegates to, for as long as it does.
@@ -2602,9 +2614,7 @@ class PeerApp:
     async def aclose(self) -> None:
         self._closed = True
         if self._delegates is not None:
-            self._delegates.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._delegates
+            await _end(self._delegates)
             self._delegates = None
         for did in list(self._followed):
             await self.unfollow(did)
@@ -2612,9 +2622,7 @@ class PeerApp:
             with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait(None)  # sentinel: stop the worker
         for worker in list(self._workers.values()):
-            worker.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await worker
+            await _end(worker)
         for fut in self._waiters.values():
             if not fut.done():
                 fut.cancel()
