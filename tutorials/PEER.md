@@ -2,7 +2,8 @@
 
 <!-- @demo about Alice signs a note. Bob, who has never spoken to alice, checks it, and catches a single changed byte. -->
 
-This is the first of the five parts of [Getting Started](GETTING_STARTED.md).
+This is the first of the five parts of [Getting Started](GETTING_STARTED.md),
+and [the short opener](SIGNED_NOTE.md) taken slowly.
 Alice boots, mints an identity and publishes one signed record. Bob reads
 it from another machine, checks it, and catches a changed byte.
 

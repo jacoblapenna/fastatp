@@ -20,6 +20,7 @@ what happened on the machines.
 
 | # | Guide | What it shows | Status |
 | --- | --- | --- | --- |
+| 0 | [SIGNED_NOTE.md](SIGNED_NOTE.md) | A first look, about ten presses long: alice signs a note, bob checks it, catches one changed byte, and checks it again with alice switched off, then where to go next by what you came for | runs |
 | 1 | [GETTING_STARTED.md](GETTING_STARTED.md) | Three sovereign peers on a private LAN, in five parts: a PDS on each machine, signed records, verified following, a replaced signing key, a private channel behind a real WireGuard tunnel | runs |
 | 1.1 | [PEER.md](PEER.md) | A sovereign peer: alice mints an identity and publishes one signed record, and bob checks it from another machine and catches a changed byte | runs |
 | 1.2 | [FOLLOWER.md](FOLLOWER.md) | A verified follower: bob follows alice's repo commit by commit and answers from bob's own, through a delete and a reboot | runs |
@@ -67,8 +68,9 @@ cd tutorials/lab             # from the repository root
 ./lab.sh conductor           # boots the machines with the demo engine
 ```
 
-That plays part 1 of Getting Started, and `./lab.sh conductor FOLLOWER`
-plays part 2: a later part first puts the machines in the state it
+That plays the short opener, SIGNED_NOTE. `./lab.sh conductor PEER` plays
+part 1 of Getting Started, and `./lab.sh conductor FOLLOWER` part 2: a
+later part first puts the machines in the state it
 starts from, in a few seconds, so any part can be the one you start
 with. `./lab.sh conductor CONDUCTOR_AND_ORCHESTRA` plays guide two, whose machines run its own program (the guide names it,
 `<!-- @demo peer orchestra.py -->`, and `lab.sh` reads it), and
@@ -98,7 +100,7 @@ to see for itself ([AGENTS.md](AGENTS.md)):
 
 ```bash
 cd tutorials/lab             # from the repository root
-./lab.sh test                # PEER, part 1 of Getting Started; a minute or two
+./lab.sh test                # SIGNED_NOTE, the opener; under a minute once built
 ./lab.sh test ROTATION       # any guide by its name
 ```
 

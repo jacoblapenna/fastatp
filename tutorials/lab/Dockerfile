@@ -93,10 +93,11 @@ RUN npx vite build
 FROM machine AS conductor
 COPY tutorials/conductor/conductor.py tutorials/tools/md_manifest.py tutorials/tools/play.py ./
 COPY tutorials/sketches ./sketches
-# One line per guide: its markdown, and the score built from it. The five
-# parts of Getting Started come first, in order.
-COPY tutorials/PEER.md tutorials/FOLLOWER.md tutorials/ROTATION.md tutorials/PRIVATE.md tutorials/ADMISSION.md \
+# One line per guide: its markdown, and the score built from it. The opener
+# comes first, then the five parts of Getting Started, in order.
+COPY tutorials/SIGNED_NOTE.md tutorials/PEER.md tutorials/FOLLOWER.md tutorials/ROTATION.md tutorials/PRIVATE.md tutorials/ADMISSION.md \
      tutorials/CONDUCTOR_AND_ORCHESTRA.md tutorials/HOOT.md tutorials/GEESE.md ./
+RUN python md_manifest.py SIGNED_NOTE.md > SIGNED_NOTE.json
 RUN python md_manifest.py PEER.md > PEER.json
 RUN python md_manifest.py FOLLOWER.md > FOLLOWER.json
 RUN python md_manifest.py ROTATION.md > ROTATION.json

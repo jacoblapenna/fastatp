@@ -80,12 +80,13 @@ plugin, nothing else.
 
 **Asking a coding agent about FastATP?** Point it at
 [`tutorials/AGENTS.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/AGENTS.md).
-It can run the first part of the first guide itself with
-`cd tutorials/lab && ./lab.sh test`, a minute or two on fresh machines, and answer you from what the machines
+It can run the short opener itself with `cd tutorials/lab && ./lab.sh test`,
+in a minute or two on fresh machines, and answer you from what the machines
 did.
 
 | # | Guide | What it shows | Status |
 | --- | --- | --- | --- |
+| 0 | [`SIGNED_NOTE.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/SIGNED_NOTE.md) | A first look, about ten presses long: alice signs a note, bob checks it, catches one changed byte, and checks it again with alice switched off, then where to go next by what you came for | runs |
 | 1 | [`GETTING_STARTED.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/GETTING_STARTED.md) | Three sovereign peers on a private LAN, in five parts: a PDS on each machine, signed records, verified following, a replaced signing key, a private channel behind a real WireGuard tunnel | runs |
 | 1.1 | [`PEER.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/PEER.md) | A sovereign peer: alice mints an identity and publishes one signed record, and bob checks it from another machine and catches a changed byte | runs |
 | 1.2 | [`FOLLOWER.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/FOLLOWER.md) | A verified follower: bob follows alice's repo commit by commit and answers from bob's own, through a delete and a reboot | runs |
@@ -102,12 +103,13 @@ diagram, and the wire on one screen:
 ```bash
 cd tutorials/lab
 ./lab.sh clean               # start from the first minted identity
-./lab.sh conductor           # boots alice, bob and eve with the demo engine
+./lab.sh conductor           # boots alice and bob with the demo engine
 ```
 
-Open <http://localhost:8080>, pick a chapter and press **Next**. The show is
-four chapters of a few minutes each; a question every handful of presses,
-answered by what the next press shows; a key concept stops the show until
+Open <http://localhost:8080>, pick a chapter and press **Next**. The opener
+is one chapter of about ten presses, and `./lab.sh conductor PEER` starts
+Getting Started, in chapters of a few minutes each: a question every handful
+of presses, answered by what the next press shows; a key concept stops the show until
 **Got it**. Every step really runs on the machines, and the engine playing it
 is FastATP too: the score, the code, and the pictures are records and blobs in
 the conductor's own repo. `./lab.sh test` plays the same show with nobody
@@ -677,9 +679,8 @@ cross-implementation tests) is covered in
 [`docs/TESTING.md`](https://github.com/jacoblapenna/fastatp/blob/main/docs/TESTING.md).
 
 The [tutorials](#tutorials) are tests too: `cd tutorials/lab && ./lab.sh test [GUIDE]`
-plays a guide headless against the fastatp in the tree (`PEER`, the first
-part of Getting Started, unless you name another, such as
-`CONDUCTOR_AND_ORCHESTRA`), and
+plays a guide headless against the fastatp in the tree (`SIGNED_NOTE`, the short
+opener, unless you name another, such as `CONDUCTOR_AND_ORCHESTRA`), and
 `uv run pytest` fails when a guide's quoted files drift from the files
 themselves. Every pull request plays every guide in CI, so a tutorial cannot
 stop working without the change that broke it failing its tests.

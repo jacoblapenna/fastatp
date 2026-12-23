@@ -15,8 +15,8 @@ cd "$(dirname "$0")"
 self="$PWD/$(basename "$0")"   # this script by its whole path, so it can call itself from here
 # a guide's name, checked before anything is built or cleaned: a typo stops here, not in the conductor
 guide() { [ -f "../$1.md" ] || { echo "no guide called $1: give its name without .md, like CONDUCTOR_AND_ORCHESTRA" >&2; exit 1; }; }
-# with no guide named, the first one plays; GETTING_STARTED is the page that lists its five parts
-first() { case "${1:-}" in ""|GETTING_STARTED) echo PEER ;; *) echo "$1" ;; esac; }
+# with no guide named, the short opener plays; GETTING_STARTED is the page that lists its five parts
+first() { case "${1:-}" in "") echo SIGNED_NOTE ;; GETTING_STARTED) echo PEER ;; *) echo "$1" ;; esac; }
 MACHINES="alice bob eve concierge bank hoot jitney cab-17 geese"   # every machine compose.yml knows
 # a cue's words from the guide, one line per cue, read with sed so the host needs no Python
 cue() { sed -n "s/^<!-- @demo $1 \(.*\) -->$/\1/p" "../$SCORE.md"; }

@@ -38,6 +38,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- A short tutorial to open with, `tutorials/SIGNED_NOTE.md`: alice signs a
+  note, and bob checks it, refuses it with one byte changed, and checks its
+  saved copy with alice switched off, in about ten presses. It ends with a
+  command for each thing a reader may have come for. `./lab.sh conductor`
+  and `./lab.sh test` with no guide named now play it; `./lab.sh conductor
+  PEER` plays part 1 of Getting Started.
 - Rust `Identity::try_create_server_with` takes a server setup that can
   fail, so an option that checks its input, such as `describe_server`,
   is turned on with `?` and its error reaches the caller as

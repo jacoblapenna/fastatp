@@ -6,7 +6,8 @@ on the user's machine, and you can run it yourself and read what happened.
 
 ```bash
 cd tutorials/lab         # from the repository root
-./lab.sh test            # PEER.md, part 1 of Getting Started, on fresh machines; a minute or two
+./lab.sh test            # SIGNED_NOTE.md, the short opener, on fresh machines; a minute or two
+./lab.sh test PEER       # part 1 of Getting Started
 ./lab.sh test FOLLOWER   # part 2; then ROTATION, PRIVATE and ADMISSION, in any order
 ./lab.sh test CONDUCTOR_AND_ORCHESTRA   # guide two, the same way
 ./lab.sh test HOOT                      # guide three: six machines, tool calling as records
@@ -90,7 +91,7 @@ updates a guide after the lab changes).
 
 | Command | What it does |
 | --- | --- |
-| `./lab.sh test` | the whole guide, headless, as above |
+| `./lab.sh test GUIDE` | the whole guide, headless, as above |
 | `python tutorials/tools/page_check.py` | after a play, from the repository root: the conductor's page checked step by step in a headless Chrome |
 | `SPEED=1 ./lab.sh test` | the same at reading speed (4 is the default, 16 the fastest) |
 | `./lab.sh conductor` | the same guide on a page at <http://localhost:8080>, for a person |
@@ -101,6 +102,7 @@ updates a guide after the lab changes).
 
 | Guide | Runs headless | What it shows |
 | --- | --- | --- |
+| [SIGNED_NOTE.md](SIGNED_NOTE.md) | yes | the shortest look: a signed note checked by a stranger, one changed byte refused, and a saved copy checked with its author switched off |
 | [PEER.md](PEER.md) | yes | Getting Started, part 1: a sovereign peer, its identity, a signed record, and a reader on another machine that checks it |
 | [FOLLOWER.md](FOLLOWER.md) | yes | part 2: following a repo and verifying every commit, through a delete and a reboot, and what the wire shows of it |
 | [ROTATION.md](ROTATION.md) | yes | part 3: replacing a signing key with a rotation key kept off the machine as 24 words, and a follower checking the change |

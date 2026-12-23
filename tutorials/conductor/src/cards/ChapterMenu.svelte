@@ -51,7 +51,7 @@
     <div class="title">
       <h1>{live.manifest?.title || 'The show'}</h1>
       {#if live.manifest?.about}<p class="about">{@html md(live.manifest.about)}</p>{/if}
-      <p>{chapters.length} chapters, about {minutes(chapters.reduce((n, c) => n + c.presses, 0))} minutes. Each builds on the one before: start with the first, or choose one and the machines play their way to it.</p>
+      <p>{count(chapters.length, 'chapter')}, about {count(minutes(chapters.reduce((n, c) => n + c.presses, 0)), 'minute')}.{#if chapters.length > 1}{' '}Each builds on the one before: start with the first, or choose one and the machines play their way to it.{/if}</p>
     </div>
     {#if live.cursor >= 0}
       <button class="close" onclick={onClose} aria-label="back to the show">✕</button>
