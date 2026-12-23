@@ -1135,7 +1135,7 @@ DESCRIPTIONS = {
     ),
     "/atproto-agents/": (
         "Build atproto AI agents that sign their own records, with no OAuth, app password or "
-        "login: a Python and Rust framework, compared with agents on a hosted PDS."
+        "login: each agent is its own atproto peer, compared with agents on a hosted PDS."
     ),
     "/philosophy/": "The seven tenets FastATP is held to, and what each one forbids.",
     "/tutorials/": (

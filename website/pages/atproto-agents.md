@@ -28,9 +28,9 @@ $40, paid from checking. Then:
    step is a record signed by whoever took it, and names exactly what it
    acted on, so the story holds up without trusting anybody's say-so.
 
-Nobody calls anybody, and no connection stays open while the work goes on.
-Each party writes in its own repo, and each reads the others' repos and
-checks the signatures. Six machines play it in Docker on your computer.
+Nobody calls anybody, and no call sits waiting for a reply while the work
+goes on. Each party writes in its own repo, reads only the repos it has
+been let into, and checks the signatures. Six machines play it in Docker on your computer.
 
 ## How agents get onto atproto today
 
@@ -52,8 +52,8 @@ signs its records for it. A FastATP agent is its own server.
 | | An agent on a hosted PDS | An agent that is its own peer |
 | --- | --- | --- |
 | Who signs its records | The host, with a key it keeps | The agent, with a key only it holds |
-| How it proves who it is to write | An app password, an OAuth token, or a DPoP-bound token | It doesn't log in: its records carry its signature |
-| What can be stolen to act as it | The password or the token, until it is revoked or expires | The key itself (keep it in hardware, and it cannot leave its device) |
+| How it proves who it is to write | An app password, or an OAuth token bound to a key the client holds (DPoP) | It doesn't log in: its records carry its signature |
+| What can be stolen to act as it | The password, or the token together with its DPoP key, until it is revoked or expires | The key itself (keep it in hardware, and it cannot leave its device) |
 | Who can read its records | Anyone, or the members of a space | Anyone, or only the peers it lets in |
 | How another party is let in | A space's member list, kept by the space's host, which hands readers a credential | A signed capability record in the agent's own repo; deleting it takes access back |
 | What it needs from others | An account on a host | Somewhere to run: a laptop, a Pi or a server |
@@ -68,9 +68,11 @@ should have to hand anybody a secret.
 A FastATP peer has two sides. Its public repo is served like any atproto
 repo. Its private repo sits behind a WireGuard tunnel, and only the peers
 its owner lets in can even reach it. Letting a peer in is a signed record:
-a capability naming that peer's key. The library keeps the tunnel's list
-of peers in step with those records, so deleting the record closes the
-tunnel. No server hands out accounts, and nothing on the wire is a
+a capability naming that peer. Taking the record back shuts the private
+repo to that peer at once, and the library keeps the tunnel's list of
+peers in step with the records: evicting a peer deletes its record and
+takes its key off the tunnel in one step, and a record deleted any other
+way loses its tunnel at the next reconcile. No server hands out accounts, and nothing on the wire is a
 password.
 
 So a network of agents that only talk to each other is a set of peers
