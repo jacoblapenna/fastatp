@@ -40,7 +40,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 - A short tutorial to open with, `tutorials/SIGNED_NOTE.md`: alice signs a
   note, and bob checks it, refuses it with one byte changed, and checks its
-  saved copy with alice switched off, in about ten presses. It ends with a
+  saved copy with alice switched off, in a few minutes. It ends with a
   command for each thing a reader may have come for. `./lab.sh conductor`
   and `./lab.sh test` with no guide named now play it; `./lab.sh conductor
   PEER` plays part 1 of Getting Started.

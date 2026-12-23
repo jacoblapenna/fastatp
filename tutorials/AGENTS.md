@@ -6,7 +6,7 @@ on the user's machine, and you can run it yourself and read what happened.
 
 ```bash
 cd tutorials/lab         # from the repository root
-./lab.sh test            # SIGNED_NOTE.md, the short opener, on fresh machines; a minute or two
+./lab.sh test            # SIGNED_NOTE.md, the short opener, on fresh machines; under a minute once built
 ./lab.sh test PEER       # part 1 of Getting Started
 ./lab.sh test FOLLOWER   # part 2; then ROTATION, PRIVATE and ADMISSION, in any order
 ./lab.sh test CONDUCTOR_AND_ORCHESTRA   # guide two, the same way
@@ -91,7 +91,7 @@ updates a guide after the lab changes).
 
 | Command | What it does |
 | --- | --- |
-| `./lab.sh test GUIDE` | the whole guide, headless, as above |
+| `./lab.sh test [GUIDE]` | the whole guide, headless, as above |
 | `python tutorials/tools/page_check.py` | after a play, from the repository root: the conductor's page checked step by step in a headless Chrome |
 | `SPEED=1 ./lab.sh test` | the same at reading speed (4 is the default, 16 the fastest) |
 | `./lab.sh conductor` | the same guide on a page at <http://localhost:8080>, for a person |

@@ -2,8 +2,8 @@
 
 <!-- @demo about A pump says the water is at 72 degrees. Did the pump say it, and has anyone changed it since? Here is how to tell, with a note. -->
 
-This is the shortest look at what FastATP does: about ten presses of
-**Next**, or six commands if you type them. Alice signs a note. Bob, who
+This is the shortest look at what FastATP does: a few minutes of
+pressing **Next**, or seven commands if you type them. Alice signs a note. Bob, who
 has never spoken to alice, checks it, catches a changed byte, and checks it
 again with alice switched off. The guides after it take each piece apart.
 
@@ -30,7 +30,8 @@ has the two checks to run first.
 >   its holder can sign as alice.
 > - **Public key**: the other half, which alice publishes. It can check
 >   alice's signatures and cannot make one.
-> - **Proof**: a record together with the signature that covers it.
+> - **Proof**: a record, a signature, and the hashes that tie the two
+>   together.
 
 <!-- @demo glossary -->
 Three more words, for what the commands print:
@@ -81,11 +82,12 @@ verified, signed by did:web:alice.lan: Note(text='hello, LAN', created_at='2026-
 saved to note.proof: the proof and the DID document it was checked under
 ```
 
-<!-- @demo terminal -->All bob needed was alice's public key, which alice's machine hands to
-anyone. Next, the same check with one byte of the note changed after it
+<!-- @demo terminal -->Bob needed no secret. Everything it checked against is published by
+alice for anyone to fetch: the public key, and the history of alice's keys,
+which catches a key somebody swapped in ([part 1](PEER.md) explains). Next, the same check with one byte of the note changed after it
 reaches bob, as a failing disk or a dishonest go-between might:<!-- @demo /terminal -->
 
-<!-- @demo ask It checks out, and all bob needed was alice's public key, which anyone can fetch. If one byte of the note had changed on the way, would bob notice? -->
+<!-- @demo ask It checks out, and bob needed no secret: alice publishes its public key for anyone to fetch. If one byte of the note had changed on the way, would bob notice? -->
 
 ```bash
 ./lab.sh bob python verify.py did:web:alice.lan alice.lan com.example.tutorial.note 3mz23h6bv4dmd --tamper
@@ -168,8 +170,8 @@ machine.
 
 ### `verify.py`: anyone, later, offline
 
-`verify.py` fetches one record with its proof and checks it with nothing but
-the author's public key. Anyone can run it, later, with no connection to
+`verify.py` fetches one record with its proof and checks it against
+what its author publishes. Anyone can run it, later, with no connection to
 the author.
 
 [Part 1](PEER.md#verifypy-anyone-later-offline) has it.

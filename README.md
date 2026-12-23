@@ -81,12 +81,12 @@ plugin, nothing else.
 **Asking a coding agent about FastATP?** Point it at
 [`tutorials/AGENTS.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/AGENTS.md).
 It can run the short opener itself with `cd tutorials/lab && ./lab.sh test`,
-in a minute or two on fresh machines, and answer you from what the machines
-did.
+and answer you from what the machines did. The first run builds the image,
+which takes several minutes; after that it is under a minute.
 
 | # | Guide | What it shows | Status |
 | --- | --- | --- | --- |
-| 0 | [`SIGNED_NOTE.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/SIGNED_NOTE.md) | A first look, about ten presses long: alice signs a note, bob checks it, catches one changed byte, and checks it again with alice switched off, then where to go next by what you came for | runs |
+| 0 | [`SIGNED_NOTE.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/SIGNED_NOTE.md) | A first look, a few minutes long: alice signs a note, bob checks it, catches one changed byte, and checks it again with alice switched off, then where to go next by what you came for | runs |
 | 1 | [`GETTING_STARTED.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/GETTING_STARTED.md) | Three sovereign peers on a private LAN, in five parts: a PDS on each machine, signed records, verified following, a replaced signing key, a private channel behind a real WireGuard tunnel | runs |
 | 1.1 | [`PEER.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/PEER.md) | A sovereign peer: alice mints an identity and publishes one signed record, and bob checks it from another machine and catches a changed byte | runs |
 | 1.2 | [`FOLLOWER.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/FOLLOWER.md) | A verified follower: bob follows alice's repo commit by commit and answers from bob's own, through a delete and a reboot | runs |
@@ -107,7 +107,7 @@ cd tutorials/lab
 ```
 
 Open <http://localhost:8080>, pick a chapter and press **Next**. The opener
-is one chapter of about ten presses, and `./lab.sh conductor PEER` starts
+is one short chapter, and `./lab.sh conductor PEER` plays the first part of
 Getting Started, in chapters of a few minutes each: a question every handful
 of presses, answered by what the next press shows; a key concept stops the show until
 **Got it**. Every step really runs on the machines, and the engine playing it
