@@ -70,7 +70,7 @@ use crate::signer::BoxFuture;
 /// What was decided about a handle or the answers for it, as
 /// [`HandleError::Refused`] carries it.
 pub use fastatp_core::handle::HandleError as Refusal;
-pub use fastatp_core::handle::{normalize, DISALLOWED_TLDS};
+pub use fastatp_core::handle::{normalize, HandlePolicy, DISALLOWED_TLDS, PRIVATE_TLDS};
 
 /// Why a handle did not resolve to a DID.
 #[derive(Debug, Error)]
@@ -151,6 +151,7 @@ pub struct HandleResolver {
     fetch: Arc<dyn Fetch>,
     dns: Option<Arc<dyn TxtLookup>>,
     host_policy: Option<HostPolicy>,
+    policy: HandlePolicy,
 }
 
 impl std::fmt::Debug for HandleResolver {
@@ -158,6 +159,7 @@ impl std::fmt::Debug for HandleResolver {
         f.debug_struct("HandleResolver")
             .field("dns", &self.dns.is_some())
             .field("host_policy", &self.host_policy.is_some())
+            .field("policy", &self.policy)
             .finish_non_exhaustive()
     }
 }
@@ -172,7 +174,18 @@ impl HandleResolver {
             fetch: Arc::new(fetch),
             dns: None,
             host_policy: None,
+            policy: HandlePolicy::atproto(),
         }
+    }
+
+    /// Which handles are looked up: atproto's rules unless given. An app
+    /// whose peers resolve each other on a private network allows the
+    /// reserved names it uses there
+    /// (`HandlePolicy::atproto().allow_tlds(["internal"])?`); see
+    /// [`HandlePolicy`] for why such a handle never goes to a public relay.
+    pub fn policy(mut self, policy: HandlePolicy) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Ask HTTPS only of the handles `allowed` says yes to; a handle it
@@ -198,7 +211,7 @@ impl HandleResolver {
     /// asked: half the check. Use [`resolve`](Self::resolve) unless you
     /// mean to do the other half yourself.
     pub async fn lookup(&self, handle: &str) -> Result<String, HandleError> {
-        let handle = core::normalize(handle)?;
+        let handle = self.policy.normalize(handle)?;
         let mut tried = Vec::new();
         let mut unreachable = false;
         if let Some(dns) = &self.dns {
@@ -241,7 +254,7 @@ impl HandleResolver {
     /// The DID `handle` stands for: the one the domain names, and only if
     /// that DID's document claims the handle back.
     pub async fn resolve(&self, handle: &str) -> Result<String, HandleError> {
-        let handle = core::normalize(handle)?;
+        let handle = self.policy.normalize(handle)?;
         let did = self.lookup(&handle).await?;
         let document = self.resolver.resolve(&did).await?;
         core::check_claim(&document, &handle, &did)?;
