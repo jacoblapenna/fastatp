@@ -888,7 +888,9 @@ Developer-defined lexicons in `com.example.*`, real DIDServers over localhost,
 real signed records both ways, all over `PeerApp`:
 
 1. An agent-app and a tool-app, each its own DID/repo/`PeerServer`, `admit` each
-   other (real `Capability` records + SimTunnel/WG admission).
+   other (real `Capability` records; the tunnel simulated, with the reader
+   named by a loopback stand-in), each serving a gated firehose the doorman
+   guards.
 2. Agent `emit`s a request record addressed to the tool.
 3. Tool-app's handler fires, `emit`s a "received" status record, does the work,
    `emit`s a result record.

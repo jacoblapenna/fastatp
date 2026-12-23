@@ -15,14 +15,12 @@ that record is revocation; there is no token to leak or expire.
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 from typing import Any
 
-from fastatp import crypto
 from fastatp.authz.capability import ACTION_SUBSCRIBE, Capability
-from fastatp.crypto import ROTATION_ALGORITHM, generate_key
-from fastatp.did.continuity import build_genesis, rotation_key_hash
 from fastatp.did.document import DIDDocument
-from fastatp.repo.repo import Repo
+from fastatp.identity import Identity
 from fastatp.server.peer_server import PeerServer, RepoHandle
 from fastatp.tid import generate_tid
 
@@ -32,33 +30,27 @@ SELECTION_NSID = "com.example.curation.selection"
 class Curator:
     """Mints its slug identity, hosts its gated repo, publishes selections."""
 
-    def __init__(self, server: PeerServer, domain: str) -> None:
-        """Mints the slug's keys and genesis; ``await Curator.create(...)``
-        signs the repo's genesis commit and registers it."""
-        self._server = server
-        self.signing_key = crypto.generate_keypair("k256")
-        # rotation pen for a demo agent: minted and immediately discarded —
-        # an internal agent identity is replaceable (mint a new slug), which
-        # is exactly why slugs are unlimited and never network-visible
-        rotation = generate_key(ROTATION_ALGORITHM)
-        self.did, self.genesis = build_genesis(
-            domain,
-            self.signing_key.public_key(),
-            [rotation_key_hash(rotation.public_key())],
-            bind_pretty=False,  # twin-only: the slug IS the identity
-        )
-        self.handle: RepoHandle
+    def __init__(self, identity: Identity, handle: RepoHandle) -> None:
+        self.identity = identity
+        self.did = identity.did
+        self.signing_key = identity.signing_key
+        self.handle = handle
 
     @classmethod
-    async def create(cls, server: PeerServer, domain: str) -> Curator:
-        curator = cls(server, domain)
-        repo = await Repo.create(curator.did, curator.signing_key)
-        curator.handle = await server.register(repo, public=False)  # gated
-        return curator
+    async def create(cls, server: PeerServer, domain: str, state_dir: str | Path) -> Curator:
+        """Mint the curator's slug identity in ``state_dir`` (or load it on a
+        later run) and register its repo, gated, on ``server``."""
+        # shelved: the slug IS the identity, with no pretty did:web beside it.
+        # Its rotation key is not persisted: an internal agent identity is
+        # replaceable, so a curator whose pen is lost is a new curator under
+        # a new slug, which is why slugs are unlimited and never announced
+        identity = await Identity.bootstrap(domain=domain, state_dir=state_dir, shelved=True)
+        handle = await server.register(identity.repo, public=False)  # gated
+        return cls(identity, handle)
 
     def document(self) -> DIDDocument:
-        """The self-certifying genesis document (what a verifier resolves)."""
-        return self.genesis
+        """The self-certifying document from its chain (what a verifier resolves)."""
+        return self.identity.twin_document()
 
     async def grant_subscribe(self, subject_did: str) -> None:
         """Presence IS authorization: commit the capability into OUR repo."""

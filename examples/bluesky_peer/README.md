@@ -5,7 +5,7 @@ crawled by a Relay, indexed by the AppView, rendered by bsky.app as an
 ordinary account — with **zero custodial machinery**. No account
 creation, no OAuth, no sessions, no shared secrets. The relay's read path
 is unauthenticated by design; membership needs no auth substrate, only a
-sync surface that actually conforms (Gates 14–15) and one open read about
+sync surface that actually conforms and one open read about
 the host: `com.atproto.server.describeServer`, which a relay asks before it
 crawls a host and which answers with the host's DID and an empty
 `availableUserDomains` list (no account can be made here). A `PeerServer`
@@ -161,7 +161,11 @@ and the commit emits on the public firehose for the relay to index.
   The peer serves the new documents when it restarts. If a static host
   serves them, run
   `python ../hygiene/rotate.py --state ./state --pds https://YOUR-TUNNEL-HOSTNAME --out ./static`
-  instead, which exports them again, and republish `./static/`. See
+  instead, which exports them again, and republish `./static/`. If the
+  signing pen itself is lost, `python ../hygiene/recover.py --state ./state`
+  puts a new one on the identity with the rotation pen (with `--pds
+  https://YOUR-TUNNEL-HOSTNAME --out ./static` for a static host, then
+  republish `./static/`); no backup holds a pen. See
   `../hygiene/README.md` for the full runbook.
 
 ## What is deliberately absent

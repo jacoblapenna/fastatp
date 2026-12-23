@@ -89,7 +89,8 @@ def _ok(proc, what):
 
 def _rotation_pen(bootstrap_stdout: str) -> str:
     """bootstrap_identity.py prints the rotation pen once, on the line after
-    its 'ROTATION PEN' banner, so the operator can store it cold."""
+    its 'ROTATION PEN' banner, so the operator can store it cold; rotate.py
+    and recover.py print the next one the same way."""
     lines = bootstrap_stdout.splitlines()
     i = next(n for n, line in enumerate(lines) if "ROTATION PEN" in line)
     pen = lines[i + 1].strip()
@@ -98,9 +99,10 @@ def _rotation_pen(bootstrap_stdout: str) -> str:
 
 
 def test_operator_runbook(tmp_path):
-    """Mint an identity, post, back up, restore into a fresh state dir,
-    rotate the signing pen there, and post again under the new pen. A wrong
-    rotation pen is refused without changing anything."""
+    """Mint an identity, post, back up (no pen goes in), restore into a
+    fresh state dir, recover a new signing pen there with the rotation pen,
+    post under it, then rotate routinely with the next pen. A wrong rotation
+    pen is refused without changing anything."""
     state, static = tmp_path / "state", tmp_path / "static"
     out = _ok(
         _run_example(
@@ -132,38 +134,38 @@ def test_operator_runbook(tmp_path):
         ),
         "backup",
     )
-    _ok(
-        _run_example(
-            "hygiene/backup.py",
-            "--state",
-            state,
-            "--dest",
-            tmp_path / "bk-nosecrets",
-            "--exclude-secrets",
-            cwd=tmp_path,
-        ),
-        "backup --exclude-secrets",
-    )
-    assert not (tmp_path / "bk-nosecrets" / "signing.key").exists()
+    assert not (tmp_path / "bk" / "signing.key").exists(), "a backup carried the pen"
 
     restored = tmp_path / "restored"
-    _ok(
+    out = _ok(
         _run_example(
             "hygiene/restore.py", "--backup", tmp_path / "bk", "--state", restored, cwd=tmp_path
         ),
         "restore",
     )
+    assert "recover.py" in out and not (restored / "signing.key").exists()
 
-    rotate = ("hygiene/rotate.py", "--state", restored, "--pds", PDS)
+    recover = ("hygiene/recover.py", "--state", restored, "--pds", PDS)
     wrong = tmp_path / "wrong.hex"
     wrong.write_text("11" * 32 + "\n")
-    refused = _run_example(*rotate, "--out", tmp_path / "s-bad", "--pen-file", wrong, cwd=tmp_path)
-    assert refused.returncode != 0, "rotate accepted a pen that is not a rotationKey"
+    refused = _run_example(*recover, "--out", tmp_path / "s-bad", "--pen-file", wrong, cwd=tmp_path)
+    assert refused.returncode != 0, "recover accepted a pen that is not a rotationKey"
     assert "nothing changed" in (refused.stdout + refused.stderr)
+    assert not (restored / "signing.key").exists()
 
+    out = _ok(
+        _run_example(*recover, "--out", tmp_path / "s2", "--pen-file", pen_file, cwd=tmp_path),
+        "recover",
+    )
+    assert (restored / "signing.key").exists(), "recover wrote no new pen"
+    _ok(_run_example(*post, "--state", restored, "--text", "after recovery", cwd=tmp_path), "post")
+
+    # the pen recover.py printed is the next rotation pen; the one it took is spent
+    pen_file.write_text(_rotation_pen(out) + "\n")
+    rotate = ("hygiene/rotate.py", "--state", restored, "--pds", PDS)
     key_before = (restored / "signing.key").read_bytes()
     _ok(
-        _run_example(*rotate, "--out", tmp_path / "s2", "--pen-file", pen_file, cwd=tmp_path),
+        _run_example(*rotate, "--out", tmp_path / "s3", "--pen-file", pen_file, cwd=tmp_path),
         "rotate",
     )
     assert (restored / "signing.key").read_bytes() != key_before, "signing pen did not change"
