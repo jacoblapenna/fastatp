@@ -39,8 +39,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
 ### Added
 
 - An app on a private network can allow handles under `.internal`, `.alt`
-  or `.local`, which atproto refuses: `HandleResolver(allow_tlds=[...])`
-  and `Identity.pretty_document(allow_tlds=[...])` in Python, and a
+  or `.local`, which atproto refuses:
+  `HandleResolver(resolver, allow_tlds=[...])` and
+  `Identity.pretty_document(handle=..., allow_tlds=[...])` in Python, and a
   `handle::HandlePolicy` given to `HandleResolver::policy` and
   `DocumentBuilder::handle_policy` in Rust. The default is still atproto's,
   and no other reserved name can be allowed. A document claiming such a

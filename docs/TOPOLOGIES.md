@@ -181,8 +181,13 @@ the operator's code.
   checks them against its own bundle, so point `SSL_CERT_FILE` at a
   bundle that holds the CA, or give the resolver a `client` that trusts
   it (`httpx.AsyncClient(verify=ssl.create_default_context(cafile=...))`).
-  An operator's own `Fetch` (Rust) decides for itself. Handle lookups by
-  DNS ask the system's own resolvers, so they see the network's DNS.
+  An operator's own `Fetch` (Rust) decides for itself. Trusting the CA
+  is not the whole of it: each certificate must still name its host
+  (`peer.plant.internal`), and whether a machine can reach those private
+  addresses at all is the network's to decide, not a setting here. A
+  handle's DNS TXT lookup asks the DNS servers the system is configured
+  with: Python's `HandleResolver` does unless given another `dns`, and
+  Rust's asks DNS only when given one, `.dns(SystemDns::new()?)`.
 - **Handles under the private name, allowed by name.** atproto refuses a
   handle under a reserved top-level domain, and so does FastATP by
   default. An app whose peers resolve each other on the private network
@@ -192,10 +197,12 @@ the operator's code.
   allow_tlds=["internal"])` in Python, and
   `HandlePolicy::atproto().allow_tlds(["internal"])?` given to
   `HandleResolver::policy` and `DocumentBuilder::handle_policy` in Rust.
-  Only `.internal`, `.alt` and `.local` can be allowed. `.local` is also
-  where most systems ask mDNS, so a name under it may never reach your
-  DNS server. `.onion` is another transport, `.arpa` is the DNS's own,
-  and `.example`, `.invalid` and `.localhost` name no network at all.
+  Only `.internal`, `.alt` and `.local` can be allowed. Most systems
+  send `.local` hostnames to mDNS, so the HTTPS fetch of a name under it
+  may never ask your DNS server, though the TXT lookup still does.
+  `.onion` is another transport, `.arpa` is the DNS's own, `.example`
+  and `.invalid` name no network, and `.localhost` is this machine's
+  loopback, a name no peer could share with another.
 - **Never announced to a public relay.** A handle under a private name
   is invalid to atproto. A relay outside cannot resolve it, and would
   refuse the account or show it as invalid. So a peer whose document

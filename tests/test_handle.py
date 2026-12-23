@@ -281,3 +281,5 @@ async def test_a_handle_under_a_private_name_resolves_where_the_app_allows_it() 
             HandleResolver(resolve, allow_tlds=[tld])
         with pytest.raises(ValueError, match="cannot be allowed"):
             identity.pretty_document(handle="alice.plant.internal", allow_tlds=[tld])
+        with pytest.raises(ValueError, match="cannot be allowed"):
+            identity.pretty_document(allow_tlds=[tld])

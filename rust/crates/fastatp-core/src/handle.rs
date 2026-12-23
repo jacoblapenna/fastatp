@@ -34,8 +34,8 @@ pub const DISALLOWED_TLDS: &[&str] = &[
 /// (reserved for private use), `.alt` (for names outside the DNS) and
 /// `.local` (which most systems also send to mDNS). The rest of
 /// [`DISALLOWED_TLDS`] stay refused: `.onion` is another transport,
-/// `.arpa` is the DNS's own, and `.example`, `.invalid` and `.localhost`
-/// name no network at all.
+/// `.arpa` is the DNS's own, `.example` and `.invalid` name no network,
+/// and `.localhost` is each machine's own loopback.
 pub const PRIVATE_TLDS: &[&str] = &["alt", "internal", "local"];
 
 /// Which handles count: atproto's rules, unless the app allows some of the
@@ -78,7 +78,11 @@ impl HandlePolicy {
     {
         for tld in tlds {
             let given = tld.as_ref();
-            let tld = given.trim().trim_start_matches('.').to_ascii_lowercase();
+            let trimmed = given.trim();
+            let tld = trimmed
+                .strip_prefix('.')
+                .unwrap_or(trimmed)
+                .to_ascii_lowercase();
             if !PRIVATE_TLDS.contains(&tld.as_str()) {
                 return Err(HandleError::NotAPrivateTld {
                     tld: given.to_owned(),
@@ -426,6 +430,7 @@ mod tests {
             "example",
             "com",
             "",
+            "..internal",
         ] {
             assert!(
                 matches!(

@@ -175,9 +175,10 @@ def build_pretty(
     ``allow_tlds`` allows a handle under a reserved top-level domain a private
     network uses (``internal``, ``alt`` or ``local``), as
     ``HandleResolver(allow_tlds=)`` does."""
+    allowed = _core.handle_allow_tlds(list(allow_tlds))  # raises for one it cannot allow
     names = [twin_did]
     if handle is not None:
-        names.insert(0, "at://" + _core.handle_normalize(handle, list(allow_tlds)))
+        names.insert(0, "at://" + _core.handle_normalize(handle, allowed))
     return build_did_document(
         did=_pretty_did(domain),
         signing_key=signing_key,
