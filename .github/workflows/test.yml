@@ -473,7 +473,7 @@ jobs:
         # -p no:cacheprovider keeps root from writing into the checkout.
         run: |
           sudo -n true
-          sudo -n env "PATH=$PATH" .venv/bin/python -m pytest -p no:cacheprovider -v -rs \
+          sudo -n env "PATH=$PATH" "PYTEST_ADDOPTS=$PYTEST_ADDOPTS" .venv/bin/python -m pytest -p no:cacheprovider -v -rs \
             --junitxml="$RUNNER_TEMP/junit/wireguard-root.xml" \
             tests/test_wireguard_netns.py
       - name: Upload the test report (read by the all-tests-ran job)
