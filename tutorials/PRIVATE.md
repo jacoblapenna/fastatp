@@ -2,10 +2,11 @@
 
 <!-- @demo about Some things aren't for everyone. Alice keeps a second, private repo, and we see what eve can and can't tell. -->
 
-This is part 4 of [Getting Started](GETTING_STARTED.md). Alice's public
-repo is readable by anyone, and eve reads it. Beside it alice keeps a
-second, private repo, and over the LAN neither bob nor eve can tell it
-is there. Bob points a WireGuard tunnel at alice and knocks, and nothing
+Some things aren't for everyone. What does eve see when alice has something
+to hide? This is part 4 of [Getting Started](GETTING_STARTED.md). Alice's
+public repo is readable by anyone, and eve reads it. Beside it alice keeps a
+second, private repo, and ask for it over the LAN and alice says there is no
+such thing. Bob points a WireGuard tunnel at alice and knocks, and nothing
 answers.
 
 You need Docker and nothing else:
@@ -18,10 +19,11 @@ follower this part uses.
 <!-- @demo machines alice bob eve -->
 <!-- @demo start -->
 <!-- @demo chapter 1 "Public, and absent" -->
-<!-- @demo blurb Eve reads the public repo like anyone, and the channel is absent over the LAN. -->
+<!-- @demo blurb Eve reads the public repo like anyone. Alice's private repo, over the LAN, isn't there. -->
 
-Three machines share one LAN, alice, bob and eve, each running the same
-peer:
+Some things aren't for everyone. What does eve see when alice has something
+to hide? Three machines share one LAN: alice, with a secret; bob, a friend;
+and eve, a stranger.
 
 ![alice, bob and eve on one LAN, each with its own peer and tunnel interface; a WireGuard tunnel between alice and bob opened by admission; eve's never handshakes](sketches/lan.svg)
 
@@ -89,8 +91,7 @@ dotted word shows its line when you hover it.
 - **Wire**: what a request arrived on: the plain LAN, or one peer's tunnel.
 <!-- @demo /glossary -->
 
-This part starts with one note in alice's public repo, `hello, LAN`, as
-part 1 left it.
+Alice's public repo holds one note, `hello, LAN`, as part 1 left it.
 
 <!-- @demo terminal -->If your machines are still up from an earlier
 part, they will do as they are. On fresh machines, boot them and drop the
@@ -189,7 +190,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-A device that wants to read alice's private channel needs to know where
+A device that wants to read alice's private repo needs to know where
 alice's tunnel is and which WireGuard public key answers there. Both are in
 alice's DID document.
 `pair.py` configures this machine's `wg0` with that one peer. It does not
@@ -221,7 +222,7 @@ arrives. It is what bob and eve run from here on.
 
 <!-- @demo expand eve -->
 
-Eve is just another machine. First, confirm what "public" means:
+Eve starts with what alice publishes to everyone:
 
 <!-- @demo ask Eve was never admitted to anything. Can eve read alice's public repo? -->
 
@@ -229,28 +230,27 @@ Eve is just another machine. First, confirm what "public" means:
 ./lab.sh eve python follow.py did:web:alice.lan alice.lan
 ```
 
-It works. Alice's main repo is alice's public persona, and a public repo is
-readable by anyone who can reach alice, by protocol. There is no setting
-that changes that. Privacy in FastATP is a *different repo*, not a flag on
-a record. <!-- @demo terminal -->Ctrl-C it.<!-- @demo /terminal -->
+It works. A public repo is readable by anyone who can reach alice, and no
+setting changes that. So what alice wants to keep from eve has to live
+somewhere else. <!-- @demo terminal -->Ctrl-C it.<!-- @demo /terminal -->
 
 <!-- @demo stop eve -->
 
 > 🔑 **Key concept: the words for the private side.**
 >
-> - **Channel**: this guide's name for alice's private repo: a second repo
->   with its own `did:key` identity, hosted by the same process.
-> - **Gated repo**: a repo registered with `public=False`. It is served
->   only inside a tunnel, and to everyone else it does not exist. The
->   peer that hosts it decides who may read it.
-> - **Doorman**: the check a gated repo runs on every caller: which wire
->   did this connection arrive on, and whose key does that wire belong to.
-> - **Capability**: a signed record in the gated repo that says who may
+> - **Private repo**: a second repo beside the public one, with an identity
+>   of its own. Everyone alice has not let in is told it isn't there.
+> - **Channel**: what the lab's commands call alice's private repo.
+> - **Gated repo**: what FastATP's code calls one: registered with
+>   `public=False`.
+> - **Doorman**: the check a private repo makes on every caller: whose
+>   tunnel did this arrive through?
+> - **Capability**: a signed record in the private repo that says who may
 >   read it. Writing one is admission; deleting it is eviction.
 
-`peer.py` registered a second repo beside the public one, with
-`public=False`: the channel, with a fresh `did:key` identity, hosted by the
-same process. Find its DID:
+Alice's peer already hosts a private repo beside the public one, in the
+same process. Its name is a `did:key`, a DID made from the key itself. Ask
+alice for it, under `channel`:
 
 <!-- @demo code peer.py "async def whoami(" -->
 ```bash
@@ -264,12 +264,12 @@ same process. Find its DID:
 <!-- @demo terminal -->Put that channel DID in a shell variable, and alice's tunnel address in
 another. The `sed` commands below pull them out of the JSON for you, so
 nothing has to be copied by hand; `echo` them to check: a bare
-`did:key:...`, and an IPv6 address starting `fd5a:`.<!-- @demo /terminal --> The channel is new
-every time alice boots<!-- @demo terminal -->, so re-run this after any restart of alice<!-- @demo /terminal -->. Then,
-with the channel DID in `$CH` and alice's tunnel address in `$AT`, try to
-read the channel over the LAN, as bob and as eve:
+`did:key:...`, and an IPv6 address starting `fd5a:`.
+The channel is new every time alice boots, so re-run this after any restart
+of alice.<!-- @demo /terminal --> Now bob and eve both try to read the private repo over the LAN.
+Here `$CH` stands for its DID, and `$AT` for alice's tunnel address:
 
-<!-- @demo ask Will bob see the channel over the LAN? Bob has its DID, and alice's LAN address serves the public repo. -->
+<!-- @demo ask Bob knows the private repo's DID, and alice serves the public repo at this same address. Will bob get to read it? -->
 <!-- @demo fails 3 4 -->
 ```bash
 CH=$(./lab.sh alice curl -s localhost/whoami | sed 's/.*"channel":"\([^"]*\)".*/\1/')
@@ -283,42 +283,29 @@ echo "$CH" "$AT"
 alice.lan serves no repo did:key:zQ3shrSrkz... on this wire
 ```
 
-Both get the same answer a stranger gets for a repo alice does not host at
-all: not refused, absent.
+Both get the answer anyone gets for a repo alice does not host at all: not
+refused, absent.
 
-A gated repo identifies callers by the address
-they arrive from *inside a tunnel*, and a LAN address is not one. The
-doorman answers as if there were nothing to see, so nobody outside a tunnel
-can even learn that the channel exists. The only way to read a gated repo
-is through WireGuard.
+The doorman knows a caller by the tunnel it arrives through, and the LAN is
+not a tunnel. So bob and eve are both nobody here, and nobody is told that
+there is something to ask for.
 
-> 🔑 **Key concept: private means a different repo behind a tunnel.** A public
-> repo is readable by anyone who can reach the port, by protocol; there is
-> no private flag on a record. Privacy is a second repo, registered with
-> `public=False`, whose doorman only trusts a source address that WireGuard
-> bound to a key. Outside a tunnel every caller is nobody.
+> 🔑 **Key concept: private means a different repo.** There is no private
+> switch on a record: every record in a public repo can be read by anyone.
+> Alice keeps a second repo that answers only through a tunnel, and over
+> the LAN it looks like it isn't there. WireGuard ties each address inside
+> a tunnel to one key, so that address tells the doorman who is asking.
+> Already have a VPN? You can put the peer on that instead.
 
 ![the public repo read by anyone; the channel read only through a tunnel, and absent over the LAN](sketches/private-repo.svg)
 
 <!-- @demo point bob.terminal eve.terminal -->
 
-That gate is what FastATP adds to the atproto repo:
-
-> 🔑 **Key concept: an atproto repo is public, and private data lives outside it.**
-> Every record in an atproto repo is readable by anyone, and the only thing
-> that hides a transfer is the TLS on the connection. atproto's own private
-> data, its permissioned spaces, sits outside the repo, on hosts that check
-> who is asking. FastATP keeps the public rule for public repos and adds
-> one thing: a repo whose gate is "which network did you arrive from". You do not have to learn WireGuard to use it safely. If you
-> already have a VPN, a WireGuard mesh, Tailscale, or your office network,
-> put the peer on it and write capability records naming the callers' VPN
-> addresses. The gated repo is then public to the VPN, governed by the
-> VPN's own access rules, and invisible to the rest of the world. That is
-> this lab with the LAN replaced by your VPN. What `peer.py` adds in this
-> part, opening a tunnel per admission, is the same idea with the VPN
-> built in; remove the `wg.add_peer` line and the record alone is the gate.
-
-<!-- @demo point diagram -->
+<!-- @demo terminal -->
+[Who may read: records, or a network you already have](../docs/TOPOLOGIES.md#who-may-read-records-or-a-network-you-already-have)
+says how a VPN takes the tunnel's place. atproto's own private data, its
+permissioned spaces, also lives outside the public repo, on hosts that check
+who is asking.<!-- @demo /terminal -->
 
 <!-- @demo chapter 2 "Bob pairs, and knocks" -->
 <!-- @demo blurb Bob points a tunnel at alice with nothing but alice's DID document, and knocks, unanswered. -->
@@ -327,9 +314,11 @@ That gate is what FastATP adds to the atproto repo:
 
 <!-- @demo open diagram -->
 
-Bob points their tunnel at alice. Everything bob needs is in alice's DID document:
+Bob wants in, so bob points its tunnel at alice. Everything it needs is in
+alice's DID document, the small public file that says which keys are
+alice's and where to reach alice:
 
-<!-- @demo ask Bob points its tunnel at alice. Does alice learn that it happened? -->
+<!-- @demo ask Bob points its tunnel at alice. Will alice's peer answer? -->
 
 ```bash
 ./lab.sh bob python pair.py did:web:alice.lan
@@ -351,10 +340,9 @@ peer: Xz4BX2dBPJSHACFSjvNabZY57FhQjafxm5hIeWy0YwA=
   persistent keepalive: every 5 seconds
 ```
 
-The `allowed ips` line is the address bob derived from alice's public key, the
-same one alice put on `wg0` at boot and the same one `$AT` holds. Bob is
-sending handshake initiations every few seconds and alice is dropping them
-on the floor, because alice's `wg0` has no peers. Try the tunnel:
+No answer: `0 B received`. Bob knocks every few seconds, and alice's kernel
+drops each knock, because it has been told about no one. Alice isn't even
+told. Bob tries to read through the tunnel anyway:
 
 <!-- @demo point bob.tunnel -->
 
@@ -367,31 +355,31 @@ on the floor, because alice's `wg0` has no peers. Try the tunnel:
 no route to fd5a:7a7f:9c3e:0:5c0e:7a19:2bd4:8f31: ConnectTimeout (is there a tunnel?)
 ```
 
-Not refused: unreachable. Before admission, alice's private side does not
-exist on the network as far as bob can tell.
+Not refused: unreachable. Until alice lets bob in, the private side does
+not exist on bob's network.
 
 <!-- @demo ask FastATP ships no way for bob to ask alice to be admitted. Is that a gap, or a choice? -->
 
-> 🔑 **Key concept: the subscriber's side is yours to build.** FastATP
-> ships no pairing method for the reader and no protocol for asking to be
-> admitted. That is deliberate, for now. The library owns the admitting
-> peer's half, where enforcement lives, and leaves how a reader finds a
-> peer to read from, asks for
-> access, and gets an answer to the app builder. A bulletin board of DIDs,
-> an invite link that carries one, a form on a website, a message in some
-> other app: any of these works, because the whole ask is one sentence
-> said outside the protocol, "I am knocking at your tunnel, and this is my
-> DID." Everything that peer needs to answer is already published under that
-> DID, and answering is writing one record. The market for that layer is
-> meant to emerge, not be fixed by the library.
+> 🔑 **Key concept: how a reader asks is yours to build.** It's a choice.
+> The whole ask is one sentence, said anywhere: "I am knocking at your
+> tunnel, and this is my DID." An invite link, a form on a website, a
+> message in some other app: any of them works. Everything alice needs to
+> answer is already published under that DID, and the answer is one record.
+> FastATP owns alice's half, where the door is enforced, and leaves the
+> asking to whoever builds the app.
 
 <!-- @demo point bob.tunnel -->
+
+You can now:
+- tell what alice publishes from what it keeps to itself
+- explain why a stranger is told "no such repo", not "no"
+- point a tunnel at a peer with nothing but its DID
 
 <!-- @demo end -->
 
 ## Where this leads
 
-Bob is knocking at a tunnel that does not answer, and alice does not know
-it. In [part 5](ADMISSION.md) alice admits bob with one record, the tunnel
+Bob is knocking at a tunnel that does not answer, and alice's peer does not
+know it. In [part 5](ADMISSION.md) alice admits bob with one record, the tunnel
 opens, eve tries the same thing and gets nothing, and alice shuts bob out
 again mid-session. `./lab.sh clean` removes everything if you stop here.

@@ -18,10 +18,13 @@ itself.
 <!-- @demo machines alice bob eve -->
 <!-- @demo start -->
 <!-- @demo chapter 1 "Checkpoint, then tail" -->
-<!-- @demo blurb Bob follows alice, checkpoint then tail, and replies from bob's own repo. -->
+<!-- @demo blurb Bob copies alice's repo, keeps up with every change, and answers from its own. -->
 
-Three machines share one LAN, alice, bob and eve, each running the same
-peer:
+Checking one note is easy. How does bob keep up with everything alice
+writes, without taking anyone's word for it?
+
+Alice, bob and eve are three machines on one network, each running the same
+peer. Bob will follow alice.
 
 ![alice, bob and eve on one LAN, each with its own peer and tunnel interface; a WireGuard tunnel between alice and bob opened by admission; eve's never handshakes](sketches/lan.svg)
 
@@ -89,8 +92,8 @@ dotted word shows its line when you hover it.
 - **Wire**: what a request arrived on: the plain LAN, or one peer's tunnel.
 <!-- @demo /glossary -->
 
-This part starts where part 1 ended: alice has published one note,
-`hello, LAN`, and nobody follows anybody yet.
+Alice has published one note, `hello, LAN`, and nobody follows anybody
+yet.
 
 <!-- @demo terminal -->If you have just finished part 1, your machines are
 already there. On fresh machines, boot them and drop the note in:<!-- @demo /terminal -->
@@ -302,11 +305,11 @@ of its bytes.
 
 ## Part 2: bob, a verified follower
 
-Bob is a second, independent machine with their own key, repo, and DID
-document. Have bob follow alice over the LAN. The second argument is the
-*wire* to use: `alice.lan` is alice's LAN address.
+Bob has a repo of its own, and a pen of its own: the pen is a machine's
+signing key, and it never leaves the machine. This command has bob follow
+alice. It names whose repo to follow, and the address to reach it at:
 
-<!-- @demo ask A follower could just subscribe to the live stream. Why does `follow.py` fetch the whole repo first? -->
+<!-- @demo ask A follower could just listen for what alice writes next. Why does `follow.py` fetch the whole repo first? -->
 
 ```bash
 ./lab.sh bob python follow.py did:web:alice.lan alice.lan
@@ -320,20 +323,25 @@ tailing did:web:alice.lan after seq 3, via alice.lan
 
 <!-- @demo terminal -->Read `follow.py` again with this output next to
 it.<!-- @demo /terminal --> A follower does two things, in order:
-1. **Checkpoint.** `getRepo` returns alice's whole repo as one CAR. The
-   mirror resolves alice's DID document, checks the commit signature
-   against alice's key, rebuilds the tree, and only then adopts the records.
-   The response header `x-fastatp-seq` says where the stream was when the
-   snapshot was taken.
-2. **Tail.** Subscribe with `cursor=<that seq>`. The server replays
-   anything after it, then streams live. Every `#commit` is verified the
-   same way: signature, then the ops must reproduce the signed root exactly.
+1. **Checkpoint.** Take a copy of alice's whole repo, and check it. Bob
+   looks up alice's DID document, the small file that holds alice's public
+   key, checks the signature with it, and only then keeps the records.
+2. **Tail.** Listen for every commit after that copy, and check each one
+   the same way before applying it.
 
-A mirror cannot start from the live stream alone. A commit's ops only make
-sense against the state before it, so checkpoint first is not an
-optimization, it is the protocol. <!-- @demo terminal -->Leave bob's follow running.<!-- @demo /terminal -->
+The copy has to come first. A commit only says what changed, so bob can't
+check one without knowing what was there before it.
 
-Drop two more notes into the repo as alice<!-- @demo terminal -->, in a second terminal<!-- @demo /terminal -->:
+<!-- @demo terminal -->In the protocol's words: `getRepo` returns the whole repo as one CAR,
+and its response header `x-fastatp-seq` says where the stream was when the
+snapshot was taken. The follower subscribes with `cursor=<that seq>`, and
+the server replays anything after it, then streams live. For each `#commit`
+it checks the signature, and that the ops reproduce the signed root
+exactly.<!-- @demo /terminal -->
+
+<!-- @demo terminal -->Leave bob's follow running.<!-- @demo /terminal -->
+
+Now alice writes two more notes<!-- @demo terminal -->, in a second terminal<!-- @demo /terminal -->:
 
 <!-- @demo code peer.py "async def commit(" -->
 ```bash
@@ -344,7 +352,7 @@ Drop two more notes into the repo as alice<!-- @demo terminal -->, in a second t
 <!-- @demo save rkey 3mz2b56vjjiqz from 1 -->
 <!-- @demo save rkey 3mz23hzl5mgmd from 2 -->
 
-On bob's `follow.py` screen they arrive verified and parsed:
+They reach bob on their own, each one checked:
 
 <!-- @demo point bob.terminal -->
 
@@ -361,8 +369,8 @@ two events, two layers: `tail.py` prints what the wire said, `follow.py`
 prints what it could prove. Your revs, rkeys and times will differ from
 the listings here, because every one of them is a timestamp.<!-- @demo /terminal -->
 
-Now the other direction. Bob answers in *their own* repo; a reply is a record
-that names what it answers. Use the `uri` of the third note:
+Now bob answers. A reply is a record that names what it answers, so this
+one carries the address of alice's third note:
 
 <!-- @demo ask Bob answers alice. Where does the reply live: in alice's repo, or in bob's own? -->
 
@@ -372,7 +380,7 @@ that names what it answers. Use the `uri` of the third note:
   -d '{"repo":"public","to":"at://did:web:alice.lan/com.example.tutorial.note/3mz23hzl5mgmd","text":"bob here"}'
 ```
 
-And alice follows bob:
+And alice follows bob, the same way:
 
 ```bash
 ./lab.sh alice python follow.py did:web:bob.lan bob.lan
@@ -384,10 +392,9 @@ checkpoint: rev 3mz23ib6rjwcy, 1 records, verified; stream at seq 3
 tailing did:web:bob.lan after seq 3, via bob.lan
 ```
 
-That is a conversation: two repos, each written only by its own key, each
-read by the other through an outbound subscription. Nobody logged in,
-nobody held a connection open waiting, and either side can be verified by
-a third party from the records alone. <!-- @demo terminal -->Ctrl-C both follows.<!-- @demo /terminal -->
+That is a conversation: two repos, each written only with its own pen, and
+each followed by the other. Nobody logged in, and neither one waited on the
+other to answer. Anyone can check either side from the records alone. <!-- @demo terminal -->Ctrl-C both follows.<!-- @demo /terminal -->
 
 <!-- @demo stop bob -->
 <!-- @demo stop alice -->
@@ -397,15 +404,15 @@ a third party from the records alone. <!-- @demo terminal -->Ctrl-C both follows
 
 ### Alice deletes a note
 
-A delete is a write. Delete the second note by collection and rkey, the
-tail of its URI<!-- @demo terminal -->, with bob's follow of alice started again and left
+Alice takes the second note back. Bob follows alice again first, to see
+what arrives<!-- @demo terminal -->, with bob's follow of alice started again and left
 running in another terminal<!-- @demo /terminal -->:
 
 ```bash
 ./lab.sh bob python follow.py did:web:alice.lan alice.lan
 ```
 
-<!-- @demo ask Deleting a record removes its bytes. What else in the repo has to change, and who has to sign it? -->
+<!-- @demo ask Alice deletes a note. How can bob tell that alice did it, and that nothing else went with it? -->
 
 <!-- @demo code peer.py "async def commit(" -->
 ```bash
@@ -430,10 +437,9 @@ seq 6: #commit rev=3mz2b5d2k4m4m verified
    delete com.example.tutorial.note/3mz2b56vjjiqz
 ```
 
-The deletion arrived as a commit like any other: a new `rev`, a new
-sequence number, a signature bob verified, and an op that names the path
-that is gone and carries no record. Bob's mirror removed the record. Now
-look at alice's store again:
+The delete reached bob as a commit like any other, with a signature bob
+checked. It names the path that is gone, which is where the note was in the
+repo, and bob's copy dropped the note too. Now look at what alice has left:
 
 <!-- @demo point bob.terminal alice.repo -->
 
@@ -448,15 +454,14 @@ look at alice's store again:
   bafyreif32p4eyum...   172 bytes  commit     rev=3mz2b5d2k4m4m did=did:web:alice.lan
 ```
 
-Before the delete there were three records, the tree and a commit.
-After it there are two records, a *different* tree and a *different*
+Before the delete there were three records, an index called the tree, and a
+commit. Now there are two records, a *different* tree and a *different*
 commit.
 
 <!-- @demo point alice.repo -->
 
-The second note's block is gone, and so are the old tree and
-the old commit, because nothing reachable from the new commit refers to
-them and every commit ends by discarding unreachable blocks. <!-- @demo terminal -->Deleting the
+The second note is gone from the repo, and so are the old tree and the old
+commit. Every commit ends by discarding whatever it no longer needs. <!-- @demo terminal -->Deleting the
 same URI again returns a 500 and alice's log says
 `RepoError: no record at com.example.tutorial.note/3mz2b56vjjiqz`.<!-- @demo /terminal -->
 
@@ -464,23 +469,20 @@ same URI again returns a 500 and alice's log says
 
 ![before and after a delete: a new root and a new tree node, two records unchanged, one gone](sketches/delete-commit.svg)
 
-The two surviving records kept their CIDs, because their bytes did not
-change. Everything on the path from the removed leaf to the root was
-rebuilt and re-signed.
+The two notes that stayed were not touched, so their hashes are the same as
+before. Everything above the deleted note was rebuilt, and signed again.
 
-> 🔑 **Key concept: a delete is a commit.** You cannot remove a record by
-> removing its bytes, because the tree node above it holds its hash and
-> the commit holds the tree's. Removing it rewrites the path from that leaf
-> to the root, produces a new root hash, and that root has to be signed
-> and announced like any other change. That is what makes deletion
-> verifiable: a follower checks that applying "delete this path" to the
-> tree it had reproduces the root alice signed, and refuses anything else.
-> It also means a repo has no history. After the commit, nothing in it
-> remembers the record existed; the frame bob received is the only trace.
-> If you need a record of the deletion itself, write one, which is what the
-> reconciler's `Revocation` record is for.
+> 🔑 **Key concept: a delete is signed too.** Taking a record out changes the
+> repo's tree, so alice has to sign again. Bob takes the same record out of
+> its own copy and checks that the result is exactly the tree alice signed.
+> If anything else had changed, bob would refuse it. Afterward, nothing in
+> the repo says the note was ever there. A repo holds the present, not the
+> past, and a delete is a commit.
 
 <!-- @demo point bob.terminal alice.repo -->
+
+<!-- @demo terminal -->If you need a record of the deletion itself, write
+one. That is what the library's own `Revocation` record is for.<!-- @demo /terminal -->
 
 <!-- @demo terminal -->One honest footnote. The block is gone from the store, but
 `grep -a -c "second note" state/alice.lan/blocks.sqlite-wal` still finds
@@ -490,7 +492,7 @@ every database and has nothing to do with the protocol.<!-- @demo /terminal -->
 
 ### Reboot alice
 
-<!-- @demo ask Alice reboots. What does bob's running follow see, and which carries on where it was: the rev, the seq, or both? -->
+<!-- @demo ask Bob is still following alice. What will bob have to do if alice reboots? -->
 
 <!-- @demo code peer.py "async def boot(" -->
 ```bash
@@ -509,48 +511,36 @@ every database and has nothing to do with the protocol.<!-- @demo /terminal -->
 [alice.lan] serving on http://alice.lan (LAN) and http://[fd5a:7a7f:9c3e:0:5c0e:7a19:2bd4:8f31] (tunnel)
 ```
 
-The log holds both boots. The first four lines are the first boot, the
-ones you saw at the start: it minted the identity and printed the rotation key.
-The last two are this boot, and it says `reloaded`, not `minted`. No rotation
-key is printed this time because there is none to print: the library handed
-it over once, at the first boot, and kept no copy.
+The log holds both boots. The first time, alice minted its identity and
+printed the rotation key, the second key that is kept off the machine. This
+time it says `reloaded`, and prints no key, because alice never kept a copy
+of it.
 
-No new rotation key, same DID, same WireGuard key, and the repo is where it was:
-bob's follow, still running, lost its connection when alice went down and
-came back on its own to the same two notes at the same `rev` as before.
-The repo is durable<!-- @demo terminal -->, and the same is true of
+Alice is still alice, and the repo is where it was. Bob lost the connection
+when alice went down, came back on its own, and has the same two notes as
+before<!-- @demo terminal -->. The same is true of
 `./lab.sh down` followed by `./lab.sh up`<!-- @demo /terminal -->.
 
 <!-- @demo point bob.terminal -->
 
-The sequence numbers carry on where they were too<!-- @demo terminal -->
-(`tail.py alice.lan --cursor 0` after the reboot shows them, with two new
-announcement frames on top)<!-- @demo /terminal -->. The stream position is
-stored with the repo, in the same file as its blocks, so a reboot does not
-start the count over and a follower that kept its cursor can resume from
-it. The repo revision is still the durable clock; the seq is the stream's
-place in it.
+Every commit alice announces has a number, and the count carries on across a
+reboot<!-- @demo terminal --> (`tail.py alice.lan --cursor 0` after the reboot shows them,
+with two new announcement frames on top)<!-- @demo /terminal -->. It is stored with the repo,
+so a follower can say "I have everything up to here" and carry on.
 
-Look at how bob's follow recovered. Stopping alice's process closes every
-open websocket with code 1012, "service restart"; no follower can avoid
-seeing that.
+`follow.py` does the simplest safe thing instead. It printed `connection
+lost`, waited two seconds, took a fresh copy, and listened again from
+there.
 
 <!-- @demo point bob.terminal -->
 
-`follow.py` printed `connection lost` and then did the simplest
-safe thing: waited two seconds, took a fresh checkpoint, and subscribed
-again from the seq that checkpoint reported.
-
-<!-- @demo point bob.terminal -->
-
-It could have resumed from its
-old cursor instead, since alice kept the count, and a production follower
-would, with backoff between retries and a limit on patience. The library's
-follower does: `PeerApp.follow`, through its `WebSocketFrameSource`, keeps
-the cursor, backs off between retries, and resumes. The cost of
-the simple habit is one `getRepo`, and the mirror already held every record
-up to the rev that checkpoint returned, so nothing was re-verified that had
-been verified before.
+<!-- @demo terminal -->Stopping alice's process closes every open websocket with code 1012,
+"service restart"; no follower can avoid seeing that. A production follower
+would resume from its old cursor, with backoff between retries and a limit
+on patience. The library's does: `PeerApp.follow`, through its
+`WebSocketFrameSource`. The cost of the simple habit is one `getRepo`; the
+mirror already held every record up to the rev that checkpoint returned, so
+nothing was verified twice.<!-- @demo /terminal -->
 
 <!-- @demo point bob.terminal -->
 <!-- @demo stop bob -->
@@ -559,53 +549,46 @@ been verified before.
 
 <!-- @demo open wire -->
 
-Everything so far was seen by one party at a time: alice, bob or eve, each
-in their own terminal.
-
-The last view is the one none of them has: the
-cable between them, as seen by an observer who sees every frame on the
-LAN, holds no key, and is admitted to nothing. On the internet that is your
-ISP, the shared Wi-Fi, or anyone on the path between two peers.
+So far you have seen what alice sees and what bob sees. Now look at the
+cable between them, as somebody would who can see all the traffic on it and
+holds no key. On the internet that is your ISP, the shared Wi-Fi, or anyone
+on the path between two peers.
 
 <!-- @demo point wire -->
 
 ### The public side is public
 
-When bob follows alice, the wire's `http` rows are the whole
-conversation, in the clear: `GET /.well-known/did.json`, alice's DID
-document coming back, `GET /xrpc/com.atproto.sync.getRepo`, and the CAR
-with `hello, LAN` readable inside it.
+When bob follows alice, all of it crosses in the clear: bob asks for
+alice's DID document, then for alice's repo, and `hello, LAN` is there to
+read in the answer.
 
 <!-- @demo point wire -->
 
-<!-- @demo ask Everything bob verified crossed the LAN in the clear. Could the observer read the note? Could it change it? -->
+<!-- @demo ask Somebody is watching the cable. Could the observer read the note? Could it change it? -->
 
-> 🔑 **Key concept: signed is not secret.** The public repo is signed so that
-> anyone can check *who wrote it* and that *nobody changed it*. It is not
-> encrypted, because it is public. The observer can read every record, and
-> can see who is reading whom. What the observer cannot do is change a
-> byte: the record's CID and the commit signature would no longer match,
-> and bob's `follow.py` would refuse the checkpoint. In production this
-> traffic rides TLS, which hides the bytes from the path but still shows
-> the hostname, the sizes and the timing, and the records were public
-> anyway. The protocol's promise for public data is authenticity, not
-> confidentiality.
+> 🔑 **Key concept: signed is not secret.** The observer can read every
+> record, and can see who is reading whom. What the observer cannot do is
+> change a byte: the signature would no longer match, and bob would refuse
+> the copy. A public repo is signed so that anyone can check who wrote it
+> and that nobody changed it. It is not encrypted, because it is public. In
+> production this traffic goes over HTTPS, which hides the bytes on the way
+> but still shows the hostname, the sizes and the timing.
 
 ![a public record: the observer reads it, cannot change a byte, and the reader checks the signature](sketches/signed-not-secret.svg)
 
 <!-- @demo point wire -->
 
-The DID document deserves one more word, because it is the exception:
+One file on that cable is not protected by any signature: the DID document,
+where bob gets alice's public key.
 
-> ⚠️ **Important: this is why `did:web` requires HTTPS.** A *passive* observer reading
-> the DID document learns nothing it could not fetch itself. An *active*
-> one on the path could rewrite it in flight and hand bob a different
-> public key, and every signature check bob does afterwards would be
-> against the attacker's key. Signatures cannot protect the document that
-> says which key to trust. The lab's one stand-in, plain `http` in
-> `dids.py`, is exactly this hole, and it is acceptable here only because
-> the LAN is a bridge inside your own computer. Never carry it to a real
-> network.
+> ⚠️ **Important: this is why `did:web` requires HTTPS.** Somebody who can
+> change traffic on the way could hand bob, the first time it looks, a
+> different public key and a made-up history to go with it. Every check bob
+> made after that would be against the attacker's key. A signature
+> cannot protect the file that says which key to trust. HTTPS protects it.
+> The lab uses plain HTTP, in `dids.py`, which is exactly this hole, and it
+> is acceptable only because this network is inside your own computer. Never
+> carry it to a real one.
 
 <!-- @demo point wire -->
 
@@ -620,6 +603,13 @@ The DID document deserves one more word, because it is the exception:
   present-state repo, and it is your problem to manage, not the protocol's.
 
 ## Where this leads
+
+<!-- @demo start -->
+You can now:
+- keep a checked copy of somebody else's repo, up to date
+- take a delete or a reboot in stride, with nothing lost
+- say what somebody watching the network can read, and what they can't change
+<!-- @demo end -->
 
 Bob holds a verified copy of alice's repo, and it stayed right through a
 delete and a reboot. Every check bob made was against one key, the pen

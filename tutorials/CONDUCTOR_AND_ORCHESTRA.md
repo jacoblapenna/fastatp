@@ -2,6 +2,8 @@
 
 <!-- @demo about How do you give someone work when they might not be there? A conductor hands out a tune in signed records, and you hear each note land. -->
 
+How do you give someone work when they might not be there?
+
 Getting Started ended on a claim: the engine that played it, step by step,
 on three machines, is FastATP too. This guide opens that engine up, checks
 the claim, and then puts the engine to work. By the end, a conductor plays
@@ -31,8 +33,9 @@ reuses its words and its files, and explains only what is new.
 <!-- @demo chapter 1 "Backstage" -->
 <!-- @demo blurb The engine that played Getting Started, opened up. One command on alice, then the two signed records behind it: who asked, and who did it. -->
 
-Getting Started ended on a claim: the engine playing it is FastATP too.
-This show checks that claim, then puts the engine to work.
+How do you give someone work when they might not be there? Write it down,
+sign it, and leave it where they will look. The engine playing this show
+works that way, and so will the orchestra it conducts: alice, bob and eve.
 
 <!-- @demo end -->
 
@@ -40,28 +43,23 @@ This show checks that claim, then puts the engine to work.
 
 > 🔑 **Key concept: the words in this guide, one line each.**
 >
-> - **Repo**: one signed tree of records, owned by one DID. Only its owner
->   writes to it.
-> - **Record**: one typed entry in a repo, addressed as
->   `at://<did>/<collection>/<rkey>`.
-> - **DID**: a permanent name for whoever signs a repo. `did:web:alice.lan`
->   is alice.
-> - **Lexicon**: a record type: its name, and the rules its fields keep.
-> - **Follow**: read a repo whole, then every commit after it, checking
+> - **Record**: one typed thing somebody wrote.
+> - **Repo**: all of one identity's records, in one signed tree.
+> - **DID**: an identity's name. `did:web:alice.lan` is alice.
+> - **Follow**: read a repo whole, then every change after it, checking
 >   every signature on the way.
-> - **Conductor**: the peer that plays the show. It writes down what should
->   happen, in its own repo, and nowhere else.
-> - **Cue**: a record in the conductor's repo that asks one machine to do
->   one step.
+> - **Conductor**: the peer that plays the show, by writing in its own repo.
+> - **Cue**: a record there that asks one machine to do one step.
 > - **Player**: a second peer on each machine, backstage, that follows the
->   conductor and acts on the cues addressed to it.
+>   conductor and acts on its cues.
 
-The conductor is one more peer, with a repo of its own. Each machine's
-player follows it, and answers in a repo of its own.
+The conductor has a repo of its own. Each machine's player follows it, and
+answers in a repo of its own. Start with the smallest thing they do: one
+command, on one machine.
 
 ![the conductor's repo holds a cue; a machine's backstage repo holds the result; each follows the other](sketches/cue-and-result.svg)
 
-In four chapters:
+<!-- @demo terminal -->In four chapters:
 1. **Backstage.** One command on alice, and the two signed records behind
    it: who asked, and who did it.
 2. **The orchestra.** The conductor writes down a note and alice plays it.
@@ -69,7 +67,7 @@ In four chapters:
 3. **Scales and chords.** A scale passed from member to member, chords for
    two and three, then a tune, each note signed only once the last was heard.
 4. **The show is a repo.** Eve reads the whole show back from the
-   conductor's repo, and the one rule every follower has to choose.
+   conductor's repo, and the one rule every follower has to choose.<!-- @demo /terminal -->
 
 <!-- @demo glossary -->
 The rest of the guide's words, each one line. On the conductor's screen a
@@ -77,6 +75,9 @@ dotted word shows its line when you hover it.
 
 - **Peer**: one process with an identity of its own that hosts repos.
   There is no client and no server; every participant is a peer.
+- **DID document**: what a DID points at: the public key that checks its
+  signatures, and where to reach it.
+- **Lexicon**: a record type: its name, and the rules its fields keep.
 - **Commit**: one signed change to a repo. Every write is one.
 - **Signature**: bytes only the holder of a private key could have made.
   Anyone with the matching public key can check them.
@@ -563,8 +564,6 @@ asyncio.run(main())
 
 ## Part 1: backstage
 
-Start with the smallest thing the engine does: one command, on one machine.
-
 <!-- @demo ask Nobody is typing into alice's terminal. How does alice know to run this? -->
 
 ```bash
@@ -725,13 +724,11 @@ land on its own, well after alice's `mi`.
 
 > 💡 **Did you know: bob wrote exactly one Tone.** Coming back, bob read
 > every Play in the conductor's repo from the top, alice's solo included,
-> and wrote one Tone: the part that names bob. Had bob played it before,
-> bob would have written nothing. A Tone's record key is the Play's key plus
-> the part's place in it, so a part already played is already at its
-> path, and bob skips it. Acting once per record is the rule for any
-> follower: a member that restarts reads the whole repo again, and even the
-> library's follower, which picks a dropped connection up where it left
-> off, can hand the same record over more than once.
+> and played only the part that names bob. Had bob played it before, bob
+> would have written nothing: a Tone's key is the Play's key plus the part's
+> place in it, so a part already played is already in bob's repo. Every
+> follower needs a rule like that, because the same record can reach it more
+> than once. Act once per record.
 
 <!-- @demo chapter 3 "Scales and chords" -->
 <!-- @demo blurb A scale passed from member to member, one note at a time, then chords for two and three, then Beethoven, conducted note by note. -->
@@ -866,7 +863,7 @@ page's buttons.
 ```text
 did:web:conductor.stage: ... records, verified
 the show now: CONDUCTOR_AND_ORCHESTRA
-100 cues in this show, one per step, in the order they were signed:
+98 cues in this show, one per step, in the order they were signed:
      8 ask
      4 chapter
     44 commit
@@ -874,7 +871,7 @@ the show now: CONDUCTOR_AND_ORCHESTRA
      4 heading
      1 restart
      4 run
-    27 say
+    25 say
 the first: step 0, a chapter: 'Backstage'
 ... presses of the page's buttons, every show's, each one signed
 ```
@@ -895,14 +892,18 @@ signed, and every press. Nothing came from the guide or from the page.
 ![the conductor's repo holds the show record, one cue per step, the music, the lab files and pictures, and every press of a button](sketches/show-is-a-repo.svg)
 
 > ⚠️ **Important: what a follower does with a record is its own choice, so
-> choose it.** Each player in this lab runs any shell line a cue carries,
-> as long as the cue verifies as the conductor's. That is remote execution
-> authorized by a signature: fine for a toy on your own computer, and
-> nowhere else. The members are narrower. They act only on a Play their
-> own model accepts, and only by writing a Tone. Both are policies, chosen
-> by whoever runs the follower; nothing in FastATP makes a peer obey a
-> record. A real deployment picks the narrow one, or checks each command
-> against an allow-list, or keeps the follower behind a VPN's access rules.
+> choose it.** Each player in this lab runs any shell line in a cue the
+> conductor signed. That is fine for a toy on your own computer, and nowhere
+> else. The orchestra's members are narrower: they act only on a Play their
+> own model accepts, and only by writing a Tone. Whoever runs the follower
+> chooses its policy; nothing in FastATP makes a peer obey a record. A real
+> deployment picks the narrow one, checks each command against an
+> allow-list, or keeps the follower behind a VPN's access rules.
+
+You can now:
+- give work to a machine that is switched off, and get its answer later
+- check who asked for a job and who did it, without trusting either host
+- say who decides when the next step starts, in a sequence and in a fan-out
 
 A note is a harmless thing to ask for. What about a task that matters,
 like your AI concierge booking you a ride, and paying for it? It is the
@@ -945,7 +946,7 @@ Here each one is a signed record in its owner's repo.
 
 ## Where this leads
 
-Next is [Hoot](HOOT.md): the same shape, with work that matters. alice asks
+Next is [Hoot](HOOT.md): the same shape, with work that matters. Alice asks
 an agent for a ride, once. The agent writes one request, two ride companies
 bid on it sealed from each other, a bank holds the money and pays, and a car
 drives, every step a signed record in its owner's own repo. At the end,

@@ -2,7 +2,8 @@
 
 <!-- @demo about Sign up for an app without giving it anything worth stealing, log in again, and add a second device. -->
 
-Geese is a small dating app. You sign up to it from your own browser, with
+Can you sign up for an app without giving it anything worth stealing?
+Geese is a small dating app that tries it. You sign up to it from your own browser, with
 no email and no password, log in again later, add a second device, and take
 that device away again. Nothing secret crosses the wire at any point, and
 you never host anything: Geese keeps your data, and still can't write a byte
@@ -32,9 +33,10 @@ and the doorman, and plays on [the conductor](CONDUCTOR_AND_ORCHESTRA.md).
 <!-- @demo chapter 1 "Sign up" -->
 <!-- @demo blurb Your browser makes a key that never leaves it, and Geese keeps your account without ever holding it. -->
 
-One machine, Geese, the app's host, and you. The app is on the left, in this
-browser, exactly as a person would meet it. Everything to its right is
-backstage, and a real app shows you none of it.
+Can you sign up for an app without giving it anything worth stealing? Here
+you'll try it, on one machine called Geese. The app is on the left, exactly
+as a person would meet it. Everything to its right is backstage, and a real
+app shows you none of it.
 
 <!-- @demo point app -->
 
@@ -46,35 +48,33 @@ backstage, and a real app shows you none of it.
 >
 > - **Pen**: your private key. It signs everything you write, and it never
 >   leaves the device that made it.
-> - **Repo**: one signed tree of records, owned by one DID. Only its pen
->   writes to it.
-> - **Record**: one typed entry in a repo.
-> - **DID**: a permanent name for whoever signs a repo. Yours will be
->   `did:web:geese.lan:` and a hash.
-> - **Host**: the machine that keeps your repo and serves it. Geese is yours.
->   It can't write in it.
-> - **Signature**: bytes only the pen could have made. Anyone with its
->   public half can check them.
-> - **Device**: a browser with a pen of its own, let in by a record in your
->   repo.
+> - **Record**: one typed thing somebody wrote.
+> - **Repo**: all of one identity's records, in one signed tree.
+> - **DID**: an identity's name. Yours will be `did:web:geese.lan:` and a
+>   hash.
+> - **Host**: the machine that keeps your repo and serves it, here Geese.
 
 Nothing here is a password, a token or a session. Every step is something
 signed, and something checked.
 
-In four chapters:
+<!-- @demo terminal -->In four chapters:
 1. **Sign up.** Your browser makes your pen and your repo, and Geese keeps
    the repo.
 2. **Log in.** You come back, and Geese asks for a signature, not a password.
 3. **A second device.** A new device is nobody until a record says it's you,
    and nobody again when the record goes.
-4. **What it's for.** None of it built: what signed records let an app
-   builder compose, and why that's where the value is.
+4. **What it's for.** One more account, made in a second, and what an app
+   could build on signed histories.<!-- @demo /terminal -->
 
 <!-- @demo glossary -->
 The rest of the guide's words, each one line. On the conductor's screen a
 dotted word shows its line when you hover it.
 
-- **Paper key**: the one secret you keep yourself, shown once at sign-up. It
+- **Signature**: bytes only the pen could have made. Anyone with its
+  public half can check them.
+- **Device**: a browser with a pen of its own, let in by a record in your
+  repo.
+- **Paper key**: your rotation key written down, shown once at sign-up. It
   can put your identity onto a new pen when every device is gone.
 - **Chain**: your DID's history, page by page: which pen speaks for you now,
   and which paper key may change that.
@@ -288,9 +288,6 @@ it with a newer one, signed elsewhere.
 
 <!-- @demo start -->
 
-Geese is one machine, and everything your browser runs comes from it: the
-page, and the browser peer the page runs.
-
 <!-- @demo ask What does your browser have to install to sign up to Geese? -->
 
 ```bash
@@ -313,8 +310,8 @@ Tick **keep me signed in on this device**, then press **Sign up**.
 <!-- @demo do app tick #keep -->
 <!-- @demo do app click #signup -->
 
-Look at what crossed the wire: your DID's chain, to the shelf, and your first
-repo, to the push route. Both are signed. Neither is secret.
+Look at what crossed the wire: your DID's chain, which says which pen speaks
+for you, and your first repo. Both are signed. Neither is secret.
 
 <!-- @demo point app.wire -->
 
@@ -342,15 +339,13 @@ reader would. A real app shows you none of this.
 > lives only in the tab, and closing it burns the pen. That choice is the
 > app's, never the library's: fastatp stores no pen anywhere.
 
-> 🔑 **Key concept: the paper key is the way back with no device.** It was
-> shown once, and nothing keeps or sends it. With every device lost, it
-> signs a new page of your chain naming a new pen, and Geese checks every
-> push against the newest page, so the old pen is locked out. It can't be a
-> short code, because nobody can let you in: only a key can sign that page,
-> so the paper key is one. A builder can ask for it back before moving on,
-> checked in the browser against the chain with nothing sent, spell it as
-> 24 words, or print several cards, any one of which recovers. Lose every
-> device and the paper, and the account is gone.
+> 🔑 **Key concept: the paper key is the way back with no device.** The
+> paper key is your rotation key written down: a second private key, shown
+> once at sign-up, that nothing keeps or sends. With every device
+> lost, it signs a new page of your chain, naming a new pen. Geese checks
+> every push against the newest page, so the old pen is locked out. A short
+> code couldn't do that, because only a key can sign the page. Lose every
+> device and the paper key, and the account is gone.
 
 ![the paper key signs a new page of the chain naming a new pen; the old pen is locked out](sketches/paper-key.svg)
 
@@ -463,20 +458,21 @@ On the second device, press **Log in** once more.
 <!-- @demo you phone GET /xrpc/com.atproto.sync.getRepo 404 -->
 <!-- @demo do phone click #login2 -->
 
-> 🔑 **Key concept: absence is revocation.** The record is gone, so the pen
-> speaks for nobody. There is no token to expire, no list of revoked keys to
-> send around, and no log-out route. The next request the second device
-> signs is checked against your repo as it is now.
+> 🔑 **Key concept: remove the record, and the device is out.** Nothing names
+> its pen any more, so it speaks for nobody. There is no token to expire, no
+> list of revoked keys to send around, and no log-out route. The next request
+> the second device signs is checked against your repo as it is now. Absence
+> is revocation.
 
 <!-- @demo point phone -->
 
 <!-- @demo chapter 4 "What it's for" -->
-<!-- @demo blurb Nothing more is built. What signed records let an app builder compose, and why that is where the value is. -->
+<!-- @demo blurb One more account, made in a second, and what an app could build on signed histories. This one doesn't yet. -->
 
 ## Part 4: What it's for
 
 That is the whole of sign-up and log-in. The rest of a dating app is not
-built here. One more turn first, then what all this lets a builder compose.
+built here. One last turn, to see what an account is worth on its own.
 
 <!-- @demo ask How much does a brand-new account cost to make? -->
 
@@ -489,37 +485,45 @@ nothing kept on that device.
 ![two accounts: one with a history of records, one brand new and empty](sketches/fresh-account.svg)
 
 > 🔑 **Key concept: an account is free, and a new one looks new.** It took a
-> second and cost nothing. On its own, a signature proves who wrote a record
-> and does nothing about spam. Nor does it stop anyone inventing their own
-> history: a record's date is whatever its author writes. What it does give
-> is a history nobody else can fake for you, and that is what incentives
-> can be built on: a burned account
-> can be swapped for a fresh one, and the fresh one has nothing behind it.
-> A reset is visible, not impossible.
+> second and cost nothing. A signature proves who wrote something. It doesn't
+> stop spam, and a record's date is whatever its author writes. But a history
+> that other people have signed too is harder to invent, and an app could
+> build on that: anyone can start over, and everyone can see that they did.
+> That last part is a vision. Geese doesn't build it.
 
-> 🔑 **Key concept: privacy is composable, and it can pay for
-> authenticity.** Signed records could let a builder make spam and fake
-> accounts costly, and real human interaction cheaper, and the market emerges from those
-> incentives. None of this is built here; it is what a dating app could
-> compose. How often someone reaches out could be public while whom they
-> reach stays private, so ten times anyone's normal rate would be visible to
-> all. Free accounts with scarce reach-outs would make a bot expensive.
-> Reports could be signed records anyone can count. The signature says
-> only who wrote a report; which reports count, such as only those from
-> someone who was reached out to, is the app's rule. What's good for the
-> goose: each person's behaviour adds up to a safer place for everyone.
-
-![what each person does could be counted, by the others it touches; who they do it to stays private](sketches/incentives.svg)
-
-> 🔑 **Key concept: code is cheap; the incentives are the value.** Code is
-> becoming cheaper and cheaper. The real value is the incentives the system
-> designer creates to create the market. Good behaviour emerges from them,
-> the way safety emerges at rush hour: every driver has a stake, picks their
-> own risk, and reads the signals of the others. Signed records are what
-> make those signals checkable.
+You can now:
+- sign up and log in without sending a password, a token or a key
+- let a second device in with one record, and put it out by removing it
+- say what a host can do with your data, and what it can't
 
 That is the series so far: keys that stay home, records that say who may do
 what, and an app that keeps your data without holding power over it.
+
+<!-- @demo end -->
+
+## A vision: what an app could build on this
+
+None of this is built here. It is what a dating app could compose from
+signed records, to make spam and fake accounts costly and real human
+interaction cheaper.
+
+- **Count without naming.** How often someone reaches out could be public,
+  while whom they reach stays private. Ten times anyone's normal rate would
+  be visible to all.
+- **Make reaching out scarce.** Accounts are free, but reach-outs need not
+  be, and that would make a bot expensive.
+- **Sign the reports.** A report could be a signed record anyone can count.
+  The signature says only who wrote it; which reports count, such as only
+  those from someone who was reached out to, is the app's rule.
+
+![what each person does could be counted, by the others it touches; who they do it to stays private](sketches/incentives.svg)
+
+Code is becoming cheaper and cheaper. The real value is the incentives the
+system designer creates to create the market. Good behaviour emerges from
+them, the way safety emerges at rush hour: every driver has a stake, picks a
+risk, and reads the signals of the others. Signed records are what make
+those signals checkable. What's good for the goose: each person's behaviour
+adds up to a safer place for everyone.
 
 <!-- @demo end -->
 

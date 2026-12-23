@@ -2,16 +2,17 @@
 
 <!-- @demo about Alice lets bob in, and later puts bob out, with no password or token anywhere. -->
 
-This is the last part of [Getting Started](GETTING_STARTED.md). Alice
-admits bob to the private channel with one signed record, and a
-WireGuard tunnel opens. Eve tries the same thing with the same public
+Alice wants to let bob in, and later to put bob out. What does that take
+without a password? This is the last part of
+[Getting Started](GETTING_STARTED.md). Alice admits bob to the private repo
+with one signed record, and a WireGuard tunnel opens. Eve tries the same thing with the same public
 facts and gets nothing. Alice evicts bob mid-session. Then the wire shows
 what an outsider saw of all of it.
 
 You need Docker and nothing else:
 [Getting Started](GETTING_STARTED.md#setup) has the two checks to run
 first. [Part 4](PRIVATE.md) comes before this one and explains the
-private channel.
+private repo.
 
 ## Where this part starts
 
@@ -20,8 +21,9 @@ private channel.
 <!-- @demo chapter 1 "Alice admits bob" -->
 <!-- @demo blurb Alice admits bob with one call. A record is written, the tunnel opens, and the record is what decides. -->
 
-Three machines share one LAN, alice, bob and eve, each running the same
-peer:
+Alice wants to let bob in, and later to put bob out. What does that take
+without a password? Eve, a stranger on the same LAN, will try to follow bob
+in.
 
 ![alice, bob and eve on one LAN, each with its own peer and tunnel interface; a WireGuard tunnel between alice and bob opened by admission; eve's never handshakes](sketches/lan.svg)
 
@@ -91,19 +93,18 @@ dotted word shows its line when you hover it.
 
 > 🔑 **Key concept: the words for the private side.**
 >
-> - **Channel**: this guide's name for alice's private repo: a second repo
->   with its own `did:key` identity, hosted by the same process.
-> - **Gated repo**: a repo registered with `public=False`. It is served
->   only inside a tunnel, and to everyone else it does not exist. The
->   peer that hosts it decides who may read it.
-> - **Doorman**: the check a gated repo runs on every caller: which wire
->   did this connection arrive on, and whose key does that wire belong to.
-> - **Capability**: a signed record in the gated repo that says who may
+> - **Private repo**: a second repo beside the public one, with an identity
+>   of its own. Everyone alice has not let in is told it isn't there.
+> - **Channel**: what the lab's commands call alice's private repo.
+> - **Gated repo**: what FastATP's code calls one: registered with
+>   `public=False`.
+> - **Doorman**: the check a private repo makes on every caller: whose
+>   tunnel did this arrive through?
+> - **Capability**: a signed record in the private repo that says who may
 >   read it. Writing one is admission; deleting it is eviction.
 
-This part starts where part 4 ended. Alice hosts a private channel that
-nobody is admitted to. Bob has pointed its tunnel at alice and knocks
-every few seconds, unanswered.
+Alice hosts a private repo that nobody is let into yet. Bob has pointed its
+tunnel at alice and knocks every few seconds, unanswered.
 
 <!-- @demo terminal -->If you have just finished part 4, your machines are
 already there, with the channel's DID in `$CH` and alice's tunnel address
@@ -184,10 +185,10 @@ Admission is one call with one argument, on alice's machine:
 {"uri":"at://did:key:zQ3shrSrkz.../com.example.tutorial.note/3mz23jmnmz6iw","cid":"bafyreibqpg...","rev":"3mz23jmnnjwkm","seq":4}
 ```
 
-Alice resolved `did:web:bob.lan`, read bob's tunnel identity out of *bob's*
-DID document, wrote a capability record into the channel, and added bob's
-public key to alice's kernel interface. Look at both ends. Give it five seconds for
-bob's next keepalive to complete the handshake:
+Only bob's name. Alice fetched bob's DID document, the public file that
+says which keys are bob's, and took bob's tunnel key from it. Then alice
+wrote a capability record into the private repo, and told its own kernel
+about that key. Give bob a few seconds to knock again:
 
 <!-- @demo point alice.tunnel bob.tunnel -->
 
@@ -212,73 +213,45 @@ peer: X3BOLJ7vKtSJJEXDlr7Cl2tr9Sgxae5x0hsF+D7bY18=
 1 packets transmitted, 1 received, 0% packet loss
 ```
 
-Notice what alice's side says: this key, and only this key, may send
-packets claiming the one address its key derives. That line is why a
-source address is an identity inside the tunnel, and why nobody had to
-agree on the address: it was never chosen.
+The knock is answered. The `allowed ips` line says this key, and only this
+key, may send from this one address, which is worked out from the key
+itself. So inside the tunnel, an address says who is calling.
 
 <!-- @demo point alice.tunnel -->
 
 <!-- @demo ask Alice's kernel now lists bob. If the machine rebooted and lost that list, what would put it back? -->
 
-> 🔑 **Key concept: authorization in FastATP is declarative.** Who may read
-> the channel is not a setting in the process or a rule in a config file. It
-> is the set of live `Capability` records in the channel's repo: there is a
-> record for bob, or there is not. Everything else is derived from that set.
-> The kernel's peer list is meant to be a cache of it, and in production
-> `WireGuardReconciler.reconcile()` makes the two equal on every run: it
-> adds peers the records call for, removes peers no record explains, and
-> deletes records whose `expires_at` has passed. The lab's `/admit` and
-> `/evict` do the two steps by hand so you can watch them. Three things fall
-> out for free. The access list is a signed, readable record set, so an
-> audit is a read. A reboot that lost the kernel state is repaired by one
-> reconcile, because the repo was the truth all along. A time-boxed
-> admission is one field on the record, not a cron job. The one thing you
-> do not get is an instant cutoff: deleting the record is the decision, and
-> nothing changes in the kernel until something reconciles. `/evict` does
-> both in one request, which is why bob's packets stop within a second.
+> 🔑 **Key concept: authorization in FastATP is declarative.** The records
+> would. Bob may read because there is a record for bob in the private repo:
+> no record, no way in. The kernel's list is a copy, worked out from those records, so
+> comparing the two puts a lost list back, or closes a tunnel no record
+> explains. FastATP ships that as `WireGuardReconciler`; this lab does it by
+> hand, one step at a time, so you can watch. It also means the list of who
+> may read is signed, and that letting bob in for a day is one more field
+> on the record.
 
 <!-- @demo point alice.repo alice.tunnel -->
 
 <!-- @demo chapter 2 "Through the tunnel" -->
-<!-- @demo blurb What may sit in front of a private repo. Bob reads the channel through the tunnel, and eve, with the same public facts, gets nothing. -->
+<!-- @demo blurb Bob reads the private repo through the tunnel, and eve, with the same public facts, gets nothing. -->
 
-> ⚠️ **Important: in production, a private repo's tunnel must end at the
-> peer that serves it.** The doorman knows a caller by the address inside
-> the tunnel, so nothing may sit between the tunnel and the peer. Anything
-> that only carries the encrypted packets is fine in front: NAT, a UDP
-> load balancer, a relay.
->
-> - **What may not sit in front** is anything that opens the tunnel or
->   answers in the peer's place: nginx or any reverse proxy, an HTTP load
->   balancer, a subnet router, a Docker port mapping. Behind one of those
->   every caller arrives from the same address, and the doorman refuses
->   them all. FastATP logs a warning when it sees that pattern.
-> - **Two more things that machine needs.** WireGuard's UDP port (51820
->   here) must be reachable by the peers you admit, with that address in
->   the `wg://` endpoint of your DID document. And the peer process must be
->   allowed to run `wg set`, which means root or `CAP_NET_ADMIN`.
-> - **A relay in front** passes the encrypted packets on. It holds no key,
->   so it cannot read them. It cannot sign anything either, so it adds
->   nothing to the chain of custody. This lab's peer was tested behind one.
-> - **An edge peer in front** ends the tunnel, verifies what arrives, and
->   publishes it onward with its own signature on top. A service inside
->   can check every hop back to the peer that first wrote the record, and
->   refuse anything that came another way. Faking that takes the signing
->   key of every peer in the chain.
-> - **The cost of an edge peer** is that it can read what passes through
->   it. It cannot change who wrote it. So it is a peer you trust, part of
->   your own infrastructure.
-> - **Which one is the builder's choice.** Either way you grow by adding
->   peers. You compose the hop from records today; the library does not
->   yet ship one ready-made.
-> - **The public repo** can sit behind whatever you like.
+> ⚠️ **Important: in production, end the tunnel at the peer.** Alice knows
+> bob by the address inside the tunnel. Put a web proxy in between and every
+> caller has the same address, so alice refuses them all. Something that
+> only passes the locked packets along, a relay, is fine: it can't read them
+> or sign anything. An edge peer, one that opens the tunnel itself and signs
+> what it passes on, works too, but it can read what passes, so run it
+> yourself.
 
 ![a relay passes one tunnel through and cannot read or sign; an edge peer ends the tunnel, signs on top, and can read what passes](sketches/relay-or-edge.svg)
 
 <!-- @demo point alice.tunnel bob.tunnel -->
 
-Bob reads the channel through it:
+<!-- @demo terminal -->[Where a private repo's tunnel ends](../docs/TOPOLOGIES.md#where-a-private-repos-tunnel-ends)
+says what may stand in front of a peer in production, and what the machine
+needs.<!-- @demo /terminal -->
+
+Bob reads the private repo through the tunnel:
 
 ```bash
 ./lab.sh bob python follow.py "$CH" "$AT"
@@ -291,14 +264,14 @@ checkpoint: rev 3mz23jmnnjwkm, 2 records, verified; stream at seq 4
 tailing did:key:zQ3shrSrkz... after seq 4, via fd5a:7a7f:9c3e:0:5c0e:7a19:2bd4:8f31
 ```
 
-Bob sees the private note and, because capabilities are ordinary records,
-bob also sees the record that admitted them. <!-- @demo terminal -->Leave this follow running; it
+Bob sees the private note. A capability is an ordinary record, so bob also
+sees the one that let it in. <!-- @demo terminal -->Leave this follow running; it
 matters in a moment.<!-- @demo /terminal -->
 
 <!-- @demo point bob.terminal -->
 
-The same server, asked what it hosts, answers according to the wire the
-question arrives on:
+Now ask alice's peer what repos it hosts: bob through the tunnel, bob over
+the LAN, then eve over the LAN:
 
 ```bash
 ./lab.sh bob curl -s "[$AT]/xrpc/com.atproto.sync.listRepos"      # bob, through the tunnel: two repos
@@ -306,9 +279,9 @@ question arrives on:
 ./lab.sh eve curl -s alice.lan/xrpc/com.atproto.sync.listRepos     # eve: one repo
 ```
 
-Bob over the LAN is nobody, same as eve. The channel is not hidden from
-"eve"; it is hidden from everyone who is not arriving through an admitted
-tunnel.
+Two repos through the tunnel, and one over the LAN. Bob over the LAN is
+nobody, same as eve. The private repo isn't hidden from eve in particular,
+but from everyone who doesn't arrive through a tunnel alice let in.
 
 <!-- @demo point bob.terminal eve.terminal -->
 
@@ -330,14 +303,13 @@ tunnel peer set: did:web:alice.lan is Xz4BX2dBPJSHACFSjvNabZY57FhQjafxm5hIeWy0Yw
 no route to fd5a:7a7f:9c3e:0:5c0e:7a19:2bd4:8f31: ConnectTimeout (is there a tunnel?)
 ```
 
-Eve's handshakes are dropped, eve's pings vanish, and the channel does not
+Eve's knocks are dropped, eve's pings vanish, and the private repo does not
 exist on eve's network. Eve can work out that alice runs a private side,
 because alice's DID document publishes the tunnel's key and where to
 send to it (the address inside is worked out from the key), but
 cannot read the repo behind it. Nothing about this
-depends on eve behaving; eve can send anything at all to
-alice's port 51820 and the kernel discards it before any of alice's code
-runs.
+depends on eve behaving: whatever eve sends to that door, the kernel
+discards it before any of alice's code runs.
 
 <!-- @demo point eve.terminal alice.tunnel -->
 
@@ -348,7 +320,7 @@ runs.
 
 Bob's follow from earlier is still running in its terminal. <!-- @demo terminal -->In another:<!-- @demo /terminal -->
 
-<!-- @demo ask After alice evicts bob and drops one more private note into the channel, will bob's follow print it? Bob's WebSocket is still open. -->
+<!-- @demo ask Alice evicts bob, then writes one more private note. Bob's connection is still open. Will bob's follow print the note? -->
 <!-- @demo code peer.py "async def evict(" -->
 ```bash
 ./lab.sh alice curl -s -X POST localhost/evict -H 'content-type: application/json' -d '{"did":"did:web:bob.lan"}'
@@ -359,16 +331,14 @@ Bob's follow from earlier is still running in its terminal. <!-- @demo terminal 
 {"evicted":"did:web:bob.lan","deleted":"dev.fastatp.auth.capability/3mz23jmkvekiw"}
 ```
 
-Watch bob's terminal: nothing arrives. The second private note was
-committed and a frame went out on the channel's firehose, but the packets
-carrying it to bob's address no longer match any peer on alice's
-interface, so the kernel dropped them.
+Watch bob's terminal: nothing arrives. Alice wrote the second note and sent
+it to everyone following, but bob's key is no longer on the kernel's list,
+so the kernel dropped the packets.
 
 <!-- @demo point bob.terminal -->
 
-Bob's WebSocket is not closed with
-an error; it goes silent, and bob's keepalives go unanswered until the
-connection times out. <!-- @demo terminal -->Ctrl-C it, and confirm:<!-- @demo /terminal -->
+Bob's connection is not closed with an error. It goes silent, until it times
+out. <!-- @demo terminal -->Ctrl-C it, and confirm:<!-- @demo /terminal -->
 
 <!-- @demo point bob.terminal -->
 
@@ -386,24 +356,20 @@ connection times out. <!-- @demo terminal -->Ctrl-C it, and confirm:<!-- @demo /
 no route to fd5a:7a7f:9c3e:0:5c0e:7a19:2bd4:8f31: ConnectTimeout (is there a tunnel?)
 ```
 
-Bob keeps what bob already read; eviction closes the door on what comes
-next. Presence of the record was admission. Absence is revocation. There is no
-token to expire and no login session to invalidate, because neither ever
-existed, and there is no live connection to hunt down, because the tunnel
-it rode on is gone.
+Alice deleted the record and bob is out. Bob keeps what it already read; the
+door closes on what comes next. There was no pass to cancel and no login to
+end, and the tunnel took the open connection with it. Absence is
+revocation.
 
 <!-- @demo ask Alice evicted bob by deleting one record. Did the record stop the packets, or did something else? -->
 
-> 🔑 **Key concept: the record decides, the kernel enforces.** The
-> capability record is signed data in the channel's own repo, so every
-> admitted reader can see who else is admitted and audit it later. A record
-> on its own lets no packet through. The kernel peer entry is what actually
-> moves or drops packets, and on its own nothing signed says why it is
-> there. Admission
-> writes the record first and then opens the tunnel; eviction deletes the
-> record first and then closes it. If the two ever disagree, the record
-> wins and the kernel is brought back in line, which is the job
-> `WireGuardReconciler` does for you in production.
+> 🔑 **Key concept: the record decides, the kernel enforces.** The kernel
+> stopped the packets, and it stopped them because the record was gone. The
+> record is signed data in the private repo, so everyone let in can see who
+> else is, and check it later. On its own it lets no packet through. The
+> kernel's entry moves or drops packets, and on its own nothing signed says
+> why it is there. Letting bob in writes the record first; putting bob out
+> deletes it first. If the two ever disagree, the record wins.
 
 ![admit: a capability record, then a kernel peer entry; evict: both removed, record first](sketches/record-kernel.svg)
 
@@ -413,13 +379,13 @@ it rode on is gone.
 
 <!-- @demo open wire -->
 
-Everything so far was seen by one party at a time: alice, bob or eve, each
-in their own terminal.
+Everything so far was seen by one machine at a time: alice, bob or eve, each
+in its own terminal.
 
-The last view is the one none of them has: the
-cable between them, as seen by an observer who sees every frame on the
-LAN, holds no key, and is admitted to nothing. On the internet that is your
-ISP, the shared Wi-Fi, or anyone on the path between two peers.
+The last view is the one none of them has: the cable between them, as seen
+by an observer who sees every packet, holds no key, and is let in nowhere.
+On the internet that is your ISP, the shared Wi-Fi, or anyone on the path
+between two peers.
 
 <!-- @demo point wire -->
 
@@ -437,25 +403,21 @@ of 16. That is all the structure there is.
 
 <!-- @demo point wire -->
 
-No row of it says `did:key`,
-`getRepo`, `HTTP` or the note's text. Eve's rows are initiations every five
-seconds, never a response. The observer can tell that eve is knocking and
-alice is not answering, a fact eve only learns from the silence.
+No row of it names the private repo, or shows a word of the note. Eve's rows
+are initiations every five seconds, never a response. So the observer can
+tell that eve is knocking and alice is not answering.
 
 <!-- @demo point wire -->
 
-<!-- @demo ask Bob read the channel through the tunnel. What could the observer on the LAN learn about that read? -->
+<!-- @demo ask Bob read the private repo through the tunnel. What could the observer on the LAN learn about that read? -->
 
-> 🔑 **Key concept: what a network sees.** For the private side, the observer
-> gets the endpoints, the fact that it is WireGuard, when a session began,
-> and the sizes and timing of what crossed. A patient observer could guess
-> "a checkpoint, then a small event" from the shape above. That is
-> metadata, and it is all there is. Both ends publish their tunnel's
-> address in their DID documents, so the observer can work out that alice
-> and bob have a tunnel. It can't learn which repo is behind it, or what it
-> says. For the public side,
-> everything is on the wire, by design, and the protection is that none of
-> it can be forged.
+> 🔑 **Key concept: what a network sees.** Of the private side, the observer
+> gets who is talking to whom, that it is WireGuard, when it began, and the
+> sizes and timing of what crossed. A patient one could guess "a whole repo,
+> then one small change". Both machines publish their tunnel's key, so the
+> tunnel itself is no secret. Which repo is behind it, and what it says,
+> doesn't show. The public side is on the wire in full, on purpose: what
+> protects it is that nobody can forge it.
 
 ![http rows the observer reads in full; WireGuard rows that are endpoints, sizes and timing](sketches/network-sees.svg)
 
@@ -465,88 +427,69 @@ alice is not answering, a fact eve only learns from the silence.
 | --- | --- | --- |
 | DID document fetch | All of it (hostname, sizes and timing under TLS) | Alter it undetected, *if* it is HTTPS |
 | Public repo read | Who reads whom, and every record | Forge or alter a record |
-| Private channel | Endpoints, timing, sizes, that it is WireGuard | Learn the channel's DID, contents, or inner protocol |
+| Private repo | Endpoints, timing, sizes, that it is WireGuard | Learn the repo's DID, contents, or inner protocol |
 | Eve's attempts | That eve knocks and gets nothing | |
 
-Those are two different questions, who wrote this and who may read it,
-and FastATP answers them separately:
+So anyone could check who wrote alice's public notes, and only bob could read
+the private one. Those are two questions, and they had two answers:
 
-<!-- @demo ask In this whole show, where was a password, a token or a session used? -->
+<!-- @demo ask In this whole show, where did two machines share a password or a token? -->
 
-> 🔑 **Key concept: authentication is a signature, authorization is a
-> record, and neither needs a shared secret.** *Authentication* asks "who
-> said this?" Every record answers it itself: it is signed, and any reader
-> checks the signature against the public key in the author's DID
-> document. No login, no session, no token, no server to ask. That is why
-> the public side can be read by anyone and still not be forged.
-> *Authorization* asks "who may read this?" The public repo answers
-> "anyone", on purpose. The gated channel answers declaratively with a `Capability`
-> record, and the tunnel enforces it. Nowhere in this guide did two
-> parties share a password, an API key or a bearer token, and no identity
-> provider or auth server sat between them. Each machine holds only its
-> own private keys, and everything it hands to anyone else is public. That
-> is deliberate: a secret you share is a secret someone else can leak, and
-> a third party that decides access is a third party that can revoke it.
-> WireGuard is the authorization plane FastATP ships with, not the only
-> one it accepts. The simplest alternative involves no FastATP code at
-> all: put the peer on your VPN, serve its repos as public, and let the
-> network admin's ACLs decide who can reach it. Everything is "public" to
-> whoever the ACLs let through, and FastATP never knows the ACLs exist.
-> On Tailscale that is still WireGuard underneath; the difference is that
-> access is decided centrally by the tailnet admin instead of peer to peer
-> by records. If you want records to decide per repo, the doorman asks one
-> question, "which DID is this connection?", through the
-> `identity_resolver` you pass to `create_server(...)`, and a tailnet or a
-> corporate VPN can answer it by mapping its addresses to DIDs. An OAuth
-> gateway can answer it too, by vouching for the caller in a header,
-> though then you are trusting that gateway, which is exactly the third
-> party this design avoids by default. Authentication does not change with
-> any of them: records are still signed and still checked by the reader.
+> 🔑 **Key concept: who said this is a signature; who may read it is a
+> record.** Nowhere. The signature says who wrote a record, and anyone can
+> check it against the author's DID document, with no server to ask. A
+> record in alice's private repo says who may read it: there is one for bob,
+> or there isn't. The first is called *authentication*, the second
+> *authorization*. Each machine kept its own private keys, and everything it
+> handed over was public. A secret you never share is one nobody else can
+> leak.
 
 ![who said this is a signature checked against the DID document; who may read this is a capability record the tunnel enforces](sketches/auth-vs-authz.svg)
 
 <!-- @demo point diagram -->
 
+<!-- @demo terminal -->
+[Who may read: records, or a network you already have](../docs/TOPOLOGIES.md#who-may-read-records-or-a-network-you-already-have)
+covers a VPN, Tailscale or an OAuth gateway in the tunnel's place.<!-- @demo /terminal -->
+
 None of this is free, and the price is worth stating plainly:
 
 <!-- @demo ask What did every party here have to run that a user of a login-based app does not? -->
 
-> 🔑 **Key concept: the price is software on every end.** Every party in
-> this guide ran a symmetric peer: a process holding a signing key to say
-> who it is, a rotation key kept cold to recover it, and, to be admitted anywhere
-> private, a tunnel key of its own. Shared secrets are everywhere because
-> they ask for almost nothing. The user carries a string (a password, a
-> token, a cookie) and the string travels the wire. Nothing has to run on
-> the user's side except a browser, which everyone already has and nobody
-> counts. FastATP asks for a peer on each end instead. For devices,
-> services and people who run their own box, that is a process like
-> `peer.py`. For everyone else, FastATP ships an experimental browser peer
-> that runs in the tab they already have open; the browser app tutorial,
-> later in this series, is the guide to it.
+> 🔑 **Key concept: the price is software on every end.** Everyone here ran
+> a peer of its own: a process that holds a pen, a rotation key kept
+> somewhere else, and a tunnel key to be let in anywhere private. Shared
+> secrets are everywhere because they ask for almost nothing: the user
+> carries a string, and runs only the browser everyone already has. For
+> devices, services and people who run their own box, a peer is a process
+> like `peer.py`. For everyone else, FastATP ships an experimental peer that
+> runs in a browser tab.
 
 <!-- @demo close wire -->
 
 > 🔑 **Key concept: the demo is backstage, and only the typing is done for
-> you.** The conductor runs each command of this guide on the machine the
-> guide says, in the guide's order, and nothing else. The records,
-> signatures, tunnels and refusals you watch are the same ones you made by
-> hand. The demo talks to the machines on a separate network, so the LAN,
-> and the wire view, carry exactly the traffic you would see without it.
-> The wire view is each machine reporting the packets it sends on the LAN,
-> which together are what a tap on the switch would see.
+> you.** The conductor, the program playing this show, runs each command of
+> this guide on the machine the guide says, in order, and nothing else. The
+> records, signatures, tunnels and refusals are the ones you would get by
+> hand. It talks to the machines on a separate network, so the LAN carries
+> only the traffic you would see without it. The wire view is each machine
+> reporting the packets it sends there.
 
 <!-- @demo point controls -->
 
 > 💡 **Did you know: the engine playing this demo is FastATP too.** Each
 > machine runs a second peer backstage, and so does the conductor. The
-> conductor turns this guide into a score and signs every step into its own
-> repo, with the step's words, its targets and the code on show in the
-> record, addressed to one machine. That machine follows the conductor,
-> performs the step, and signs what happened into its own repo, which the
-> conductor follows before it moves on. Every command you just watched was
-> asked for, and answered, in signed records. The next guide, the
-> conductor and the orchestra, takes the conductor apart and has the
+> conductor signs every step of this guide into its own repo, addressed to
+> one machine. That machine follows the conductor, performs the step, and
+> signs what happened into its own repo, which the conductor follows before
+> it moves on. Every command you just watched was asked for, and answered,
+> in signed records. The next guide takes the conductor apart and has the
 > machines play a tune.
+
+You can now:
+- let someone in with one signed record, and out by deleting it
+- tell who wrote a record from who may read it
+- say what an onlooker learns from a tunnel, and what stays hidden
 
 <!-- @demo end -->
 
@@ -559,7 +502,7 @@ None of this is free, and the price is worth stating plainly:
 | WireGuard: kernel interfaces, real handshakes, cryptokey routing | Nothing |
 | Admission and eviction changing the kernel's peer list | Nothing |
 | `did:web` documents and key histories fetched over the network, and checked by `ContinuityResolver` (a `did:key` document is made from its name, with no fetch) | Fetched over `http`, because there is no CA on this LAN |
-| A gated channel behind the doorman, with its capability records | Its key and records live in memory, so a reboot makes a new channel and forgets every admission |
+| A private repo behind the doorman, with its capability records | Its key and records live in memory, so a reboot makes a new private repo and forgets every admission |
 | The tap: a passive observer of every frame on the LAN | Nothing; an ISP or a shared Wi-Fi sees exactly this |
 
 In production, the DID document is a static file on `https://` under a
@@ -594,13 +537,13 @@ addresses are.
 | `follow.py` | What a relay does to you, and what your browser does to everyone you follow. |
 | `tail.py` | Roughly what Jetstream shows you: the wire, unverified. |
 | `verify.py` | Anyone, anywhere, checking one of your records against your DID document. |
-| The gated channel, through `wg0` | Agent-to-agent and private workflows. Never announced to a relay. The nearest thing on atproto is a permissioned space, also never on the firehose, but kept by hosts that check credentials, not reached through a tunnel. |
+| The private repo, through `wg0` | Agent-to-agent and private workflows. Never announced to a relay. The nearest thing on atproto is a permissioned space, also never on the firehose, but kept by hosts that check credentials, not reached through a tunnel. |
 | `com.example.tutorial.note` | `app.bsky.feed.post`, which is just another lexicon in your repo. |
 
 ## Things to try before moving on
 
-- Admit eve as well (`{"did":"did:web:eve.lan"}`), drop a second private
-  note into the channel, read the channel from both machines through the tunnel, then evict
+- Admit eve as well (`{"did":"did:web:eve.lan"}`), write a second private
+  note into the private repo, read it from both machines through the tunnel, then evict
   both. Watch `wg show wg0` on alice as the peer list follows the
   capability records.
 - Reboot bob (`./lab.sh restart bob`). Bob's tunnel comes back up with the
