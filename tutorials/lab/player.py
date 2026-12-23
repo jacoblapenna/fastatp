@@ -463,13 +463,17 @@ async def follow_once_ready() -> None:
     """Take no cue until this machine's own peer answers: a cue that reaches
     a machine whose peer.py is still starting would post to a port nobody
     listens on yet. A peer that never answers is said, not waited on."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 120  # two minutes, the slow requests included
+    answered = False
     async with httpx.AsyncClient(timeout=1) as http:
-        for _ in range(600):  # two minutes
+        while not answered and loop.time() < deadline:
             with contextlib.suppress(httpx.HTTPError):
-                await http.get("http://127.0.0.1/whoami")
-                break
-            await asyncio.sleep(0.2)
-        else:
+                (await http.get("http://127.0.0.1/whoami")).raise_for_status()
+                answered = True
+            if not answered:
+                await asyncio.sleep(0.2)
+        if not answered:
             print(
                 f"[player] {os.environ.get('PEER') or 'peer.py'} never answered on port 80;"
                 " its log is above. Taking no cues.",
