@@ -4,8 +4,9 @@ The pen is the signing key in <domain>/signing.key. If that file may have been
 copied, this replaces it, and the identity stays the same one: same DID, same
 records, same twin. The only thing that can authorize it is the rotation key,
 which is not on this machine. You give it here as its 24 words: typed when
-asked, or piped in. (If the disk the pen was on is gone, the call is
-Identity.recover() instead, which turns the page with no old pen to open.)
+asked, or piped in. (If the disk the pen was on is gone, this script cannot
+help: examples/hygiene/recover.py turns the page with Identity.recover(),
+which needs no old pen.)
 
 A rotation key works once. So this script makes the next one first, shows
 its words, and only then turns the page.
@@ -29,10 +30,11 @@ domain = sys.argv[1]
 async def main() -> None:
     try:
         # load() opens the identity in ./<domain>/ and never mints one, so a
-        # typo here stops instead of making a new identity by mistake.
+        # typo here stops instead of making a new identity by mistake. Its
+        # refusal says why: no identity there, or one it cannot open.
         identity = await Identity.load(state_dir=Path(domain))
-    except IdentityError:
-        sys.exit(f"there is no identity in ./{domain}/ to rotate")
+    except IdentityError as why:
+        sys.exit(f"refused, and nothing changed: {why}")
     if identity.chain is None:
         sys.exit(f"{identity.did} is a did:key: its name is its key, so nothing rotates")
 

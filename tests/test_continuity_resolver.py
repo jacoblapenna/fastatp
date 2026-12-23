@@ -384,6 +384,18 @@ async def test_a_wrapped_resolver_is_closed_through_its_wrappers():
 
     await ContinuityResolver(chain(Holding("a"), plain, Holding("b"))).aclose()
     assert closed == ["a", "b"]
+
+    class Failing:
+        async def __call__(self, did: str):
+            return None
+
+        async def aclose(self) -> None:
+            raise RuntimeError("stuck")
+
+    closed.clear()
+    with pytest.raises(RuntimeError):
+        await chain(Failing(), Holding("c")).aclose()
+    assert closed == ["c"]  # the member after a failing one is still closed
     client = httpx.AsyncClient()
     await ContinuityResolver(WebResolver(client=client)).aclose()
     assert client.is_closed

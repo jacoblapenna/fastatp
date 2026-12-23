@@ -549,7 +549,7 @@ None of this is free, and the price is worth stating plainly:
 | The LAN: routed IP between machines, DNS for `*.lan` | A private bridge inside Docker, not your office network |
 | WireGuard: kernel interfaces, real handshakes, cryptokey routing | Nothing |
 | Admission and eviction changing the kernel's peer list | Nothing |
-| DID documents and key histories fetched over the network, and checked by `ContinuityResolver` | Fetched over `http`, because there is no CA on this LAN |
+| `did:web` documents and key histories fetched over the network, and checked by `ContinuityResolver` (a `did:key` document is made from its name, with no fetch) | Fetched over `http`, because there is no CA on this LAN |
 | A gated channel behind the doorman, with its capability records | Its key and records live in memory, so a reboot makes a new channel and forgets every admission |
 | The tap: a passive observer of every frame on the LAN | Nothing; an ISP or a shared Wi-Fi sees exactly this |
 

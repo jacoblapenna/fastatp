@@ -228,7 +228,10 @@ async def fetch_chain(twin: str) -> dict | None:
         return None  # no chain there: the resolver refuses a DID without one
     if response.status_code != 200:
         raise DIDError(f"{beside}chain.json answered {response.status_code}")
-    return response.json()
+    try:
+        return response.json()
+    except ValueError as malformed:
+        raise DIDError(f"{beside}chain.json was not JSON: {malformed}") from None
 
 
 def resolver() -> ContinuityResolver:

@@ -204,10 +204,19 @@ class _Chained:
                 invalidate(did)
 
     async def aclose(self) -> None:
+        # every member is closed, even after one fails; the first failure
+        # is raised once they all have been tried
+        failed: BaseException | None = None
         for resolver in self._resolvers:
             aclose = getattr(resolver, "aclose", None)
-            if aclose is not None:
+            if aclose is None:
+                continue
+            try:
                 await aclose()
+            except Exception as e:
+                failed = failed or e
+        if failed is not None:
+            raise failed
 
 
 ChainFetch = Callable[[str], Awaitable["dict | None"]]
