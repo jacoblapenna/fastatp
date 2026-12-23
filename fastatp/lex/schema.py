@@ -324,8 +324,12 @@ class LexSpace(_LexModel):
     @field_validator("title")
     @classmethod
     def _check_title(cls, v: str | None) -> str | None:
-        if v is not None and not 1 <= len(v) <= 64:
-            raise ValueError("a space's title is 1 to 64 characters")
+        # FASTATP-CONFLICT: the reference's lex-document schema counts the
+        # title in UTF-8 bytes, as Lexicon's maxLength does; its older zod
+        # schema counts UTF-16 units. This follows lex-document, as the Rust
+        # core does.
+        if v is not None and not 1 <= len(v.encode("utf-8", "surrogatepass")) <= 64:
+            raise ValueError("a space's title is 1 to 64 bytes of UTF-8")
         return v
 
     @field_validator("collections")

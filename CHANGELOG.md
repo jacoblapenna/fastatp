@@ -42,8 +42,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   its `key` clause, an optional `title`, and the record `collections` its
   clients write), in Python's `LexiconDoc` and the Rust core's document
   check, with the reference's rules: the main definition only, a key
-  clause as a record's, a title of 1 to 64 characters, and every
-  collection an NSID. Like a permission set it describes no data, so
+  clause as a record's, a title of 1 to 64 bytes of UTF-8 (as the
+  reference's `lex-document` counts it; its older zod schema counts
+  UTF-16 units), and every collection an NSID. Like a permission set it describes no data, so
   `from_lexicon_json` has no model for one. A lexicon document that
   defines a space type was refused before.
 - Rust reads a DID document through a typed view, `did::Document`

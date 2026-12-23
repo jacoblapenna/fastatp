@@ -1,10 +1,13 @@
 {
-  "source": "Cases from the atproto reference's lexicon document tests (bluesky-social/atproto, packages/lex/lex-document/tests/lexicon-valid.json and lexicon-invalid.json, as of 2026-12-21), rewritten here; the reference is MIT or Apache-2.0. The space primary type is not yet in atproto-interop-tests.",
+  "source": "Cases from the atproto reference's lexicon document tests (bluesky-social/atproto, packages/lex/lex-document/tests/lexicon-valid.json and lexicon-invalid.json, as of 2026-12-21), rewritten here; the reference is MIT or Apache-2.0. The space primary type is not yet in atproto-interop-tests; the title-length cases at the end of each list are FastATP's own, counting UTF-8 bytes as lex-document's maxLength does.",
   "valid": [
     {"name": "basic space", "lexicon": {"lexicon": 1, "id": "com.atmoboards.forum", "defs": {"main": {"type": "space", "key": "any", "title": "AtmoBoards Forum", "description": "A discussion forum", "title:lang": {"es": "Foro AtmoBoards"}, "collections": ["com.atmoboards.thread", "com.atmoboards.reply"]}}}},
     {"name": "space with empty collections", "lexicon": {"lexicon": 1, "id": "com.example.empty", "defs": {"main": {"type": "space", "key": "tid", "title": "Empty Space", "collections": []}}}},
     {"name": "space without title", "lexicon": {"lexicon": 1, "id": "com.example.untitled", "defs": {"main": {"type": "space", "key": "any", "collections": ["com.example.post"]}}}},
-    {"name": "space with a literal key and another definition", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "key": "literal:self", "title": "Example space", "collections": ["com.example.spaceRecord"]}, "meta": {"type": "object", "properties": {"text": {"type": "string"}}}}}}
+    {"name": "space with a literal key and another definition", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "key": "literal:self", "title": "Example space", "collections": ["com.example.spaceRecord"]}, "meta": {"type": "object", "properties": {"text": {"type": "string"}}}}}},
+    {"name": "space with a one-byte title", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "key": "any", "title": "x", "collections": []}}}},
+    {"name": "space with a 64-byte title", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "key": "any", "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "collections": []}}}},
+    {"name": "space with a title of 16 four-byte characters, 64 bytes", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "key": "any", "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", "collections": []}}}}
   ],
   "invalid": [
     {"name": "space with empty title", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "key": "any", "title": "", "collections": []}}}},
@@ -13,6 +16,8 @@
     {"name": "space with non-NSID collection", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "key": "any", "title": "Example Space", "collections": ["not-a-valid-nsid"]}}}},
     {"name": "space as non-main definition", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"demo": {"type": "space", "key": "any", "title": "Example Space", "collections": []}}}},
     {"name": "space missing key", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "title": "Example Space", "collections": []}}}},
-    {"name": "space with invalid key type", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "key": "bogus", "title": "Example Space", "collections": []}}}}
+    {"name": "space with invalid key type", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "key": "bogus", "title": "Example Space", "collections": []}}}},
+    {"name": "space with a title of 22 three-byte characters, 66 bytes", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "key": "any", "title": "€€€€€€€€€€€€€€€€€€€€€€", "collections": []}}}},
+    {"name": "space with a title of 17 four-byte characters, 68 bytes", "lexicon": {"lexicon": 1, "id": "com.example.space", "defs": {"main": {"type": "space", "key": "any", "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", "collections": []}}}}
   ]
 }

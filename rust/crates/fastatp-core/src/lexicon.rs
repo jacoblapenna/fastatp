@@ -378,15 +378,21 @@ fn check_schema(value: &Value, allowed: &[&str], path: &str) -> Check {
             }
         }
         // the reference's rules: a key clause as a record's, a title of 1 to
-        // 64 characters, and every collection an NSID
+        // 64 bytes of UTF-8, and every collection an NSID.
+        // FASTATP-CONFLICT: the reference's two schemas count the title
+        // differently: lex-document's (`l.string({ maxLength: 64 })`)
+        // counts UTF-8 bytes, as Lexicon's maxLength does everywhere, and
+        // the older zod one in packages/lexicon (`z.string().max(64)`)
+        // counts UTF-16 units. This follows lex-document, the newer and
+        // the one in step with Lexicon.
         "space" => {
             let key = value.get("key").and_then(Value::as_str).unwrap_or_default();
             if !(matches!(key, "tid" | "nsid" | "any") || key.starts_with("literal:")) {
                 return fail(path, format!("invalid space key clause {key:?}"));
             }
             if let Some(title) = value.get("title").and_then(Value::as_str) {
-                if !(1..=64).contains(&title.chars().count()) {
-                    return fail(path, "a space's title is 1 to 64 characters");
+                if !(1..=64).contains(&title.len()) {
+                    return fail(path, "a space's title is 1 to 64 bytes of UTF-8");
                 }
             }
             for collection in value
