@@ -347,6 +347,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- `PeerApp.aclose()` returns when it is called while an app that follows
+  its delegates is letting a device go. The watch over the delegations
+  could take the close for something else and go on watching, and the
+  close then waited for ever. A cancelled `aclose()` or `unfollow()` now
+  also ends as cancelled.
 - The Rust firehose client names its TLS crypto provider (aws-lc-rs, the
   one it already built with) where it called `rustls::ClientConfig::builder`,
   which rustls 0.23.49 deprecates. An app that resolves that rustls no longer
