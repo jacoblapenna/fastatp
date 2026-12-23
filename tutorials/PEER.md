@@ -713,6 +713,8 @@ the check, to show what a verifier does with bytes that are not what was signed.
 With --save, the proof and the DID document it was checked under are kept in
 FILE. --proof checks a saved proof against the DID's document as it is now;
 with --offline, against the document saved with it, asking no one anything.
+An offline pass says the proof was signed under that saved document, not that
+the document still counts: only a check against the document as it is now says that.
 """
 
 import asyncio
@@ -727,7 +729,7 @@ from dids import resolver
 
 from fastatp import Peer
 from fastatp.did.document import DIDDocument
-from fastatp.exceptions import VerificationError
+from fastatp.exceptions import DIDError, VerificationError
 
 args = sys.argv[1:]
 tamper = "--tamper" in args
@@ -749,6 +751,10 @@ async def check(proof, did, path, resolve) -> None:
         # Nothing is returned for bytes that fail: there is no "mostly valid" record.
         print(f"refused: {error}")
         sys.exit(0 if tamper else 1)  # with --tamper, refused is the right answer
+    except DIDError as error:
+        # No document to check against (the identity's host is down, say). That is
+        # not a refusal: nothing was checked, so say so and stop.
+        sys.exit(f"unchecked: {error}")
     if tamper:
         sys.exit("the changed bytes verified, which must never happen")
     print(f"verified, signed by {did}: {record!r}")
@@ -774,12 +780,18 @@ async def fetch() -> None:
         changed[-1] ^= 0x01
         print(f"changed one byte of the record: {proof[-9:]!r} -> {bytes(changed[-9:])!r}")
         proof = bytes(changed)
-    resolve = resolver()
-    await check(proof, did, f"{collection}/{rkey}", resolve)
+    resolve, used = resolver(), {}
+
+    async def resolve_and_keep(asked):
+        # the resolver as is, keeping the document it hands to the check
+        used[asked] = await resolve(asked)
+        return used[asked]
+
+    await check(proof, did, f"{collection}/{rkey}", resolve_and_keep)
     if save_to:
-        # Keep the proof and the document it was just checked under, so the
-        # proof can be checked again later without asking anyone anything.
-        document = await resolve(did)
+        # Keep the proof and the very document it was just checked under, so
+        # the proof can be checked again later without asking anyone anything.
+        document = used[did]
         kept = {
             "did": did,
             "path": f"{collection}/{rkey}",
@@ -803,6 +815,8 @@ async def from_file() -> None:
             return document if did == kept["did"] else None
 
         print("checking against the DID document saved with it, asking no one")
+        # A pass here says the proof was signed under that document. Whether the
+        # document still counts (no rotation since) only the online check says.
     else:
         # The DID's document as it is now. If the key changed since the proof
         # was saved, the proof was signed by a key that no longer counts.

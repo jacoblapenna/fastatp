@@ -77,7 +77,7 @@ fastatp/                     the fastatp repository; the lab installs the packag
     ├── conductor/           the demo engine: the conductor and its page
     ├── tools/md_manifest.py turns a guide into the score the conductor plays
     └── lab/
-        ├── lab.sh           the only command you run: up, down, logs, restart, clean, <machine> <cmd>
+        ├── lab.sh           the only command you run: up, down, logs, off, restart, clean, <machine> <cmd>
         ├── compose.yml      three machines on one LAN            (docker; you do not need to read it)
         ├── Dockerfile       python + wireguard-tools + fastatp   (docker; you do not need to read it)
         ├── entrypoint.sh    boots a machine: wg0 up, then peer.py (a few lines of shell)

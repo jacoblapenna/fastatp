@@ -55,5 +55,5 @@ case "${1:-}" in
   restart) docker compose restart "${2:?machine}" ;;
   tap)     docker compose run --rm tap "${@:2}" ;;
   alice|bob|eve|concierge|bank|hoot|jitney|cab-17|geese) if [ -t 0 ]; then docker compose exec "$@"; else docker compose exec -T "$@"; fi ;;
-  *) sed -n '2,11p' "$self"; exit 1 ;;
+  *) sed -n '2,12p' "$self"; exit 1 ;;
 esac

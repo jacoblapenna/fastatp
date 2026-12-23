@@ -425,7 +425,8 @@ nowhere: not in the chain, not in the DID document, not on alice's disk.
 ### Someone without the words
 
 First, bob saves a proof of alice's note, as in part 1, to check again
-once the pen has changed:
+once the pen has changed<!-- @demo terminal --> (use the rkey from your own commit
+response)<!-- @demo /terminal -->:
 
 ```bash
 ./lab.sh bob python verify.py did:web:alice.lan alice.lan com.example.tutorial.note 3mz23h6bv4dmd --save note.proof
@@ -647,8 +648,10 @@ nothing.
 ## Where this leads
 
 Alice has a new pen, and everything in alice's repo still checks. A proof
-saved under the old pen does not, which is the point: the old pen no longer
-counts, for alice or for a thief. So
+saved under the old pen does not, checked against alice's document as it is
+now, which is the point: the old pen no longer counts, for alice or for a
+thief. Checked `--offline` against the document saved with it, it still
+passes, and that only says what it always said: the old pen signed it. So
 far everything alice has published is public. In
 [part 4](PRIVATE.md) alice keeps a second repo that is not, and bob and
 eve find out what "private" means on a network. `./lab.sh clean` removes
