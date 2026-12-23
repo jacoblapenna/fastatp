@@ -46,3 +46,29 @@ def test_catalog_round_trip(interop_dir):
         original = json.loads(path.read_text())
         doc = LexiconDoc.from_json_dict(original)
         assert doc.to_json_dict() == original, path.name
+
+
+SPACE_CASES = json.loads((Path(__file__).parent / "lexicon_cases" / "space.json").read_text())
+
+
+@pytest.mark.parametrize("case", SPACE_CASES["valid"], ids=lambda c: c["name"])
+def test_a_space_type_loads_and_round_trips(case):
+    """A space type (``type: "space"``): the cases in
+    ``tests/lexicon_cases/space.json``, which the Rust core is held to too."""
+    doc = LexiconDoc.from_json_dict(case["lexicon"])
+    assert doc.to_json_dict() == case["lexicon"]
+
+
+@pytest.mark.parametrize("case", SPACE_CASES["invalid"], ids=lambda c: c["name"])
+def test_a_malformed_space_type_is_refused(case):
+    with pytest.raises(LexiconValidationError):
+        LexiconDoc.from_json_dict(case["lexicon"])
+
+
+def test_a_space_type_has_no_runtime_model():
+    """It describes no data, as a permission set does not: loading it into a
+    catalog works, and asking for its model says so."""
+    from fastatp.lex.schema import from_lexicon_json
+
+    with pytest.raises(LexiconValidationError, match="no runtime model"):
+        from_lexicon_json(SPACE_CASES["valid"][0]["lexicon"])
