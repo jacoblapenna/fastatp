@@ -240,6 +240,7 @@ def parse(text: str, lab: Path | None = None) -> dict:
     fails_cue: tuple[int, list[int]] | None = None  # its line, and which commands are meant to fail
     prints_cue: tuple[int, str] | None = None  # its line, and whose terminal the next listing is
     commit_cue: tuple[int, list[str], str] | None = None  # its line, its members, its rkey
+    about = ""  # the sentence the chapter menu opens with (<!-- @demo about ... -->)
 
     def emit(step: dict) -> dict:
         step["id"] = len(steps)
@@ -315,6 +316,8 @@ def parse(text: str, lab: Path | None = None) -> dict:
                 else:
                     peers[words[0]] = words[1]
                     peer_lines[words[0]] = i
+            elif verb == "about":
+                about = arg
             elif verb == "start":
                 active = True
             elif verb == "end":
@@ -731,7 +734,10 @@ def parse(text: str, lab: Path | None = None) -> dict:
     for step in steps:
         for listing in step.get("listings", []):  # now that every step has its number
             listing["from"] = [source["id"] for source in listing["from"]]
+    heading = next((line[2:].strip() for line in lines if line.startswith("# ")), "")
     return {
+        "title": heading,  # the guide's own, for the chapter menu
+        "about": about,
         "machines": machines,
         "peer": peer,
         "peers": {name: peers.get(name, peer) for name in machines},  # what each machine runs

@@ -77,7 +77,8 @@ its own, each running its own program (`<!-- @demo peer bank bank.py -->`).
 `./lab.sh conductor GEESE` plays guide four, where the app is on the page and
 you use it: the show waits for you at each turn.
 
-Then open <http://localhost:8080> and press **Start**. Each press of **Next**
+Then open <http://localhost:8080> and choose the first chapter, marked
+**start here**. Each press of **Next**
 is one step: a caption from the guide, or one command on one machine, with
 the terminal it runs in lit up. The show is chapters of a few minutes
 each, chosen from the menu the page opens with: a chapter builds on the

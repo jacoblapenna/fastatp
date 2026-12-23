@@ -1,5 +1,7 @@
 # Getting started, part 4: the private side
 
+<!-- @demo about Some things aren't for everyone. Alice keeps a second, private repo, and we see what eve can and can't tell. -->
+
 This is part 4 of [Getting Started](GETTING_STARTED.md). Alice's public
 repo is readable by anyone, and eve reads it. Beside it alice keeps a
 second, private repo, and over the LAN neither bob nor eve can tell it

@@ -961,3 +961,14 @@ def test_the_lab_starts_from_the_rust_rust_toolchain_toml_pins():
         f"tutorials/lab/Dockerfile starts from rust {images}, "
         f"but rust-toolchain.toml names {channel}"
     )
+
+
+@pytest.mark.parametrize("guide", GUIDES)
+def test_the_chapter_menu_opens_with_the_guide_s_title_and_what_it_shows(guide):
+    """The first screen a viewer sees is the chapter menu: it is headed with the
+    guide's own title, and one sentence on what the viewer is about to watch,
+    not a file name."""
+    md_manifest = _tool("md_manifest")
+    score = md_manifest.parse((TUTORIALS / guide).read_text())
+    assert score["title"] and not score["title"].endswith(".md"), guide
+    assert score["about"].endswith((".", "?")) and len(score["about"].split()) <= 30, guide

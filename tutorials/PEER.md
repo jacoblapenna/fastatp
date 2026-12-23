@@ -1,5 +1,7 @@
 # Getting started, part 1: a sovereign peer
 
+<!-- @demo about Alice signs a note. Bob, who has never spoken to alice, checks it, and catches a single changed byte. -->
+
 This is the first of the five parts of [Getting Started](GETTING_STARTED.md).
 Alice boots, mints an identity and publishes one signed record. Bob reads
 it from another machine, checks it, and catches a changed byte.
@@ -22,7 +24,7 @@ peer:
 
 ![alice, bob and eve on one LAN, each with its own peer and tunnel interface; a WireGuard tunnel between alice and bob opened by admission; eve's never handshakes](sketches/lan.svg)
 
-In five parts:
+<!-- @demo terminal -->In five parts:
 1. **alice** publishes signed records to their own repo. Anyone on the LAN
    can read and verify them.
 2. **bob** follows alice, verifying every commit, and answers from their own
@@ -32,7 +34,7 @@ In five parts:
 4. **eve** reads alice's public repo like anyone else. Alice opens a
    private channel, and eve cannot even see that the channel exists.
 5. Alice admits bob, which opens a WireGuard tunnel to bob. Alice evicts
-   bob and bob's tunnel dies mid-session.
+   bob and bob's tunnel dies mid-session.<!-- @demo /terminal -->
 
 <!-- @demo end -->
 

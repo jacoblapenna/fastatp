@@ -1,5 +1,7 @@
 # Getting started, part 5: admission and eviction
 
+<!-- @demo about Alice lets bob in, and later puts bob out, with no password or token anywhere. -->
+
 This is the last part of [Getting Started](GETTING_STARTED.md). Alice
 admits bob to the private channel with one signed record, and a
 WireGuard tunnel opens. Eve tries the same thing with the same public

@@ -1,5 +1,7 @@
 # The conductor and the orchestra: orchestrating work with signed records
 
+<!-- @demo about How do you give someone work when they might not be there? A conductor hands out a tune in signed records, and you hear each note land. -->
+
 Getting Started ended on a claim: the engine that played it, step by step,
 on three machines, is FastATP too. This guide opens that engine up, checks
 the claim, and then puts the engine to work. By the end, a conductor plays
@@ -110,8 +112,8 @@ cd tutorials/lab                          # from the repository root
 ./lab.sh conductor CONDUCTOR_AND_ORCHESTRA
 ```
 
-<!-- @demo terminal -->Then open <http://localhost:8080> and press
-**Start**. The `./lab.sh` commands in this guide are also yours to type in
+<!-- @demo terminal -->Then open <http://localhost:8080> and choose the
+first chapter, marked **start here**. The `./lab.sh` commands in this guide are also yours to type in
 a second terminal while the show is up. The notes are not: the conductor
 writes those, and only the conductor holds its key.<!-- @demo /terminal -->
 

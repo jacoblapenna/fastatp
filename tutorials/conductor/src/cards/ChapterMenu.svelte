@@ -5,12 +5,15 @@
   // fast and without stops, then opens the one chosen.
   import BrandMark from '../brand/BrandMark.svelte';
   import { live, send } from '../lib/live.svelte.js';
+  import { md } from '../lib/md.js';
 
   let { chapters, current, onClose } = $props();
   const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
-  // 1 · 16 presses · 1 command · 1 turn in the app (turns only where the guide has an app)
+  // a press is a caption to read or a command to watch: about fifteen seconds
+  const minutes = (presses) => Math.max(1, Math.round((presses * 15) / 60));
+  // 1 · about 4 min · 1 command · 1 turn in the app (turns only where the guide has an app)
   function meta(c) {
-    const parts = [c.number, count(c.presses, 'press', 'presses'), count(c.commands, 'command')];
+    const parts = [c.number, `about ${minutes(c.presses)} min`, count(c.commands, 'command')];
     if (c.turns) parts.push(`${count(c.turns, 'turn')} in the app`);
     return parts.join(' · ');
   }
@@ -46,8 +49,9 @@
   <div class="head">
     <div class="skein"><BrandMark variant="skein" size="84px" /></div>
     <div class="title">
-      <h1>{live.manifest?.source?.replace('.md', '').replaceAll('_', ' ').toLowerCase() ?? 'the show'}, in {chapters.length} chapters</h1>
-      <p>Each chapter builds on the one before. Choose one; the machines play their way to it.</p>
+      <h1>{live.manifest?.title || 'The show'}</h1>
+      {#if live.manifest?.about}<p class="about">{@html md(live.manifest.about)}</p>{/if}
+      <p>{chapters.length} chapters, about {minutes(chapters.reduce((n, c) => n + c.presses, 0))} minutes. Each builds on the one before: start with the first, or choose one and the machines play their way to it.</p>
     </div>
     {#if live.cursor >= 0}
       <button class="close" onclick={onClose} aria-label="back to the show">✕</button>
@@ -57,19 +61,19 @@
   <div class="cards">
     {#each chapters as c, i (c.number)}
       {@const s = standing(c, i)}
-      <button class="card {s}" onclick={() => pick(c)} disabled={busy || chosen !== null || !live.connected}>
+      <button class="card {s}" class:first={i === 0 && live.cursor < 0} onclick={() => pick(c)} disabled={busy || chosen !== null || !live.connected}>
         <div class="meta">{meta(c)}</div>
         <h2>{c.title}</h2>
         <p class="blurb">{c.blurb}</p>
         <div class="concepts">
-          {#each c.concepts as t}<div class="concept">🔑 {t}</div>{/each}
+          {#each c.concepts as t}<div class="concept">🔑 {@html md(t)}</div>{/each}
         </div>
         <div class="foot">
           {#if chosen === c.number && hurrying}playing the chapters before it…
           {:else if chosen === c.number}opening…
           {:else if s === 'now'}{live.done ? 'played' : 'playing now · resume'}
           {:else if s === 'done'}played · play again
-          {:else}play{/if}
+          {:else if i === 0 && live.cursor < 0}start here{:else}play{/if}
         </div>
       </button>
     {/each}
@@ -86,6 +90,7 @@
   .close { align-self: flex-start; }
   h1 { margin: 0; font-size: 26px; }
   .head p { margin: 6px 0 0; color: var(--color-text-muted); }
+  .head p.about { color: var(--color-text-soft); font-size: 16px; }
   .close { padding: 4px 10px; }
   .cards { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
   .card {
@@ -103,4 +108,6 @@
   .concepts { margin-top: auto; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--color-text-muted); }
   .foot { border-top: 1px solid var(--color-border); padding-top: 10px; font-size: 12px; color: var(--color-text-muted); }
   .card.now .foot, .card:hover:not(:disabled) .foot { color: var(--color-text); }
+  .card.first { border-color: var(--color-primary); }
+  .card.first .foot { color: var(--color-primary); font-weight: 600; font-size: 14px; }
 </style>
