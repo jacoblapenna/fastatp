@@ -9,7 +9,8 @@ identities whose key, the pen, never leaves the browser that minted it:
   http://geese.lan/<slug>/did.json, so did:web:geese.lan:<slug> resolves;
 - POST /push-car: a repo signed in the browser, checked against the key the
   shelf names now: the first one is hosted, gated, readable by its own pen,
-  and every later one replaces it, newer only, announced on the firehose;
+  and every later one replaces it, newer only (after a rotation, the new
+  pen's first push replaces it whatever its rev), announced on the firehose;
 - the app itself, at /app/, and the browser peer it runs, at /fastatp/.
 
 This host never holds a pen and never signs for anyone it hosts. A hosted
@@ -99,8 +100,9 @@ async def main() -> None:
     gate = BrowserGate()  # a browser reads its own repo by signing a one-time challenge
     gate.install(peer.server)
     # a browser's repo, pushed whole: the first push hosts it, gated and
-    # readable by its own pen; a later one replaces it, newer only. Each is
-    # checked against the pen the shelved chain names now, one at a time.
+    # readable by its own pen; a later one replaces it, newer only, except
+    # the first from a pen a rotation just named. Each is checked against the
+    # pen the shelved chain names now, one at a time.
     intake = RepoIntake(hosted_chain, max_bytes=8 * 1024 * 1024)
     intake.install(peer.server)
     push_car = peer.server.app.routes[-1]  # the route install() just added
