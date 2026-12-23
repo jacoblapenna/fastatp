@@ -2623,7 +2623,10 @@ impl PeerApp {
                     &device,
                     &self.inner.plain_http_hosts,
                 ) else {
-                    log::info!("not following delegated {device}: its document names no repo host");
+                    log::info!(
+                        "not following delegated {device}: its document names no repo host this \
+                         app follows (none, or plain HTTP on a host not in plain_http_hosts)"
+                    );
                     continue;
                 };
                 url

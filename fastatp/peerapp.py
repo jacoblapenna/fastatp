@@ -1986,7 +1986,11 @@ class PeerApp:
                     else None
                 )
                 if url is None:
-                    log.info("not following delegated %s: its document names no repo host", device)
+                    log.info(
+                        "not following delegated %s: its document names no repo host this app "
+                        "follows (none, or plain http on a host not in plain_http_hosts)",
+                        device,
+                    )
                     continue
             try:
                 began = await self._follow(device, firehose_url=url)

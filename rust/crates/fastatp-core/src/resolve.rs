@@ -687,6 +687,19 @@ fn firehose_where(endpoint: &str, did: &str, plain_http: impl Fn(&str) -> bool) 
     if origin.is_empty() || origin.chars().any(|c| crooked(c) || c.is_control()) {
         return None;
     }
+    // a host, then at most a port of digits: `alice.lan:not-a-port`, or an
+    // IPv6 address outside brackets, is not an origin
+    let host = bare_host(origin);
+    if host.is_empty() || (host.starts_with('[') && !host.ends_with(']')) {
+        return None;
+    }
+    let port = &origin[host.len()..];
+    if !port.is_empty() {
+        let digits = port.strip_prefix(':')?;
+        if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
     let scheme = match written.to_ascii_lowercase().as_str() {
         "https" => "wss",
         // plain HTTP only to a local host, as a did:web is resolved
@@ -1045,6 +1058,12 @@ mod tests {
             "http://notplant.lan",
             "http://10.0.0.50",
             "http://alice.lan.evil.example",
+            // not an origin, named host or not
+            "http://alice.lan:not-a-port",
+            "http://alice.lan:",
+            "http://alice.lan:123456",
+            "http://[fd00::5",
+            "http://fd00::5:2583",
         ] {
             assert_eq!(firehose_url(&with(refused), did, &named), None, "{refused}");
         }
