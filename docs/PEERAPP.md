@@ -330,6 +330,23 @@ and wrong for half the workloads). Framework default: it re-dispatches on replay
 and the handler owns its idempotency. An optional in-memory seen-set may ship as
 a convenience, labelled "not durable, not exactly-once" — never as a guarantee.
 
+### A new follow starts from what the repo holds
+
+A follow that begins holding nothing opens the producer's firehose, then
+fetches the repo whole (`getRepo`) and hands every record in it to the
+handlers, in the order of their paths, before it reads the stream. So a
+record written before the follow began reaches a handler and `mirror()` at
+once, even from a repo that then stays quiet. The stream was already open
+during the fetch, so nothing written meanwhile is missed; the events the
+fetched copy already holds come first, and only tell the follow where the
+stream is.
+
+A follow given a cursor (`start_cursor=`, or `start_cursor` on the Rust
+`WebSocketSource`) replays the stream from that event instead and fetches
+nothing first, and so does one resumed from a saved copy. A frame source of
+your own fetches first only if it says it starts at the live tail
+(`FrameSource.starts_live`).
+
 ### After a restart: the repo again, and nothing older than last time
 
 A follow keeps what it holds in memory. Started again, it holds nothing, so

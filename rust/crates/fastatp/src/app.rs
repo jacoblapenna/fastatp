@@ -69,7 +69,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
-use fastatp_core::sync::decode_frame;
+use fastatp_core::sync::{decode_frame, SyncError};
 use futures_util::FutureExt;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot, watch, Notify, Semaphore};
@@ -2354,6 +2354,10 @@ impl PeerApp {
             }
             Err(error) => return Err(error.into()),
         }
+        // a follow that holds nothing, on a stream that starts at the
+        // live tail, fetches the repo first: what was written before it
+        // began would otherwise wait for the producer's next write
+        let first_copy = saved.is_none() && source.starts_live();
         let health = source.health();
         let status = Held::new(mirror.status());
         let mirror = Arc::new(async_lock::RwLock::new(mirror));
@@ -2370,6 +2374,7 @@ impl PeerApp {
             status: status.clone(),
             queue,
             stop: stop.clone(),
+            overlap: first_copy,
         };
         // the lock is held across both spawns: the follow is on the books
         // before its task can ask to be taken off them
@@ -3055,13 +3060,29 @@ struct Following {
     status: Held,
     queue: mpsc::Sender<Envelope>,
     stop: Arc<Notify>,
+    /// Set while the repo fetched when the follow began may already hold
+    /// the events the stream sends first. The subscription was open
+    /// before the fetch, so nothing written meanwhile is missed: such an
+    /// event is not news, and only tells the follow where the stream is.
+    overlap: bool,
 }
 
 impl Following {
     async fn run(mut self) {
         // set when the follow ends and nobody asked it to
         let mut ended: Option<(Ended, Option<SourceError>)> = None;
+        let mut carry_on = true;
+        if self.overlap {
+            match self.recover().await {
+                Some(learned) => self.deliver(learned).await,
+                None => carry_on = false,
+            }
+        }
         loop {
+            // a first copy that ended the follow leaves nothing to read
+            if !carry_on {
+                break;
+            }
             let frame = tokio::select! {
                 biased;
                 () = self.stop.notified() => break,
@@ -3194,11 +3215,27 @@ impl Following {
                 .into_iter()
                 .map(|new| (new.path, new.cid, new.record))
                 .collect(),
+            // an event the repo fetched at the start already holds
+            Err(MirrorError::Event(SyncError::Stale { .. })) if self.overlap => {
+                let seq = decode_frame(frame)
+                    .ok()
+                    .and_then(|(_, body)| body.get("seq").and_then(Value::as_integer));
+                if let Some(seq) = seq {
+                    let mut mirror = self.mirror.write().await;
+                    if mirror.seq().is_none_or(|held| seq > held) {
+                        mirror.resume_from(seq);
+                        drop(mirror);
+                        self.source.advance(seq);
+                    }
+                }
+                return true;
+            }
             // an event that was refused, or the producer's own word that
             // the stream cannot be followed from here (a cursor it no
             // longer has, a consumer it dropped)
             Err(error) => return self.refused(error).await,
         };
+        self.overlap = false;
 
         let resync = self.mirror.read().await.resync_target().is_some();
         if resync {

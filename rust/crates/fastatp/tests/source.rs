@@ -570,6 +570,78 @@ async fn a_follow_starts_from_a_copy_it_saved() {
     serving.abort();
 }
 
+/// A repo written once and then left quiet: a follow begun after the
+/// write still hands the record over, and holds it, without waiting for
+/// the producer to write again.
+#[tokio::test]
+async fn a_new_follow_reads_what_a_quiet_repo_already_holds() {
+    use fastatp::app::PeerApp;
+
+    async fn within<T>(wait: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .expect("nothing came")
+    }
+
+    let fresh = || async {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        Repo::create(pen.did_key(), pen, Storage::memory())
+            .await
+            .unwrap()
+    };
+    let server = PeerServer::builder(fresh().await).build();
+    let repo = fresh().await;
+    let did = repo.did().to_owned();
+    let handle = server.register(repo, Hosting::public()).await.unwrap();
+    let (pipes, accepted) = mpsc::unbounded_channel();
+    let router = server.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(Pipes(accepted), router).await });
+    let dial = move |_host: String, _port: u16| {
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let handed = pipes.send(theirs);
+        async move {
+            handed.map_err(|_| std::io::Error::other("gone"))?;
+            Ok(ours)
+        }
+    };
+    let url = format!("ws://[fd5a::1]:2583{FIREHOSE_PATH}?did={did}");
+
+    handle
+        .put_record(NOTE, "early", note("first"))
+        .await
+        .unwrap();
+    let app = PeerApp::new(PeerServer::new(fresh().await), KeyResolver);
+    let (sent, mut heard) = mpsc::unbounded_channel();
+    app.on(NOTE, move |mail| {
+        let sent = sent.clone();
+        async move {
+            sent.send(mail.rkey)?;
+            Ok(())
+        }
+    });
+    let source = WebSocketSource::new(url.clone()).connector(dial);
+    assert!(source.starts_live());
+    app.follow(&did, source).await.unwrap();
+    assert_eq!(within(heard.recv()).await.unwrap(), "early");
+    let held = app.mirror(&did).await.unwrap().entries().clone();
+    assert!(held.contains_key(&format!("{NOTE}/early")));
+
+    // a write after the fetch arrives on the stream as before, and the
+    // follow learns where the stream is
+    handle
+        .put_record(NOTE, "later", note("second"))
+        .await
+        .unwrap();
+    assert_eq!(within(heard.recv()).await.unwrap(), "later");
+    assert!(app.follow_status(&did).unwrap().seq.is_some());
+    assert!(heard.try_recv().is_err());
+
+    // a source that resumes from a cursor does not start live
+    assert!(!WebSocketSource::new(url).start_cursor(0).starts_live());
+    app.close().await;
+    serving.abort();
+}
+
 #[tokio::test]
 async fn a_driver_waits_for_a_followed_copy_to_change_with_no_timer() {
     use fastatp::app::PeerApp;
@@ -617,8 +689,14 @@ async fn a_driver_waits_for_a_followed_copy_to_change_with_no_timer() {
         .await
         .unwrap();
 
-    // a record written wakes a wait on a follow that held nothing
-    let (written, ()) = tokio::join!(within(app.follow_changed(&did, None)), async {
+    // a follow that held nothing fetches the repo first, empty as it is,
+    // and a wait on it wakes with that
+    let fetched = within(app.follow_changed(&did, None))
+        .await
+        .expect("still followed");
+
+    // a record written wakes a wait on it
+    let (written, ()) = tokio::join!(within(app.follow_changed(&did, Some(&fetched))), async {
         tokio::time::sleep(Duration::from_millis(50)).await;
         handle.put_record(NOTE, "kept", note("here")).await.unwrap();
     });

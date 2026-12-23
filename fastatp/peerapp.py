@@ -54,7 +54,7 @@ from fastatp.authz.reconciler import WireGuardReconciler
 from fastatp.authz.wireguard import _check_interface, overlay_address
 from fastatp.cid import CID
 from fastatp.crypto import accepted_algorithms, encode_did_key, generate_keypair
-from fastatp.exceptions import EnforcementError, FastATPError, RepoError
+from fastatp.exceptions import EnforcementError, FastATPError, RepoError, StaleEvent
 from fastatp.lexicon import Lexicon, parse_record
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo
 from fastatp.repo.sync import FollowStatus, RepoMirror, decode_frame
@@ -77,6 +77,16 @@ _RECOVERY_NEXT = {
     "unfollow": "unfollowing",
     "ignore": "the copy stays out of sync until the next recovery signal",
 }
+
+
+def _seq_of(frame: bytes) -> int | None:
+    """The seq an event frame carries, if it carries one."""
+    try:
+        _, body = decode_frame(frame)
+    except Exception:
+        return None
+    seq = body.get("seq") if isinstance(body, dict) else None
+    return seq if isinstance(seq, int) else None
 
 
 class _ResyncFailed(Exception):
@@ -249,6 +259,16 @@ class FrameSource:
         whatever the source does on close."""
         return None
 
+    @property
+    def starts_live(self) -> bool:
+        """Whether the stream starts at the producer's live tail, with no
+        cursor to replay from. A follow that holds nothing then fetches
+        the repo first, through :meth:`checkpoint`, so records written
+        before it began are not missed. False unless the source says so;
+        :class:`WebSocketFrameSource` does when it was given no
+        ``start_cursor``."""
+        return False
+
     async def checkpoint(self, did: str) -> bytes | None:
         """Fetch a full current-state CAR for ``did`` (the ``getRepo`` body).
 
@@ -340,6 +360,10 @@ class WebSocketFrameSource(FrameSource):
         self.max_backoff = max_backoff
         self._ws: Any = None
         self._closed = False
+
+    @property
+    def starts_live(self) -> bool:
+        return self.cursor is None
 
     def _full_url(self) -> str:
         if self.cursor is None:
@@ -1540,6 +1564,14 @@ class PeerApp:
         so a caller can safely emit immediately after and not race the reply.
         Idempotent: following an already-followed producer is a no-op.
 
+        A follow that begins holding nothing fetches the producer's repo as
+        soon as the subscription is open, and hands the records it holds to
+        the handlers, in the order of their paths, so one written before
+        the follow began is not missed. Then it reads the stream. A
+        ``start_cursor`` replays the stream from that event instead and
+        fetches nothing first, and so does a ``source`` of your own, unless
+        it says it starts at the live tail (:attr:`FrameSource.starts_live`).
+
         With neither ``source`` nor ``firehose_url``, the producer is found
         from its DID alone: its DID document, read with this app's resolver
         (a strict one checks it against its chain first), names its repo
@@ -1666,7 +1698,11 @@ class PeerApp:
             if self._closed:
                 raise RuntimeError("follow on a closed PeerApp")
             return False
-        task = asyncio.create_task(self._ingest(producer_did, source, mirror))
+        # a follow that holds nothing, on a stream that starts at the live
+        # tail, fetches the repo first: what was written before it began
+        # would otherwise wait for the producer's next write
+        first_copy = saved_copy is None and getattr(source, "starts_live", False) is True
+        task = asyncio.create_task(self._ingest(producer_did, source, mirror, first_copy))
         self._mirrors[producer_did] = mirror
         self._followed[producer_did] = (task, source)
         self._follow_over[producer_did] = asyncio.Event()
@@ -2001,11 +2037,27 @@ class PeerApp:
             self.reconciler.pinned_pubkeys.discard(key)
         await self.reconciler._forget_peer(key)
 
-    async def _ingest(self, producer_did: str, source: FrameSource, mirror: RepoMirror) -> None:
+    async def _ingest(
+        self,
+        producer_did: str,
+        source: FrameSource,
+        mirror: RepoMirror,
+        first_copy: bool = False,
+    ) -> None:
+        # the subscription is already open when the repo is fetched, so
+        # nothing written meanwhile is missed: the events the copy already
+        # holds come first, and only tell the follow where the stream is
+        overlap = first_copy
         try:
+            if first_copy:
+                learned = await self._recover(producer_did, source, mirror)
+                if learned is None:
+                    return
+                await self._deliver(producer_did, learned)
             async for frame in source:
                 try:
                     envelopes = await self._frame_to_envelopes(frame, mirror, source)
+                    overlap = False
                 except _ResyncFailed as e:
                     answer = await self._ask_recovery_failed(producer_did, e.error, e.was)
                     if answer == "unfollow":
@@ -2027,6 +2079,12 @@ class PeerApp:
                     # by refetching state, since every later commit would
                     # fail the same way, and anything else is dropped: a bad
                     # frame must not kill the loop
+                    if overlap and isinstance(e, StaleEvent):
+                        seq = _seq_of(frame)
+                        if seq is not None and (mirror.seq is None or seq > mirror.seq):
+                            mirror.seq = seq
+                            source.advance(seq)
+                        continue
                     kind = hooks.refusal_kind(e)
                     answer = await hooks.ask_refusal(
                         self._refusal_handlers.get(kind),
