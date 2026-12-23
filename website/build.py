@@ -27,6 +27,7 @@ from functools import partial
 from pathlib import Path
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_core import StateCore
 from markdown_it.token import Token
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -242,18 +243,24 @@ def plain(inline: Token) -> str:
             out.append(child.content)
         elif child.type in ("softbreak", "hardbreak"):
             out.append(" ")
+        elif child.type == "html_inline" and child.content == ESCAPED_BRACKET:
+            out.append("[")
     return "".join(out)
 
 
 # Footnotes become sidenotes. An author writes ordinary markdown footnotes,
 # `[^name]` in the text and `[^name]: ...` below it, as GitHub renders them;
-# the page numbers each reference and puts its note in an aside right after
-# the paragraph that first refers to it, which the stylesheet sets in the
-# margin on a wide window and under the paragraph on a narrow one. The
-# markdown copy keeps the footnotes as written.
+# the page numbers each reference and puts its note in an aside beside the
+# paragraph that first refers to it, which the stylesheet sets in the
+# margin on a wide window and under the paragraph on a narrow one. A
+# reference belongs in a paragraph: one in a heading or a table cell stops
+# the build. `\[^name]` stays literal. The markdown copy keeps the
+# footnotes as written.
 NOTE_REF = re.compile(r"\[\^([\w-]+)\]")
 NOTE_DEF = re.compile(r"^\[\^([\w-]+)\]:[ \t]?(.*)$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")  # a closing fence is the marker alone
+ESCAPED_BRACKET = "&#91;"  # an escaped `[`, kept apart so `\[^name]` is never a reference
 
 
 def take_notes(source: str, where: str) -> tuple[str, dict[str, str]]:
@@ -270,7 +277,8 @@ def take_notes(source: str, where: str) -> tuple[str, dict[str, str]]:
         line = lines[i]
         opened = FENCE.match(line)
         if fence:
-            if opened and opened.group(1)[0] == fence[0] and len(opened.group(1)) >= len(fence):
+            closed = FENCE_CLOSE.match(line)
+            if closed and closed.group(1)[0] == fence[0] and len(closed.group(1)) >= len(fence):
                 fence = ""
             kept.append(line)
             i += 1
@@ -330,6 +338,12 @@ def sidenotes(
                 at = 0
                 for ref in NOTE_REF.finditer(child.content):
                     name = ref.group(1)
+                    if not out or out[-1].type != "paragraph_open":
+                        block = out[-1].type.removesuffix("_open") if out else "block"
+                        raise BuildError(
+                            f"{where}: footnote [^{name}] is in a {block}; "
+                            "refer to a note from a paragraph"
+                        )
                     if name not in notes:
                         raise BuildError(f"{where}: footnote [^{name}] has no definition")
                     if ref.start() > at:
@@ -379,6 +393,15 @@ def sidenotes(
         raise BuildError(f"{where}: footnote [^{unused[0]}] is never referred to")
     tokens[:] = out
     return len(numbers)
+
+
+def keep_escaped_brackets(state: StateCore) -> None:
+    """Make each escaped `[` an entity before text runs are joined, so a
+    written `\\[^name]` reaches the sidenote pass as anything but text."""
+    for tok in state.tokens:
+        for child in tok.children or []:
+            if child.type == "text_special" and child.info == "escape" and child.content == "[":
+                child.type, child.content = "html_inline", ESCAPED_BRACKET
 
 
 def _text(content: str) -> Token:
@@ -548,12 +571,16 @@ def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
     # a docstring is text, never markup: `<did>` in one must show, not vanish
     md = MarkdownIt("commonmark", {"html": not page.generated})
     md.enable(["table", "strikethrough"])
+    md.core.ruler.before("text_join", "keep_escaped_brackets", keep_escaped_brackets)
     assert page.src is not None
     link = Linker(page.src, pages, out)
     source, notes = take_notes(live_markup(page), page.src)
     tokens = md.parse(source)
 
     def fix(tok: Token) -> None:
+        if tok.type == "html_block":  # in a note; the page's own are handled below
+            tok.content = rewrite_html(DEMO_CUE.sub("", tok.content), link)
+            page.ids.update(HTML_ID.findall(tok.content))
         for child in tok.children or []:
             if child.type == "link_open":
                 child.attrSet("href", link(str(child.attrGet("href"))))

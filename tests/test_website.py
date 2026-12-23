@@ -517,7 +517,30 @@ def test_a_footnote_without_its_other_half_stops_the_build(tmp_path: Path) -> No
         ("# T\n\nText.[^gone]\n", "[^gone] has no definition"),
         ("# T\n\nText.\n\n[^idle]: never used\n", "[^idle] is never referred to"),
         ("# T\n\nText.[^a]\n\n[^a]: one\n\n[^a]: two\n", "[^a] is defined twice"),
+        ("# T [^a]\n\nText.\n\n[^a]: one\n", "[^a] is in a heading"),
+        ("# T\n\n| a |\n| - |\n| b[^a] |\n\n[^a]: one\n", "[^a] is in a td"),
     ):
         page = site.Page("/essays/t/", "", "", source, src="website/essays/t.md")
         with pytest.raises(site.BuildError, match=re.escape(said)):
             site.render(page, site.source_pages(), tmp_path)
+
+
+def test_what_only_looks_like_a_footnote_stays_text(tmp_path: Path) -> None:
+    site = _site()
+    source = (
+        "# T\n\nA \\[^x] is written out, and so is this.[^a]\n\n"
+        "```\ncode\n```not-a-close\n[^z]: still code\n```\n\n"
+        "[^a]: A note with raw HTML:\n\n"
+        '    <div><a href="../../PHILOSOPHY.md">the philosophy</a></div>\n'
+    )
+    page = site.Page("/essays/t/", "", "", source, src="website/essays/t.md")
+    link = site.render(page, site.source_pages(), tmp_path)
+    assert not link.errors
+    assert page.notes == 1
+    # an escaped reference is literal text, on the page and in the description
+    assert "A &#91;^x] is written out" in page.body
+    assert page.description.startswith("A [^x] is written out")
+    # a fence closes only on the marker alone, so the line inside stays code
+    assert "[^z]: still code" in page.body
+    # HTML in a note has its links rewritten like any other
+    assert '<a href="/philosophy/">the philosophy</a>' in page.body
