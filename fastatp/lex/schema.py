@@ -302,7 +302,41 @@ class LexPermissionSet(_LexModel):
     permissions: list[LexPermission]
 
 
-_PRIMARY_TYPES = ("record", "query", "procedure", "subscription", "permission-set")
+class LexSpace(_LexModel):
+    """A space type: the key its spaces are named by, and the record
+    collections its clients are meant to write in it (atproto spaces). It
+    describes no data, so it has no runtime model."""
+
+    type: Literal["space"]
+    description: str | None = None
+    key: str
+    title: str | None = None
+    title_lang: dict[str, str] | None = Field(default=None, alias="title:lang")
+    collections: list[str]
+
+    @field_validator("key")
+    @classmethod
+    def _check_key(cls, v: str) -> str:
+        if v in ("tid", "nsid", "any") or v.startswith("literal:"):
+            return v
+        raise ValueError(f"invalid space key clause {v!r}")
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, v: str | None) -> str | None:
+        if v is not None and not 1 <= len(v) <= 64:
+            raise ValueError("a space's title is 1 to 64 characters")
+        return v
+
+    @field_validator("collections")
+    @classmethod
+    def _check_collections(cls, v: list[str]) -> list[str]:
+        for collection in v:
+            validate_nsid(collection)
+        return v
+
+
+_PRIMARY_TYPES = ("record", "query", "procedure", "subscription", "permission-set", "space")
 
 LexUserType = Annotated[
     LexRecord
@@ -310,6 +344,7 @@ LexUserType = Annotated[
     | LexProcedure
     | LexSubscription
     | LexPermissionSet
+    | LexSpace
     | LexObject
     | LexArray
     | LexBoolean
