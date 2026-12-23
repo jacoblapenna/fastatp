@@ -531,7 +531,8 @@ def test_the_score_says_how_each_command_is_meant_to_end():
     assert meant == {
         "PEER": [],
         "FOLLOWER": [],
-        "ROTATION": ["sh", "sed"],  # made-up words, then spent ones, piped to rotate.py
+        # made-up words, a proof saved before the rotation, then spent words
+        "ROTATION": ["sh", "python", "sed"],
         "PRIVATE": ["python"] * 3,  # followers refused
         "ADMISSION": ["ping", "python", "ping", "python"],  # and pings nobody answers
     }
@@ -613,7 +614,7 @@ what bob's follower went on to print
         listings = [x for s in score["steps"] for x in s.get("listings", [])]
         assert all(x["from"] for x in listings)
         counted[name] = len(listings)
-    assert counted == {"PEER": 9, "FOLLOWER": 5, "ROTATION": 8, "PRIVATE": 4, "ADMISSION": 6}
+    assert counted == {"PEER": 10, "FOLLOWER": 5, "ROTATION": 10, "PRIVATE": 4, "ADMISSION": 6}
 
 
 def test_the_favicon_is_the_brand_goose():
