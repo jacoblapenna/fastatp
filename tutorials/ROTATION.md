@@ -31,8 +31,8 @@ machines find out: alice, and bob, which checks everything alice says.
 > - **DID**: an identity's name. `did:web:alice.lan` is alice.
 > - **Record**: one typed thing somebody wrote, such as a note.
 > - **Repo**: all of one identity's records, in one signed tree.
-> - **Commit**: the signature on that tree after a change. Every create,
->   update and delete makes one.
+> - **Commit**: a signed statement of what that tree holds now. Every
+>   create, update and delete makes a new one.
 > - **Pen**: FastATP's name for the signing key. It signs every
 >   commit.
 > - **Rotation key**: a second private key, kept elsewhere. Only it can
@@ -83,8 +83,9 @@ dotted word shows its line when you hover it.
 - **Wire**: what a request arrived on: the plain LAN, or one peer's tunnel.
 <!-- @demo /glossary -->
 
-Alice has published one note, `hello, LAN`, as part 1 left it. Its author
-is checked with alice's pen, so the pen is what a thief would want.
+Alice has published one note, `hello, LAN`, as part 1 left it. Alice's
+pen signed the repo the note is in, and that is how a reader knows alice
+wrote it. So the pen is what a thief would want.
 
 <!-- @demo terminal -->If you have just finished part 1, your machines are
 already there. On fresh machines, boot them and drop the note in:<!-- @demo /terminal -->

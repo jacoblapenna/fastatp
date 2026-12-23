@@ -214,21 +214,27 @@ see "On a private network, plain HTTP is the operator's to allow" above.
 
 ## Where a private repo's tunnel ends
 
-A private repo's doorman knows a caller by the address inside the tunnel,
-so in production the tunnel must end at the peer that serves the repo.
-Nothing may sit between the two.
+When WireGuard is what identifies callers, which is what FastATP ships
+with, a private repo's doorman knows a caller by the address inside the
+tunnel. So in production the tunnel must end at the peer that serves the
+repo. (With an `identity_resolver` of your own, below, the rule is whatever
+that resolver needs.)
 
 - **What may sit in front** is anything that only carries the encrypted
   packets: NAT, a UDP load balancer, a relay.
-- **What may not** is anything that opens the tunnel or answers in the
-  peer's place: nginx or any reverse proxy, an HTTP load balancer, a subnet
-  router, a Docker port mapping. Behind one of those every caller arrives
-  from the same address, and the doorman refuses them all. FastATP logs a
-  warning when it sees that pattern.
-- **What the machine needs.** WireGuard's UDP port must be reachable by the
-  peers you admit, with that address in the `wg://` endpoint of your DID
-  document. The peer process must be allowed to run `wg set`, which means
-  root or `CAP_NET_ADMIN`.
+- **What may not** is anything that opens the tunnel and passes requests on
+  from an address of its own: nginx or any reverse proxy, an HTTP load
+  balancer, or a subnet router or port mapping that rewrites the source.
+  Behind one of those every caller arrives from the same address, and the
+  doorman refuses them all. FastATP logs a warning when requests come from
+  the machine itself, or for many repos from one address; one repo behind
+  a proxy on another machine can go unwarned.
+- **What the machines need.** One side of each pair must be able to reach the
+  other's WireGuard port. The side that can be reached publishes that
+  address in the `wg://` endpoint of its DID document; the other can leave
+  it out, because WireGuard learns its address from its handshake. Whatever
+  runs `wg set`, the reconciler or a tool of yours, needs root or
+  `CAP_NET_ADMIN`. The server that answers for the repo does not.
 - **The public repo** can sit behind whatever you like.
 
 To put a machine of your own in front, there are two shapes:

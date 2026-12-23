@@ -34,8 +34,8 @@ and eve, a stranger.
 > - **DID**: an identity's name. `did:web:alice.lan` is alice.
 > - **Record**: one typed thing somebody wrote, such as a note.
 > - **Repo**: all of one identity's records, in one signed tree.
-> - **Commit**: the signature on that tree after a change. Every create,
->   update and delete makes one.
+> - **Commit**: a signed statement of what that tree holds now. Every
+>   create, update and delete makes a new one.
 
 <!-- @demo glossary -->
 The rest of the guide's words, each one line. On the conductor's screen a
@@ -244,7 +244,7 @@ somewhere else. <!-- @demo terminal -->Ctrl-C it.<!-- @demo /terminal -->
 > - **Gated repo**: what FastATP's code calls one: registered with
 >   `public=False`.
 > - **Doorman**: the check a private repo makes on every caller: whose
->   tunnel did this arrive through?
+>   tunnel did this arrive through, and does a record let it in?
 > - **Capability**: a signed record in the private repo that says who may
 >   read it. Writing one is admission; deleting it is eviction.
 

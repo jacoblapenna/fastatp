@@ -2180,7 +2180,7 @@ The last thing alice checked was a photo of the curb, signed by the car.
 You can now:
 - let an agent spend for you, up to an amount you signed
 - take bids from companies you never called
-- check every step afterwards, back to your own words
+- check every step you were let in to read, back to your own words
 
 One thing was agreed before the show: alice told the bank to trust what
 alice signs. How does a person set that up from a browser? The next guide,

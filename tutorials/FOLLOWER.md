@@ -35,8 +35,8 @@ peer. Bob will follow alice.
 > - **DID**: an identity's name. `did:web:alice.lan` is alice.
 > - **Record**: one typed thing somebody wrote, such as a note.
 > - **Repo**: all of one identity's records, in one signed tree.
-> - **Commit**: the signature on that tree after a change. Every create,
->   update and delete makes one.
+> - **Commit**: a signed statement of what that tree holds now. Every
+>   create, update and delete makes a new one.
 
 <!-- @demo glossary -->
 The rest of the guide's words, each one line. On the conductor's screen a

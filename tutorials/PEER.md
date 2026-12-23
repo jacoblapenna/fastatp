@@ -56,8 +56,8 @@ watch a part played there.
 > - **DID**: an identity's name. `did:web:alice.lan` is alice.
 > - **Record**: one typed thing somebody wrote, such as a note.
 > - **Repo**: all of one identity's records, in one signed tree.
-> - **Commit**: the signature on that tree after a change. Every create,
->   update and delete makes one.
+> - **Commit**: a signed statement of what that tree holds now. Every
+>   create, update and delete makes a new one.
 
 <!-- @demo glossary -->
 The rest of the guide's words, each one line. On the conductor's screen a
@@ -1003,9 +1003,9 @@ Two of these are secrets, and neither ever leaves the machine.
 `signing.key` is the pen, alice's signing key: it signs everything alice
 writes. `wg.key` is for alice's private tunnel, which comes in part 4.
 
-Every DID leads to one small file, its DID document. It says which public
-key checks that identity's signatures, and where to reach it. Bob reads
-alice's over the network, as any stranger could:
+A `did:web` name leads to one small file, its DID document. It says which
+public key checks that identity's signatures, and where to reach it. Bob
+reads alice's over the network, as any stranger could:
 
 <!-- @demo ask Bob has never spoken to alice. Where would bob look for the public key that checks alice's signatures? -->
 
@@ -1056,7 +1056,7 @@ ends does.<!-- @demo /terminal -->
 
 > 🔑 **Key concept: a did:web is a hostname you control.** `did:web:alice.lan`
 > means nothing more than "fetch `alice.lan/.well-known/did.json`". That one
-> file holds everything a stranger needs to check alice or reach it. The
+> file says which key checks alice's signatures and where to reach it. The
 > name is yours for as long as you control the hostname, so in production
 > it is a domain you own, served over HTTPS. Other kinds of DID exist: most
 > Bluesky accounts use `did:plc`, which doesn't depend on a domain. The

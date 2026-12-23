@@ -492,7 +492,7 @@ nothing kept on that device.
 > That last part is a vision. Geese doesn't build it.
 
 You can now:
-- sign up and log in without sending a password, a token or a key
+- sign up and log in without sending a password, a token or a private key
 - let a second device in with one record, and put it out by removing it
 - say what a host can do with your data, and what it can't
 

@@ -34,8 +34,8 @@ in.
 > - **DID**: an identity's name. `did:web:alice.lan` is alice.
 > - **Record**: one typed thing somebody wrote, such as a note.
 > - **Repo**: all of one identity's records, in one signed tree.
-> - **Commit**: the signature on that tree after a change. Every create,
->   update and delete makes one.
+> - **Commit**: a signed statement of what that tree holds now. Every
+>   create, update and delete makes a new one.
 
 <!-- @demo glossary -->
 The rest of the guide's words, each one line. On the conductor's screen a
@@ -99,7 +99,7 @@ dotted word shows its line when you hover it.
 > - **Gated repo**: what FastATP's code calls one: registered with
 >   `public=False`.
 > - **Doorman**: the check a private repo makes on every caller: whose
->   tunnel did this arrive through?
+>   tunnel did this arrive through, and does a record let it in?
 > - **Capability**: a signed record in the private repo that says who may
 >   read it. Writing one is admission; deleting it is eviction.
 
@@ -222,10 +222,10 @@ itself. So inside the tunnel, an address says who is calling.
 <!-- @demo ask Alice's kernel now lists bob. If the machine rebooted and lost that list, what would put it back? -->
 
 > 🔑 **Key concept: authorization in FastATP is declarative.** The records
-> would. Bob may read because there is a record for bob in the private repo:
-> no record, no way in. The kernel's list is a copy, worked out from those records, so
-> comparing the two puts a lost list back, or closes a tunnel no record
-> explains. FastATP ships that as `WireGuardReconciler`; this lab does it by
+> would put it back. Bob may read because there is a record for bob in the
+> private repo: no record, no way in. The kernel's list is a copy, worked
+> out from those records, so comparing the two restores a lost list, or
+> closes a tunnel no record explains. FastATP ships that as `WireGuardReconciler`; this lab does it by
 > hand, one step at a time, so you can watch. It also means the list of who
 > may read is signed, and that letting bob in for a day is one more field
 > on the record.
