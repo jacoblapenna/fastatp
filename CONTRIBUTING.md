@@ -112,14 +112,16 @@ tutorial that breaks when the library changes under it fails the gate like
 any other test. A pull request that adds a tutorial adds it to that job
 (`tutorials` in `.github/workflows/test.yml`) in the same change.
 
-Property tests run beside the suite and are not part of the merge gate. They
+Property tests run beside the suite, on releases and on `main`, never on a
+pull request. They
 live in `rust/props`, outside the workspace, and try the code that reads
 foreign bytes on inputs drawn at random: bytes that decode are the bytes
 the value encodes to, no reader panics, a proof with a block left out
 proves nothing else. Because the inputs are random, a run can fail on one
-push and pass on the next, so on a pull request the `properties` workflow
-reports and never blocks. A release is the exception: it runs them with
-everything else and publishes nothing while one fails. Run them with `cargo test` in `rust/props`, or
+push and pass on the next, so they are kept out of the merge gate and run
+where a person is watching: a release runs them with everything else and
+publishes nothing while one fails, and on `main` a red run is a report to
+read. Run them with `cargo test` in `rust/props`, or
 `PROPTEST_CASES=5000 cargo test` for a longer look. When one fails for a real reason, add the input it
 prints to the deterministic suite as an ordinary test, and fix it there.
 
