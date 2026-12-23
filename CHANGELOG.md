@@ -38,6 +38,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- An app on a private network can allow handles under `.internal`, `.alt`
+  or `.local`, which atproto refuses: `HandleResolver(allow_tlds=[...])`
+  and `Identity.pretty_document(allow_tlds=[...])` in Python, and a
+  `handle::HandlePolicy` given to `HandleResolver::policy` and
+  `DocumentBuilder::handle_policy` in Rust. The default is still atproto's,
+  and no other reserved name can be allowed. A document claiming such a
+  handle must never be announced to a public relay. See "A private network"
+  in docs/TOPOLOGIES.md.
 - An operator can allow plain HTTP on a private network it runs, for a
   follow by DID alone: `PeerApp(plain_http_hosts=[...])` (Rust
   `PeerAppBuilder::plain_http_hosts`). A followed peer's DID document may

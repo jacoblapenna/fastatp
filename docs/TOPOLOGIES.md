@@ -165,6 +165,46 @@ choice shows in its code. In Python that is
 `resolver=web_resolver`. In Rust, `resolver::default_resolver()` is the
 strict one, and `ContinuityResolver::new(..).strict(false)` opts out.
 
+## A private network: names that never reach the internet
+
+An enterprise network with its own DNS and certificate authority, or an
+air-gapped plant floor, names its hosts under top-level domains the
+internet never sees. `.internal` is the clearest, reserved for exactly
+this. Such a network runs FastATP as it is, with three choices made in
+the operator's code.
+
+- **Its own DNS and certificate authority.** A peer at
+  `did:web:peer.plant.internal` is minted like any other. Its document is
+  fetched over HTTPS, so the machines that resolve it have to trust the
+  network's own certificate authority. Rust's built-in `HttpFetch` checks
+  certificates against the machine's store, so the CA goes there. Python
+  checks them against its own bundle, so point `SSL_CERT_FILE` at a
+  bundle that holds the CA, or give the resolver a `client` that trusts
+  it (`httpx.AsyncClient(verify=ssl.create_default_context(cafile=...))`).
+  An operator's own `Fetch` (Rust) decides for itself. Handle lookups by
+  DNS ask the system's own resolvers, so they see the network's DNS.
+- **Handles under the private name, allowed by name.** atproto refuses a
+  handle under a reserved top-level domain, and so does FastATP by
+  default. An app whose peers resolve each other on the private network
+  allows the names it uses there, where its code shows it:
+  `HandleResolver(resolver, allow_tlds=["internal"])` and
+  `identity.pretty_document(handle="alice.plant.internal",
+  allow_tlds=["internal"])` in Python, and
+  `HandlePolicy::atproto().allow_tlds(["internal"])?` given to
+  `HandleResolver::policy` and `DocumentBuilder::handle_policy` in Rust.
+  Only `.internal`, `.alt` and `.local` can be allowed. `.local` is also
+  where most systems ask mDNS, so a name under it may never reach your
+  DNS server. `.onion` is another transport, `.arpa` is the DNS's own,
+  and `.example`, `.invalid` and `.localhost` name no network at all.
+- **Never announced to a public relay.** A handle under a private name
+  is invalid to atproto. A relay outside cannot resolve it, and would
+  refuse the account or show it as invalid. So a peer whose document
+  claims one never asks a public relay to crawl it. That is no loss: the
+  relay could not reach it either.
+
+Plain HTTP on such a network is a separate choice, the operator's too:
+see "On a private network, plain HTTP is the operator's to allow" above.
+
 ## What each shape shows to others
 
 Say this out loud when you design: **the shape decides what other peers

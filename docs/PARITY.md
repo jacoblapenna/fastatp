@@ -104,6 +104,7 @@ Python to Rust.
 | `Identity.peer(authorize=)` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
 | `Identity.peer(accept_algorithms=)` | none | Rust has no `Peer` object. A peer is its `Identity`, its `Repo` and a resolver, and checking a proof is the function `proof::verify`. |
 | `Identity.pretty_document` | `identity::Identity::pretty_document` |  |
+| `Identity.pretty_document(allow_tlds=)` | `did::DocumentBuilder::handle_policy` | On `Identity::document_builder`, given a `handle::HandlePolicy`. |
 | `Identity.pretty_document(handle=)` | `did::DocumentBuilder::handle` | On `Identity::document_builder`. |
 | `Identity.pretty_document(pds_endpoint=)` | `did::DocumentBuilder::pds_endpoint` |  |
 | `Identity.repo` | `identity::Identity::repo`, `identity::Identity::repo_mut` |  |
@@ -187,6 +188,7 @@ Python to Rust.
 | `HandleResolver(dns=)` | `handle::HandleResolver::dns` | Python asks the system's DNS (`fastatp.did.handle.system_txt`) unless given another lookup or `None`; Rust asks DNS only when given a `handle::TxtLookup`, and `handle::SystemDns` (the `http` feature) is the system's. |
 | `HandleResolver(client=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
 | `HandleResolver(timeout=)` | `resolver::HttpFetch::with_timeout` | Bounds the HTTPS request in both; a DNS lookup keeps to the system's resolver configuration. |
+| `HandleResolver(allow_tlds=)` | `handle::HandleResolver::policy` | Rust takes a `handle::HandlePolicy` (`HandlePolicy::atproto().allow_tlds(["internal"])?`); Python takes the names. Either refuses a name that is not `internal`, `alt` or `local`: Python raises `ValueError`, Rust returns `NotAPrivateTld`. |
 | `HandleResolver(host_policy=)` | `handle::HandleResolver::host_policy` |  |
 | `HandleResolver.aclose` | none | Nothing to close: it is released when dropped. |
 | `HandleResolver.lookup` | `handle::HandleResolver::lookup` |  |

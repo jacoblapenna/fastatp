@@ -409,6 +409,7 @@ pub struct DocumentBuilder {
     fragment: String,
     also_known_as: Vec<String>,
     handles: Vec<String>,
+    handle_policy: crate::handle::HandlePolicy,
     rotation_keys: Vec<String>,
     next_rotation_key_hashes: Vec<String>,
     pds_endpoint: Option<String>,
@@ -430,6 +431,7 @@ impl DocumentBuilder {
             fragment: "atproto".to_owned(),
             also_known_as: Vec::new(),
             handles: Vec::new(),
+            handle_policy: crate::handle::HandlePolicy::atproto(),
             rotation_keys: Vec::new(),
             next_rotation_key_hashes: Vec::new(),
             pds_endpoint: None,
@@ -461,6 +463,14 @@ impl DocumentBuilder {
     /// is not a handle, and writes it lower-cased.
     pub fn handle(mut self, handle: impl Into<String>) -> Self {
         self.handles.push(handle.into());
+        self
+    }
+
+    /// The rules [`handle`](Self::handle) is checked by: atproto's unless
+    /// given, and given only by an app whose peers resolve each other on a
+    /// private network ([`HandlePolicy`](crate::handle::HandlePolicy)).
+    pub fn handle_policy(mut self, policy: crate::handle::HandlePolicy) -> Self {
+        self.handle_policy = policy;
         self
     }
 
@@ -504,7 +514,9 @@ impl DocumentBuilder {
             .map_err(|e| ContinuityError::BadDocument(format!("DID document id: {e}")))?;
         let mut names = Vec::with_capacity(self.handles.len() + self.also_known_as.len());
         for handle in &self.handles {
-            let handle = crate::handle::normalize(handle)
+            let handle = self
+                .handle_policy
+                .normalize(handle)
                 .map_err(|e| ContinuityError::BadDocument(format!("alsoKnownAs: {e}")))?;
             names.push(format!("at://{handle}"));
         }

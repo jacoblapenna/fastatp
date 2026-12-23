@@ -291,3 +291,63 @@ async fn a_document_for_another_did_claims_nothing() {
     ));
     assert!(handles.handle_of(ALICE).await.is_err());
 }
+
+/// The one document it was given, for its own DID.
+struct One(Value);
+
+impl Resolver for One {
+    fn resolve<'a>(&'a self, _did: &'a str) -> BoxFuture<'a, Result<Value, ResolveError>> {
+        let document = self.0.clone();
+        Box::pin(async move { Ok(document) })
+    }
+}
+
+/// A private network's handle, under `.internal`, resolves both ways once
+/// the app allows it, and is refused as atproto refuses it until then.
+#[tokio::test]
+async fn a_handle_under_a_private_name_resolves_where_the_app_allows_it() {
+    use fastatp::did::DocumentBuilder;
+    use fastatp::handle::HandlePolicy;
+
+    const PEER: &str = "did:web:peer.plant.internal";
+    let multikey = "zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme";
+    let claim = || DocumentBuilder::with_multikey(PEER, multikey).handle("Alice.Plant.Internal");
+    assert!(claim().build().is_err());
+    let private = HandlePolicy::atproto().allow_tlds(["internal"]).unwrap();
+    let document = claim().handle_policy(private.clone()).build().unwrap();
+
+    let over_dns = || {
+        dns(&[(
+            "_atproto.alice.plant.internal",
+            "did=did:web:peer.plant.internal",
+        )])
+    };
+    let over_https = || {
+        web(&[(
+            "https://alice.plant.internal/.well-known/atproto-did",
+            200,
+            PEER,
+        )])
+    };
+    let handles = HandleResolver::new(One(document.clone()), web(&[]))
+        .dns(over_dns())
+        .policy(private.clone());
+    assert_eq!(handles.resolve("alice.plant.internal").await.unwrap(), PEER);
+    assert_eq!(
+        handles.handle_of(PEER).await.unwrap().as_deref(),
+        Some("alice.plant.internal")
+    );
+    let handles = HandleResolver::new(One(document.clone()), over_https()).policy(private);
+    assert_eq!(handles.resolve("alice.plant.internal").await.unwrap(), PEER);
+
+    // with atproto's rules, nothing is asked of DNS or HTTPS
+    let fetch = over_https();
+    let lookup = over_dns();
+    let atproto = HandleResolver::new(One(document), fetch.clone()).dns(lookup.clone());
+    assert!(matches!(
+        atproto.resolve("alice.plant.internal").await.unwrap_err(),
+        HandleError::Refused(Refusal::DisallowedTld { .. })
+    ));
+    assert!(fetch.asked.lock().unwrap().is_empty());
+    assert!(lookup.asked.lock().unwrap().is_empty());
+}
