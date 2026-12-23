@@ -57,10 +57,10 @@ all of `test.yml` and the property tests (`properties.yml`) from
 until every job in both has passed. No test job is skipped on a release. The
 property tests draw random inputs, so they never run on a pull request,
 whose gate is deterministic; a release has a maintainer's approval, which is
-where a random find belongs. A failure only `main`
-or an rc tag finds is fixed in a normal pull request. A red `main` is never released: between
-releases its version says dev, and the commit a release tags publishes
-nothing until the whole suite passes on it.
+where a random find belongs. A failure found only on
+`main` or an rc tag is fixed in a normal pull request. A red `main` is never
+released: between releases its version says dev, and the commit a release
+tags publishes nothing until the whole suite passes on it.
 
 ## In CI: every test must run somewhere
 
