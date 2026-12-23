@@ -248,3 +248,38 @@ async def test_an_identity_claims_its_handle_first_in_its_document() -> None:
     assert named.also_known_as == ["at://alice.com", *plain.also_known_as]
     with pytest.raises(HandleError):
         identity.pretty_document(handle="alice.local")
+
+
+async def test_a_handle_under_a_private_name_resolves_where_the_app_allows_it() -> None:
+    peer = "did:web:peer.plant.internal"
+    identity = await Identity.bootstrap(domain="peer.plant.internal", ephemeral_ok=True)
+    with pytest.raises(HandleError, match="may allow it"):
+        identity.pretty_document(handle="alice.plant.internal")
+    document = identity.pretty_document(handle="Alice.Plant.Internal", allow_tlds=["internal"])
+    assert document.also_known_as[0] == "at://alice.plant.internal"
+
+    async def resolve(did: str) -> DIDDocument | None:
+        return document if did == peer else None
+
+    over_dns = Dns({"_atproto.alice.plant.internal": [f"did={peer}"]})
+    client, _ = web({})
+    handles = HandleResolver(resolve, dns=over_dns, client=client, allow_tlds=["internal"])
+    assert await handles.resolve("alice.plant.internal") == peer
+    assert await handles.handle_of(peer) == "alice.plant.internal"
+    client, _ = web({"https://alice.plant.internal/.well-known/atproto-did": (200, peer)})
+    handles = HandleResolver(resolve, dns=None, client=client, allow_tlds=[".internal"])
+    assert await handles.resolve("alice.plant.internal") == peer
+
+    # with atproto's rules, nothing is asked of DNS or HTTPS
+    dns, (client, asked) = Dns(), web({})
+    with pytest.raises(HandleError):
+        await HandleResolver(resolve, dns=dns, client=client).resolve("alice.plant.internal")
+    assert dns.asked == [] and asked == []
+    # and only the names a private network uses can be allowed
+    for tld in ["onion", "localhost", "com"]:
+        with pytest.raises(ValueError, match="cannot be allowed"):
+            HandleResolver(resolve, allow_tlds=[tld])
+        with pytest.raises(ValueError, match="cannot be allowed"):
+            identity.pretty_document(handle="alice.plant.internal", allow_tlds=[tld])
+        with pytest.raises(ValueError, match="cannot be allowed"):
+            identity.pretty_document(allow_tlds=[tld])

@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
@@ -567,6 +568,27 @@ def language_tabs(body: str, url: str) -> str:
     return PAIR.sub(tabs, body)
 
 
+def leaves_site(href: str) -> bool:
+    """A link to somewhere other than this site (GitHub included)."""
+    where = urllib.parse.urlsplit(html.unescape(href))
+    return (
+        where.scheme in ("http", "https", "")
+        and bool(where.netloc)
+        and (where.hostname != urllib.parse.urlsplit(SITE).hostname)
+    )
+
+
+ANCHOR = re.compile(r'<a href="([^"]*)"(?![^>]*\btarget=)')
+
+
+def new_tabs(body: str) -> str:
+    """Open every link that leaves the site in a new tab, the page's own
+    markup and the markdown's alike, so a reader keeps their place."""
+    return ANCHOR.sub(
+        lambda m: m[0] + ' target="_blank" rel="noopener"' if leaves_site(m[1]) else m[0], body
+    )
+
+
 def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
     # a docstring is text, never markup: `<did>` in one must show, not vanish
     md = MarkdownIt("commonmark", {"html": not page.generated})
@@ -616,6 +638,8 @@ def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
     page.ids.update(f"sn-{n}" for n in range(1, page.notes + 1))
     page.ids.update(f"sn-ref-{n}" for n in range(1, page.notes + 1))
     page.body = language_tabs(md.renderer.render(tokens, md.options, {}), page.url)
+    if page.url.startswith("/essays/"):  # an essay keeps its place: what it cites opens beside it
+        page.body = new_tabs(page.body)
     page.title = page.title or title or page.src
     page.description = page.description or clip(description)
     return link
@@ -1126,6 +1150,10 @@ DESCRIPTIONS = {
     "/resources/no-labels/": (
         "How to read a Lean theorem, and what the proofs behind The switch with no labels "
         "say about any number of switches and any number of wells."
+    ),
+    "/essays/atproto-for-agents/": (
+        "Why are we signing a token when we can just sign the thing? Agents on atproto "
+        "can hold their own key, sign their own records, and never log in."
     ),
     "/essays/local-cud-not-remote-crud/": (
         "FastATP flips CRUD: create, update and delete stay local and signed by a key that "
