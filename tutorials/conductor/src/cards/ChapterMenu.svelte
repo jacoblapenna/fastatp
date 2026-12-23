@@ -98,6 +98,8 @@
     padding: 20px 22px; border-radius: 14px; border: 1px solid var(--color-border);
     background: var(--color-surface); color: var(--color-text); transition: border-color 0.3s, box-shadow 0.3s;
   }
+  .card:only-child { max-width: 560px; align-self: start; } /* a guide of one chapter: a card, not a wall */
+  .card:only-child .concepts { margin-top: 12px; }
   .card:hover:not(:disabled) { border-color: var(--color-primary); box-shadow: 0 0 0 1px var(--color-primary); }
   .card:disabled { cursor: default; opacity: 0.7; }
   .card.now { border-color: var(--color-highlight); box-shadow: 0 0 0 1px var(--color-highlight); }
