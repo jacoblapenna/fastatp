@@ -1,9 +1,12 @@
 # Property tests on the code that reads bytes someone else wrote
-# (rust/props). They draw their inputs at random, so this workflow is kept
-# apart from test.yml on purpose: it is not a merge gate and must never be
-# made a required check. A red run here is a report to read, not a verdict.
-# When it finds something real, the input it prints becomes an ordinary test
-# in the deterministic suite, and the fix is gated there.
+# (rust/props). They draw their inputs at random, so they run where a
+# person is watching: on a release, which a maintainer approves before it
+# publishes, and which does not publish while any property fails
+# (release.yml calls this workflow). On main a red run is a report to read.
+# A pull request never runs them: its gate is deterministic. When one finds
+# something real, the input it prints becomes an ordinary test in the
+# deterministic suite, and the fix is gated there.
+#
 #
 # Inputs are pinned as in test.yml: actions by commit SHA, the Rust toolchain
 # by rust-toolchain.toml, the crates by rust/props/Cargo.lock.
@@ -12,19 +15,21 @@ name: properties
 on:
   push:
     branches: [main]
-  pull_request:
+  workflow_call:
 
 # the job checks the code out and runs cargo: it needs nothing else
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # named here, not from github.workflow: release.yml runs this workflow
+  # beside another, and there both would carry the caller's name
+  group: properties-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   properties:
-    name: property tests (not a gate)
+    name: property tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
