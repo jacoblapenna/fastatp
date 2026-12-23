@@ -206,6 +206,11 @@ in November 2026.
 | [SPIFFE](https://spiffe.io/docs/latest/spiffe-about/overview/) | Identity for workloads, with no shared secrets | A SPIFFE identity is issued by a trust domain's server once it has attested the workload; a FastATP peer makes its own key, and no authority issues anything | Your workloads live inside one organization that already runs the platform |
 | [Secure Scuttlebutt](https://ssbc.github.io/scuttlebutt-protocol-guide/) | A signed log per identity, replicated between peers | A Scuttlebutt feed is append-only, and nothing in it can be deleted or changed; a FastATP repo holds the present state, so deleting a record is how access is revoked | You want a log that works offline and never forgets |
 
+atproto's own private data, **spaces**, shipped to the live network in
+December 2026. [`docs/SPACES.md`](https://github.com/jacoblapenna/fastatp/blob/main/docs/SPACES.md)
+puts spaces and FastATP's gated repos side by side: who can read, where
+records live, what a reader can prove, and how access is taken back.
+
 ## Strict by default: a peer talks to FastATP identities
 
 A FastATP peer checks every identity it meets against that identity's
