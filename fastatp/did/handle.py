@@ -19,7 +19,7 @@ the Rust crate's ``handle::HandleResolver``.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 
 import dns.asyncresolver
 import dns.exception
@@ -86,6 +86,12 @@ class HandleResolver:
     name points at, which can be anywhere, a private one included: refuse
     names with it, and keep the GET from private addresses at the network
     if it matters.
+
+    ``allow_tlds`` names reserved top-level domains to allow for handles,
+    which atproto refuses: only ``internal``, ``alt`` and ``local``, for
+    peers that resolve each other on a private network. Such a handle is
+    invalid to atproto, so a document claiming one must never be announced
+    to a public relay. Any other raises ``ValueError``.
     """
 
     def __init__(
@@ -96,7 +102,9 @@ class HandleResolver:
         client: httpx.AsyncClient | None = None,
         timeout: float = 10.0,
         host_policy: Callable[[str], bool] | None = None,
+        allow_tlds: Iterable[str] = (),
     ) -> None:
+        self._allow_tlds = _core.handle_allow_tlds(list(allow_tlds))
         self._resolver = resolver
         self._dns = dns
         self._client = client
@@ -132,7 +140,7 @@ class HandleResolver:
         """The DID the domain names for ``handle``, before the DID's
         document is asked: half the check. Use :meth:`resolve` unless you
         mean to do the other half yourself."""
-        handle = _core.handle_normalize(handle)
+        handle = _core.handle_normalize(handle, self._allow_tlds)
         tried: list[str] = []
         unreachable = False
         if self._dns is not None:
@@ -175,7 +183,7 @@ class HandleResolver:
     async def resolve(self, handle: str) -> str:
         """The DID ``handle`` stands for: the one the domain names, and only
         if that DID's document claims the handle back."""
-        handle = _core.handle_normalize(handle)
+        handle = _core.handle_normalize(handle, self._allow_tlds)
         did = await self.lookup(handle)
         document_id, also_known_as = await self._document(did)
         _core.handle_check_claim(document_id, also_known_as, handle, did)
