@@ -1133,6 +1133,10 @@ DESCRIPTIONS = {
         "FastATP beside MCP and A2A, the atproto SDK, and its nearest neighbors (Urbit, UCAN, "
         "DIDComm, Nostr, SPIFFE, Scuttlebutt): where each differs and when the other fits."
     ),
+    "/atproto-agents/": (
+        "Build atproto AI agents that sign their own records, with no OAuth, app password or "
+        "login: each agent is its own atproto peer, compared with agents on a hosted PDS."
+    ),
     "/philosophy/": "The seven tenets FastATP is held to, and what each one forbids.",
     "/tutorials/": (
         "The guides in order, and how to watch one played on your own machine in Docker."
