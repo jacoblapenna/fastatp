@@ -331,7 +331,7 @@ Eve's handshakes are dropped, eve's pings vanish, and the channel does not
 exist on eve's network. Eve can work out that alice runs a private side,
 because alice's DID document publishes the tunnel's key and where to
 send to it (the address inside is worked out from the key), but
-cannot learn which repo is behind it or what it says. Nothing about this
+cannot read the repo behind it. Nothing about this
 depends on eve behaving; eve can send anything at all to
 alice's port 51820 and the kernel discards it before any of alice's code
 runs.
