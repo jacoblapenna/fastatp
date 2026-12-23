@@ -579,3 +579,13 @@ def test_an_essay_opens_what_it_cites_in_a_new_tab(tmp_path: Path) -> None:
     doc = site.Page("/t/", "", "", source, src="website/pages/t.md")
     assert not site.render(doc, site.source_pages(), tmp_path).errors
     assert "_blank" not in doc.body
+
+
+def test_the_agents_page_is_linked_from_the_front_and_the_tutorials(
+    built: tuple[Path, list],
+) -> None:
+    out, _ = built
+    for page in ("index.html", "tutorials/index.html"):
+        assert 'href="/atproto-agents/"' in (out / page).read_text(), page
+    agents = (out / "atproto-agents/index.html").read_text()
+    assert "<title>Build atproto agents that sign their own records" in agents

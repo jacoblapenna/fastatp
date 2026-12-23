@@ -33,5 +33,9 @@ removes everything when you are done.
 
 <!-- guides -->
 
+Hoot is tool calling the way agents do it, with every step a signed record.
+[Build atproto agents that sign their own records](atproto-agents.md) says
+what that means for an agent, and how it compares with agents that log in.
+
 [How the tutorials run](../../tutorials/README.md), every way to play
 them, and how to write one.
