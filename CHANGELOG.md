@@ -334,6 +334,23 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- On Python 3.11, letting a follow go (`unfollow`, `aclose`) could hang
+  for ever: `WebSocketFrameSource` waited with `asyncio.wait_for`, which on
+  3.11 loses a cancel that lands just as a frame arrives, so the follow
+  read on. It waits with `asyncio.timeout` now.
+- A new follow reads what the repo already holds. `PeerApp.follow` (Rust
+  `PeerApp::follow`) with no cursor and no saved copy subscribed and then
+  waited: a record written before the follow began reached no handler and
+  no `mirror()` until the producer wrote again, so a follow of a repo that
+  stayed quiet held nothing. Now the follow fetches the repo once the
+  subscription is open, takes it into `mirror()`, and queues its records
+  for the handlers as the stream's are (the same shedding and dedupe),
+  before it reads the stream. A follow from a cursor or a saved copy is unchanged. A
+  frame source says whether it starts at the live tail with the new
+  `FrameSource.starts_live` (Rust `FrameSource::starts_live`), which
+  `WebSocketFrameSource` (Rust `WebSocketSource`) answers true for when it
+  was given no cursor; a source of your own starts from where it says, as
+  before.
 - `ContinuityResolver` and what `chain()` returns had no `aclose()`, so
   the HTTP client of the resolver they wrap could not be closed through
   them. Both pass `aclose()` on now, as they pass on `invalidate()`.

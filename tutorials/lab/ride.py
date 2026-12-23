@@ -457,9 +457,9 @@ async def keep_following(app: PeerApp, did: str, at: str) -> None:
     said = ""
     while True:
         try:
-            # start_cursor=0: from the repo's first commit, so a repo that
-            # went quiet before this agent got in is still read whole
-            await app.follow(did, firehose_url=firehose(did, at), start_cursor=0)
+            # a new follow fetches the repo first, so a repo that went quiet
+            # before this agent got in is still read whole
+            await app.follow(did, firehose_url=firehose(did, at))
         except Exception as e:
             if repr(e) != said:  # once per kind of trouble, so a follow that waits is not silent
                 said = repr(e)

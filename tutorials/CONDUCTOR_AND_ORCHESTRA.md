@@ -453,8 +453,12 @@ async def follow_the_conductor(app: PeerApp) -> None:
     firehose += f"?did={quote(CONDUCTOR, safe='')}"
     while True:
         try:
-            # start_cursor=0: from the conductor's first commit, so a member
-            # that starts late still reads every Play written before it
+            # start_cursor=0 replays the conductor's stream from its first
+            # commit, so a member that starts late hears every Play in the
+            # order it was written, while the conductor still holds its stream
+            # from there (the lab's does). With no cursor, or one the conductor
+            # no longer has, the follow fetches the repo whole, which says
+            # what it holds, not in what order
             await app.follow(CONDUCTOR, firehose_url=firehose, start_cursor=0)
         except Exception as e:
             print(f"[{peer.domain}] no conductor yet ({e!r}); trying again")
