@@ -37,6 +37,23 @@ prerequisites and run them all. Here is what each needs.
 Build the WASM bundle and install `wireguard-tools` + Go, and the full suite
 runs with nothing skipped (the kernel-netns case still needs `sudo`).
 
+## In CI: what a pull request runs
+
+Every pull request runs everything that checks behaviour: the Python suite,
+the browser peer, the interop oracles, WireGuard, and every guide played end
+to end. To keep a run short, it leaves out what `main` and the tags run anyway:
+
+| Job | On a pull request | On `main` and every `v*` tag |
+| --- | --- | --- |
+| python | 3.11 and 3.15, the oldest and the newest | 3.11 to 3.15 |
+| wheel, ARM wheels, plain pip install | only when it changes how the package builds (`pyproject.toml`, `uv.lock`, a `Cargo` file, the toolchain, the build scripts, the workflows) | always |
+| rust | only when it changes something the job reads (`rust/`, the toolchain, `tests/vectors/`, `tests/lexicon_cases/`, the workflow) | always |
+
+The `what changed` job decides, from the pull request's diff, and `all tests
+ran` fails if a job was skipped that it did not let off. A failure only `main`
+or an rc tag finds is fixed in a normal pull request; `main` is never
+released red, and its version says dev or rc until a release.
+
 ## In CI: every test must run somewhere
 
 Each CI job skips some tests on purpose: the Python version matrix has no

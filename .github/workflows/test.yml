@@ -17,6 +17,9 @@ name: test
 on:
   push:
     branches: [main]
+    # an rc tag runs everything, as main does; release.yml builds and
+    # publishes from the same tag
+    tags: ["v*"]
   pull_request:
 
 permissions: read-all
@@ -35,13 +38,52 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    # What a pull request touched, for the jobs that need not run on every
+    # one. Everything that checks behaviour (the Python suite, the browser
+    # peer, the oracles, WireGuard, every guide) runs on every pull request.
+    # What only checks that the package builds and installs (the wheels, ARM,
+    # plain pip) runs on main, on every tag (an rc tag is where a release
+    # first has to build) and on a pull request that changes how it builds.
+    # The rust job runs when something it reads changed. Off a pull request,
+    # both flags are true and everything runs.
+    name: what changed
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.diff.outputs.build }}
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"; echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git diff --name-only "$BASE"...HEAD > "$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
+          # how the package builds: manifests, locks, toolchain, build scripts, workflows
+          build='^(pyproject\.toml|uv\.lock|rust-toolchain\.toml|(.*/)?Cargo\.(toml|lock)|scripts/(build-|test-wheel|test-arm-wheels|install-wasm-tools|wasm-tools\.env|ci-arm32-emulator|set_version)|\.github/workflows/(test|release)\.yml$)'
+          # what the rust job reads: the workspace, its toolchain, the shared vectors
+          rust='^(rust/|rust-toolchain\.toml$|tests/(vectors|lexicon_cases)/|\.github/workflows/test\.yml$)'
+          grep -qE "$build" "$RUNNER_TEMP/changed" && echo "build=true" >> "$GITHUB_OUTPUT" || echo "build=false" >> "$GITHUB_OUTPUT"
+          grep -qE "$rust" "$RUNNER_TEMP/changed" && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
   python:
     name: python ${{ matrix.python }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        # a pull request runs the oldest and the newest supported Python;
+        # main and every tag run all five
+        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.11", "3.15"]' || '["3.11", "3.12", "3.13", "3.14", "3.15"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,6 +127,8 @@ jobs:
     # install does, the build backend included. That is safe because the job
     # can change nothing: a read-only token, no secrets, no cache, no artifacts.
     name: plain pip install
+    needs: changes
+    if: ${{ needs.changes.outputs.build == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -112,9 +156,12 @@ jobs:
     # (scripts/build-wheel.sh), then tested as installed: the suite runs from
     # a copy of the repository with no fastatp/ folder, so it can only import
     # the wheel. One abi3 wheel must serve every supported Python, so it runs
-    # on the oldest and the newest. A pull request builds this one platform;
-    # a release builds them all (release.yml).
+    # on the oldest and the newest. It builds this one platform, on main,
+    # on tags and when `changes` says the build changed; a release builds
+    # them all (release.yml).
     name: wheel (manylinux x86_64, tested as installed)
+    needs: changes
+    if: ${{ needs.changes.outputs.build == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,6 +199,8 @@ jobs:
     # The three ARM Linux wheels, cross-compiled on x86_64 the way the
     # release builds them, for the next job to run on an ARM machine.
     name: wheels (ARM Linux, cross-compiled)
+    needs: changes
+    if: ${{ needs.changes.outputs.build == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -216,6 +265,8 @@ jobs:
     # the Rust core (ADR 0005), the fastatp crate built on it, and
     # the browser peer bindings built from it
     name: rust
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -226,6 +277,10 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install --no-self-update && rustc --version
+      - name: Keep compiled dependencies between runs (keyed on Cargo.lock and the toolchain)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
@@ -561,6 +616,7 @@ jobs:
     # does not load on ARM, a failing cargo test). A new job goes in this
     # list, or nothing stops a pull request that breaks it from merging.
     needs:
+      - changes
       - python
       - browser-peer
       - interop-oracles
@@ -590,9 +646,16 @@ jobs:
       - name: Every Python test passed in at least one job
         run: uv run --no-project python scripts/check_all_tests_ran.py "$RUNNER_TEMP/junit" tests
       - name: Every job succeeded
-        # after the coverage check, so a failed run still reports what never ran
+        # after the coverage check, so a failed run still reports what never ran.
+        # Only the jobs `changes` gates may be skipped, and only when it said so.
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "test job results: $RESULTS"
-          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key) \(.value.result)"'
+          echo "$NEEDS" | jq -e '
+            .changes.outputs as $c
+            | to_entries | all(
+                .value.result == "success"
+                or (.value.result == "skipped"
+                    and ((.key | IN("pip-install", "wheel", "arm-wheels-build", "arm-wheels")) and $c.build == "false"
+                         or .key == "rust" and $c.rust == "false")))' > /dev/null
