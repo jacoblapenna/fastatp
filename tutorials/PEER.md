@@ -791,7 +791,8 @@ async def fetch() -> None:
     if save_to:
         # Keep the proof and the very document it was just checked under, so
         # the proof can be checked again later without asking anyone anything.
-        document = used[did]
+        # (A did:key is its own document, so the check asked no one for it.)
+        document = used.get(did) or await resolve(did)
         kept = {
             "did": did,
             "path": f"{collection}/{rkey}",
