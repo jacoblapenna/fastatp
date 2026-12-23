@@ -24,9 +24,13 @@ does it.
 - **A repo, read by software that does not know FastATP.** An unmodified
   third-party package built on the `atproto` Python SDK reads a repo that
   FastATP exported. [The test](../../tests/test_sensorthings_interop.py).
-- **A second implementation.** The wire-format core is written twice, in
-  Python and in Rust, and the browser peer is built from the Rust one.
-  [The crates](../../rust/crates).
+- **Python against Rust.** A Python peer and a Rust peer follow each
+  other and check each other's signed records, and a capability signed in
+  one language opens the other's door. Both run one core, written once in
+  Rust ([ADR 0005](../../docs/decisions/0005-rust-core-two-front-ends.md)),
+  as the browser peer does, so this tests the two front ends, not a second
+  codec: the independent codec is `libipld`, above.
+  [The test](../../tests/test_cross_app.py).
 - **Access control, on a real tunnel.** Granting and revoking a capability
   opens and closes a real WireGuard tunnel between network namespaces.
   [The test](../../tests/test_wireguard_netns.py).

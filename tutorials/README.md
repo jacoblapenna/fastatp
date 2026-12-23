@@ -2,7 +2,9 @@
 
 Hands-on guides that run end to end on your computer, against the fastatp
 in this repository. They are a series: each one builds on the one before it
-and ends by pointing at the next, and they arrive one at a time.
+and ends by pointing at the next, and they arrive one at a time. Every
+pull request plays every guide in CI, so a guide breaks in the same change
+as the code it teaches.
 
 The guides are in Python because it is the easier language to learn from,
 not because FastATP needs it. The library is Rust underneath and is a Rust
@@ -18,13 +20,13 @@ what happened on the machines.
 
 | # | Guide | What it shows | Status |
 | --- | --- | --- | --- |
-| 1 | [GETTING_STARTED.md](GETTING_STARTED.md) | Three sovereign peers on a private LAN, in five parts: signed records, verified following, a replaced signing key, a private channel behind a real WireGuard tunnel | runs |
+| 1 | [GETTING_STARTED.md](GETTING_STARTED.md) | Three sovereign peers on a private LAN, in five parts: a PDS on each machine, signed records, verified following, a replaced signing key, a private channel behind a real WireGuard tunnel | runs |
 | 1.1 | [PEER.md](PEER.md) | A sovereign peer: alice mints an identity and publishes one signed record, and bob checks it from another machine and catches a changed byte | runs |
 | 1.2 | [FOLLOWER.md](FOLLOWER.md) | A verified follower: bob follows alice's repo commit by commit and answers from bob's own, through a delete and a reboot | runs |
 | 1.3 | [ROTATION.md](ROTATION.md) | A new pen: alice replaces the signing key with a rotation key a person kept as 24 words, and stays the same identity | runs |
 | 1.4 | [PRIVATE.md](PRIVATE.md) | The private side: a second repo nobody on the LAN can tell is there, and a tunnel that answers nobody | runs |
 | 1.5 | [ADMISSION.md](ADMISSION.md) | Admission and eviction: one signed record opens a real WireGuard tunnel for bob, eve gets nothing, and bob is evicted mid-session | runs |
-| 2 | [CONDUCTOR_AND_ORCHESTRA.md](CONDUCTOR_AND_ORCHESTRA.md) | The engine that plays guide 1, taken apart, then put to work: a conductor orchestrates three machines with signed records, from one note to a tune | runs |
+| 2 | [CONDUCTOR_AND_ORCHESTRA.md](CONDUCTOR_AND_ORCHESTRA.md) | The engine that plays guide 1, taken apart, then put to work: a conductor orchestrates three machines with signed records, from one note to a tune, and nobody holds a connection open for a task | runs |
 | 3 | [HOOT.md](HOOT.md) | Tool calling as signed records: an agent drops one request, two ride companies bid sealed from each other, a bank holds and pays, a car drives, and alice checks every step back to alice's own words | runs |
 | 4 | [GEESE.md](GEESE.md) | A person reaching an app from a browser tab with no secret on the wire: sign up, log in, and let a second device in and out, while the app keeps the account without holding its key | runs |
 
@@ -85,7 +87,9 @@ lab's scripts, or one of the peer's routes, that file opens beside the
 machine, at the handler. Key concepts stop the show until **Got it**,
 which is also Next. **Back** shows an earlier caption or concept again; the
 machines stay where they are, because every step really ran. The page is
-the only thing published to your computer, on `127.0.0.1` only.
+the only thing published to your computer, on `127.0.0.1` only. The
+engine playing the show is FastATP too: the score, the code and the
+pictures are records and blobs in the conductor's own repo.
 
 **Play it headless.** The same show with nobody watching, reported step by
 step, exit 0 when the whole guide played. This is what a coding agent runs
