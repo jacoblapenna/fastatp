@@ -114,10 +114,12 @@ shows the words of the next rotation key once, and then makes the change.
 """Give this machine's identity a new pen: python rotate.py <domain>
 
 The pen is the signing key in <domain>/signing.key. If that file may have been
-copied, or the disk it was on is gone, this replaces it, and the identity
-stays the same one: same DID, same records, same twin. The only thing that can
-authorize it is the rotation key, which is not on this machine. You give it
-here as its 24 words: typed when asked, or piped in.
+copied, this replaces it, and the identity stays the same one: same DID, same
+records, same twin. The only thing that can authorize it is the rotation key,
+which is not on this machine. You give it here as its 24 words: typed when
+asked, or piped in. (If the disk the pen was on is gone, this script cannot
+help: examples/hygiene/recover.py turns the page with Identity.recover(),
+which needs no old pen.)
 
 A rotation key works once. So this script makes the next one first, shows
 its words, and only then turns the page.
@@ -133,16 +135,19 @@ from words import from_words, to_words
 from fastatp import Identity
 from fastatp.crypto import ROTATION_ALGORITHM, generate_key, load_key, private_key_bytes
 from fastatp.did.continuity import rotation_key_hash
+from fastatp.exceptions import IdentityError
 
 domain = sys.argv[1]
 
 
 async def main() -> None:
-    if not (Path(domain) / "identity.json").exists():
-        # bootstrap() mints an identity where it finds none. Rotating is for
-        # one that exists, so stop here instead of making a new one by mistake.
-        sys.exit(f"there is no identity in ./{domain}/ to rotate")
-    identity = await Identity.bootstrap(state_dir=Path(domain))
+    try:
+        # load() opens the identity in ./<domain>/ and never mints one, so a
+        # typo here stops instead of making a new identity by mistake. Its
+        # refusal says why: no identity there, or one it cannot open.
+        identity = await Identity.load(state_dir=Path(domain))
+    except IdentityError as why:
+        sys.exit(f"refused, and nothing changed: {why}")
     if identity.chain is None:
         sys.exit(f"{identity.did} is a did:key: its name is its key, so nothing rotates")
 
@@ -212,13 +217,11 @@ peer serves today is the one on the newest page. Then it prints the pages.
 import asyncio
 import sys
 
-import httpx
-from dids import resolver
+import dids
 
 from fastatp import ContinuityResolver
 from fastatp.crypto import decode_did_key
 from fastatp.did.continuity import ContinuityChain, rotation_key_hash
-from fastatp.did.resolver import did_web_url
 from fastatp.exceptions import DIDError
 
 did = sys.argv[1]
@@ -226,28 +229,19 @@ fetched: dict = {}  # the chain as it was served, kept so it can be printed afte
 
 
 async def fetch_chain(twin: str) -> dict | None:
-    # did:web:alice.lan:<slug> is the document at alice.lan/<slug>/did.json,
-    # and the chain sits beside it. Plain http, like dids.py and for the same
-    # reason: this LAN has no certificate authority.
-    beside = did_web_url(twin).replace("https://", "http://").removesuffix("did.json")
-    try:
-        async with httpx.AsyncClient(timeout=5) as http:
-            response = await http.get(beside + "chain.json")
-    except httpx.HTTPError as down:
-        raise DIDError(f"no answer from {beside}chain.json: {down}") from None
-    if response.status_code == 404:
-        return None  # no chain there: strict=True, below, refuses a DID without one
-    if response.status_code != 200:
-        raise DIDError(f"{beside}chain.json answered {response.status_code}")
-    fetched.update(response.json())
-    return fetched
+    # The same fetch every script in the lab makes (dids.py), keeping a copy
+    # of what came back so it can be printed after the check.
+    served = await dids.fetch_chain(twin)
+    if served is not None:
+        fetched.update(served)
+    return served
 
 
 async def main() -> None:
-    # ContinuityResolver wraps the resolver every other script here uses. It
-    # resolves the DID the same way, and then refuses the document unless the
-    # chain proves the pen in it. strict=True also refuses a DID with no chain.
-    check = ContinuityResolver(resolver(), strict=True, chain_fetch=fetch_chain)
+    # The check every script in the lab makes, spelled out: resolve the DID
+    # document, then refuse it unless the chain proves the pen in it. A DID
+    # with no chain at all is refused too.
+    check = ContinuityResolver(dids.documents(), chain_fetch=fetch_chain)
     try:
         document = await check(did)
     except DIDError as wrong:
@@ -569,8 +563,8 @@ anyone holds to it still points at it.
 > was alice's to make. A reader who checks the chain accepts the new pen
 > without being told. A reader who does not check it, and plain atproto
 > readers do not, trusts whatever the domain serves, which is why the chain
-> is worth checking. The lab's other scripts use the plain resolver;
-> `chain.py` is the one that checks.
+> is worth checking. Every script in this lab checks it, as a default
+> FastATP peer does; `chain.py` is the one that prints it.
 
 <!-- @demo point bob.terminal -->
 

@@ -549,7 +549,7 @@ None of this is free, and the price is worth stating plainly:
 | The LAN: routed IP between machines, DNS for `*.lan` | A private bridge inside Docker, not your office network |
 | WireGuard: kernel interfaces, real handshakes, cryptokey routing | Nothing |
 | Admission and eviction changing the kernel's peer list | Nothing |
-| DID documents fetched over the network by `WebResolver` | Fetched over `http`, because there is no CA on this LAN |
+| `did:web` documents and key histories fetched over the network, and checked by `ContinuityResolver` (a `did:key` document is made from its name, with no fetch) | Fetched over `http`, because there is no CA on this LAN |
 | A gated channel behind the doorman, with its capability records | Its key and records live in memory, so a reboot makes a new channel and forgets every admission |
 | The tap: a passive observer of every frame on the LAN | Nothing; an ISP or a shared Wi-Fi sees exactly this |
 
@@ -585,7 +585,7 @@ addresses are.
 | `follow.py` | What a relay does to you, and what your browser does to everyone you follow. |
 | `tail.py` | Roughly what Jetstream shows you: the wire, unverified. |
 | `verify.py` | Anyone, anywhere, checking one of your records against your DID document. |
-| The gated channel, through `wg0` | Agent-to-agent and private workflows. Never announced to a relay. |
+| The gated channel, through `wg0` | Agent-to-agent and private workflows. Never announced to a relay. The nearest thing on atproto is a permissioned space, also never on the firehose, but kept by hosts that check credentials, not reached through a tunnel. |
 | `com.example.tutorial.note` | `app.bsky.feed.post`, which is just another lexicon in your repo. |
 
 ## Things to try before moving on

@@ -168,20 +168,25 @@ will see it refuse a record in "Things to try"<!-- @demo /terminal -->.
 ### `dids.py`: how this LAN resolves did:web
 
 `dids.py` is how every script on this LAN turns a `did:web` into its
-document: the shipped resolver, handed a plain-`http` client because the
-lab has no certificate authority.
+document: the shipped resolvers, handed a plain-`http` client because the
+lab has no certificate authority. They check the identity's key history
+too, as a default FastATP peer does.
 
 ```python
 """did:web resolution on this LAN.
 
-Production verifiers fetch https://<domain>/.well-known/did.json. This LAN has
-no certificate authority, so the same WebResolver is handed an HTTP client that
-speaks plain http to the same URL. That is the only stand-in in this lab.
+Production verifiers fetch https://<domain>/.well-known/did.json, and a default
+FastATP peer then checks the key history (the chain) the identity serves beside
+it. This LAN has no certificate authority, so the same resolvers are handed an
+HTTP client that speaks plain http to the same URLs. That is the only stand-in
+in this lab: every script here checks chains, as a default peer does.
 """
 
 import httpx
 
-from fastatp import WebResolver
+from fastatp import ContinuityResolver, WebResolver
+from fastatp.did.resolver import did_web_url
+from fastatp.exceptions import DIDError
 
 
 class _PlainHTTP(httpx.AsyncHTTPTransport):
@@ -193,22 +198,49 @@ class _PlainHTTP(httpx.AsyncHTTPTransport):
         return await super().handle_async_request(request)
 
 
-def resolver() -> WebResolver:
-    # Every script in the lab calls this instead of WebResolver() directly, so
-    # the stand-in lives in exactly one place. WebResolver() with no arguments
-    # is the production behaviour.
+def documents() -> WebResolver:
+    # The DID document alone, checked against nothing: WebResolver() with no
+    # arguments, but over plain http.
     #
-    # Why https matters there. A signature proves "signed by key K". The DID
-    # document is what turns that into "signed by alice": it is where a reader
-    # first learns that K is alice's key. If that one fetch goes over plain
-    # http, anyone between the reader and alice (a bad router, a laptop on the
-    # same Wi-Fi) can answer first with a document naming a public key whose private half
-    # they hold. From
-    # then on the reader verifies the impostor's records and rejects alice's,
-    # and every check passes honestly. TLS makes that fetch untamperable. This
-    # lab has no one who tampers with that fetch, which is the only reason the
-    # shortcut is safe here.
+    # Why https matters in production. A signature proves "signed by key K".
+    # The DID document is what turns that into "signed by alice": it is where a
+    # reader first learns that K is alice's key. If that one fetch goes over
+    # plain http, anyone between the reader and alice (a bad router, a laptop on
+    # the same Wi-Fi) can answer first with a document naming a public key
+    # whose private half they hold. From then on the reader verifies the
+    # impostor's records and rejects alice's, and every check passes honestly.
+    # TLS makes that fetch untamperable. This lab has no one who tampers with
+    # that fetch, which is the only reason the shortcut is safe here.
     return WebResolver(client=httpx.AsyncClient(transport=_PlainHTTP()))
+
+
+async def fetch_chain(twin: str) -> dict | None:
+    # did:web:alice.lan:<slug> is the document at alice.lan/<slug>/did.json,
+    # and the chain sits beside it. The library fetches it over https; this
+    # is the same fetch over plain http, for the same reason as above.
+    beside = did_web_url(twin).replace("https://", "http://").removesuffix("did.json")
+    try:
+        async with httpx.AsyncClient(timeout=5) as http:
+            response = await http.get(beside + "chain.json")
+    except httpx.HTTPError as down:
+        raise DIDError(f"no answer from {beside}chain.json: {down}") from None
+    if response.status_code == 404:
+        return None  # no chain there: the resolver refuses a DID without one
+    if response.status_code != 200:
+        raise DIDError(f"{beside}chain.json answered {response.status_code}")
+    try:
+        return response.json()
+    except ValueError as malformed:
+        raise DIDError(f"{beside}chain.json was not JSON: {malformed}") from None
+
+
+def resolver() -> ContinuityResolver:
+    # Every script in the lab calls this instead of ContinuityResolver()
+    # directly, so the stand-in lives in exactly one place. ContinuityResolver()
+    # with no arguments is the production behaviour: it resolves the document,
+    # then refuses it unless the chain proves the pen in it, and refuses a DID
+    # with no chain at all.
+    return ContinuityResolver(documents(), chain_fetch=fetch_chain)
 ```
 
 This is the one stand-in in the lab, so look at it closely. `WebResolver`
@@ -311,7 +343,6 @@ peer to the gated channel opens that peer's tunnel.
 import asyncio
 import ipaddress
 import socket
-import subprocess
 import sys
 from datetime import UTC, datetime
 from functools import partial
@@ -326,7 +357,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from words import to_words
 
-from fastatp import DIDServer, Identity, Repo, TunnelIdentityResolver
+from fastatp import Identity, IdentityDocuments, Repo, TunnelIdentityResolver
 from fastatp.authz import WgToolInterface, build_wireguard_service
 from fastatp.authz.capability import Capability, live_capabilities
 from fastatp.authz.wireguard import overlay_address, parse_wireguard_service
@@ -345,10 +376,8 @@ domain = sys.argv[1]  # this machine's hostname on the LAN; the DID is did:web:<
 # privately, talk to this key". The address inside the tunnel is not chosen
 # and not configured anywhere: it is derived from the key, by this machine
 # and by anyone who reads the document, so the two can never disagree.
-wg = WgToolInterface("wg0")  # a thin wrapper over the `wg set` command: add_peer and remove_peer
-wg_public_key = subprocess.run(
-    ["wg", "show", "wg0", "public-key"], capture_output=True, text=True, check=True
-).stdout.strip()
+wg = WgToolInterface("wg0")  # a thin wrapper over the `wg` command: add_peer and remove_peer
+wg_public_key = wg.public_key()
 tunnel_ip = overlay_address(wg_public_key)  # the same function entrypoint.sh used to put it on wg0
 
 resolve = resolver()
@@ -358,7 +387,7 @@ async def boot() -> Starlette:
     """Identity, server, DID document, gated channel: the parts that sign or
     serve are awaited, so they live in one async function. Everything it
     makes is kept in module globals for the routes below to use."""
-    global identity, server, channel, twin_slug
+    global identity, server, channel
 
     # --- identity: who this machine is ----------------------------------------
     # bootstrap() looks in ./<domain>/ for an identity. First boot: it generates a
@@ -389,14 +418,20 @@ async def boot() -> Starlette:
     # to know who is asking: a server told nothing names nobody and refuses every
     # private read. TunnelIdentityResolver knows a caller by the address inside
     # the WireGuard tunnel that the request came from.
-    server = identity.create_server(resolver=resolve, identity_resolver=TunnelIdentityResolver())
-
-    # --- the DID document: public signing key, PDS endpoint, tunnel identity ----
-    # The "twin" is a second did:web under this domain, named by a hash, that
-    # FastATP keeps alongside the pretty one. It carries the rotation history so a
-    # verifier can tell a legitimate key rotation from a new occupant of the domain.
-    # You do not need it for this guide; DIDServer serves it because it is standard.
-    twin_slug = identity.chain.twin_did.rsplit(":", 1)[-1]
+    #
+    # The same server answers this identity's DID documents too, beside the
+    # repo: /.well-known/did.json is document() below, and the "twin" is a
+    # second did:web under this domain, named by a hash, that FastATP keeps
+    # alongside the pretty one. The twin serves the key history (chain.json),
+    # so a verifier can tell a legitimate key rotation from a new occupant of
+    # the domain. You do not need it for this guide; the library serves it.
+    documents = IdentityDocuments()
+    documents.publish(identity, document())
+    server = identity.create_server(
+        resolver=resolve,
+        identity_resolver=TunnelIdentityResolver(),
+        identity_documents=documents,
+    )
 
     # --- a gated channel beside the public repo (part 4) ------------------------
     # A second repo with its own key, and therefore its own DID. A did:key needs no
@@ -419,17 +454,17 @@ async def boot() -> Starlette:
         await Repo.create(encode_did_key(channel_key.public_key()), channel_key), public=False
     )
 
-    dids = DIDServer(domain=domain, resolver=did_resolver, chain_resolver=chain_resolver)
     return Starlette(
         routes=[
-            # Four routes of our own, then two sets the library ships. One process,
-            # one port, serving the DID document and the repo side by side.
+            # Four routes of our own, then the server's. One process, one port,
+            # serving the DID documents and the repo side by side.
             Route("/whoami", whoami),
             Route("/commit", commit, methods=["POST"]),
             Route("/admit", admit, methods=["POST"]),
             Route("/evict", evict, methods=["POST"]),
-            *server.app.routes,  # /xrpc/com.atproto.sync.*: the standard atproto sync surface
-            *dids.app.routes,  # /.well-known/did.json, /<slug>/did.json, /<slug>/chain.json
+            # /xrpc/com.atproto.sync.*, the standard atproto sync surface, and
+            # /.well-known/did.json, /<slug>/did.json, /<slug>/chain.json
+            *server.app.routes,
         ]
     )
 
@@ -448,20 +483,6 @@ def document():
         pds_endpoint=f"http://{domain}",  # where the repo is served; https in production
         extra_services=[build_wireguard_service(wg_public_key, endpoint=f"{domain}:51820")],
     )
-
-
-async def did_resolver(slug: str):
-    # DIDServer asks this for every did.json request: "what lives at <slug>?"
-    # "" is /.well-known/did.json, the main DID. Anything unknown is a 404.
-    if slug == "":
-        return document()
-    if slug == twin_slug:
-        return identity.twin_document()
-    return None
-
-
-async def chain_resolver(slug: str):
-    return identity.chain.to_json() if slug == twin_slug else None
 
 
 def now() -> str:
@@ -923,27 +944,27 @@ machine, over the LAN:
 ```json
 {
     "@context": ["https://www.w3.org/ns/did/v1", "https://w3id.org/security/multikey/v1"],
-    "id": "did:web:alice.lan",
     "alsoKnownAs": ["did:web:alice.lan:broycfibbyie3tzs7wmzs2nqtkwzbdfn"],
-    "verificationMethod": [
-        {
-            "id": "did:web:alice.lan#atproto",
-            "type": "Multikey",
-            "controller": "did:web:alice.lan",
-            "publicKeyMultibase": "zQ3shpMgtFpiZgXQForwAztGx9sRJGzxXeGMpSkcpHj7Cvv1d"
-        }
-    ],
+    "id": "did:web:alice.lan",
     "rotationKeys": [],
     "service": [
         {
             "id": "#atproto_pds",
-            "type": "AtprotoPersonalDataServer",
-            "serviceEndpoint": "http://alice.lan"
+            "serviceEndpoint": "http://alice.lan",
+            "type": "AtprotoPersonalDataServer"
         },
         {
             "id": "#wireguard",
-            "type": "WireGuardFirehose",
-            "serviceEndpoint": "wg://alice.lan:51820?pubkey=Xz4BX2dBPJSHACFSjvNabZY57FhQjafxm5hIeWy0YwA%3D"
+            "serviceEndpoint": "wg://alice.lan:51820?pubkey=Xz4BX2dBPJSHACFSjvNabZY57FhQjafxm5hIeWy0YwA%3D",
+            "type": "WireGuardFirehose"
+        }
+    ],
+    "verificationMethod": [
+        {
+            "controller": "did:web:alice.lan",
+            "id": "did:web:alice.lan#atproto",
+            "publicKeyMultibase": "zQ3shpMgtFpiZgXQForwAztGx9sRJGzxXeGMpSkcpHj7Cvv1d",
+            "type": "Multikey"
         }
     ]
 }
@@ -986,11 +1007,10 @@ with alice, and pairing grants nothing.
 > key that is not the chain's head. So a thief with the domain but not the
 > rotation key cannot extend the chain, and their key fails closed. A thief
 > with the rotation key but not the domain cannot publish a page, and alice
-> rotates to a fresh one while they watch. Only both together are alice. Two limits: ordinary atproto
-> resolvers ignore the twin, so they still trust the domain alone, and this
-> lab's `dids.py` uses the plain `WebResolver`, so the chain is served but not
-> checked. `ContinuityResolver(strict=True)` on a real host refuses any DID
-> without one.
+> rotates to a fresh one while they watch. Only both together are alice. One limit: ordinary atproto
+> resolvers ignore the twin, so they still trust the domain alone. A
+> FastATP peer checks the chain by default, and so does every script in
+> this lab (`dids.py`); it refuses any DID without one.
 
 <!-- @demo point bob.terminal -->
 

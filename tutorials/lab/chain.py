@@ -9,13 +9,11 @@ peer serves today is the one on the newest page. Then it prints the pages.
 import asyncio
 import sys
 
-import httpx
-from dids import resolver
+import dids
 
 from fastatp import ContinuityResolver
 from fastatp.crypto import decode_did_key
 from fastatp.did.continuity import ContinuityChain, rotation_key_hash
-from fastatp.did.resolver import did_web_url
 from fastatp.exceptions import DIDError
 
 did = sys.argv[1]
@@ -23,28 +21,19 @@ fetched: dict = {}  # the chain as it was served, kept so it can be printed afte
 
 
 async def fetch_chain(twin: str) -> dict | None:
-    # did:web:alice.lan:<slug> is the document at alice.lan/<slug>/did.json,
-    # and the chain sits beside it. Plain http, like dids.py and for the same
-    # reason: this LAN has no certificate authority.
-    beside = did_web_url(twin).replace("https://", "http://").removesuffix("did.json")
-    try:
-        async with httpx.AsyncClient(timeout=5) as http:
-            response = await http.get(beside + "chain.json")
-    except httpx.HTTPError as down:
-        raise DIDError(f"no answer from {beside}chain.json: {down}") from None
-    if response.status_code == 404:
-        return None  # no chain there: strict=True, below, refuses a DID without one
-    if response.status_code != 200:
-        raise DIDError(f"{beside}chain.json answered {response.status_code}")
-    fetched.update(response.json())
-    return fetched
+    # The same fetch every script in the lab makes (dids.py), keeping a copy
+    # of what came back so it can be printed after the check.
+    served = await dids.fetch_chain(twin)
+    if served is not None:
+        fetched.update(served)
+    return served
 
 
 async def main() -> None:
-    # ContinuityResolver wraps the resolver every other script here uses. It
-    # resolves the DID the same way, and then refuses the document unless the
-    # chain proves the pen in it. strict=True also refuses a DID with no chain.
-    check = ContinuityResolver(resolver(), strict=True, chain_fetch=fetch_chain)
+    # The check every script in the lab makes, spelled out: resolve the DID
+    # document, then refuse it unless the chain proves the pen in it. A DID
+    # with no chain at all is refused too.
+    check = ContinuityResolver(dids.documents(), chain_fetch=fetch_chain)
     try:
         document = await check(did)
     except DIDError as wrong:

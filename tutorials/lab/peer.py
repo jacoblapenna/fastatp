@@ -9,7 +9,6 @@ peer to the gated channel opens that peer's tunnel.
 import asyncio
 import ipaddress
 import socket
-import subprocess
 import sys
 from datetime import UTC, datetime
 from functools import partial
@@ -24,7 +23,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from words import to_words
 
-from fastatp import DIDServer, Identity, Repo, TunnelIdentityResolver
+from fastatp import Identity, IdentityDocuments, Repo, TunnelIdentityResolver
 from fastatp.authz import WgToolInterface, build_wireguard_service
 from fastatp.authz.capability import Capability, live_capabilities
 from fastatp.authz.wireguard import overlay_address, parse_wireguard_service
@@ -43,10 +42,8 @@ domain = sys.argv[1]  # this machine's hostname on the LAN; the DID is did:web:<
 # privately, talk to this key". The address inside the tunnel is not chosen
 # and not configured anywhere: it is derived from the key, by this machine
 # and by anyone who reads the document, so the two can never disagree.
-wg = WgToolInterface("wg0")  # a thin wrapper over the `wg set` command: add_peer and remove_peer
-wg_public_key = subprocess.run(
-    ["wg", "show", "wg0", "public-key"], capture_output=True, text=True, check=True
-).stdout.strip()
+wg = WgToolInterface("wg0")  # a thin wrapper over the `wg` command: add_peer and remove_peer
+wg_public_key = wg.public_key()
 tunnel_ip = overlay_address(wg_public_key)  # the same function entrypoint.sh used to put it on wg0
 
 resolve = resolver()
@@ -56,7 +53,7 @@ async def boot() -> Starlette:
     """Identity, server, DID document, gated channel: the parts that sign or
     serve are awaited, so they live in one async function. Everything it
     makes is kept in module globals for the routes below to use."""
-    global identity, server, channel, twin_slug
+    global identity, server, channel
 
     # --- identity: who this machine is ----------------------------------------
     # bootstrap() looks in ./<domain>/ for an identity. First boot: it generates a
@@ -87,14 +84,20 @@ async def boot() -> Starlette:
     # to know who is asking: a server told nothing names nobody and refuses every
     # private read. TunnelIdentityResolver knows a caller by the address inside
     # the WireGuard tunnel that the request came from.
-    server = identity.create_server(resolver=resolve, identity_resolver=TunnelIdentityResolver())
-
-    # --- the DID document: public signing key, PDS endpoint, tunnel identity ----
-    # The "twin" is a second did:web under this domain, named by a hash, that
-    # FastATP keeps alongside the pretty one. It carries the rotation history so a
-    # verifier can tell a legitimate key rotation from a new occupant of the domain.
-    # You do not need it for this guide; DIDServer serves it because it is standard.
-    twin_slug = identity.chain.twin_did.rsplit(":", 1)[-1]
+    #
+    # The same server answers this identity's DID documents too, beside the
+    # repo: /.well-known/did.json is document() below, and the "twin" is a
+    # second did:web under this domain, named by a hash, that FastATP keeps
+    # alongside the pretty one. The twin serves the key history (chain.json),
+    # so a verifier can tell a legitimate key rotation from a new occupant of
+    # the domain. You do not need it for this guide; the library serves it.
+    documents = IdentityDocuments()
+    documents.publish(identity, document())
+    server = identity.create_server(
+        resolver=resolve,
+        identity_resolver=TunnelIdentityResolver(),
+        identity_documents=documents,
+    )
 
     # --- a gated channel beside the public repo (part 4) ------------------------
     # A second repo with its own key, and therefore its own DID. A did:key needs no
@@ -117,17 +120,17 @@ async def boot() -> Starlette:
         await Repo.create(encode_did_key(channel_key.public_key()), channel_key), public=False
     )
 
-    dids = DIDServer(domain=domain, resolver=did_resolver, chain_resolver=chain_resolver)
     return Starlette(
         routes=[
-            # Four routes of our own, then two sets the library ships. One process,
-            # one port, serving the DID document and the repo side by side.
+            # Four routes of our own, then the server's. One process, one port,
+            # serving the DID documents and the repo side by side.
             Route("/whoami", whoami),
             Route("/commit", commit, methods=["POST"]),
             Route("/admit", admit, methods=["POST"]),
             Route("/evict", evict, methods=["POST"]),
-            *server.app.routes,  # /xrpc/com.atproto.sync.*: the standard atproto sync surface
-            *dids.app.routes,  # /.well-known/did.json, /<slug>/did.json, /<slug>/chain.json
+            # /xrpc/com.atproto.sync.*, the standard atproto sync surface, and
+            # /.well-known/did.json, /<slug>/did.json, /<slug>/chain.json
+            *server.app.routes,
         ]
     )
 
@@ -146,20 +149,6 @@ def document():
         pds_endpoint=f"http://{domain}",  # where the repo is served; https in production
         extra_services=[build_wireguard_service(wg_public_key, endpoint=f"{domain}:51820")],
     )
-
-
-async def did_resolver(slug: str):
-    # DIDServer asks this for every did.json request: "what lives at <slug>?"
-    # "" is /.well-known/did.json, the main DID. Anything unknown is a 404.
-    if slug == "":
-        return document()
-    if slug == twin_slug:
-        return identity.twin_document()
-    return None
-
-
-async def chain_resolver(slug: str):
-    return identity.chain.to_json() if slug == twin_slug else None
 
 
 def now() -> str:

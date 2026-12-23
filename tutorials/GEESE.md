@@ -185,11 +185,15 @@ async def shelved_document(slug: str):
     """A did.json request: a hosted identity's newest document, or this machine's own."""
     if slug in chains:
         return DIDDocument.from_json_dict(chains[slug]["chain"][-1]["document"])
-    return await peer.did_resolver(slug)
+    if slug == "":
+        return peer.document()
+    return peer.identity.twin_document() if slug == peer.identity.chain.slug else None
 
 
 async def shelved_chain(slug: str):
-    return chains.get(slug) or await peer.chain_resolver(slug)
+    if slug in chains:
+        return chains[slug]
+    return peer.identity.chain.to_json() if slug == peer.identity.chain.slug else None
 
 
 def shelve(slug: str, chain) -> None:
@@ -247,8 +251,8 @@ async def main() -> None:
         chain_resolver=shelved_chain,
         shelf_store=shelve,
     )
-    # Ahead of peer.py's routes: the shelf answers every did.json, and hands
-    # this machine's own back to peer.py.
+    # Ahead of peer.py's routes: the shelf answers every did.json, this
+    # machine's own included.
     app.router.routes[0:0] = [
         *shelf.app.routes,
         gate.route(),

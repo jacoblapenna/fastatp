@@ -317,6 +317,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- `ContinuityResolver` and what `chain()` returns had no `aclose()`, so
+  the HTTP client of the resolver they wrap could not be closed through
+  them. Both pass `aclose()` on now, as they pass on `invalidate()`.
 - The `hygiene` example backed up and restored the signing pen, and said
   to keep a copy of it in a password manager. A pen is never restored:
   `backup.py` copies none, `restore.py` brings back only the state, and

@@ -180,8 +180,9 @@ def chain(*resolvers: DIDResolver) -> DIDResolver:
 
 
 class _Chained:
-    """What :func:`chain` returns: its members in order, and an
-    ``invalidate`` that reaches every member that caches."""
+    """What :func:`chain` returns: its members in order, an ``invalidate``
+    that reaches every member that caches, and an ``aclose`` that reaches
+    every member that holds a client."""
 
     def __init__(self, resolvers: tuple[DIDResolver, ...]) -> None:
         self._resolvers = resolvers
@@ -201,6 +202,21 @@ class _Chained:
             invalidate = getattr(resolver, "invalidate", None)
             if invalidate is not None:
                 invalidate(did)
+
+    async def aclose(self) -> None:
+        # every member is closed, even after one fails; the first failure
+        # is raised once they all have been tried
+        failed: BaseException | None = None
+        for resolver in self._resolvers:
+            aclose = getattr(resolver, "aclose", None)
+            if aclose is None:
+                continue
+            try:
+                await aclose()
+            except Exception as e:
+                failed = failed or e
+        if failed is not None:
+            raise failed
 
 
 ChainFetch = Callable[[str], Awaitable["dict | None"]]
@@ -256,6 +272,12 @@ class ContinuityResolver:
         invalidate = getattr(self._base, "invalidate", None)
         if invalidate is not None:
             invalidate(did)
+
+    async def aclose(self) -> None:
+        """Close the base resolver's HTTP client, when it holds one."""
+        aclose = getattr(self._base, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
     async def __call__(self, did: str) -> DIDDocument | None:
         if did.startswith("did:key:"):

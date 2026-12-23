@@ -117,7 +117,9 @@ The wrapper, in full:
 
 The Python files are the app's own code: what someone building on
 FastATP writes, with the library underneath. Each part quotes the files
-it adds in full, and they are short.
+it adds in full, and they are short. They are Python because it is the
+easier language to learn from; the library is Rust underneath, and a Rust
+crate too, if Python is not your thing ([`rust/crates/fastatp`](../rust/crates/fastatp/)).
 
 ### The runner, for the curious
 
