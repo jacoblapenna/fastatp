@@ -70,6 +70,12 @@ export function md(text = '') {
   return mark(render(text));
 }
 
+// The same, without the glossary's hover terms: for text inside a button,
+// where a focusable term would take the key press the button should get.
+export function mdPlain(text = '') {
+  return render(text);
+}
+
 function render(text = '') {
   const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   let out = '';

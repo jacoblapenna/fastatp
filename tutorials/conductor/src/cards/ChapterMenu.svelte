@@ -5,7 +5,7 @@
   // fast and without stops, then opens the one chosen.
   import BrandMark from '../brand/BrandMark.svelte';
   import { live, send } from '../lib/live.svelte.js';
-  import { md } from '../lib/md.js';
+  import { md, mdPlain } from '../lib/md.js';
 
   let { chapters, current, onClose } = $props();
   const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
@@ -66,7 +66,7 @@
         <h2>{c.title}</h2>
         <p class="blurb">{c.blurb}</p>
         <div class="concepts">
-          {#each c.concepts as t}<div class="concept">🔑 {@html md(t)}</div>{/each}
+          {#each c.concepts as t}<div class="concept">🔑 {@html mdPlain(t)}</div>{/each}
         </div>
         <div class="foot">
           {#if chosen === c.number && hurrying}playing the chapters before it…
@@ -109,5 +109,5 @@
   .foot { border-top: 1px solid var(--color-border); padding-top: 10px; font-size: 12px; color: var(--color-text-muted); }
   .card.now .foot, .card:hover:not(:disabled) .foot { color: var(--color-text); }
   .card.first { border-color: var(--color-primary); }
-  .card.first .foot { color: var(--color-primary); font-weight: 600; font-size: 14px; }
+  .card.first .foot { color: var(--color-accent-text); font-weight: 600; font-size: 14px; }
 </style>
