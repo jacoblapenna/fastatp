@@ -1108,6 +1108,82 @@ async def test_a_delegated_shelved_device_is_followed_where_its_chain_says() -> 
         await task
 
 
+async def test_a_documents_plain_http_is_followed_only_on_hosts_the_operator_names() -> None:
+    """A private network's peer names its repo over plain http. Followed by
+    its DID alone, it is refused unless the operator named the host, and
+    followed when it did. 127.0.0.2 stands in for a LAN host: loopback, so
+    the test needs no network, but not the local host the library takes
+    plain http from on its own."""
+    from fastatp import Identity
+    from fastatp.did.document import Service
+
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("127.0.0.2", 0))
+    except OSError:
+        sock.close()
+        pytest.skip("this machine has no 127.0.0.2")
+    port = sock.getsockname()[1]
+    device = await Identity.bootstrap(
+        domain="plant.lan",
+        ephemeral_ok=True,
+        shelved=True,
+        services=[
+            Service(
+                id="#atproto_pds",
+                type="AtprotoPersonalDataServer",
+                service_endpoint=f"http://127.0.0.2:{port}",
+            )
+        ],
+    )
+    documents = {device.did: device.twin_document()}
+
+    async def resolver(did: str) -> object:
+        return documents.get(did)
+
+    served = device.create_server()
+    serving = uvicorn.Server(uvicorn.Config(served.app, log_level="error"))
+    task = asyncio.create_task(serving.serve(sockets=[sock]))
+
+    async def app(**given: object) -> PeerApp:
+        return PeerApp(
+            await PeerServer.create(
+                Peer(did="did:web:peer.example", signing_key=crypto.generate_keypair())
+            ),
+            resolver=resolver,
+            **given,
+        )
+
+    unnamed = await app()
+    named = await app(plain_http_hosts=["127.0.0.2"])
+    heard: list[str] = []
+
+    @named.on(QuoteRequest)
+    async def handle(request: QuoteRequest, mail: Envelope) -> None:
+        heard.append(mail.issuer_did)
+
+    try:
+        while not serving.started:
+            await asyncio.sleep(0.01)
+        with pytest.raises(ValueError, match="plain_http_hosts"):
+            await unnamed.follow(device.did)
+        with pytest.raises(TypeError):
+            PeerApp(named.server, resolver=resolver, plain_http_hosts="127.0.0.2")
+        await named.follow(device.did)
+        ask = QuoteRequest(context_id=generate_tid(), pair="a reading")
+        await served.put_record(QuoteRequest.nsid, generate_tid(), ask)
+        async with asyncio.timeout(5):
+            while not heard:
+                await asyncio.sleep(0.05)
+        assert heard == [device.did]
+    finally:
+        await unnamed.aclose()
+        await named.aclose()
+        serving.should_exit = True
+        await task
+
+
 async def test_a_shelved_peer_is_followed_from_its_did_alone() -> None:
     """A mesh peer finds another from nothing but its DID: the document,
     the head of its chain, names where its repo is served."""

@@ -2504,6 +2504,75 @@ async fn a_delegated_shelved_device_is_followed_where_its_chain_says() {
     serving.abort();
 }
 
+// a private network's peer names its repo over plain HTTP: followed by its
+// DID alone, it is refused unless the operator named the host, and
+// followed when it did. 127.0.0.2 stands in for a LAN host: loopback, so
+// the test needs no network, but not the local host plain HTTP is taken
+// from on its own
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn a_documents_plain_http_is_followed_only_on_hosts_the_operator_names() {
+    use fastatp::app::AppError;
+    use fastatp::did::Service;
+    use fastatp::identity::Identity;
+
+    let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.2", 0)).await else {
+        eprintln!("this machine has no 127.0.0.2: skipped");
+        return;
+    };
+    let port = listener.local_addr().unwrap().port();
+    let repo_at = Service::new(
+        "#atproto_pds",
+        "AtprotoPersonalDataServer",
+        format!("http://127.0.0.2:{port}"),
+    );
+    let device = Identity::builder()
+        .domain("plant.lan")
+        .ephemeral_ok(true)
+        .shelved(true)
+        .services([repo_at])
+        .bootstrap()
+        .await
+        .unwrap();
+    let did = device.did().to_owned();
+    let documents = Documents::default();
+    let head = device.twin_document().unwrap().clone();
+    documents.0.lock().unwrap().insert(did.clone(), head);
+    let repo = Repo::open(
+        did.clone(),
+        Some(device.signer().clone()),
+        device.storage().clone(),
+    )
+    .await
+    .unwrap();
+    let served = PeerServer::new(repo);
+    let router = served.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let unnamed = PeerApp::new(server().await, documents.clone());
+    assert!(matches!(
+        unnamed.follow_resolved(&did).await,
+        Err(AppError::NoRepoHost(_))
+    ));
+    let named = PeerApp::builder(server().await, documents.clone())
+        .plain_http_hosts(["127.0.0.2"])
+        .build();
+    let mut heard = collect(&named, NOTE);
+    named.follow_resolved(&did).await.unwrap();
+    served
+        .primary()
+        .put_record(NOTE, "reading", note("a reading"))
+        .await
+        .unwrap();
+    let said = tokio::time::timeout(Duration::from_secs(5), heard.recv())
+        .await
+        .expect("the reading was heard");
+    assert_eq!(said.unwrap().issuer_did, did);
+    unnamed.close().await;
+    named.close().await;
+    serving.abort();
+}
+
 // a mesh peer finds another from nothing but its DID: the document, the
 // head of its chain, names where its repo is served
 #[cfg(feature = "axum")]
