@@ -132,7 +132,8 @@ hostnames `alice.lan`, `bob.lan`, `eve.lan`; give each the one Linux
 capability (`NET_ADMIN`) needed to configure its own network interfaces;
 and mount `state/<machine>` as its disk. `entrypoint.sh` runs at boot on
 each machine: generate a WireGuard key if there is none, create `wg0` with
-that key and the address the key derives, then start `peer.py`. No ports
+that key and the address the key derives, then start `peer.py`. A machine
+counts as up (`./lab.sh up` waits for it) once its own `peer.py` answers. No ports
 are published to your computer and nothing listens on it, except when you
 run the demo engine, whose conductor serves one page on `127.0.0.1:8080`. It
 talks to the machines on a second, separate network, so the LAN carries only

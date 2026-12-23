@@ -459,6 +459,26 @@ def summarize(frame: bytes) -> dict | None:
     return None
 
 
+async def follow_once_ready() -> None:
+    """Take no cue until this machine's own peer answers: a cue that reaches
+    a machine whose peer.py is still starting would post to a port nobody
+    listens on yet. A peer that never answers is said, not waited on."""
+    async with httpx.AsyncClient(timeout=1) as http:
+        for _ in range(600):  # two minutes
+            with contextlib.suppress(httpx.HTTPError):
+                await http.get("http://127.0.0.1/whoami")
+                break
+            await asyncio.sleep(0.2)
+        else:
+            print(
+                f"[player] {os.environ.get('PEER') or 'peer.py'} never answered on port 80;"
+                " its log is above. Taking no cues.",
+                flush=True,
+            )
+            return
+    await follow(CONDUCTOR, CONDUCTOR_HOST, on_cue)
+
+
 async def main() -> None:
     app = await backstage_peer()
     # Listen on the stage network only: the LAN never carries backstage traffic.
@@ -470,7 +490,7 @@ async def main() -> None:
         run_peer(),
         watch_view(),
         watch_wire(),
-        follow(CONDUCTOR, CONDUCTOR_HOST, on_cue),
+        follow_once_ready(),
     )
 
 

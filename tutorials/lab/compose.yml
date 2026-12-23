@@ -8,6 +8,12 @@ x-machine: &machine
   cap_add: [NET_ADMIN]        # a machine may configure its own WireGuard interface
   sysctls: {net.ipv6.conf.all.disable_ipv6: 0}   # the tunnel's addresses are IPv6; Docker turns it off by default
   init: true
+  # healthy once this machine's own peer answers, so `up --wait` waits for that
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/whoami', timeout=1)"]
+    interval: 1s
+    timeout: 2s
+    retries: 120
 
 services:
   alice:
@@ -102,6 +108,7 @@ services:
     profiles: [tap]
     network_mode: host
     sysctls: {}               # the host's network is the host's: Docker refuses to set a sysctl on it
+    healthcheck: {disable: true}   # no peer here, only tcpdump
     cap_add: [NET_RAW, NET_ADMIN]
     entrypoint: [tcpdump, -i, fastatp-lan, -nn, -U, -Z, root]
     volumes: ["./state:/state"]
