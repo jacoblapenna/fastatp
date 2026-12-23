@@ -111,13 +111,18 @@ async def run_peer() -> None:
     await peer.wait()
 
 
+async def stop_peer() -> None:
+    """Stop peer.py, as switching the machine off would: nothing answers for it."""
+    if peer is not None and peer.returncode is None:
+        peer.terminate()
+        await peer.wait()
+
+
 async def restart_peer() -> bool:
     """Stop peer.py and start it again; True once it answers, False if it never does."""
     # The stand-in for `./lab.sh restart alice`: peer.py stops and starts
     # again on the same disk. wg0 stays up, where a real reboot rebuilds it.
-    if peer is not None and peer.returncode is None:
-        peer.terminate()
-        await peer.wait()
+    await stop_peer()
     tasks.add(asyncio.create_task(run_peer()))
     for _ in range(50):
         await asyncio.sleep(0.2)
@@ -196,6 +201,9 @@ async def on_cue(path: str, record: dict) -> None:
                         os.killpg(
                             proc.pid, signal.SIGTERM
                         )  # Ctrl-C, for everything this machine left running
+            await write(Result(cue=uri, code=0))
+        elif record["action"] == "restart" and record.get("command") == "off":
+            await stop_peer()  # the stand-in for `./lab.sh off alice`
             await write(Result(cue=uri, code=0))
         elif record["action"] == "restart":
             back = await restart_peer()

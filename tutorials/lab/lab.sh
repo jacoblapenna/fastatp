@@ -5,6 +5,7 @@
 #   ./lab.sh test [GUIDE]        clean, boot the demo engine, play a guide with nobody watching, report (AGENTS.md)
 #   ./lab.sh logs alice          what alice's process prints (Ctrl-C to stop watching)
 #   ./lab.sh alice <command...>  run a command on alice's machine (curl, python follow.py, wg show, ...)
+#   ./lab.sh off alice           switch alice's machine off; restart brings it back
 #   ./lab.sh restart alice       reboot alice's machine
 #   ./lab.sh tap <tcpdump args>  watch the LAN from outside (optional); -w /state/x.pcap saves to state/x.pcap
 #   ./lab.sh down                stop the machines; state survives
@@ -50,6 +51,7 @@ case "${1:-}" in
   down)    docker compose --profile '*' down ;;
   clean)   docker compose --profile '*' down; docker run --rm -v "$PWD/state:/state" alpine:3.20 sh -c 'rm -rf /state/*' ;;
   logs)    docker compose logs -f --no-log-prefix "${2:?machine}" ;;
+  off)     docker compose stop "${2:?machine}" ;;
   restart) docker compose restart "${2:?machine}" ;;
   tap)     docker compose run --rm tap "${@:2}" ;;
   alice|bob|eve|concierge|bank|hoot|jitney|cab-17|geese) if [ -t 0 ]; then docker compose exec "$@"; else docker compose exec -T "$@"; fi ;;
