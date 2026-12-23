@@ -146,7 +146,11 @@ app.on_deprecated_key(Seen::Commit, |seen: &DeprecatedKey| {
 ```
 
 A handler decides what happens next, never what counts as valid: no
-answer accepts an event that was refused. FastATP never unfollows on its
+answer accepts an event that was refused. The two kinds sit on either
+side of that line. `on_refusal` runs after an event has been refused, and
+chooses only what follows. `on_deprecated_key` runs on an event whose
+signature has already verified, made with a key type the library has
+deprecated, and decides whether to admit it. FastATP never unfollows on its
 own, and it keeps no record of what it told you; a handler that needs to
 relate one refusal to the next carries that state itself. With no handler
 registered, nothing changes.

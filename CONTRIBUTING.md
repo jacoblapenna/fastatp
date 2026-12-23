@@ -213,7 +213,8 @@ one of the crates without the script knowing it.
 Releases are built in CI from a version tag (`release.yml`): the workflow
 builds the browser bundle, runs the full suite, builds the sdist and a
 wheel for every supported platform, checks what each one holds, and
-publishes to PyPI and crates.io through trusted publishing. There are no
+publishes to PyPI, and then to crates.io once the repository variable
+`CRATES_TRUSTED_PUBLISHING` is `true`, through trusted publishing. There are no
 API tokens and no shared secrets anywhere in the pipeline, the same rule
 the library lives by. Release candidates go to TestPyPI first, and each
 publish waits for a maintainer's approval.

@@ -30,7 +30,8 @@ does it.
   Rust ([ADR 0005](../../docs/decisions/0005-rust-core-two-front-ends.md)),
   as the browser peer does, so this tests the two front ends, not a second
   codec: the independent codec is `libipld`, above.
-  [The test](../../tests/test_cross_app.py).
+  [The peers](../../tests/test_cross_app.py), and
+  [the capability](../../tests/test_cross_authz.py).
 - **Access control, on a real tunnel.** Granting and revoking a capability
   opens and closes a real WireGuard tunnel between network namespaces.
   [The test](../../tests/test_wireguard_netns.py).

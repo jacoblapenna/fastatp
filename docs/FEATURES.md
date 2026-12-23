@@ -28,7 +28,8 @@ FastATP speaks one wire format: atproto's. Records live in a signed,
 present-state repository; a record travels as a *proof slice* (signed commit +
 Merkle path + record) that anyone can verify with nothing but a DID resolver,
 over a firehose, HTTP, MQTT, or a serial line. Offline, the reader needs the
-signer's DID document already in hand.
+signer's DID document already in hand, and a strict reader its continuity
+chain too.
 
 ## Install
 
@@ -81,8 +82,8 @@ says which identities that refuses, and how to opt out.
 
 `bootstrap` mints when the state directory holds no identity; a peer that
 must already exist opens itself with `Identity.load` (Rust
-`IdentityBuilder::load`), which refuses one instead of minting. An identity
-is `identity.json` always, `chain.json` for a `did:web`, `signing.key` for
+`IdentityBuilder::load`), which refuses one instead of minting. In a state
+directory, an identity is `identity.json` always, `chain.json` for a `did:web`, `signing.key` for
 a pen held in software (not one in hardware), and `rotation.key` only with
 `persist_rotation_key=True`, until it is spent.
 
@@ -121,7 +122,9 @@ disk.
 `RepoIntake` is the route those pushes take: it checks each against the
 pusher's chain on the host's shelf (or, for a `did:key`, against the key
 the DID is), refuses a replay, and hosts a repo on its first accepted
-push, so a peer that holds nothing but a pen keeps its repo on a host
+push, so a peer that holds nothing but a pen keeps its repo on a host.
+What it hosts is gated, and its owner can always pull it back; a builder
+who passes `RepoIntake(public=True)` opens it to every reader instead
 ([`examples/hosted_peer`](../examples/hosted_peer/README.md)).
 
 ### Authorization

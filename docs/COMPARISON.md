@@ -10,7 +10,8 @@ vanishes; a FastATP record is durable evidence that exists or doesn't.**
 There is nothing to time out, only a signed record that anyone can check
 later came from exactly who it claims, for as long as they can resolve the
 signer's identity document and its key has not been stolen. With that
-document already in hand, the check needs no network at all.
+document already in hand (and, for a strict reader, the identity's
+continuity chain), the check needs no network at all.
 
 ## MCP and A2A
 
@@ -24,11 +25,11 @@ work as the default, and applies to any workload.
 | --- | --- | --- | --- |
 | Mental model | Client calls a server's tool | Agent calls a remote agent | Peer commits signed records; peers act on their own clock |
 | Interaction | Request and response RPC | Task RPC (streaming, webhooks, or polling) | Async durable signed records |
-| Identity | Server URL + OAuth | Agent Card at a URL + declared auth | DID (did:web, did:key) |
+| Identity | Server URL + OAuth over HTTP; none for a local stdio server | Agent Card at a URL + declared auth | DID (did:web, did:key) |
 | Trust root | OAuth / token issuer | Web auth declared in the card (OAuth 2, OpenID Connect, API keys, mutual TLS) | None: cryptographic keys, per-record signatures |
 | Message verifiable after the fact? | No built-in message signatures | No built-in message signatures (an Agent Card may be signed) | Yes: by anyone, later, across hops; offline once they hold the signer's document |
 | Topology | Host–client–server | Client-agent ↔ remote-agent | Symmetric peers |
-| Authorization / revocation | Server-side token scopes | App logic + web auth | Signed capabilities + WireGuard admission; absence = unreachable; either side can cut the other off |
+| Authorization / revocation | Server-side token scopes | App logic + web auth | Signed capabilities + WireGuard admission; absence = refused, and over WireGuard unreachable; either side can cut the other off |
 | Long-running work | An official extension (tasks, polled) | Supported (streaming, webhooks, polling) | Native: no connection held |
 | Discovery | Configured by hand; an optional `server/discover` call | Agent Card at a well-known URL, registries, or direct configuration | User-built, untrusted directory; no privileged registry |
 | Domain | LLM tools / context | AI agents | Any workload: agents, services, IoT |
@@ -82,7 +83,7 @@ and a FastATP peer serves SDK users like any other host.
 The sharpest way to see the difference: with FastATP, a secure multi-tenant
 app needs no login wall. Users sign locally, hosts never hold a secret,
 and presence of a signed capability record is authorization, and its absence is
-revocation. To be precise about auth: OAuth is never *in* FastATP, but a
+revocation, for a repo the host gates (a public repo is read by anyone). To be precise about auth: OAuth is never *in* FastATP, but a
 developer can build OAuth (or any auth UX) on top of it at the edge.
 [`examples/bluesky_signup`](../examples/bluesky_signup/README.md)
 does exactly that, with the OAuth library as the builder's dependency, never
@@ -102,7 +103,7 @@ in November 2026.
 | Project | What it shares | Where FastATP differs | Reach for it when |
 | --- | --- | --- | --- |
 | [Urbit](https://docs.urbit.org) | An identity you own, and a personal server that talks peer to peer | An Urbit ID is registered on Ethereum and issued down a fixed hierarchy; a FastATP identity is a DID with no registry and no chain. Urbit is a whole operating system; FastATP is a library | You want a personal computer and its network, not a library |
-| [UCAN](https://github.com/ucan-wg/spec) | Capabilities signed by DIDs, with no central issuer | A UCAN travels with each request, and taking one back is a separate revocation step; a FastATP capability is a record in a repo, in force while it is there and gone when it is deleted | You need to hand authority on in chains, to services that take requests |
+| [UCAN](https://github.com/ucan-wg/spec) | Capabilities signed by DIDs, with no central issuer | A UCAN travels with each request, and taking one back is a separate revocation step; a FastATP capability is a record in a repo, in force while it is there (and unexpired, if it names an expiry) and gone when it is deleted | You need to hand authority on in chains, to services that take requests |
 | [DIDComm](https://identity.foundation/didcomm-messaging/spec/) | Messages between DIDs, with no login, over any transport | DIDComm signs and encrypts each message; FastATP never encrypts a record, keeps it in a repo others can sync and verify later, and gets privacy from who can reach the repo | You need each message encrypted end to end between the parties |
 | [Nostr](https://github.com/nostr-protocol/nips) | Signed data, not calls, with a key behind every identity | A Nostr identity is the key itself, with no standard way to rotate it, and events go out to relays; a FastATP identity is a DID whose keys can rotate, records have schemas, and a repo can be private | You want to publish to an open network of relays today |
 | [SPIFFE](https://spiffe.io/docs/latest/spiffe-about/overview/) | Identity for workloads, with no shared secrets | A SPIFFE identity is issued by a trust domain's server once it has attested the workload; a FastATP peer makes its own key, and no authority issues anything | Your workloads live inside one organization that already runs the platform |
