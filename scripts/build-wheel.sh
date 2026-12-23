@@ -3,9 +3,9 @@
 #
 #     scripts/build-wheel.sh [TARGET] [OUT-DIR]
 #
-# TARGET is a Rust target triple; with none, the machine's own. CI and the
-# release run this once per platform (ADR 0005 lists them), so a pull request
-# builds a wheel exactly the way a release does. It needs:
+# TARGET is a Rust target triple; with none, the machine's own. A release
+# tag runs this once per platform (ADR 0005 lists them); a wheel built by hand
+# with it is built exactly the way a release does it. It needs:
 #
 # - the dev environment from uv.lock (`uv sync --locked --extra dev`), which
 #   pins maturin and, for the Linux targets, zig;

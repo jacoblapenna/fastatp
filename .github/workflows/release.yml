@@ -41,6 +41,7 @@ jobs:
   build:
     name: build the sdist and the Linux x86_64 wheel
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,14 +158,15 @@ jobs:
           retention-days: 1
 
   wheels:
-    # One abi3 wheel per platform (ADR 0005), each built by the script a pull
-    # request builds its one wheel with. The Linux ones are cross-compiled
+    # One abi3 wheel per platform (ADR 0005), each built by the script
+    # test.yml builds its one wheel with. The Linux ones are cross-compiled
     # with zig; macOS (Apple silicon and Intel) and Windows build on their
     # own runners, and those wheels are installed and imported before they
     # are kept. The ARM Linux ones are run by the next job.
     name: wheel ${{ matrix.target }}
     needs: build
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -254,6 +256,7 @@ jobs:
     name: run the ARM Linux wheels
     needs: wheels
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -281,9 +284,10 @@ jobs:
       - run: scripts/test-arm-wheels.sh dist
 
   tests:
-    # The whole of test.yml on the tagged commit, as main runs it: every
+    # The whole of test.yml on the tagged commit: what main runs (every
     # Python, every guide played, the browser peer, the oracles, WireGuard,
-    # rust, and the packaging jobs. Nothing publishes until all of it passes.
+    # rust), and the packaging jobs, which run on a tag and nowhere else.
+    # Nothing publishes until all of it passes.
     name: every test
     uses: ./.github/workflows/test.yml
 
@@ -298,6 +302,7 @@ jobs:
     if: contains(github.ref_name, 'rc')
     needs: [tests, properties, build, wheels, arm-wheels]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     environment:
       name: testpypi
       url: https://test.pypi.org/project/fastatp/
@@ -319,6 +324,7 @@ jobs:
     if: ${{ !contains(github.ref_name, 'rc') }}
     needs: [tests, properties, build, wheels, arm-wheels]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     environment:
       name: pypi
       url: https://pypi.org/project/fastatp/
@@ -343,6 +349,7 @@ jobs:
     if: ${{ !contains(github.ref_name, 'rc') && vars.CRATES_TRUSTED_PUBLISHING == 'true' }}
     needs: [build, pypi]
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment:
       name: crates-io
       url: https://crates.io/crates/fastatp
@@ -373,6 +380,7 @@ jobs:
     needs: [testpypi, pypi]
     if: ${{ !cancelled() && (needs.pypi.result == 'success' || needs.testpypi.result == 'success') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:

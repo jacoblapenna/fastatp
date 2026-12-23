@@ -171,9 +171,8 @@ be a release it isn't:
    and runs the three ARM Linux ones, which are cross-compiled, on an ARM
    runner (`scripts/test-arm-wheels.sh`), and runs the whole test workflow,
    every guide included, before it publishes anything. A tag is
-   where a release first has to build: a pull request builds wheels only
-   when it changes how the package builds, and `main` builds them on every
-   merge (`docs/TESTING.md`, "What a pull request runs"). If the rc turns up a problem, fix it in a normal PR
+   where a wheel is first built: neither a pull request nor `main` builds
+   one (`docs/TESTING.md`, "In CI: what a pull request runs"). If the rc turns up a problem, fix it in a normal PR
    that leaves the version at `0.2.0` (it isn't released yet, so no dev
    bump), then tag the new merge commit `v0.2.0rc2`. Tags are never moved.
 2. **The next PR that changes what a user installs moves `main` to dev,
