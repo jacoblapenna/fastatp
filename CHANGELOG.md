@@ -38,6 +38,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- An operator can allow plain HTTP on a private network it runs, for a
+  follow by DID alone: `PeerApp(plain_http_hosts=[...])` (Rust
+  `PeerAppBuilder::plain_http_hosts`). A followed peer's DID document may
+  then name its repo over plain HTTP on those hosts, a name
+  (`alice.lan`), an address (`10.0.0.5`), or a name with a leading dot
+  for every host under it (`.plant.lan`). None unless given: a
+  document's plain HTTP is still taken on the local host only. The
+  refusal now names the setting.
 - The lexicon layer reads atproto's `space` primary type (a space type:
   its `key` clause, an optional `title`, and the record `collections` its
   clients write), in Python's `LexiconDoc` and the Rust core's document

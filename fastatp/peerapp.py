@@ -737,6 +737,20 @@ class PeerApp:
     peer's setting, which is what atproto verifies unless that was set. A
     peer whose own key is post-quantum still accepts only what it is told
     to (ADR 0009).
+
+    ``plain_http_hosts`` names hosts where a followed peer's DID document
+    may name its repo over plain http, for a follow by DID alone
+    (:meth:`follow` with neither ``source`` nor ``firehose_url``, and the
+    devices a delegation names): a private network the operator runs,
+    from a home lab to a plant floor. A name (``alice.lan``), an address
+    (``10.0.0.5``, ``fd00::5``), or a name with a leading dot for every
+    host under it (``.plant.lan`` takes ``pump.plant.lan``, not
+    ``plant.lan``), whatever the case and port. None unless given:
+    otherwise a document's plain http is taken on the local host only, so
+    a fetched document can never move a follow onto a connection anyone
+    between could read and rewrite. Records are still verified against
+    the producer's key, so plain http exposes what is read, not who
+    signed it; how the DID document itself is fetched is the resolver's.
     """
 
     def __init__(
@@ -752,7 +766,11 @@ class PeerApp:
         wg_interface: Any = None,
         channel_endpoint: str | None = None,
         accept_algorithms: Iterable[str] | None = None,
+        plain_http_hosts: Iterable[str] = (),
     ) -> None:
+        if isinstance(plain_http_hosts, str):
+            raise TypeError("plain_http_hosts is a list of hosts, not one string")
+        self.plain_http_hosts: tuple[str, ...] = tuple(plain_http_hosts)
         self.server = server
         self.peer = server.peer
         self.accept_algorithms: tuple[str, ...] = (
@@ -1465,11 +1483,16 @@ class PeerApp:
         document = await self._channel_resolver()(producer_did)
         if isinstance(document, DIDDocument):
             document = document._served_json()
-        url = _core.resolve_firehose_url(document, producer_did) if document else None
+        url = (
+            _core.resolve_firehose_url(document, producer_did, list(self.plain_http_hosts))
+            if document
+            else None
+        )
         if url is None:
             raise ValueError(
-                f"{producer_did}'s DID document names no repo host (no #atproto_pds "
-                "service): give its firehose_url or a source"
+                f"{producer_did}'s DID document names no repo host this app follows "
+                "(no #atproto_pds service, or plain http on a host not in "
+                "plain_http_hosts): give its firehose_url or a source"
             )
         return url
 
@@ -2009,9 +2032,17 @@ class PeerApp:
                     continue
                 if isinstance(document, DIDDocument):
                     document = document._served_json()
-                url = _core.resolve_firehose_url(document, device) if document else None
+                url = (
+                    _core.resolve_firehose_url(document, device, list(self.plain_http_hosts))
+                    if document
+                    else None
+                )
                 if url is None:
-                    log.info("not following delegated %s: its document names no repo host", device)
+                    log.info(
+                        "not following delegated %s: its document names no repo host this app "
+                        "follows (none, or plain http on a host not in plain_http_hosts)",
+                        device,
+                    )
                     continue
             try:
                 began = await self._follow(device, firehose_url=url)
