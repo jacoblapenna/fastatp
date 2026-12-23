@@ -558,7 +558,8 @@ def test_an_essay_opens_what_it_cites_in_a_new_tab(tmp_path: Path) -> None:
         "# T\n\nSee [a post](https://example.com/post), [the philosophy](../../PHILOSOPHY.md),"
         " [the home page](https://fastatp.com/), [its top](https://fastatp.com#top),"
         " [a file](../../fastatp/peer.py) and a note.[^a]\n\n"
-        '<p><a href="https://example.net/">raw</a></p>\n\n'
+        '<p><a href="https://example.net/">raw</a>'
+        ' <a href="https://example.net/stay" target="_self">kept</a></p>\n\n'
         "[^a]: From [a source](https://example.org/).\n"
     )
     page = site.Page("/essays/t/", "", "", source, src="website/essays/t.md")
@@ -568,6 +569,8 @@ def test_an_essay_opens_what_it_cites_in_a_new_tab(tmp_path: Path) -> None:
     assert f'<a href="https://example.org/" {new_tab}>' in page.body  # in a note too
     assert f'<a href="{site.GITHUB}/blob/main/fastatp/peer.py" {new_tab}>' in page.body
     assert f'<a href="https://example.net/" {new_tab}>' in page.body  # raw HTML too
+    # an anchor that names its own target keeps it
+    assert '<a href="https://example.net/stay" target="_self">kept</a>' in page.body
     assert '<a href="/philosophy/">' in page.body
     assert '<a href="https://fastatp.com/">' in page.body
     assert '<a href="https://fastatp.com#top">' in page.body
