@@ -166,7 +166,8 @@ be a release it isn't:
    `v0.2.0` for PyPI and then crates.io. Every tag builds the sdist and
    a wheel for each platform ADR 0005 lists (`scripts/build-wheel.sh`),
    and runs the three ARM Linux ones, which are cross-compiled, on an ARM
-   runner (`scripts/test-arm-wheels.sh`) before it publishes. A tag is
+   runner (`scripts/test-arm-wheels.sh`), and runs the whole test workflow,
+   every guide included, before it publishes anything. A tag is
    where a release first has to build: a pull request builds wheels only
    when it changes how the package builds, and `main` builds them on every
    merge (`docs/TESTING.md`, "What a pull request runs"). If the rc turns up a problem, fix it in a normal PR

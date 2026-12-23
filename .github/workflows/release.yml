@@ -278,10 +278,17 @@ jobs:
         run: scripts/ci-arm32-emulator.sh python:3.15-bookworm
       - run: scripts/test-arm-wheels.sh dist
 
+  tests:
+    # The whole of test.yml on the tagged commit, as main runs it: every
+    # Python, every guide played, the browser peer, the oracles, WireGuard,
+    # rust, and the packaging jobs. Nothing publishes until all of it passes.
+    name: every test
+    uses: ./.github/workflows/test.yml
+
   testpypi:
     name: publish to TestPyPI
     if: contains(github.ref_name, 'rc')
-    needs: [build, wheels, arm-wheels]
+    needs: [tests, build, wheels, arm-wheels]
     runs-on: ubuntu-24.04
     environment:
       name: testpypi
@@ -302,7 +309,7 @@ jobs:
   pypi:
     name: publish to PyPI
     if: ${{ !contains(github.ref_name, 'rc') }}
-    needs: [build, wheels, arm-wheels]
+    needs: [tests, build, wheels, arm-wheels]
     runs-on: ubuntu-24.04
     environment:
       name: pypi

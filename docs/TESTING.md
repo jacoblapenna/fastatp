@@ -43,14 +43,16 @@ Every pull request runs everything that checks behaviour: the Python suite,
 the browser peer, the interop oracles, WireGuard, and every guide played end
 to end. To keep a run short, it leaves out what `main` and the tags run anyway:
 
-| Job | On a pull request | On `main` and every `v*` tag |
+| Job | On a pull request | On `main` and every release tag |
 | --- | --- | --- |
 | python | 3.11 and 3.15, the oldest and the newest | 3.11 to 3.15 |
 | wheel, ARM wheels, plain pip install | only when it changes how the package builds (`pyproject.toml`, `uv.lock`, a `Cargo` file, the toolchain, the build scripts, the workflows) | always |
 | rust | only when it changes something the job reads (`rust/`, the toolchain, `tests/vectors/`, `tests/lexicon_cases/`, the workflow) | always |
 
 The `what changed` job decides, from the pull request's diff, and `all tests
-ran` fails if a job was skipped that it did not let off. A failure only `main`
+ran` fails if a job was skipped that it did not let off. A release tag runs
+all of `test.yml` from `release.yml`, and nothing is published, to TestPyPI
+or PyPI, until every job in it has passed. A failure only `main`
 or an rc tag finds is fixed in a normal pull request; `main` is never
 released red, and its version says dev or rc until a release.
 

@@ -17,10 +17,10 @@ name: test
 on:
   push:
     branches: [main]
-    # an rc tag runs everything, as main does; release.yml builds and
-    # publishes from the same tag
-    tags: ["v*"]
   pull_request:
+  # release.yml runs this whole workflow on every tag, and publishes only
+  # after every job in it has passed
+  workflow_call:
 
 permissions: read-all
 
@@ -45,8 +45,8 @@ jobs:
     # What only checks that the package builds and installs (the wheels, ARM,
     # plain pip) runs on main, on every tag (an rc tag is where a release
     # first has to build) and on a pull request that changes how it builds.
-    # The rust job runs when something it reads changed. Off a pull request,
-    # both flags are true and everything runs.
+    # The rust job runs when something it reads changed. Off a pull request
+    # (a push to main, a release tag), both flags are true and everything runs.
     name: what changed
     runs-on: ubuntu-24.04
     outputs:
