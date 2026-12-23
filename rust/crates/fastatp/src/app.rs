@@ -3074,7 +3074,12 @@ impl Following {
         let mut carry_on = true;
         if self.overlap {
             match self.recover().await {
-                Some(learned) => self.deliver(learned).await,
+                Some(learned) => {
+                    // a copy that was not adopted (refused as older than
+                    // the floor, or not fetched) holds nothing to overlap
+                    self.overlap = self.mirror.read().await.status().is_some();
+                    self.deliver(learned).await;
+                }
                 None => carry_on = false,
             }
         }
@@ -3235,7 +3240,18 @@ impl Following {
             // longer has, a consumer it dropped)
             Err(error) => return self.refused(error).await,
         };
-        self.overlap = false;
+        // only an event that moved the repo ends the overlap: an
+        // #identity, #account or #info between says nothing of it
+        if self.overlap
+            && decode_frame(frame).is_ok_and(|(header, _)| {
+                matches!(
+                    header.get("t").and_then(Value::as_str),
+                    Some("#commit" | "#sync")
+                )
+            })
+        {
+            self.overlap = false;
+        }
 
         let resync = self.mirror.read().await.resync_target().is_some();
         if resync {

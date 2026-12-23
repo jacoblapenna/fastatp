@@ -817,7 +817,13 @@ mod websocket {
         }
 
         fn starts_live(&self) -> bool {
-            self.cursor.is_none()
+            // a cursor written into the url resumes as one given does
+            let written = self.url.split_once('?').is_some_and(|(_, query)| {
+                query
+                    .split('&')
+                    .any(|pair| pair.split('=').next() == Some("cursor"))
+            });
+            self.cursor.is_none() && !written
         }
 
         fn advance(&mut self, cursor: i64) {

@@ -335,8 +335,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   waited: a record written before the follow began reached no handler and
   no `mirror()` until the producer wrote again, so a follow of a repo that
   stayed quiet held nothing. Now the follow fetches the repo once the
-  subscription is open, and hands its records to the handlers, before it
-  reads the stream. A follow from a cursor or a saved copy is unchanged. A
+  subscription is open, takes it into `mirror()`, and queues its records
+  for the handlers as the stream's are (the same shedding and dedupe),
+  before it reads the stream. A follow from a cursor or a saved copy is unchanged. A
   frame source says whether it starts at the live tail with the new
   `FrameSource.starts_live` (Rust `FrameSource::starts_live`), which
   `WebSocketFrameSource` (Rust `WebSocketSource`) answers true for when it

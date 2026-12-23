@@ -79,6 +79,16 @@ _RECOVERY_NEXT = {
 }
 
 
+def _kind_of(frame: bytes) -> str | None:
+    """The type an event frame says it is (``#commit``, ``#sync``...)."""
+    try:
+        header, _ = decode_frame(frame)
+    except Exception:
+        return None
+    kind = header.get("t") if isinstance(header, dict) else None
+    return kind if isinstance(kind, str) else None
+
+
 def _seq_of(frame: bytes) -> int | None:
     """The seq an event frame carries, if it carries one."""
     try:
@@ -363,7 +373,10 @@ class WebSocketFrameSource(FrameSource):
 
     @property
     def starts_live(self) -> bool:
-        return self.cursor is None
+        # a cursor written into the url resumes as one given does
+        query = urlsplit(self.url).query
+        written = any(part.split("=", 1)[0] == "cursor" for part in query.split("&"))
+        return self.cursor is None and not written
 
     def _full_url(self) -> str:
         if self.cursor is None:
@@ -2056,11 +2069,17 @@ class PeerApp:
                 learned = await self._recover(producer_did, source, mirror)
                 if learned is None:
                     return
+                # a copy that was not adopted (refused as older than
+                # newer_than, or not fetched) holds nothing to overlap
+                overlap = mirror.status is not None
                 await self._deliver(producer_did, learned)
             async for frame in source:
                 try:
                     envelopes = await self._frame_to_envelopes(frame, mirror, source)
-                    overlap = False
+                    # only an event that moved the repo ends the overlap: an
+                    # #identity, #account or #info between says nothing of it
+                    if overlap and _kind_of(frame) in ("#commit", "#sync"):
+                        overlap = False
                 except _ResyncFailed as e:
                     answer = await self._ask_recovery_failed(producer_did, e.error, e.was)
                     if answer == "unfollow":

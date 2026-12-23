@@ -642,6 +642,128 @@ async fn a_new_follow_reads_what_a_quiet_repo_already_holds() {
     serving.abort();
 }
 
+/// The subscription opens before the repo is fetched. A write just before
+/// the fetch is in the copy and on the stream: its event only tells the
+/// follow where the stream is. A write just after is on the stream alone,
+/// and applies on top of the copy. Each record reaches the handler once,
+/// and nothing is refused.
+#[tokio::test]
+async fn writes_during_the_first_fetch_are_neither_missed_nor_refused() {
+    use fastatp::app::PeerApp;
+    use fastatp::policy::{Next, Refusal, Refused};
+    use fastatp::server::RepoHandle;
+    use fastatp::source::Checkpoint;
+
+    struct Busy {
+        inner: WebSocketSource,
+        writer: RepoHandle,
+    }
+
+    impl FrameSource for Busy {
+        fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
+            self.inner.open()
+        }
+        fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
+            self.inner.next()
+        }
+        fn advance(&mut self, cursor: i64) {
+            self.inner.advance(cursor);
+        }
+        fn starts_live(&self) -> bool {
+            self.inner.starts_live()
+        }
+        fn checkpoint<'a>(
+            &'a mut self,
+            did: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
+            Box::pin(async move {
+                let writer = self.writer.clone();
+                writer.put_record(NOTE, "before", note("1")).await.unwrap();
+                let fetched = self.inner.checkpoint(did).await;
+                writer.put_record(NOTE, "after", note("2")).await.unwrap();
+                fetched
+            })
+        }
+        fn close(&mut self) -> BoxFuture<'_, ()> {
+            self.inner.close()
+        }
+    }
+
+    let fresh = || async {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        Repo::create(pen.did_key(), pen, Storage::memory())
+            .await
+            .unwrap()
+    };
+    let server = PeerServer::builder(fresh().await).build();
+    let repo = fresh().await;
+    let did = repo.did().to_owned();
+    let handle = server.register(repo, Hosting::public()).await.unwrap();
+    let (pipes, accepted) = mpsc::unbounded_channel();
+    let router = server.clone().router();
+    let serving = tokio::spawn(async move { axum::serve(Pipes(accepted), router).await });
+    let dial = move |_host: String, _port: u16| {
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let handed = pipes.send(theirs);
+        async move {
+            handed.map_err(|_| std::io::Error::other("gone"))?;
+            Ok(ours)
+        }
+    };
+    let url = format!("ws://[fd5a::1]:2583{FIREHOSE_PATH}?did={did}");
+
+    handle.put_record(NOTE, "early", note("0")).await.unwrap();
+    let app = PeerApp::new(PeerServer::new(fresh().await), KeyResolver);
+    let refused = Arc::new(AtomicUsize::new(0));
+    for kind in [
+        Refusal::BadEvent,
+        Refusal::CommitGap,
+        Refusal::RecoveryFailed,
+    ] {
+        let refused = refused.clone();
+        app.on_refusal(kind, move |_: &Refused<'_>| {
+            refused.fetch_add(1, Ordering::SeqCst);
+            Next::Ignore
+        });
+    }
+    let (sent, mut heard) = mpsc::unbounded_channel();
+    app.on(NOTE, move |mail| {
+        let sent = sent.clone();
+        async move {
+            sent.send(mail.rkey)?;
+            Ok(())
+        }
+    });
+    let source = Busy {
+        inner: WebSocketSource::new(url.clone()).connector(dial),
+        writer: handle.clone(),
+    };
+    app.follow(&did, source).await.unwrap();
+    let mut got = Vec::new();
+    for _ in 0..3 {
+        let rkey = tokio::time::timeout(Duration::from_secs(5), heard.recv())
+            .await
+            .expect("a record came")
+            .unwrap();
+        got.push(rkey);
+    }
+    got.sort();
+    assert_eq!(got, ["after", "before", "early"]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(heard.try_recv().is_err());
+    assert_eq!(refused.load(Ordering::SeqCst), 0);
+    let held = app.mirror(&did).await.unwrap().entries().clone();
+    for rkey in ["early", "before", "after"] {
+        assert!(held.contains_key(&format!("{NOTE}/{rkey}")), "{rkey}");
+    }
+    assert!(app.follow_status(&did).unwrap().seq.is_some());
+
+    // a cursor written into the url is a cursor too
+    assert!(!WebSocketSource::new(format!("{url}&cursor=5")).starts_live());
+    app.close().await;
+    serving.abort();
+}
+
 #[tokio::test]
 async fn a_driver_waits_for_a_followed_copy_to_change_with_no_timer() {
     use fastatp::app::PeerApp;
