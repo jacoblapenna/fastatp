@@ -396,7 +396,11 @@ class WebSocketFrameSource(FrameSource):
 
     async def _connect(self) -> None:
         try:
-            await asyncio.wait_for(self._open_socket(), self.connect_timeout)
+            # asyncio.timeout, not wait_for: on Python 3.11 wait_for loses
+            # a cancel that lands as the wait finishes, and a follow being
+            # let go would carry on
+            async with asyncio.timeout(self.connect_timeout):
+                await self._open_socket()
         except TimeoutError:
             self._health = self._health.failed(f"not open in {self.connect_timeout:g}s")
             raise
@@ -453,11 +457,11 @@ class WebSocketFrameSource(FrameSource):
             try:
                 while not self._closed and self._ws is not None:
                     ws = self._ws
-                    message = await (
-                        asyncio.wait_for(ws.recv(), self.recv_timeout)
-                        if self.recv_timeout is not None
-                        else ws.recv()
-                    )
+                    # asyncio.timeout, not wait_for: on Python 3.11 wait_for
+                    # loses a cancel that lands as a frame arrives, and a
+                    # follow being let go would read on for ever
+                    async with asyncio.timeout(self.recv_timeout):
+                        message = await ws.recv()
                     attempt = 0  # a delivered frame proves the link is live
                     if isinstance(message, bytes):
                         yield message
@@ -542,9 +546,8 @@ class WebSocketFrameSource(FrameSource):
             return None
         url = url.replace("subscribeRepos", "getRepo")
         if self.connector is not None:
-            return await asyncio.wait_for(
-                _fetch_dialed(self.connector, url, {"did": did}, self.max_checkpoint), 60.0
-            )
+            async with asyncio.timeout(60.0):
+                return await _fetch_dialed(self.connector, url, {"did": did}, self.max_checkpoint)
         async with (
             httpx.AsyncClient() as client,
             client.stream("GET", url, params={"did": did}) as resp,

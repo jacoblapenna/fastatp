@@ -317,6 +317,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- On Python 3.11, letting a follow go (`unfollow`, `aclose`) could hang
+  for ever: `WebSocketFrameSource` waited with `asyncio.wait_for`, which on
+  3.11 loses a cancel that lands just as a frame arrives, so the follow
+  read on. It waits with `asyncio.timeout` now.
 - A new follow reads what the repo already holds. `PeerApp.follow` (Rust
   `PeerApp::follow`) with no cursor and no saved copy subscribed and then
   waited: a record written before the follow began reached no handler and
