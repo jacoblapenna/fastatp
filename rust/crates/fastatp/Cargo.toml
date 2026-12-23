@@ -101,7 +101,8 @@ futures-util = { version = "0.3", default-features = false, features = ["std"], 
 hyper = { version = "1", default-features = false, features = ["client", "http1"], optional = true }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
-rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
+# aws-lc-rs named as the crypto provider: the one reqwest already builds
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"], optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
 tokio-rustls = { version = "0.26", default-features = false, optional = true }
 # what async-lock waits with, named to let a task wait for a server's

@@ -334,6 +334,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- The Rust firehose client names its TLS crypto provider (aws-lc-rs, the
+  one it already built with) where it called `rustls::ClientConfig::builder`,
+  which rustls 0.23.49 deprecates. An app that resolves that rustls no longer
+  sees the warning, and nothing changes on the wire.
 - On Python 3.11, letting a follow go (`unfollow`, `aclose`) could hang
   for ever: `WebSocketFrameSource` waited with `asyncio.wait_for`, which on
   3.11 loses a cancel that lands just as a frame arrives, so the follow
