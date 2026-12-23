@@ -81,7 +81,8 @@ updates a guide after the lab changes).
   member it names must answer with a signed record in its own repo, except
   one the guide marks as meant to stay silent; a `✗` names any that did not.
 - In guide four, `you` lines are the viewer's turns in the app, each with
-  the request that ended it: `└ POST /signup 201`, or `└ GET
+  the request that ended it: `└ POST /push-car 201` for the first push and
+  `200` for a later one, or `└ GET
   /xrpc/com.atproto.sync.getRepo 404` for the second device refused. A turn
   skipped, or never ended, is wrong; `hands:` lines are what `hands.py` did.
 
