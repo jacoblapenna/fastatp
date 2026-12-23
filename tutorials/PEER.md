@@ -32,7 +32,7 @@ peer:
 3. **alice** replaces the key that signs, with a second key that is not
    kept on the machine, and is still alice to everyone who checks.
 4. **eve** reads alice's public repo like anyone else. Alice opens a
-   private channel, and eve cannot even see that the channel exists.
+   private channel, and eve can tell alice has one but not what is in it.
 5. Alice admits bob, which opens a WireGuard tunnel to bob. Alice evicts
    bob and bob's tunnel dies mid-session.<!-- @demo /terminal -->
 
@@ -50,7 +50,7 @@ watch a part played there.
 > - **Peer**: one process with an identity of its own that hosts repos: its
 >   own, and any others it registers, each with its own DID and signing key.
 >   There is no client and no server; every participant is a peer.
-> - **DID**: the permanent identifier. `did:web:alice.lan` means "the
+> - **DID**: the identity's name. `did:web:alice.lan` means "the
 >   document at `alice.lan/.well-known/did.json`".
 > - **DID document**: public key plus service endpoints. What verifiers fetch.
 >   Here it also carries the machine's WireGuard identity.
@@ -879,7 +879,9 @@ cd lab
 ./lab.sh up
 ```
 
-<!-- @demo terminal -->The first run builds the image, which takes a minute. Then:<!-- @demo /terminal -->
+<!-- @demo terminal -->The first run builds the image, which compiles FastATP's Rust core and
+takes several minutes, longer on an older laptop; after that the lab boots in
+seconds. Then:<!-- @demo /terminal -->
 
 ```text
  Container fastatp-lab-alice-1  Healthy
@@ -902,7 +904,8 @@ alice's:
 [alice.lan] serving on http://alice.lan (LAN) and http://[fd5a:7a7f:9c3e:0:5c0e:7a19:2bd4:8f31] (tunnel)
 ```
 
-Those 24 words are the rotation key. It was printed once and is not on disk.
+Those 24 words are the rotation key. It was printed once and is not kept in
+alice's folder.
 
 Printing a secret into a log is something only a toy does, and it is this
 lab's `peer.py` that prints it, so that you can see it exists. FastATP
@@ -981,8 +984,10 @@ anyone who has the public key can derive it, and the kernel on both ends does.
 Publishing the WireGuard *public* key is the point; it lets anyone pair
 with alice, and pairing grants nothing.
 
-> 🔑 **Key concept: a DID is a hostname you control.** `did:web:alice.lan`
-> means nothing more than "fetch `alice.lan/.well-known/did.json`". The
+> 🔑 **Key concept: a did:web is a hostname you control.** `did:web:alice.lan`
+> means nothing more than "fetch `alice.lan/.well-known/did.json`". Other
+> kinds of DID exist: most Bluesky accounts use `did:plc`, which doesn't
+> depend on a domain. The
 > identity is permanent only as long as you control that name, so in
 > production it is a domain you own, served over HTTPS, and the document is
 > a static file there. Everything a stranger needs to verify you, or to

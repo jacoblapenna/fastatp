@@ -30,7 +30,7 @@ peer:
 > - **Peer**: one process with an identity of its own that hosts repos: its
 >   own, and any others it registers, each with its own DID and signing key.
 >   There is no client and no server; every participant is a peer.
-> - **DID**: the permanent identifier. `did:web:alice.lan` means "the
+> - **DID**: the identity's name. `did:web:alice.lan` means "the
 >   document at `alice.lan/.well-known/did.json`".
 > - **DID document**: public key plus service endpoints. What verifiers fetch.
 >   Here it also carries the machine's WireGuard identity.

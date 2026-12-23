@@ -490,22 +490,26 @@ nothing kept on that device.
 
 > 🔑 **Key concept: an account is free, and a new one looks new.** It took a
 > second and cost nothing. On its own, a signature proves who wrote a record
-> and does nothing about spam. What it does give is history no one can fake,
-> and that is what incentives can be built on: a burned account
+> and does nothing about spam. Nor does it stop anyone inventing their own
+> history: a record's date is whatever its author writes. What it does give
+> is a history nobody else can fake for you, and that is what incentives
+> can be built on: a burned account
 > can be swapped for a fresh one, and the fresh one has nothing behind it.
 > A reset is visible, not impossible.
 
 > 🔑 **Key concept: privacy is composable, and it can pay for
-> authenticity.** Signed records make spam and fake accounts costly, and
-> real human interaction cheaper, and the market emerges from those
+> authenticity.** Signed records could let a builder make spam and fake
+> accounts costly, and real human interaction cheaper, and the market emerges from those
 > incentives. None of this is built here; it is what a dating app could
 > compose. How often someone reaches out could be public while whom they
 > reach stays private, so ten times anyone's normal rate would be visible to
 > all. Free accounts with scarce reach-outs would make a bot expensive.
-> Reports could be signed records anyone can count. What's good for the
+> Reports could be signed records anyone can count. The signature says
+> only who wrote a report; which reports count, such as only those from
+> someone who was reached out to, is the app's rule. What's good for the
 > goose: each person's behaviour adds up to a safer place for everyone.
 
-![what each person does is countable; who they do it to stays private](sketches/incentives.svg)
+![what each person does could be counted, by the others it touches; who they do it to stays private](sketches/incentives.svg)
 
 > 🔑 **Key concept: code is cheap; the incentives are the value.** Code is
 > becoming cheaper and cheaper. The real value is the incentives the system
