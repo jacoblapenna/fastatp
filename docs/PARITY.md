@@ -161,6 +161,7 @@ Python to Rust.
 | `ContinuityResolver(strict=)` | `resolver::ContinuityResolver::strict` |  |
 | `ContinuityResolver(chain_fetch=)` | `resolver::Fetch` | The HTTP client is whatever implements `resolver::Fetch`; `HttpFetch` is the built-in one. |
 | `ContinuityResolver(timeout=)` | `resolver::HttpFetch::with_timeout` |  |
+| `ContinuityResolver.aclose` | none | Passed on to the base resolver. Nothing to close in Rust: it is released when dropped. |
 | `ContinuityResolver.invalidate` | `resolver::Resolver::invalidate` | Passed on to the base resolver. |
 | `PLCResolver` | `resolver::PlcResolver` |  |
 | `PLCResolver(directory=)` | `resolver::PlcResolver::new` | Always given in Rust: the crate names no directory. |

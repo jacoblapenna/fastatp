@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import socket
 
+import httpx
 import pytest
 import uvicorn
 
@@ -358,6 +359,34 @@ def test_a_chain_passes_invalidate_to_each_member_that_caches():
     composed = chain(Caching("a"), plain, Caching("b"))
     ContinuityResolver(composed).invalidate("did:web:x.example")
     assert dropped == [("a", "did:web:x.example"), ("b", "did:web:x.example")]
+
+
+async def test_a_wrapped_resolver_is_closed_through_its_wrappers():
+    """``aclose`` reaches every member of a composed resolver that holds a
+    client, through a ContinuityResolver wrapped around it too, so the
+    client of the resolver it wraps is not left open."""
+    from fastatp import chain
+
+    closed: list[str] = []
+
+    class Holding:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def __call__(self, did: str):
+            return None
+
+        async def aclose(self) -> None:
+            closed.append(self.name)
+
+    async def plain(did: str):
+        return None
+
+    await ContinuityResolver(chain(Holding("a"), plain, Holding("b"))).aclose()
+    assert closed == ["a", "b"]
+    client = httpx.AsyncClient()
+    await ContinuityResolver(WebResolver(client=client)).aclose()
+    assert client.is_closed
 
 
 async def test_a_self_certifying_document_is_compared_as_served():
