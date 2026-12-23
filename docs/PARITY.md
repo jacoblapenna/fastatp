@@ -92,6 +92,7 @@ Python to Rust.
 | `Identity.load(storage=)` | `identity::IdentityBuilder::storage` |  |
 | `Identity.chain` | `identity::Identity::chain` |  |
 | `Identity.create_server` | `identity::Identity::create_server` | The identity keeps the server it makes, so a rotation reaches it in both. |
+| `Identity.create_server(**options)` | `identity::Identity::try_create_server_with` | An option that refuses what it is given: Python raises from `PeerServer`, Rust's setup returns the error, which reaches the caller as `IdentityError::Server`. |
 | `Identity.create_server(resolver=)` | `app::PeerApp::new` | Python's server carries the peer that verifies; Rust's resolver is the app's, given when a `PeerApp` is built on the server. |
 | `Identity.create_server(accept_algorithms=)` | `app::PeerAppBuilder::accepting` | As for `resolver`: the app built on the server says what it accepts. |
 | `Identity.curve` | `crypto::Signer::algorithm` | Asked of the identity's signer. |

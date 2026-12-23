@@ -38,6 +38,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- Rust `Identity::try_create_server_with` takes a server setup that can
+  fail, so an option that checks its input, such as `describe_server`,
+  is turned on with `?` and its error reaches the caller as
+  `IdentityError::Server`, not a panic.
 - An operator can allow plain HTTP on a private network it runs, for a
   follow by DID alone: `PeerApp(plain_http_hosts=[...])` (Rust
   `PeerAppBuilder::plain_http_hosts`). A followed peer's DID document may
