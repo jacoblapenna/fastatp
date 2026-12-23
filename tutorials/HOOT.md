@@ -831,49 +831,59 @@ async def run(peer, decide: Decide, tick: float = 0.5) -> None:
             for wait in waits:
                 wait.cancel()
 
-    while True:
-        await any_change()
-        # every repo followed: the partners' public ones, and the private ones
-        # they announced (seen.owners also holds this agent's own: not followed)
-        for did in dict.fromkeys([*partners(me), *seen.owners]):
-            copy = app.mirror(did)
-            if copy is None:
-                continue
-            revs[did] = copy.rev
-            for path, cid in dict(copy.entries).items():
-                value = copy.get_record(*path.split("/", 1))
-                if value is None:
+    try:
+        while True:
+            await any_change()
+            # every repo followed: the partners' public ones, and the private ones
+            # they announced (seen.owners also holds this agent's own: not followed)
+            for did in dict.fromkeys([*partners(me), *seen.owners]):
+                copy = app.mirror(did)
+                if copy is None:
                     continue
-                seen.add(did, path, value, cid.encode())
-                if did in partners(me) and path.startswith(f"{Channel.nsid}/"):
-                    try:
-                        private = Channel.model_validate(value).did
-                    except ValidationError:
-                        continue  # not an announcement this agent understands: skipped, not obeyed
-                    if private in seen.owners:
+                revs[did] = copy.rev
+                for path, cid in dict(copy.entries).items():
+                    value = copy.get_record(*path.split("/", 1))
+                    if value is None:
                         continue
-                    seen.owners[private] = did  # signed by the owner, so this repo is the owner's
-                    # Served only inside the tunnel, at the address the owner's key
-                    # derives; until the owner lets this agent read it, the doorman
-                    # answers no, and the follow keeps asking.
-                    tunnel = parse_wireguard_service(await resolver()(did)).tunnel_ip
-                    tasks.append(asyncio.create_task(keep_following(app, private, f"[{tunnel}]")))
-        plan = decide(seen, datetime.now(UTC))
-        for name, wanted in plan.readers.items():
-            await desk.readers(name, wanted)
-        for name, key, record in plan.writes:
-            if name not in plan.readers:
-                continue  # every repo's readers are decided before anything goes in it
-            handle = await desk.repo(name)
-            if handle.repo.get_record(record.nsid, key) is None:
-                await handle.put_record(record.nsid, key, record)
-                written = handle.repo.get_record(record.nsid, key)
-                seen.add(handle.did, f"{record.nsid}/{key}", written, record.cid().encode())
-                seen.owners[handle.did] = me
-                print(
-                    f"[{host(me)}] wrote {record.nsid.rsplit('.', 1)[1]} {key} in {name}",
-                    flush=True,
-                )
+                    seen.add(did, path, value, cid.encode())
+                    if did in partners(me) and path.startswith(f"{Channel.nsid}/"):
+                        try:
+                            private = Channel.model_validate(value).did
+                        except ValidationError:
+                            continue  # not an announcement this agent understands: skipped, not obeyed
+                        if private in seen.owners:
+                            continue
+                        seen.owners[private] = (
+                            did  # signed by the owner, so this repo is the owner's
+                        )
+                        # Served only inside the tunnel, at the address the owner's key
+                        # derives; until the owner lets this agent read it, the doorman
+                        # answers no, and the follow keeps asking.
+                        tunnel = parse_wireguard_service(await resolver()(did)).tunnel_ip
+                        tasks.append(
+                            asyncio.create_task(keep_following(app, private, f"[{tunnel}]"))
+                        )
+            plan = decide(seen, datetime.now(UTC))
+            for name, wanted in plan.readers.items():
+                await desk.readers(name, wanted)
+            for name, key, record in plan.writes:
+                if name not in plan.readers:
+                    continue  # every repo's readers are decided before anything goes in it
+                handle = await desk.repo(name)
+                if handle.repo.get_record(record.nsid, key) is None:
+                    await handle.put_record(record.nsid, key, record)
+                    written = handle.repo.get_record(record.nsid, key)
+                    seen.add(handle.did, f"{record.nsid}/{key}", written, record.cid().encode())
+                    seen.owners[handle.did] = me
+                    print(
+                        f"[{host(me)}] wrote {record.nsid.rsplit('.', 1)[1]} {key} in {name}",
+                        flush=True,
+                    )
+    finally:
+        # stopped (serve() cancels this task): end every follow and close the app
+        for task in tasks:
+            task.cancel()
+        await app.aclose()
 
 
 async def open_tunnels(peer) -> None:

@@ -401,6 +401,8 @@ held: list[tuple[str, Play]] = []  # Plays seen before any Tempo: they wait for 
 # tails its firehose, resumes from where it was when the connection drops,
 # and hands each record it verified to the handler registered for its type.
 # ordered=True hands them over one at a time, in the order they were written.
+# (A handler that falls far behind has records shed rather than stall the
+# follow; a member writes a few Tones a second, so none is shed here.)
 #
 # dedupe=False: by default the library hands over a record once per content
 # (its CID). A Play has no timestamp, so the same notes for the same members
@@ -454,10 +456,16 @@ async def follow_the_conductor(app: PeerApp) -> None:
             # start_cursor=0: from the conductor's first commit, so a member
             # that starts late still reads every Play written before it
             await app.follow(CONDUCTOR, firehose_url=firehose, start_cursor=0)
-            return
         except Exception as e:
             print(f"[{peer.domain}] no conductor yet ({e!r}); trying again")
             await asyncio.sleep(1)
+            continue
+        # following: the library keeps the follow through a dropped
+        # connection. If the follow ends anyway, follow the conductor again.
+        rev = None
+        while (rev := await app.follow_changed(CONDUCTOR, rev)) is not None:
+            pass
+        await asyncio.sleep(1)
 
 
 async def main() -> None:
@@ -717,7 +725,7 @@ land on its own, well after alice's `mi`.
 > path, and bob skips it. Acting once per record is the rule for any
 > follower: a member that restarts reads the whole repo again, and even the
 > library's follower, which picks a dropped connection up where it left
-> off, promises to deliver every record, not to deliver it only once.
+> off, can hand the same record over more than once.
 
 <!-- @demo chapter 3 "Scales and chords" -->
 <!-- @demo blurb A scale passed from member to member, one note at a time, then chords for two and three, then Beethoven, conducted note by note. -->
