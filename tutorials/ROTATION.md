@@ -1,5 +1,7 @@
 # Getting started, part 3: a new pen
 
+<!-- @demo about Someone may have copied alice's key. Here alice changes it, and is still alice to everyone who checks. -->
+
 This is part 3 of [Getting Started](GETTING_STARTED.md). Every commit
 alice makes is signed with one key, the pen, and that key sits on alice's
 disk. Here alice replaces it. What allows the change is a second key that

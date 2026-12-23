@@ -25,6 +25,8 @@ GitHub and fastatp.com do not render:
                                           `open phone`, as a second device's)
   <!-- @demo peer bank bank.py -->        the program one machine runs; it wins over the
                                           one for all (`./lab.sh conductor` reads both)
+  <!-- @demo about Alice writes a note... --> one or two sentences on the whole guide, under
+                                          its title (the H1) at the top of the chapter menu
   <!-- @demo start -->  <!-- @demo end --> what the screen plays (any number of ranges)
   <!-- @demo chapter 3 "The private side" -->
   <!-- @demo blurb Eve reads the public repo like anyone... -->
@@ -127,6 +129,7 @@ from pathlib import Path
 LAB_LINE = re.compile(r"^\./lab\.sh (\S+)(?: (.*))?$")
 CAPTURE = re.compile(r"^(\w+)=\$\((.*)\)$")
 FILE_HEADING = re.compile(r"^### `([\w.]+)`")  # a section that shows one lab file
+H1 = re.compile(r"^ {0,3}# (.+?)(?: #+)?\s*$")  # the guide's title, as Markdown reads an H1
 IMAGE = re.compile(r"^!\[(.*?)\]\((\S+)\)$")  # a picture, on a line of its own
 
 
@@ -240,6 +243,7 @@ def parse(text: str, lab: Path | None = None) -> dict:
     fails_cue: tuple[int, list[int]] | None = None  # its line, and which commands are meant to fail
     prints_cue: tuple[int, str] | None = None  # its line, and whose terminal the next listing is
     commit_cue: tuple[int, list[str], str] | None = None  # its line, its members, its rkey
+    about = ""  # the sentence the chapter menu opens with (<!-- @demo about ... -->)
 
     def emit(step: dict) -> dict:
         step["id"] = len(steps)
@@ -315,6 +319,8 @@ def parse(text: str, lab: Path | None = None) -> dict:
                 else:
                     peers[words[0]] = words[1]
                     peer_lines[words[0]] = i
+            elif verb == "about":
+                about = arg
             elif verb == "start":
                 active = True
             elif verb == "end":
@@ -731,7 +737,10 @@ def parse(text: str, lab: Path | None = None) -> dict:
     for step in steps:
         for listing in step.get("listings", []):  # now that every step has its number
             listing["from"] = [source["id"] for source in listing["from"]]
+    heading = next((m.group(1).strip() for line in lines if (m := H1.match(line))), "")
     return {
+        "title": heading,  # the guide's own, for the chapter menu
+        "about": about,
         "machines": machines,
         "peer": peer,
         "peers": {name: peers.get(name, peer) for name in machines},  # what each machine runs

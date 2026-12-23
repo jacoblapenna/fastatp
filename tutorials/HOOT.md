@@ -1,5 +1,7 @@
 # Hoot: tool calling, as signed records
 
+<!-- @demo about Alice asks an agent for a ride and puts the phone down. Afterwards, alice checks every step of what it did with the money. -->
+
 alice wants a ride to the airport, under $40, paid from checking. alice says
 so once, to an agent, and puts the phone down. A bank, two ride companies and
 a car do the rest. At the end, alice checks every step of it, back to alice's
@@ -119,8 +121,8 @@ cd tutorials/lab              # from the repository root
 ./lab.sh conductor HOOT
 ```
 
-<!-- @demo terminal -->Then open <http://localhost:8080> and press
-**Start**. The `./lab.sh` commands in this guide are also yours to type in
+<!-- @demo terminal -->Then open <http://localhost:8080> and choose the
+first chapter, marked **start here**. The `./lab.sh` commands in this guide are also yours to type in
 a second terminal while the show is up.<!-- @demo /terminal -->
 
 Six machines boot this time, four of them new to the lab, and each runs a

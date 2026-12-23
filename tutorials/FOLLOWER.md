@@ -1,5 +1,7 @@
 # Getting started, part 2: a verified follower
 
+<!-- @demo about Checking one note is easy. Here bob keeps up with everything alice writes, without taking anyone's word for it. -->
+
 This is part 2 of [Getting Started](GETTING_STARTED.md). Bob follows
 alice's repo and checks every commit as it arrives, then answers from
 bob's own repo. Alice deletes a note and reboots, and bob's copy stays

@@ -1,5 +1,7 @@
 # Geese: signing up and logging in with no secret on the wire
 
+<!-- @demo about Sign up for an app without giving it anything worth stealing, log in again, and add a second device. -->
+
 Geese is a small dating app. You sign up to it from your own browser, with
 no email and no password, log in again later, add a second device, and take
 that device away again. Nothing secret crosses the wire at any point, and
@@ -104,8 +106,8 @@ cd tutorials/lab              # from the repository root
 ./lab.sh conductor GEESE
 ```
 
-<!-- @demo terminal -->Then open <http://localhost:8080> and press
-**Start**. Use `localhost` or `127.0.0.1`, not this computer's address on
+<!-- @demo terminal -->Then open <http://localhost:8080> and choose the
+first chapter, marked **start here**. Use `localhost` or `127.0.0.1`, not this computer's address on
 your network: the browser makes keys only for a secure page, and plain
 `http://` counts as secure only on this computer.<!-- @demo /terminal -->
 

@@ -157,7 +157,8 @@ minted identity:
 the conductor is up: open http://localhost:8080
 ```
 
-Open <http://localhost:8080> and press **Start**. The page has three
+Open <http://localhost:8080> and choose the first chapter, marked
+**start here**. The page has three
 parts: one frame per machine, the diagram, and the wire.
 
 | On the screen | What it is |
