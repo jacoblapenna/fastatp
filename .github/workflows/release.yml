@@ -285,10 +285,16 @@ jobs:
     name: every test
     uses: ./.github/workflows/test.yml
 
+  properties:
+    # the property tests on random inputs too: not a merge gate, but no
+    # release publishes while one fails
+    name: property tests
+    uses: ./.github/workflows/properties.yml
+
   testpypi:
     name: publish to TestPyPI
     if: contains(github.ref_name, 'rc')
-    needs: [tests, build, wheels, arm-wheels]
+    needs: [tests, properties, build, wheels, arm-wheels]
     runs-on: ubuntu-24.04
     environment:
       name: testpypi
@@ -309,7 +315,7 @@ jobs:
   pypi:
     name: publish to PyPI
     if: ${{ !contains(github.ref_name, 'rc') }}
-    needs: [tests, build, wheels, arm-wheels]
+    needs: [tests, properties, build, wheels, arm-wheels]
     runs-on: ubuntu-24.04
     environment:
       name: pypi

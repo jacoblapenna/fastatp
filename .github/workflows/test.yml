@@ -34,7 +34,9 @@ env:
   MATURIN_PEP517_ARGS: --locked
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # named here, not from github.workflow: release.yml runs this workflow
+  # beside another, and there both would carry the caller's name
+  group: test-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

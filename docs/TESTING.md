@@ -51,8 +51,9 @@ to end. To keep a run short, it leaves out what `main` and the tags run anyway:
 
 The `what changed` job decides, from the pull request's diff, and `all tests
 ran` fails if a job was skipped that it did not let off. A release tag runs
-all of `test.yml` from `release.yml`, and nothing is published, to TestPyPI
-or PyPI, until every job in it has passed. A failure only `main`
+all of `test.yml` and the property tests (`properties.yml`) from
+`release.yml`, and nothing is published, to TestPyPI, PyPI or crates.io,
+until every job in both has passed. Nothing is skipped on a release. A failure only `main`
 or an rc tag finds is fixed in a normal pull request; `main` is never
 released red, and its version says dev or rc until a release.
 
