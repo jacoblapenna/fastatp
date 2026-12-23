@@ -57,12 +57,13 @@ pub const STRING_FORMATS: [&str; 12] = [
 ];
 
 /// The definition types that may only be a document's `main`.
-const PRIMARY: [&str; 5] = [
+const PRIMARY: [&str; 6] = [
     "record",
     "query",
     "procedure",
     "subscription",
     "permission-set",
+    "space",
 ];
 
 fn kind(value: &Value) -> &'static str {
@@ -216,6 +217,15 @@ fn spec_of(kind: &str) -> Option<Spec> {
             ("detail:lang", Is::StrMap, false),
             ("permissions", Is::Permissions, true),
         ],
+        // a space type: the key its spaces are named by, and the record
+        // collections its clients are meant to write in it
+        "space" => &[
+            DESCRIPTION,
+            ("key", Is::Str, true),
+            ("title", Is::Str, false),
+            ("title:lang", Is::StrMap, false),
+            ("collections", Is::Strs, true),
+        ],
         _ => return None,
     })
 }
@@ -234,6 +244,7 @@ const DEF_TYPES: &[&str] = &[
     "procedure",
     "subscription",
     "permission-set",
+    "space",
     "object",
     "array",
     "boolean",
@@ -364,6 +375,38 @@ fn check_schema(value: &Value, allowed: &[&str], path: &str) -> Check {
             let key = value.get("key").and_then(Value::as_str).unwrap_or_default();
             if !(matches!(key, "tid" | "nsid" | "any") || key.starts_with("literal:")) {
                 return fail(path, format!("invalid record key clause {key:?}"));
+            }
+        }
+        // the reference's rules: a key clause as a record's, a title of 1 to
+        // 64 bytes of UTF-8, and every collection an NSID.
+        // FASTATP-CONFLICT: the reference's two schemas count the title
+        // differently: lex-document's (`l.string({ maxLength: 64 })`)
+        // counts UTF-8 bytes, as Lexicon's maxLength does everywhere, and
+        // the older zod one in packages/lexicon (`z.string().max(64)`)
+        // counts UTF-16 units. This follows lex-document, the newer and
+        // the one in step with Lexicon.
+        "space" => {
+            let key = value.get("key").and_then(Value::as_str).unwrap_or_default();
+            if !(matches!(key, "tid" | "nsid" | "any") || key.starts_with("literal:")) {
+                return fail(path, format!("invalid space key clause {key:?}"));
+            }
+            if let Some(title) = value.get("title").and_then(Value::as_str) {
+                if !(1..=64).contains(&title.len()) {
+                    return fail(path, "a space's title is 1 to 64 bytes of UTF-8");
+                }
+            }
+            for collection in value
+                .get("collections")
+                .and_then(Value::as_array)
+                .unwrap_or_default()
+            {
+                let collection = collection.as_str().unwrap_or_default();
+                if let Err(e) = syntax::nsid(collection) {
+                    return fail(
+                        path,
+                        format!("collection {collection:?} is not an NSID: {e}"),
+                    );
+                }
             }
         }
         // a ref names one definition: `nsid`, `nsid#name` or `#name`. The
@@ -528,7 +571,7 @@ impl Catalog {
                 Some(found) if found == canonical => Ok(()),
                 _ => fail(path, format!("expected the token {canonical:?}")),
             },
-            "query" | "procedure" | "subscription" | "permission-set" => {
+            "query" | "procedure" | "subscription" | "permission-set" | "space" => {
                 fail(path, format!("{canonical:?} does not describe data"))
             }
             _ => self.check_field(def, value, nsid, path),

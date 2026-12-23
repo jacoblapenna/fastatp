@@ -287,3 +287,24 @@ fn a_ref_to_a_lexicon_not_in_the_catalog_is_an_error_not_a_pass() {
     )
     .is_err());
 }
+
+/// A space type (`type: "space"`), atproto's lexicon for a kind of space:
+/// the cases in `tests/lexicon_cases/space.json`, which says where they
+/// come from.
+#[test]
+fn space_types_are_checked_as_the_reference_checks_them() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/lexicon_cases/space.json");
+    let cases: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for case in cases["valid"].as_array().unwrap() {
+        check_doc(&value(&case["lexicon"])).unwrap_or_else(|e| panic!("{}: {e}", case["name"]));
+    }
+    for case in cases["invalid"].as_array().unwrap() {
+        assert!(
+            check_doc(&value(&case["lexicon"])).is_err(),
+            "accepted: {}",
+            case["name"]
+        );
+    }
+}
