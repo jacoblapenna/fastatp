@@ -44,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -163,16 +164,21 @@ def build_pretty(
     *,
     handle: str | None = None,
     pds_endpoint: str | None = None,
+    allow_tlds: Iterable[str] = (),
 ) -> DIDDocument:
     """The pretty ``did:web:<domain>`` document: same signing key, ``alsoKnownAs
     -> twin``. Its keys MUST match the chain head (the resolver enforces).
 
     ``handle`` is claimed ahead of the twin as ``at://<handle>``, lower-cased;
     a name that is not a handle raises ``HandleError``. ``pds_endpoint`` names
-    where the DID's repo is served (its ``#atproto_pds`` service)."""
+    where the DID's repo is served (its ``#atproto_pds`` service).
+    ``allow_tlds`` allows a handle under a reserved top-level domain a private
+    network uses (``internal``, ``alt`` or ``local``), as
+    ``HandleResolver(allow_tlds=)`` does."""
+    allowed = _core.handle_allow_tlds(list(allow_tlds))  # raises for one it cannot allow
     names = [twin_did]
     if handle is not None:
-        names.insert(0, "at://" + _core.handle_normalize(handle))
+        names.insert(0, "at://" + _core.handle_normalize(handle, allowed))
     return build_did_document(
         did=_pretty_did(domain),
         signing_key=signing_key,

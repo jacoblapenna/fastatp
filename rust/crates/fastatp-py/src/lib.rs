@@ -80,6 +80,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(did::plc_verify_audit_log, module)?)?;
     module.add_function(wrap_pyfunction!(did::plc_document_from_op, module)?)?;
     module.add_function(wrap_pyfunction!(handle::handle_normalize, module)?)?;
+    module.add_function(wrap_pyfunction!(handle::handle_allow_tlds, module)?)?;
     module.add_function(wrap_pyfunction!(handle::handle_dns_name, module)?)?;
     module.add_function(wrap_pyfunction!(handle::handle_well_known_url, module)?)?;
     module.add_function(wrap_pyfunction!(handle::handle_did_from_txt, module)?)?;
