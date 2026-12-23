@@ -44,14 +44,13 @@ concurrency:
 
 jobs:
   changes:
-    # What a pull request touched, for the jobs that need not run on every
-    # one. Everything that checks behaviour (the Python suite, the browser
-    # peer, the oracles, WireGuard, every guide) runs on every pull request.
-    # What only checks that the package builds and installs (the wheels, ARM,
-    # plain pip) runs on main, on every tag (an rc tag is where a release
-    # first has to build) and on a pull request that changes how it builds.
-    # The rust job runs when something it reads changed. Off a pull request
-    # (a push to main, a release tag), both flags are true and everything runs.
+    # Which jobs this run needs. Everything that checks behaviour (the Python
+    # suite, the browser peer, the oracles, WireGuard, every guide) always
+    # runs. What only checks that the package builds and installs (the wheels,
+    # ARM, plain pip) runs on a release tag and nowhere else: an rc tag is
+    # where a release first has to build, and nobody uses a wheel before one.
+    # On a pull request the rust job runs when something it reads changed; on
+    # main and on a tag it always does.
     name: what changed
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -68,16 +67,18 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          # release.yml calls this workflow on its tag, so the ref is the tag's
+          case "$GITHUB_REF" in
+            refs/tags/*) echo "build=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "build=false" >> "$GITHUB_OUTPUT" ;;
+          esac
           if [ "$EVENT" != pull_request ]; then
-            echo "build=true" >> "$GITHUB_OUTPUT"; echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0
+            echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           git diff --name-only "$BASE"...HEAD > "$RUNNER_TEMP/changed"
           cat "$RUNNER_TEMP/changed"
-          # how the package builds: manifests, locks, toolchain, build scripts, workflows
-          build='^(pyproject\.toml|uv\.lock|rust-toolchain\.toml|(.*/)?Cargo\.(toml|lock)|rust/\.cargo/|scripts/(build-|test-wheel|smoke-wheel|test-arm-wheels|install-wasm-tools|wasm-tools\.env|ci-arm32-emulator|set_version)|\.github/workflows/(test|release)\.yml$)'
           # what the rust job reads: the workspace, its toolchain, the shared vectors
           rust='^(rust/|rust-toolchain\.toml$|tests/(vectors|lexicon_cases)/|\.github/workflows/test\.yml$)'
-          grep -qE "$build" "$RUNNER_TEMP/changed" && echo "build=true" >> "$GITHUB_OUTPUT" || echo "build=false" >> "$GITHUB_OUTPUT"
           grep -qE "$rust" "$RUNNER_TEMP/changed" && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
@@ -164,9 +165,8 @@ jobs:
     # (scripts/build-wheel.sh), then tested as installed: the suite runs from
     # a copy of the repository with no fastatp/ folder, so it can only import
     # the wheel. One abi3 wheel must serve every supported Python, so it runs
-    # on the oldest and the newest. It builds this one platform, on main,
-    # on tags and when `changes` says the build changed; a release builds
-    # them all (release.yml).
+    # on the oldest and the newest. It builds this one platform, on a release
+    # tag only; release.yml builds them all.
     name: wheel (manylinux x86_64, tested as installed)
     needs: changes
     if: ${{ needs.changes.outputs.build == 'true' }}

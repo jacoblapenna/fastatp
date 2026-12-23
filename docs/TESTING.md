@@ -41,16 +41,21 @@ runs with nothing skipped (the kernel-netns case still needs `sudo`).
 
 Every pull request runs the Python suite, the browser peer, the interop
 oracles, WireGuard, and every guide played end to end. To keep a run short,
-it leaves out what it cannot have changed, or what `main` and the tags run
-anyway:
+it leaves out what it cannot have changed, and what `main` or a release tag
+runs later:
 
-| Job | On a pull request | On `main` and every release tag |
-| --- | --- | --- |
-| python | 3.11 and 3.15, the oldest and the newest | 3.11 to 3.15 |
-| wheel, ARM wheels, plain pip install | only when it changes how the package builds (`pyproject.toml`, `uv.lock`, a `Cargo` file or Cargo's config, the toolchain, the build scripts, the workflows) | always |
-| rust | only when it changes something the job reads (`rust/`, the toolchain, `tests/vectors/`, `tests/lexicon_cases/`, the workflow) | always |
+| Job | On a pull request | On `main` | On every release tag, rc included |
+| --- | --- | --- | --- |
+| python | 3.11 and 3.15, the oldest and the newest | 3.11 to 3.15 | 3.11 to 3.15 |
+| wheel, ARM wheels, plain pip install | never | never | always |
+| rust | only when it changes something the job reads (`rust/`, the toolchain, `tests/vectors/`, `tests/lexicon_cases/`, the workflow) | always | always |
 
-The `what changed` job decides, from the pull request's diff, and `all tests
+Wheels are for people who install a release, so an rc tag is where they are
+first built and tested; working from the repository needs none. A change that
+breaks the build shows up there, gets fixed in a normal pull request, and the
+next rc is tagged.
+
+The `what changed` job decides, from the ref and the pull request's diff, and `all tests
 ran` fails if a job was skipped that it did not let off. A release tag runs
 all of `test.yml` and the property tests (`properties.yml`) from
 `release.yml`, and nothing is published, to TestPyPI, PyPI or crates.io,
