@@ -38,6 +38,15 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- An app on a private network can allow handles under `.internal`, `.alt`
+  or `.local`, which atproto refuses:
+  `HandleResolver(resolver, allow_tlds=[...])` and
+  `Identity.pretty_document(handle=..., allow_tlds=[...])` in Python, and a
+  `handle::HandlePolicy` given to `HandleResolver::policy` and
+  `DocumentBuilder::handle_policy` in Rust. The default is still atproto's,
+  and no other reserved name can be allowed. A document claiming such a
+  handle must never be announced to a public relay. See "A private network"
+  in docs/TOPOLOGIES.md.
 - An operator can allow plain HTTP on a private network it runs, for a
   follow by DID alone: `PeerApp(plain_http_hosts=[...])` (Rust
   `PeerAppBuilder::plain_http_hosts`). A followed peer's DID document may
@@ -334,6 +343,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- The Rust firehose client names its TLS crypto provider (aws-lc-rs, the
+  one it already built with) where it called `rustls::ClientConfig::builder`,
+  which rustls 0.23.49 deprecates. An app that resolves that rustls no longer
+  sees the warning, and nothing changes on the wire.
 - On Python 3.11, letting a follow go (`unfollow`, `aclose`) could hang
   for ever: `WebSocketFrameSource` waited with `asyncio.wait_for`, which on
   3.11 loses a cancel that lands just as a frame arrives, so the follow

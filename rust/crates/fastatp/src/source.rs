@@ -994,7 +994,10 @@ mod websocket {
         if roots.is_empty() {
             return Err(crate::http_client::NO_STORE.to_owned());
         }
-        let config = rustls::ClientConfig::builder()
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|error| error.to_string())?
             .with_root_certificates(roots)
             .with_no_client_auth();
         let name = rustls::pki_types::ServerName::try_from(host.to_owned())

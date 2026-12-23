@@ -7,11 +7,26 @@ use pyo3::prelude::*;
 
 use crate::errors::Error;
 
+fn policy(allow_tlds: Vec<String>) -> PyResult<handle::HandlePolicy> {
+    handle::HandlePolicy::atproto()
+        .allow_tlds(allow_tlds)
+        .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))
+}
+
 /// The handle as it is compared; raises `HandleError` for one that is not
-/// a handle or ends in a reserved top-level domain.
+/// a handle or ends in a reserved top-level domain `allow_tlds` does not
+/// name.
 #[pyfunction]
-pub fn handle_normalize(value: &str) -> PyResult<String> {
-    Ok(handle::normalize(value).map_err(Error::from)?)
+#[pyo3(signature = (value, allow_tlds = Vec::new()))]
+pub fn handle_normalize(value: &str, allow_tlds: Vec<String>) -> PyResult<String> {
+    Ok(policy(allow_tlds)?.normalize(value).map_err(Error::from)?)
+}
+
+/// The reserved top-level domains a handle policy allows, as it keeps
+/// them; raises `ValueError` for one it cannot allow.
+#[pyfunction]
+pub fn handle_allow_tlds(allow_tlds: Vec<String>) -> PyResult<Vec<String>> {
+    Ok(policy(allow_tlds)?.allowed_tlds().to_vec())
 }
 
 /// The DNS name whose TXT records point a handle at a DID.

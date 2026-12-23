@@ -4,6 +4,8 @@ The maintainer's opinions, one essay per page. They are not documentation
 and do not change the [philosophy](../../PHILOSOPHY.md), which is the
 project's canonical statement of what it holds to.
 
+- [atproto for agents](../essays/atproto-for-agents.md)
+  (22 December 2026)
 - [Local CUD, not remote CRUD: the only thing that crosses the wire is a read](../essays/local-cud-not-remote-crud.md)
   (10 December 2026)
 - [The switch with no labels: basements, lasers, and information theory](../essays/the-switch-with-no-labels.md)

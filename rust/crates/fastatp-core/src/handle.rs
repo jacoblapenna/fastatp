@@ -29,6 +29,107 @@ pub const DISALLOWED_TLDS: &[&str] = &[
     "onion",
 ];
 
+/// The reserved top-level domains an app may allow for handles on a
+/// private network it runs, with [`HandlePolicy::allow_tlds`]: `.internal`
+/// (reserved for private use), `.alt` (for names outside the DNS) and
+/// `.local` (which most systems also send to mDNS). The rest of
+/// [`DISALLOWED_TLDS`] stay refused: `.onion` is another transport,
+/// `.arpa` is the DNS's own, `.example` and `.invalid` name no network,
+/// and `.localhost` is each machine's own loopback.
+pub const PRIVATE_TLDS: &[&str] = &["alt", "internal", "local"];
+
+/// Which handles count: atproto's rules, unless the app allows some of the
+/// [`PRIVATE_TLDS`] too.
+///
+/// A handle under one of them is not a valid atproto handle, and a
+/// document claiming one must never be announced to a public relay: the
+/// network outside cannot resolve it, and will refuse the account or show
+/// it as invalid. Allow one only for peers that resolve each other on a
+/// private network, by name, where the choice can be seen in the app's
+/// code:
+///
+/// ```
+/// use fastatp_core::handle::HandlePolicy;
+///
+/// let policy = HandlePolicy::atproto().allow_tlds(["internal"])?;
+/// assert_eq!(policy.normalize("Alice.Plant.Internal")?, "alice.plant.internal");
+/// assert!(HandlePolicy::atproto().normalize("alice.plant.internal").is_err());
+/// # Ok::<(), fastatp_core::handle::HandleError>(())
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HandlePolicy {
+    allowed: Vec<String>,
+}
+
+impl HandlePolicy {
+    /// atproto's rules: no handle under any of [`DISALLOWED_TLDS`].
+    pub fn atproto() -> Self {
+        HandlePolicy::default()
+    }
+
+    /// These rules, with handles under `tlds` allowed too: each one of
+    /// [`PRIVATE_TLDS`], written with or without its leading dot. Any
+    /// other is refused, since it is either already allowed or not a name
+    /// a private network uses.
+    pub fn allow_tlds<I, S>(mut self, tlds: I) -> Result<Self, HandleError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        for tld in tlds {
+            let given = tld.as_ref();
+            let trimmed = given.trim();
+            let tld = trimmed
+                .strip_prefix('.')
+                .unwrap_or(trimmed)
+                .to_ascii_lowercase();
+            if !PRIVATE_TLDS.contains(&tld.as_str()) {
+                return Err(HandleError::NotAPrivateTld {
+                    tld: given.to_owned(),
+                });
+            }
+            if !self.allowed.contains(&tld) {
+                self.allowed.push(tld);
+            }
+        }
+        self.allowed.sort();
+        Ok(self)
+    }
+
+    /// The reserved top-level domains these rules allow, sorted.
+    pub fn allowed_tlds(&self) -> &[String] {
+        &self.allowed
+    }
+
+    /// The handle in the form it is compared in, under these rules: see
+    /// [`normalize`].
+    pub fn normalize(&self, handle: &str) -> Result<String, HandleError> {
+        let trimmed = handle.trim();
+        let bare = trimmed.strip_prefix('@').unwrap_or(trimmed);
+        let lowered = bare.to_ascii_lowercase();
+        syntax::handle(&lowered).map_err(|error| HandleError::Syntax {
+            handle: handle.to_owned(),
+            reason: error.0,
+        })?;
+        let tld = lowered.rsplit('.').next().unwrap_or_default();
+        if DISALLOWED_TLDS.contains(&tld) && !self.allowed.iter().any(|allowed| allowed == tld) {
+            return Err(HandleError::DisallowedTld {
+                tld: tld.to_owned(),
+                handle: lowered,
+            });
+        }
+        Ok(lowered)
+    }
+}
+
+fn private_hint(tld: &str) -> &'static str {
+    if PRIVATE_TLDS.contains(&tld) {
+        " (an app on a private network may allow it: see allow_tlds)"
+    } else {
+        ""
+    }
+}
+
 /// Why a handle did not resolve to a DID.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -42,11 +143,24 @@ pub enum HandleError {
         reason: &'static str,
     },
     /// A top-level domain no handle may use.
-    #[error("{handle:?} ends in .{tld}, which no handle may use")]
+    #[error(
+        "{handle:?} ends in .{tld}, which no handle may use{}",
+        private_hint(tld)
+    )]
     DisallowedTld {
         /// The handle, normalized.
         handle: String,
         /// The top-level domain.
+        tld: String,
+    },
+    /// A top-level domain a handle policy cannot allow: not one of
+    /// [`PRIVATE_TLDS`].
+    #[error(
+        "{tld:?} cannot be allowed for handles: only .alt, .internal and .local, the reserved \
+         names meant for private networks, may be"
+    )]
+    NotAPrivateTld {
+        /// The top-level domain as given.
         tld: String,
     },
     /// The DNS records name more than one DID.
@@ -104,23 +218,10 @@ pub enum HandleError {
 
 /// The handle in the form it is compared in: surrounding space and one
 /// leading `@` dropped, lower-cased, of handle syntax and not on a
-/// disallowed top-level domain.
+/// disallowed top-level domain. [`HandlePolicy::normalize`] is the same
+/// under a policy that allows some.
 pub fn normalize(handle: &str) -> Result<String, HandleError> {
-    let trimmed = handle.trim();
-    let bare = trimmed.strip_prefix('@').unwrap_or(trimmed);
-    let lowered = bare.to_ascii_lowercase();
-    syntax::handle(&lowered).map_err(|error| HandleError::Syntax {
-        handle: handle.to_owned(),
-        reason: error.0,
-    })?;
-    let tld = lowered.rsplit('.').next().unwrap_or_default();
-    if DISALLOWED_TLDS.contains(&tld) {
-        return Err(HandleError::DisallowedTld {
-            tld: tld.to_owned(),
-            handle: lowered,
-        });
-    }
-    Ok(lowered)
+    HandlePolicy::atproto().normalize(handle)
 }
 
 /// The DNS name whose TXT records point a handle at a DID.
@@ -299,6 +400,48 @@ mod tests {
             normalize("not a handle").unwrap_err(),
             HandleError::Syntax { .. }
         ));
+    }
+
+    #[test]
+    fn a_policy_allows_only_the_private_names_it_is_given() {
+        let policy = HandlePolicy::atproto()
+            .allow_tlds([".Internal", "local", "internal"])
+            .unwrap();
+        assert_eq!(policy.allowed_tlds(), ["internal", "local"]);
+        assert_eq!(
+            policy.normalize("@Alice.Plant.INTERNAL").unwrap(),
+            "alice.plant.internal"
+        );
+        assert_eq!(policy.normalize("printer.local").unwrap(), "printer.local");
+        assert_eq!(policy.normalize("alice.com").unwrap(), "alice.com");
+        // what it was not given stays refused, and says so
+        let refused = policy.normalize("alice.alt").unwrap_err();
+        assert!(matches!(refused, HandleError::DisallowedTld { .. }));
+        assert!(refused.to_string().contains("may allow it"), "{refused}");
+        // the default is atproto's, with nothing allowed
+        assert!(normalize("alice.plant.internal").is_err());
+        assert_eq!(HandlePolicy::atproto(), HandlePolicy::default());
+        // only the private names can be allowed
+        for tld in [
+            "onion",
+            "arpa",
+            "localhost",
+            "invalid",
+            "example",
+            "com",
+            "",
+            "..internal",
+        ] {
+            assert!(
+                matches!(
+                    HandlePolicy::atproto().allow_tlds([tld]).unwrap_err(),
+                    HandleError::NotAPrivateTld { .. }
+                ),
+                "{tld}"
+            );
+        }
+        let onion = normalize("alice.onion").unwrap_err().to_string();
+        assert!(!onion.contains("may allow it"), "{onion}");
     }
 
     #[test]
