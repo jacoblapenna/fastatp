@@ -1490,3 +1490,42 @@ fn a_served_identity_rotates_into_its_server() {
         assert!(identity.repo().get_record(NOTE, "after").unwrap().is_some());
     });
 }
+
+/// A server setup that can fail hands its error to the caller, keeps no
+/// server, and a later setup that works makes one.
+#[test]
+fn a_server_setup_that_fails_reaches_the_caller() {
+    use fastatp::server::PeerServerError;
+
+    run(async {
+        let state = tempfile::tempdir().unwrap();
+        let mut identity = web(state.path()).bootstrap().await.unwrap();
+        let Err(refused) = identity
+            .try_create_server_with(|server| server.describe_server("not a did"))
+            .await
+        else {
+            panic!("a setup that fails made a server");
+        };
+        assert!(matches!(
+            refused,
+            IdentityError::Server(PeerServerError::NotADid(ref given)) if given == "not a did"
+        ));
+
+        // nothing was kept: the next setup is called, and its server kept
+        let did = identity.did().to_owned();
+        let mut called = false;
+        let server = identity
+            .try_create_server_with(|server| {
+                called = true;
+                server.describe_server(&did)
+            })
+            .await
+            .unwrap();
+        assert!(called);
+        let again = identity.create_server().await.unwrap();
+        assert_eq!(
+            server.primary().repo().await.commit().cid(),
+            again.primary().repo().await.commit().cid()
+        );
+    });
+}

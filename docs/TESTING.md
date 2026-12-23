@@ -37,6 +37,31 @@ prerequisites and run them all. Here is what each needs.
 Build the WASM bundle and install `wireguard-tools` + Go, and the full suite
 runs with nothing skipped (the kernel-netns case still needs `sudo`).
 
+## In CI: what a pull request runs
+
+Every pull request runs the Python suite, the browser peer, the interop
+oracles, WireGuard, and every guide played end to end. To keep a run short,
+it leaves out what it cannot have changed, or what `main` and the tags run
+anyway:
+
+| Job | On a pull request | On `main` and every release tag |
+| --- | --- | --- |
+| python | 3.11 and 3.15, the oldest and the newest | 3.11 to 3.15 |
+| wheel, ARM wheels, plain pip install | only when it changes how the package builds (`pyproject.toml`, `uv.lock`, a `Cargo` file or Cargo's config, the toolchain, the build scripts, the workflows) | always |
+| rust | only when it changes something the job reads (`rust/`, the toolchain, `tests/vectors/`, `tests/lexicon_cases/`, the workflow) | always |
+
+The `what changed` job decides, from the pull request's diff, and `all tests
+ran` fails if a job was skipped that it did not let off. A release tag runs
+all of `test.yml` and the property tests (`properties.yml`) from
+`release.yml`, and nothing is published, to TestPyPI, PyPI or crates.io,
+until every job in both has passed. No test job is skipped on a release. The
+property tests draw random inputs, so they never run on a pull request,
+whose gate is deterministic; a release has a maintainer's approval, which is
+where a random find belongs. A failure found only on
+`main` or an rc tag is fixed in a normal pull request. A red `main` is never
+released: between releases its version says dev, and the commit a release
+tags publishes nothing until the whole suite passes on it.
+
 ## In CI: every test must run somewhere
 
 Each CI job skips some tests on purpose: the Python version matrix has no

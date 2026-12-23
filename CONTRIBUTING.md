@@ -112,13 +112,16 @@ tutorial that breaks when the library changes under it fails the gate like
 any other test. A pull request that adds a tutorial adds it to that job
 (`tutorials` in `.github/workflows/test.yml`) in the same change.
 
-Property tests run beside the suite and are not part of the gate. They
+Property tests run beside the suite, on releases and on `main`, never on a
+pull request. They
 live in `rust/props`, outside the workspace, and try the code that reads
 foreign bytes on inputs drawn at random: bytes that decode are the bytes
 the value encodes to, no reader panics, a proof with a block left out
 proves nothing else. Because the inputs are random, a run can fail on one
-push and pass on the next, so the `properties` workflow reports and never
-blocks. Run them with `cargo test` in `rust/props`, or
+push and pass on the next, so they are kept out of the merge gate and run
+where a person is watching: a release runs them with everything else and
+publishes nothing while one fails, and on `main` a red run is a report to
+read. Run them with `cargo test` in `rust/props`, or
 `PROPTEST_CASES=5000 cargo test` for a longer look. When one fails for a real reason, add the input it
 prints to the deterministic suite as an ordinary test, and fix it there.
 
@@ -164,11 +167,13 @@ be a release it isn't:
    `0.2.0rc1` for TestPyPI, and packages the crates as `0.2.0-rc.1` in a dry
    run that uploads nothing. Once that checks out, the same commit is tagged
    `v0.2.0` for PyPI and then crates.io. Every tag builds the sdist and
-   a wheel for each platform ADR 0005 lists (`scripts/build-wheel.sh`); a
-   pull request builds and tests one of them, and runs the three ARM Linux
-   ones, which are cross-compiled, on an ARM runner
-   (`scripts/test-arm-wheels.sh`); the release does the same before it
-   publishes. If the rc turns up a problem, fix it in a normal PR
+   a wheel for each platform ADR 0005 lists (`scripts/build-wheel.sh`),
+   and runs the three ARM Linux ones, which are cross-compiled, on an ARM
+   runner (`scripts/test-arm-wheels.sh`), and runs the whole test workflow,
+   every guide included, before it publishes anything. A tag is
+   where a release first has to build: a pull request builds wheels only
+   when it changes how the package builds, and `main` builds them on every
+   merge (`docs/TESTING.md`, "What a pull request runs"). If the rc turns up a problem, fix it in a normal PR
    that leaves the version at `0.2.0` (it isn't released yet, so no dev
    bump), then tag the new merge commit `v0.2.0rc2`. Tags are never moved.
 2. **The next PR that changes what a user installs moves `main` to dev,

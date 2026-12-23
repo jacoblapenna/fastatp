@@ -80,7 +80,7 @@ use thiserror::Error;
 
 use crate::json;
 use crate::repo::{Import, Repo, RepoError};
-use crate::server::{PeerServer, PeerServerBuilder};
+use crate::server::{PeerServer, PeerServerBuilder, PeerServerError};
 use crate::signer::Signer;
 use crate::storage::{Head, Storage, StorageError};
 
@@ -1404,6 +1404,37 @@ impl Identity {
         &mut self,
         configure: impl FnOnce(PeerServerBuilder) -> PeerServerBuilder,
     ) -> Result<PeerServer, IdentityError> {
+        self.try_create_server_with(|server| Ok(configure(server)))
+            .await
+    }
+
+    /// [`create_server_with`](Self::create_server_with), for a setup that
+    /// can fail: `configure` returns the builder or the builder's error,
+    /// which reaches the caller as [`IdentityError::Server`]. An option
+    /// that checks what it is given, such as
+    /// [`describe_server`](PeerServerBuilder::describe_server), is then
+    /// turned on with `?`.
+    ///
+    /// ```
+    /// use fastatp::identity::Identity;
+    ///
+    /// # pollster::block_on(async {
+    /// let mut me = Identity::builder().bootstrap().await?;
+    /// let did = me.did().to_owned();
+    /// let server = me
+    ///     .try_create_server_with(|server| server.describe_server(&did))
+    ///     .await?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// # }).unwrap();
+    /// ```
+    ///
+    /// A setup that fails leaves no server kept, so the next call makes
+    /// one afresh. Once there is one, asked again it answers with that one
+    /// and `configure` is not called.
+    pub async fn try_create_server_with(
+        &mut self,
+        configure: impl FnOnce(PeerServerBuilder) -> Result<PeerServerBuilder, PeerServerError>,
+    ) -> Result<PeerServer, IdentityError> {
         if let Some(server) = &self.served {
             return Ok(server.clone());
         }
@@ -1413,7 +1444,7 @@ impl Identity {
             self.repo.storage().clone(),
         )
         .await?;
-        let server = configure(PeerServer::builder(repo)).build();
+        let server = configure(PeerServer::builder(repo))?.build();
         self.served = Some(server.clone());
         Ok(server)
     }
