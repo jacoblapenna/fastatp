@@ -656,8 +656,11 @@ def test_an_orchestra_member_plays_only_its_own_parts_and_only_what_it_can_hear(
     path = f"{music.Play.nsid}/3abc"
     # an octave past hearing is turned down before any pitch is worked out,
     # however many digits it has
-    huge = {"$type": music.Play.nsid, "parts": [part(alice, "do", octave=10**9)]}
+    huge = music.Play.from_json_dict(
+        {"$type": music.Play.nsid, "parts": [part(alice, "do", octave=10**9)]}
+    )
     assert orchestra.my_parts(path, huge, alice, tick_ms=250) == []
+    play = music.Play.from_json_dict(play)
     tones = orchestra.my_parts(path, play, alice, tick_ms=250)
     assert [rkey for rkey, _ in tones] == ["3abc-0", "3abc-3"]
     do, low_sol = tones[0][1], tones[1][1]
@@ -671,9 +674,13 @@ def test_an_orchestra_member_plays_only_its_own_parts_and_only_what_it_can_hear(
         480,
         240,
     ]
-    # a Play this model refuses: nothing to do
-    broken = {**play, "parts": [part(alice, "do", ticks=0)]}  # ticks must be at least 1
-    assert orchestra.my_parts(f"{music.Play.nsid}/3abd", broken, alice, tick_ms=250) == []
+    # a record that is not a Play never reaches a handler: the library checks
+    # it against the lexicon first, and this one fails (ticks must be at least 1)
+    broken = {"$type": music.Play.nsid, "parts": [part(alice, "do", ticks=0)]}
+    from fastatp.exceptions import LexiconValidationError
+
+    with pytest.raises(LexiconValidationError):
+        music.Play.from_json_dict(broken)
 
     # Tone is Note with more: the exported lexicon keeps Note's fields and adds the rest
     tone = music.Tone.to_lexicon_json()["defs"]["main"]["record"]

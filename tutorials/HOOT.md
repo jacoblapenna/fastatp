@@ -319,7 +319,6 @@ The namespaces are ours (com.example.*); FastATP ships none of these.
 """
 
 import asyncio
-import contextlib
 import socket
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -327,20 +326,20 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from fractions import Fraction
 from typing import Annotated, Literal, TypeVar
+from urllib.parse import quote
 
 import uvicorn
-from backstage import follow
 from dids import resolver
 from pydantic import BaseModel, Field, ValidationError
 from starlette.requests import Request as HttpRequest  # not the ride's Request record
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from fastatp import Lexicon, Repo, RepoMirror, dagcbor, datamodel
+from fastatp import Lexicon, PeerApp, Repo, RepoMirror
 from fastatp.authz.capability import Capability, live_capabilities
 from fastatp.authz.wireguard import parse_wireguard_service
-from fastatp.cid import CID
 from fastatp.crypto import encode_did_key, generate_keypair
+from fastatp.exceptions import FirehoseErrorFrame
 from fastatp.lex.types import AtUri, Blob, Cid, Datetime, Did, MaxGraphemes, MaxLength
 from fastatp.repo.blobs import MemoryBlobStore
 from fastatp.tid import generate_tid
@@ -612,11 +611,6 @@ class PayeeLimit(Lexicon):
 T = TypeVar("T", bound=Lexicon)
 
 
-def cid_of(value: dict) -> str:
-    """A record's CID, from its bytes: what a strong ref pins."""
-    return CID.for_dag_cbor(dagcbor.encode(datamodel.from_json(value))).encode()
-
-
 @dataclass
 class Seen:
     """Every verified record an agent has read, from every repo it follows."""
@@ -634,9 +628,11 @@ class Seen:
         did = ref.uri.removeprefix("at://").split("/")[0]
         return self.owners.get(did, did)
 
-    def add(self, did: str, path: str, value: dict, at: datetime | None = None) -> None:
+    def add(self, did: str, path: str, value: dict, cid: str, at: datetime | None = None) -> None:
+        """A record read from did's repo, with the CID its repo holds it under:
+        what a strong ref to it pins."""
         uri = f"at://{did}/{path}"
-        self.records[uri] = (cid_of(value), value)
+        self.records[uri] = (cid, value)
         self.first.setdefault((uri, self.records[uri][0]), at or datetime.now(UTC))
 
     def since(self, ref: Ref) -> datetime:
@@ -756,71 +752,138 @@ class Desk:
 DESK: Desk | None = None  # this process's agent's repos, for routes outside the loop
 
 
+def firehose(did: str, at: str) -> str:
+    """The firehose of did's repo, served at `at` (a hostname, or a tunnel
+    address in brackets). Plain ws on this LAN, named here because the
+    library takes plain http only from an address its operator wrote."""
+    return f"ws://{at}/xrpc/com.atproto.sync.subscribeRepos?did={quote(did, safe='')}"
+
+
+async def keep_following(app: PeerApp, did: str, at: str) -> None:
+    """Follow did's repo for as long as this agent runs. Its machine may not
+    be up yet, and a private repo is read only while its owner lets this
+    agent read it: the owner can let it in, let it go, and let it in again.
+    The library keeps a follow going through a dropped connection; when the
+    follow ends, because the owner said no, this asks again."""
+    said = ""
+    while True:
+        try:
+            # start_cursor=0: from the repo's first commit, so a repo that
+            # went quiet before this agent got in is still read whole
+            await app.follow(did, firehose_url=firehose(did, at), start_cursor=0)
+        except Exception as e:
+            if repr(e) != said:  # once per kind of trouble, so a follow that waits is not silent
+                said = repr(e)
+                print(f"[follow] {did} via {at}: {said}; trying again", flush=True)
+            await asyncio.sleep(1)
+            continue
+        rev = None
+        while (rev := await app.follow_changed(did, rev)) is not None:
+            pass  # following: the copy moves, and run() reads it
+        await asyncio.sleep(1)  # the follow ended: ask again, never in a tight loop
+
+
 async def run(peer, decide: Decide, tick: float = 0.5) -> None:
     """Read every repo the parties this one has a tunnel to let it read, and
-    after every record, and every tick, make this agent's repos what `decide`
+    after every change, and every tick, make this agent's repos what `decide`
     says: their readers, then any record not yet written.
 
-    A record already at its path is never written again, so replaying a repo
-    from the start after a reconnect changes nothing: each step happens once,
-    however often it is seen."""
+    The library does the reading: PeerApp follows each repo, verifies every
+    commit, and keeps a checked copy of it. A record already at its path is
+    never written again, so a repo read again from the start changes nothing:
+    each step happens once, however often it is seen."""
     global DESK
     me = peer.identity.did
     seen = Seen()
     desk = DESK = Desk(peer, seen)
     await desk.announce(peer.channel.did)
-    changed = asyncio.Event()
-    following: set[str] = set()
+    app = PeerApp(peer.server)
 
-    def watcher(did: str):
-        async def on_record(path: str, value: dict) -> None:
-            seen.add(did, path, value)
-            changed.set()
+    @app.on_refusal("producer-error")
+    async def let_go(refusal) -> str:
+        # A private repo whose owner does not let this agent read it (yet, or
+        # any more) answers "no repo here". Stop that follow; keep_following
+        # asks again, and gets in once the owner writes a record naming it.
+        if isinstance(refusal.error, FirehoseErrorFrame) and refusal.error.error == "RepoNotFound":
+            return "unfollow"
+        return "recover"
 
-        return on_record
+    revs: dict[str, str | None] = {}  # the rev of each copy, the last time this agent looked
+    tasks = [
+        # the partners' public repos, where they announce what private repos they keep
+        asyncio.create_task(keep_following(app, p, host(p)))
+        for p in partners(me)
+    ]
 
-    def announcements(owner: str):
-        async def on_record(path: str, value: dict) -> None:
-            if not path.startswith(f"{Channel.nsid}/"):
-                return
-            try:
-                private = Channel.model_validate(value).did
-            except ValidationError:
-                return  # not an announcement this agent understands: skipped, not obeyed
-            seen.owners[private] = owner  # signed by the owner, so this repo is the owner's
-            if private not in following:
-                following.add(private)
-                # Served only inside the tunnel, at the address the owner's key
-                # derives; until the owner lets this agent read it, the doorman
-                # answers no, and the follow keeps asking.
-                tunnel = parse_wireguard_service(await resolver()(owner)).tunnel_ip
-                tasks.append(asyncio.create_task(follow(private, f"[{tunnel}]", watcher(private))))
+    async def any_change() -> None:
+        """Wait until any followed copy moves, or a tick passes: time counts too."""
+        waits = [
+            asyncio.create_task(app.follow_changed(did, rev))
+            for did, rev in revs.items()
+            if app.mirror(did) is not None
+        ]
+        if not waits:  # nothing followed yet
+            await asyncio.sleep(tick)
+            return
+        try:
+            await asyncio.wait(waits, timeout=tick, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for wait in waits:
+                wait.cancel()
 
-        return on_record
-
-    # the partners' public repos, where they announce what private repos they keep
-    tasks = [asyncio.create_task(follow(p, host(p), announcements(p))) for p in partners(me)]
-    while True:
-        with contextlib.suppress(TimeoutError):  # a tick with nothing new still counts: time passes
-            await asyncio.wait_for(changed.wait(), timeout=tick)
-        changed.clear()
-        plan = decide(seen, datetime.now(UTC))
-        for name, wanted in plan.readers.items():
-            await desk.readers(name, wanted)
-        for name, key, record in plan.writes:
-            if name not in plan.readers:
-                continue  # every repo's readers are decided before anything goes in it
-            handle = await desk.repo(name)
-            if handle.repo.get_record(record.nsid, key) is None:
-                await handle.put_record(record.nsid, key, record)
-                seen.add(
-                    handle.did, f"{record.nsid}/{key}", handle.repo.get_record(record.nsid, key)
-                )
-                seen.owners[handle.did] = me
-                print(
-                    f"[{host(me)}] wrote {record.nsid.rsplit('.', 1)[1]} {key} in {name}",
-                    flush=True,
-                )
+    try:
+        while True:
+            await any_change()
+            # every repo followed: the partners' public ones, and the private ones
+            # they announced (seen.owners also holds this agent's own: not followed)
+            for did in dict.fromkeys([*partners(me), *seen.owners]):
+                copy = app.mirror(did)
+                if copy is None:
+                    continue
+                revs[did] = copy.rev
+                for path, cid in dict(copy.entries).items():
+                    value = copy.get_record(*path.split("/", 1))
+                    if value is None:
+                        continue
+                    seen.add(did, path, value, cid.encode())
+                    if did in partners(me) and path.startswith(f"{Channel.nsid}/"):
+                        try:
+                            private = Channel.model_validate(value).did
+                        except ValidationError:
+                            continue  # not an announcement this agent understands: skipped, not obeyed
+                        if private in seen.owners:
+                            continue
+                        seen.owners[private] = (
+                            did  # signed by the owner, so this repo is the owner's
+                        )
+                        # Served only inside the tunnel, at the address the owner's key
+                        # derives; until the owner lets this agent read it, the doorman
+                        # answers no, and the follow keeps asking.
+                        tunnel = parse_wireguard_service(await resolver()(did)).tunnel_ip
+                        tasks.append(
+                            asyncio.create_task(keep_following(app, private, f"[{tunnel}]"))
+                        )
+            plan = decide(seen, datetime.now(UTC))
+            for name, wanted in plan.readers.items():
+                await desk.readers(name, wanted)
+            for name, key, record in plan.writes:
+                if name not in plan.readers:
+                    continue  # every repo's readers are decided before anything goes in it
+                handle = await desk.repo(name)
+                if handle.repo.get_record(record.nsid, key) is None:
+                    await handle.put_record(record.nsid, key, record)
+                    written = handle.repo.get_record(record.nsid, key)
+                    seen.add(handle.did, f"{record.nsid}/{key}", written, record.cid().encode())
+                    seen.owners[handle.did] = me
+                    print(
+                        f"[{host(me)}] wrote {record.nsid.rsplit('.', 1)[1]} {key} in {name}",
+                        flush=True,
+                    )
+    finally:
+        # stopped (serve() cancels this task): end every follow and close the app
+        for task in tasks:
+            task.cancel()
+        await app.aclose()
 
 
 async def open_tunnels(peer) -> None:
