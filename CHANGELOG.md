@@ -38,6 +38,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- Rust `Identity::try_create_server_with` takes a server setup that can
+  fail, so an option that checks its input, such as `describe_server`,
+  is turned on with `?` and its error reaches the caller as
+  `IdentityError::Server`, not a panic.
 - An app on a private network can allow handles under `.internal`, `.alt`
   or `.local`, which atproto refuses:
   `HandleResolver(resolver, allow_tlds=[...])` and
