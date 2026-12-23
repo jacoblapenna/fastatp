@@ -122,8 +122,10 @@ FastATP peer answers.
 
 ### 5. Post
 
-One-shot, from this directory (stop `peer.py` first — same durable state,
-single writer; restart it after):
+`post.py` is the simplest proof of concept there is: a one-shot script that
+shows a signed post reaching Bluesky, and nothing more. It opens the same
+durable state as `peer.py`, which has a single writer, so stop `peer.py`
+first and restart it after:
 
 ```
 python post.py --domain alice.example.com --state ./state \
@@ -131,13 +133,24 @@ python post.py --domain alice.example.com --state ./state \
     [--image art.png --alt "description"]
 ```
 
-Relays pick the commit up on their next crawl; posts made while the peer is
-live emit on the firehose immediately. For the agent-composed version, run
-the pipeline demo (`cd examples && python -m bluesky_peer.pipeline.demo`):
-curator (gated slug DID) publishes signed selection records → poster
-(subscribe capability) verifies each one, attaches the image as a real blob,
-signs the `app.bsky.feed.post` with the persona pen in-process,
-and the commit emits on the public firehose for the relay to index.
+Relays pick the commit up on their next crawl (`getRepo`); they do not need
+to have seen it live.
+
+Don't build on this shape. A real setup commits from inside the running
+peer, so each post emits on the firehose the moment it is signed and there
+is never a second process on the state directory. Either build your
+interface into the peer's own process ([PeerApp](../../docs/PEERAPP.md)),
+or run it as a peer of its own that the Bluesky-facing peer follows
+([hub and spoke](../hub_and_spoke/README.md), and the other shapes in
+[TOPOLOGIES.md](../../docs/TOPOLOGIES.md)). Either way the interface hands
+the peer signed records, never an HTTP call that writes.
+
+The pipeline demo is already that shape
+(`cd examples && python -m bluesky_peer.pipeline.demo`): a curator (gated
+slug DID) publishes signed selection records, and the poster (subscribe
+capability) verifies each one, attaches the image as a real blob, signs the
+`app.bsky.feed.post` with the persona pen in-process, and the commit emits
+on the public firehose for the relay to index.
 
 ### 6. Verify federation (the AppView check)
 
