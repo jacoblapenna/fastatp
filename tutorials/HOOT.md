@@ -2,14 +2,17 @@
 
 <!-- @demo about Alice asks an agent for a ride and puts the phone down. Afterwards, alice checks every step of what it did with the money. -->
 
-alice wants a ride to the airport, under $40, paid from checking. alice says
-so once, to an agent, and puts the phone down. A bank, two ride companies and
-a car do the rest. At the end, alice checks every step of it, back to alice's
-own words, and looks at a photo of the curb the car stopped at.
+You ask an agent for a ride and put the phone down. Later, how do you check
+what it did with your money?
+
+Alice wants a ride to the airport, under $40, paid from checking. Alice says
+so once, to an agent. A bank, two ride companies and a car do the rest. At
+the end, alice checks every step of it, back to alice's own words, and looks
+at a photo of the curb the car stopped at.
 
 This is tool calling, the thing MCP is for: an agent finding tools, calling
 them, and acting on what comes back. Here nobody calls anybody. The agent
-writes a record in its own repo; whoever can help writes an answer in theirs.
+writes a record in its own repo; any party that can help answers in its own.
 That makes some hard things easy: asking every ride company at once, letting
 the work run as long as it takes with no call held open for it, and keeping a chain
 of custody where every step is signed by whoever took it.
@@ -17,7 +20,7 @@ of custody where every step is signed by whoever took it.
 This guide builds on the two before it: [Getting Started](GETTING_STARTED.md)
 for private repos and tunnels, and [the conductor and the
 orchestra](CONDUCTOR_AND_ORCHESTRA.md) for the engine that plays the show.
-It reuses their words and their lab.
+It reuses the words and the lab of both.
 
 > 🤖 **Coding agents:** you can run this whole guide yourself, headless, and
 > read what happened. [AGENTS.md](AGENTS.md) shows how; the score is `HOOT`.
@@ -33,12 +36,12 @@ It reuses their words and their lab.
 <!-- @demo peer cab-17 cab.py -->
 <!-- @demo start -->
 <!-- @demo chapter 1 "The cast" -->
-<!-- @demo blurb Six parties, and who may reach whom. alice gives an agent a say-so over alice's money, signed. -->
+<!-- @demo blurb Six parties, and who may reach whom. Alice gives an agent a say-so over alice's money, signed. -->
 
-Six machines, six parties: alice; alice's agent, the concierge; a bank; two
-ride companies, Hoot and Jitney; and Hoot's car, cab-17. alice will ask for
-a ride in one sentence, to the concierge, and never speak to any of the
-others.
+You ask an agent for a ride and put the phone down. Later, how do you check
+what it did with your money? Alice is about to find out. There are six
+machines: alice; alice's agent, the concierge; a bank; two ride companies,
+Hoot and Jitney; and Hoot's car, cab-17.
 
 <!-- @demo end -->
 
@@ -46,39 +49,38 @@ others.
 
 > 🔑 **Key concept: the words in this guide, one line each.**
 >
-> - **Repo**: one signed tree of records, owned by one DID. Only its owner
->   writes to it.
-> - **Record**: one typed entry in a repo, addressed as
->   `at://<did>/<collection>/<rkey>`.
+> - **Record**: one typed thing somebody wrote, such as a request or a bid.
+> - **Repo**: all the records one party wrote, in one signed tree.
 > - **DID**: a permanent name for whoever signs a repo. `did:web:hoot.lan`
 >   is Hoot.
-> - **Follow**: read a repo whole, then every change after it, checking
->   every signature on the way.
-> - **Private repo**: a repo read only through a tunnel, and only by those
->   its owner let in, with a record.
+> - **Follow**: read a repo, then every change after it, checking every
+>   signature.
 > - **Tunnel**: an encrypted link between two machines that agreed to have one.
-> - **Agent**: a program that follows repos and answers in records of its
->   own. Every machine here runs one.
-> - **Strong ref**: a record's address plus the hash of its exact bytes, so
->   a step names exactly what it acted on.
+> - **Private repo**: a repo read only through a tunnel, and only by those
+>   its owner let in.
 
-Every party here is a peer with repos of its own. Nothing is sent from one
-to another: each follows the repos it cares about, and answers in its own.
-
-In four chapters:
+<!-- @demo terminal -->In four chapters:
 1. **The cast.** Who may reach whom, and alice's signed say-so over alice's
    money.
 2. **The ask and the bids.** One sentence from alice, one request from the
    concierge, and two sealed bids nobody asked for by name.
 3. **The ride.** The bank holds the money, Hoot sends a car, the car drives,
    and the bank pays.
-4. **The chain.** alice walks it all back, checks every signature, and looks
-   at the curb.
+4. **The chain.** Alice walks it all back, checks every signature, and looks
+   at the curb.<!-- @demo /terminal -->
 
 <!-- @demo glossary -->
 The rest of the guide's words, each one line. On the conductor's screen a
 dotted word shows its line when you hover it.
 
+- **Agent**: a program that follows repos and answers in records of its
+  own. Every machine here runs one.
+- **Strong ref**: a record's address plus the hash of its exact bytes, so
+  a step names exactly what it acted on.
+- **Pen**: a signing key, the private key that signs everything in a repo.
+  It stays on the machine that made it.
+- **Doorman**: the check on a private repo. To a reader with no record
+  letting it in, it answers as if there were nothing there.
 - **Peer**: one process with an identity of its own that hosts repos.
   There is no client and no server; every participant is a peer.
 - **Commit**: one signed change to a repo. Every write is one.
@@ -94,11 +96,11 @@ dotted word shows its line when you hover it.
 - **Request**: the concierge's record asking for a ride, for whoever will bid.
 - **Quote**: a ride company's bid, in its own repo.
 - **Hold**: money the bank puts aside for one payee.
-- **Booking**: the concierge's record telling the winner the ride is theirs.
+- **Booking**: the concierge's record telling the winner it has the ride.
 - **Stand-in**: a few rules playing the part a model would play in production.
 - **Cast file**: the list of which machines may have a tunnel between them.
 - **Announcement**: a record in a party's public repo saying a private repo
-  is theirs.
+  is its own.
 - **Backstage**: the demo engine's own network and peers, kept apart so the
   LAN carries only the guide's traffic.
 - **MCP**: the Model Context Protocol, where an agent calls tools on servers
@@ -1778,8 +1780,9 @@ if __name__ == "__main__":
 
 <!-- @demo start -->
 
-Not every machine may reach every other. Which may is agreed before the
-story starts, out of band, the way you open an account with a bank: a
+Nobody here sends anybody anything. Each party writes in its own repos,
+and follows the ones it cares about. Which machines may reach each other is
+agreed before the story starts, the way you open an account with a bank: a
 tunnel between each pair that agreed, and none anywhere else.
 
 ![six parties; lines are tunnels agreed out of band; there is none between hoot and jitney](sketches/ride-cast.svg)
@@ -1789,19 +1792,15 @@ tunnel between each pair that agreed, and none anywhere else.
 > 🔑 **Key concept: a tunnel is a door, and a record is who may come
 > through.** A tunnel only says two machines may reach each other at all.
 > Which repo a party may read behind that door is a record in the repo,
-> written by its owner and deleted by its owner, while the story runs. A
-> deleted record is a door closed: absence is the revocation. Hoot and
-> Jitney have no tunnel between them at all.
+> written by its owner. Delete the record and the reader is out, with no
+> pass to cancel: absence is revocation. Hoot and Jitney have no tunnel
+> between them at all.
 
-Each party keeps its records in private repos. Its public repo holds only
-announcements: signed lines saying "this private repo exists, and it is
-mine". What is inside, and who may read it, stays private.
+Each party keeps its records in private repos, and only announces them in
+its public one: "this private repo exists, and it is mine". The concierge
+works for alice, so alice is let in to read everything it writes.
 
-The concierge is alice's agent: it acts for alice, the way a coding agent
-acts for the person who runs it. Whatever it does is alice's errand, so
-everything it writes, alice can read.
-
-<!-- @demo ask alice hasn't asked for anything yet. What has alice's agent written so far? -->
+<!-- @demo ask Alice hasn't asked for anything yet. What has alice's agent written so far? -->
 
 ```bash
 ./lab.sh alice python peek.py concierge
@@ -1815,16 +1814,15 @@ concierge.lan announces 3 private repo(s); alice.lan asks each:
 alice.lan read 3 of 3
 ```
 
-Nothing yet: three private repos, all empty. alice reads the agent's work
-the way anyone reads a repo, through the tunnel, checking the signature on
-each, so alice never has to take even the agent's word for it.
+Nothing yet: three private repos, all empty. Alice read them through the
+tunnel and checked the signature on each, so alice never has to take even
+the agent's word for it.
 
 <!-- @demo close code -->
 
-Three, because the concierge keeps alice's business apart for alice: one
-repo for what it understood alice to say, which only alice reads; one for
-what it asks the bank; one for what it asks the ride companies. Who else
-reads each one is the agent's to decide, on alice's behalf.
+Three, because each has different readers: one repo for what the concierge
+understood alice to say, which only alice reads; one for what it asks the
+bank; one for what it asks the ride companies.
 
 <!-- @demo point concierge.repo -->
 
@@ -1848,27 +1846,26 @@ in a private repo of alice's own that only the bank and the concierge read.
 <!-- @demo ask Later the concierge will ask the bank to hold alice's money. Why should the bank believe it? -->
 
 > 🔑 **Key concept: the bank checks alice's signature, not the agent's
-> word.** When the concierge asks for a hold, it names alice's allowance by
-> strong ref. The bank reads that allowance from alice's own repo and checks
-> three things: alice signed it, it names this agent, and the amount fits
-> inside it. The concierge holds no key of alice's, so it can't stretch the
-> allowance or invent one. For this to work, alice once told the bank to
-> trust records alice signs. A bank's builders could set that up with an
-> OAuth login if they chose; the next guide shows how to do it with no
-> shared secret on the wire at all.
+> word.** When the concierge asks for a hold, it names alice's allowance.
+> The bank reads that allowance from alice's own repo and checks three
+> things: alice signed it, it names this agent, and the amount fits inside
+> it. The concierge has no pen of alice's (a pen is a signing key), so it
+> can't stretch the allowance or invent one. For this to work, alice once
+> told the bank to trust records alice signs; how a bank sets that up is
+> its builders' choice.
 
 ![alice signs an allowance; the concierge asks the bank to hold forty dollars under it; the bank checks alice's signature and the amount, then holds](sketches/allowance.svg)
 
 <!-- @demo chapter 2 "The ask and the bids" -->
-<!-- @demo blurb alice asks once, in a private note. The concierge writes one request, and two ride companies bid on it, each sealed from the other. -->
+<!-- @demo blurb Alice asks once, in a private note. The concierge writes one request, and two ride companies bid on it, each sealed from the other. -->
 
 ## Part 2: the ask and the bids
 
-alice asks the way Getting Started wrote a private note. How a person asks
-from a friendly app in a browser is the next guide's subject; here alice
-commits a record by plain means.
+Alice asks with one note, in a private repo that only the concierge is let
+into. A person would type it in an app, which is the next guide's subject;
+here one command writes it.
 
-<!-- @demo ask alice names no ride company. Who will answer? -->
+<!-- @demo ask Alice names no ride company. Who will answer? -->
 <!-- @demo code concierge.py "def read(" -->
 
 ```bash
@@ -1879,10 +1876,9 @@ commits a record by plain means.
 {"uri":"at://did:key:zQ3shReKLwygEnFKs3tAza6fPa4sS55UMUu7xnhBvyuMrePi9/com.example.tutorial.note/3n3ctic7cuqtu", ...}
 ```
 
-The concierge follows alice's private repo. The note is signed with alice's
-key, so the agent knows it came from alice, and from here on it acts for
-alice. Its reader has read the note: a few rules that turn alice's sentence
-into where, how much and from which account.
+The concierge follows alice's private repo, and the note is signed, so the
+concierge knows it came from alice. Its reader turned alice's sentence into
+where, how much and from which account.
 
 > ⚠️ **Important: the reader is a stand-in.** In production a model would
 > read alice's sentence. Here a few rules play its part, and every intent
@@ -1905,15 +1901,13 @@ read it and wrote a quote, in its own repo, in its own time.
 
 <!-- @demo ask To get two quotes from two companies over MCP, what does the agent have to do? -->
 
-> 🔑 **Key concept: one record, any number of answers.** With calls, an
-> agent must know every company, connect to each one's server, and call its
-> quote tool, holding each call open for the answer. Here the concierge
-> wrote one record and called no one. Any company let in to read its
-> requests may bid; adding one is one more tunnel and one more reader, not
-> one more integration. The work moves to the
-> companies that want the ride. The cost, plainly: this works only if the
-> companies speak atproto, not necessarily FastATP. It is a picture of what
-> could be, not of today.
+> 🔑 **Key concept: one record, any number of answers.** The concierge wrote
+> one record and called no one. Any company let in to read its requests may
+> bid, so adding a company is one more tunnel and one more reader. With
+> calls, an agent must know every company, connect to each one's server,
+> and call its quote tool. The cost, plainly: this works only if the
+> companies speak atproto, though not necessarily FastATP. It is a picture
+> of what could be, not of today.
 
 ![with calls the agent calls each company's quote tool and holds each open; with records the concierge writes one request and each company answers in its own repo](sketches/open-request.svg)
 
@@ -1933,15 +1927,15 @@ hoot.lan announces ... private repo(s); jitney.lan asks each:
 jitney.lan read 0 of ...
 ```
 
-No. Jitney's machine knocked on Hoot's repo and nothing answered, because
+No. Jitney knocked on Hoot's private repos and nothing answered, because
 there is no tunnel between them.
 
 <!-- @demo close code -->
 
-> 🔑 **Key concept: sealed bids.** Hoot and Jitney have no tunnel between
-> them, and neither has a record letting the other in. Neither can wait for
-> the other's bid and then undercut it. The concierge is let into both, so
-> it sees both, each checked against its own company's signature.
+> 🔑 **Key concept: sealed bids.** Neither company can wait for the other's
+> bid and then undercut it. Hoot and Jitney have no tunnel between them, and
+> neither has a record letting the other in. The concierge is let into both,
+> so it sees both, each checked against its own company's signature.
 
 ![hoot's quote and jitney's quote each in that company's repo; the concierge reads both; neither company can read the other's](sketches/sealed-bids.svg)
 
@@ -1959,28 +1953,19 @@ concierge.lan read 1 of 1
 
 <!-- @demo ask Hoot's bid landed in time. What if Jitney's had landed a minute late? -->
 
-> 🔑 **Key concept: the agent's own rules, on its own clock.** The request
-> said when bids close. The concierge counts only the bids it saw by then:
-> a late bid is a no-bid, by the concierge's clock, not the company's. It
-> takes the cheapest within alice's $40, and on a tie, the nicer car. Those
-> rules are the builder's, and they compose on lexicons: a rating, a pickup
-> time, a company alice blocked. Each is a few lines over records. With no
-> bid in time, it could extend the window. It could even pay the winner the
-> runner-up's price, a second-price rule that rewards an honest bid: auction
-> theory as a pluggable policy. A new price is just a new commit the agent
-> may take or ignore, and rounds of haggling are just more commits.
+> 🔑 **Key concept: the agent's own rules, on its own clock.** A late bid is
+> a no-bid. The request said when bids close, and the concierge counts only
+> what it saw by then, by its own clock, not the company's. Then it takes
+> the cheapest within alice's $40, and on a tie, the nicer car. Those rules
+> are the builder's, a few lines over records, and could be others: a
+> rating, a pickup time, a company alice blocked, more time when nobody
+> bid.
 
 <!-- @demo close code -->
 
-Nobody here holds all the power. alice gets competition on alice's terms:
-price, car, timing. The companies compete on their niches and learn from
-signed records; a rider who never complains might get the cheapest car at
-the cheapest price.
-
-The page shows every repo only because the conductor peeks in backstage,
-each machine reporting its own, as the conductor guide shows. In
-production there is no conductor, and no one view of all this exists
-anywhere. That is the point: no central thing made a single call.
+You can see every repo here only because each machine reports its own to
+this page, backstage. In production no one view of all this exists
+anywhere: no central thing made a single call.
 
 <!-- @demo chapter 3 "The ride" -->
 <!-- @demo blurb The bank holds the money for the winner, Hoot sends a car, and the car drives for seventeen minutes with no call held open for it. MCP and A2A, side by side. -->
@@ -2014,14 +1999,11 @@ hoot.lan read 1 of 2
 <!-- @demo point hoot.terminal -->
 
 > 🔑 **Key concept: the bank lets the payee see one hold, and nothing
-> else.** The concierge named the payee; the bank opened a repo for this
-> ride and let Hoot in. Hoot checks the money is really held, in the bank's
-> own repo, signed by the bank, before it sends a car, never on the
-> concierge's word. The bank's other records stay out of Hoot's sight.
-> This could go further: the concierge could forward the bank's own signed
-> proof of the hold, so that Hoot checks it without being let into the bank
-> at all. A builder can also serve one kind of record to one reader, as
-> signed proofs. Privacy composes, one repo and one record at a time.
+> else.** Hoot can check that the money is really held before it sends a
+> car. It reads that in the bank's own repo, signed by the bank, never on
+> the concierge's word. The bank made a repo for this one ride and let in
+> the payee the concierge named, so its other records stay out of Hoot's
+> sight. Privacy composes, one repo at a time.
 
 ![the bank's main repo is read by alice and the concierge; this ride's repo, with the hold, is read by alice, the concierge and hoot; jitney reads neither](sketches/hold-repo.svg)
 
@@ -2040,10 +2022,9 @@ followed the car; the concierge followed Hoot.
 > minutes, and no call stayed open for it. Each party wrote down what it
 > did, in its own repo, and the others picked it up. Followers do hold
 > connections open, but none belongs to a task: drop one, reconnect, and
-> catch up from the records. The concierge could sleep or restart and see
-> where things stand by reading the repos again. (This lab keeps its repos
-> in memory, so a restart here would start afresh.) The table at the end
-> sets this beside MCP and A2A.
+> catch up from the records. (This lab keeps its repos in memory, so a
+> restarted machine here would start afresh.) The drawing sets this beside
+> MCP and A2A.
 
 ![MCP: an agent calls each server, and a long call becomes a task it polls; A2A: a task, then poll, stream or a push to a webhook; records: each party signs its own, the other follows; who can check it later: the two ends, the two ends, anyone let in](sketches/three-ways.svg)
 
@@ -2065,12 +2046,9 @@ concierge.lan announces 3 private repo(s); jitney.lan asks each:
 jitney.lan read 0 of 3
 ```
 
-No. The tunnel is still there, but no record lets Jitney through. Jitney
-keeps what it already read; the door closes on what comes next. A
-deleted record is the door closed; the next request lets every company back
-in. Hoot is let go too, once the bank has paid it. Taking away access is not
-cancelling a deal, though: what was agreed changes only by a new signed
-record.
+No. The tunnel is still there, but no record lets Jitney in, so the doorman
+turns it away. Jitney keeps what it already read; the door closes on what
+comes next. The next request lets every company back in.
 
 <!-- @demo point jitney.terminal -->
 
@@ -2089,7 +2067,7 @@ record.
 ![reach for MCP: one owner and its own tools, a model waiting in milliseconds, files and a shell, nobody asks later; reach for records: many owners, minutes or days, open bids in parallel, money and who did what](sketches/reach-for.svg)
 
 <!-- @demo chapter 4 "The chain" -->
-<!-- @demo blurb alice walks the whole ride back, from the bank's settlement to alice's own words, and checks every signature on the way. Then the curb, and what all this costs. -->
+<!-- @demo blurb Alice walks the whole ride back, from the bank's settlement to alice's own words, and checks every signature on the way. Then the curb, and what all this costs. -->
 
 ## Part 4: the chain
 
@@ -2100,7 +2078,7 @@ the hold, and the bank paid it from the hold and let the other $6 go.
 
 <!-- @demo wait 10 -->
 
-<!-- @demo ask alice wasn't watching any of this. How can alice know it happened the way the records say? -->
+<!-- @demo ask Alice wasn't watching any of this. How can alice know it happened the way the records say? -->
 
 ```bash
 ./lab.sh alice python custody.py
@@ -2126,8 +2104,8 @@ the curb photo: ... bytes, hash matches, saved as curb.svg: is it your curb?
 13 steps verified, 1 sealed from alice, 0 wrong
 ```
 
-alice walked back from the bank's settlement through every strong ref to
-alice's own note. Each step came from its owner's private repo, through the
+Alice walked back from the bank's settlement, step by step, to alice's own
+note. Each step came from its owner's private repo, through the
 tunnel, and was checked twice: the owner's signature, and the hash the step
 before it named. One step is sealed: Jitney's losing bid, which alice was
 never let in to read.
@@ -2159,48 +2137,55 @@ The last thing alice checked was a photo of the curb, signed by the car.
 > proves who signed it. The signature proves cab-17 signed the photo, and the
 > hash proves it is the photo the car named. A car can sign any picture,
 > an old one or a made-up one. Whether it shows alice's curb, as it looks
-> right now, only alice can say. The one-time code below dates the
-> signing, not the picture.
+> right now, only alice can say.
 
 ![the curb photo, signed by cab-17, its hash matching; who signed it the signature says, what it shows only alice can say](sketches/curb-photo.svg)
 
-> 💡 **Did you know: privacy and security compose as deep as the builder
-> needs.** This lab does the simplest private thing. Each of these is one
-> more record, repo or rule over records:
->
-> - The car keeps a channel per ride that only alice reads: the positions
->   and the curb photo for alice alone, and no ride linkable to the next.
-> - The request names only an area; the exact pickup goes to the winner
->   alone.
-> - Each request gets a repo of its own, so a company let back in for the
->   next ride never reads the last one.
-> - The award carries a fresh nonce, for the winner only. The car's arrival
->   must repeat it, and alice's peer doesn't even show a photo whose nonce is
->   wrong. That proves the car signed after the award, not that the picture
->   is new: the camera itself would have to sign the code into the shot.
-> - For a robotaxi, alice photographs the car as the car photographs the
->   curb, each signing its own and checking the other's, and the door stays
->   locked until alice signs as walking up. A door is a follower like the
->   bank: it acts only on verified records.
-> - The bank pays only once alice's own signed "I arrived" lands, not on the
->   company's word.
-> - Reputation is the signed history: so many rides, on time, in this city,
->   confirmed by both sides. The car's positions can be forgotten; those
->   facts stay checkable. No reviews needed.
+> 💡 **Did you know: a one-time code can date the car's signature.** This
+> lab doesn't build it, but it is one more field in two records. The booking
+> carries a fresh code that only the winning company can read, and the car's
+> signed arrival must repeat it beside the photo. An arrival signed before
+> the booking can't have the code. It proves the car signed after the
+> booking, not that the picture is new: for that, the camera itself would
+> have to sign the code into the shot.
 
-> ⚠️ **Important: what this costs.** Every step is a commit, stored by the
-> party that wrote it. Answers arrive as fast as follows carry them, not in
-> a stream of tokens. Every party has to speak atproto, and keep its DID's
-> host up. A party let into a repo reads all of it: here the repo, not the
-> record, is the unit of privacy. And none of it works unless the bank, the
-> ride companies and the agent are built this way, which they are not
-> today. And a stolen device signs as its owner: keys belong in a hardware
-> enclave, as phones and cars already have. This guide shows what could be.
+<!-- @demo terminal -->More to build on this, each one more record, repo or rule:
+- The car keeps a private repo per ride that only alice reads: the positions
+  and the curb photo for alice alone, and no ride linkable to the next.
+- The request names only an area; the exact pickup goes to the winner alone.
+- Each request gets a repo of its own, so a company let back in for the
+  next ride never reads the last one.
+- The concierge forwards the bank's own signed proof of the hold, so Hoot
+  checks it without being let into the bank at all.
+- The winner is paid the runner-up's price, a rule that rewards an honest
+  bid. A new price is just a new commit the agent may take or ignore.
+- For a robotaxi, alice photographs the car as the car photographs the
+  curb, each signing its own and checking the other's, and the door stays
+  locked until alice signs as walking up. A door is a follower like the
+  bank: it acts only on verified records.
+- The bank pays only once alice's own signed "I arrived" lands, not on the
+  company's word.
+- Reputation is the signed history: so many rides, on time, in this city,
+  confirmed by both sides. The car's positions can be forgotten; those
+  facts stay checkable.<!-- @demo /terminal -->
 
-The bank trusted alice's signed allowance because alice once told it to.
-A bank could set that up with an OAuth login, if its builders chose. The
-next guide does it with nothing secret on the wire: you sign up to an app
-in your browser, and your browser holds your key.
+> ⚠️ **Important: what this costs.** None of it works unless the bank, the
+> ride companies and the agent are built this way, and today they are not.
+> Every party has to speak atproto and keep its DID's host up. Every step is
+> a commit, stored by the party that wrote it, and answers arrive as fast as
+> follows carry them, not in a stream of tokens. A party let into a repo
+> reads all of it. And a stolen device signs as its owner, so a pen belongs
+> in a hardware enclave, as phones and cars already have.
+
+You can now:
+- let an agent spend for you, up to an amount you signed
+- take bids from companies you never called
+- check every step you were let in to read, back to your own words
+
+One thing was agreed before the show: alice told the bank to trust what
+alice signs. How does a person set that up from a browser? The next guide,
+Geese, does it with nothing secret on the wire: you sign up to an app, and
+your browser keeps your pen.
 
 <!-- @demo end -->
 

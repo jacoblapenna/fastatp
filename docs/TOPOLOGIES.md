@@ -212,6 +212,71 @@ the operator's code.
 Plain HTTP on such a network is a separate choice, the operator's too:
 see "On a private network, plain HTTP is the operator's to allow" above.
 
+## Where a private repo's tunnel ends
+
+When WireGuard is what identifies callers, which is what FastATP ships
+with, a private repo's doorman knows a caller by the address inside the
+tunnel. So in production the tunnel must end at the peer that serves the
+repo. (With an `identity_resolver` of your own, below, the rule is whatever
+that resolver needs.)
+
+- **What may sit in front** is anything that only carries the encrypted
+  packets: NAT, a UDP load balancer, a relay.
+- **What may not** is anything that opens the tunnel and passes requests on
+  from an address of its own: nginx or any reverse proxy, an HTTP load
+  balancer, or a subnet router or port mapping that rewrites the source.
+  Behind one of those every caller arrives from the same address, and the
+  doorman refuses them all. FastATP logs a warning when requests come from
+  the machine itself, or for many repos from one address; one repo behind
+  a proxy on another machine can go unwarned.
+- **What the machines need.** One side of each pair must be able to reach the
+  other's WireGuard port. The side that can be reached publishes that
+  address in the `wg://` endpoint of its DID document; the other can leave
+  it out, because WireGuard learns its address from its handshake. Whatever
+  runs `wg set`, the reconciler or a tool of yours, needs root or
+  `CAP_NET_ADMIN`. The server that answers for the repo does not.
+- **The public repo** can sit behind whatever you like.
+
+To put a machine of your own in front, there are two shapes:
+
+- **A relay** passes the encrypted packets on. It holds no key, so it
+  cannot read them. It cannot sign anything either, so it adds nothing to
+  the chain of custody. The tutorials' lab peer was tested behind one.
+- **An edge peer** ends the tunnel, verifies what arrives, and publishes it
+  onward with its own signature on top. A service inside can check every
+  hop back to the peer that first wrote the record, and refuse anything
+  that came another way. Faking that takes the pen of every peer in the
+  chain. The cost is that an edge peer can read what passes through it. It
+  cannot change who wrote it. So it is a peer you trust, part of your own
+  infrastructure.
+
+Which one is the builder's choice, and either way you grow by adding peers.
+You compose the hop from records today; the library does not yet ship one
+ready-made. [Tutorial part 5](../tutorials/ADMISSION.md) shows a private
+repo served through a tunnel that ends at its peer.
+
+## Who may read: records, or a network you already have
+
+WireGuard with capability records is the way of deciding who may read that
+FastATP ships with, not the only one it accepts. Whatever decides, records
+are still signed, and every reader still checks them.
+
+- **Let the network decide.** Put the peer on your VPN and serve its repos
+  as public. Everyone the network admin's rules let through can read them,
+  nobody else can reach them, and FastATP never knows the rules exist. On
+  Tailscale that is still WireGuard underneath; the difference is that
+  access is decided centrally, by the tailnet's admin, and not peer to peer
+  by records.
+- **Let records decide, on your own network.** The doorman asks one
+  question, "which DID is this connection?", through the
+  `identity_resolver` given to `create_server(...)`. A tailnet or a
+  corporate VPN can answer it with a map from its addresses to DIDs. The
+  capability records in the private repo then say which of those DIDs may
+  read it.
+- **Let a gateway vouch.** An OAuth gateway can answer the same question by
+  naming the caller in a header. Then you are trusting that gateway, which
+  is exactly the third party this design avoids by default.
+
 ## What each shape shows to others
 
 Say this out loud when you design: **the shape decides what other peers

@@ -19,20 +19,24 @@ has the two checks to run first and says what is in `lab/`.
 <!-- @demo chapter 1 "An identity of its own" -->
 <!-- @demo blurb Three machines boot and mint identities. Alice's DID document, read from bob, and what it takes to take an identity over. -->
 
-Three machines share one LAN, alice, bob and eve, each running the same
-peer:
+A pump says the water is at 72 degrees. How do you know the pump said it,
+and that nobody changed it on the way?
+
+This guide answers that with a note instead of a pump. Alice, bob and eve
+are three machines on one network. Alice signs a note, and bob, who has
+never spoken to alice, checks it.
 
 ![alice, bob and eve on one LAN, each with its own peer and tunnel interface; a WireGuard tunnel between alice and bob opened by admission; eve's never handshakes](sketches/lan.svg)
 
 <!-- @demo terminal -->In five parts:
-1. **alice** publishes signed records to their own repo. Anyone on the LAN
+1. **alice** publishes signed records to its own repo. Anyone on the LAN
    can read and verify them.
-2. **bob** follows alice, verifying every commit, and answers from their own
+2. **bob** follows alice, verifying every commit, and answers from its own
    repo. Alice reboots and loses nothing.
 3. **alice** replaces the key that signs, with a second key that is not
    kept on the machine, and is still alice to everyone who checks.
 4. **eve** reads alice's public repo like anyone else. Alice opens a
-   private channel, and eve can tell alice has one but not what is in it.
+   private repo, and eve can tell alice has one but not what is in it.
 5. Alice admits bob, which opens a WireGuard tunnel to bob. Alice evicts
    bob and bob's tunnel dies mid-session.<!-- @demo /terminal -->
 
@@ -47,25 +51,26 @@ watch a part played there.
 
 > 🔑 **Key concept: the words in this guide, one line each.**
 >
-> - **Peer**: one process with an identity of its own that hosts repos: its
->   own, and any others it registers, each with its own DID and signing key.
->   There is no client and no server; every participant is a peer.
-> - **DID**: the identity's name. `did:web:alice.lan` means "the
->   document at `alice.lan/.well-known/did.json`".
-> - **DID document**: public key plus service endpoints. What verifiers fetch.
->   Here it also carries the machine's WireGuard identity.
-> - **Repo**: one signed tree of records per DID. Present state only.
-> - **Record**: one typed object in the repo, addressed as
->   `at://<did>/<collection>/<rkey>`. The *collection* is the record's
->   lexicon name, and the *rkey* (record key) is the part that is unique
->   within it. Together they are the record's path in the repo.
-> - **Commit**: the signed root of that tree, with a revision `rev`. Every
->   change is one: a create, an update, or a delete.
+> - **Peer**: one program with an identity of its own. There is no client
+>   and no server; every machine here runs a peer.
+> - **DID**: an identity's name. `did:web:alice.lan` is alice.
+> - **Record**: one typed thing somebody wrote, such as a note.
+> - **Repo**: all of one identity's records, in one signed tree.
+> - **Commit**: a signed statement of what that tree holds now. Every
+>   create, update and delete makes a new one.
 
 <!-- @demo glossary -->
 The rest of the guide's words, each one line. On the conductor's screen a
 dotted word shows its line when you hover it.
 
+- **DID document**: what a DID points at: the public key that checks its
+  signatures, and where to reach it. `did:web:alice.lan` means "the
+  document at `alice.lan/.well-known/did.json`". Here it also carries the
+  machine's WireGuard identity.
+- **Path**: where a record is in its repo: `<collection>/<rkey>`. The
+  *collection* is the record's type, and the *rkey* (record key) is the
+  part that is unique within it. With the DID in front it is the record's
+  address, `at://<did>/<collection>/<rkey>`.
 - **Identity**: a DID and the keys behind it.
 - **Signature**: bytes that only the holder of a private key could have
   made over some data. Anyone with the matching public key can check them.
@@ -107,15 +112,6 @@ dotted word shows its line when you hover it.
   caller's identity, because the kernel bound that address to a key.
 - **Wire**: what a request arrived on: the plain LAN, or one peer's tunnel.
 <!-- @demo /glossary -->
-
-Each machine runs one symmetric `peer.py`, which is a complete personal data server:
-it mints or reloads an identity, serves that identity's DID document on
-port 80, hosts its signed repo on the atproto sync surface
-(`/xrpc/com.atproto.sync.*`), and takes new commits on a loopback-only
-`/commit` route.
-
-That is the same shape as the peer you would run on your own domain, with
-`alice.lan` standing in for the public hostname.
 
 <!-- @demo end -->
 
@@ -952,8 +948,8 @@ seconds. Then:<!-- @demo /terminal -->
  Container fastatp-lab-eve-1  Healthy
 ```
 
-All three machines booted and all three minted an identity. Look at
-alice's:
+All three machines are up, and each made itself an identity as it started:
+a name, and the keys behind it. Here is alice's:
 
 <!-- @demo code peer.py "async def boot(" -->
 ```bash
@@ -967,19 +963,25 @@ alice's:
 [alice.lan] serving on http://alice.lan (LAN) and http://[fd5a:7a7f:9c3e:0:5c0e:7a19:2bd4:8f31] (tunnel)
 ```
 
+That is one program, `peer.py`, and every machine here runs the same one.
+It hands alice's identity and alice's repo to anyone who asks, and writes
+only for alice. Yours would do the same on a domain you own, with
+`alice.lan` standing in for it here.
+
 Those 24 words are the rotation key. It was printed once and is not kept in
 alice's folder.
 
-Printing a secret into a log is something only a toy does, and it is this
-lab's `peer.py` that prints it, so that you can see it exists. FastATP
-never logs the rotation key and, unless a builder explicitly asks, never stores it:
-the library hands it to your code once, in memory, and where it goes next
-is the builder's choice. Pencil and paper in a safe, a hardware key, a
-TPM: any of them works. A builder can also make the rotation key on another device
-and give the library only its public half, so this machine never holds it.
+Printing a secret into a log is something only a toy does. This lab's
+`peer.py` does it so that you can see the key exists. FastATP itself hands
+the key to your code once and never logs it. It stores the key only if you
+ask it to. Pencil and paper in a safe is a fine place for it.
 
-With it, alice can move to a new signing key and prove they are the same
-identity; without it, nobody can, including whoever gets alice's
+<!-- @demo terminal -->A hardware key or a TPM works too. You can also make the rotation key on
+another device and give the library only its public half, so this machine
+never holds it.<!-- @demo /terminal -->
+
+With that key, alice can change the key it signs with and still be alice.
+Without it, nobody can, including whoever gets alice's
 disk. <!-- @demo terminal -->Ctrl-C to stop watching the log; the machine keeps running.
 
 Look at what minting created:<!-- @demo /terminal -->
@@ -991,19 +993,21 @@ ls -la state/alice.lan/
 
 | File | What it is |
 | --- | --- |
-| `signing.key` | The private signing key. Mode 0600. The only secret that signs. |
+| `signing.key` | The pen: the private signing key. Mode 0600. The only secret that signs. |
 | `wg.key` | The machine's WireGuard private key. Mode 0600. Its tunnel identity. |
 | `identity.json` | DID, domain, curve. |
 | `chain.json` | The continuity chain: a self-certifying twin DID and its rotation history. Only FastATP peers use it. |
 | `blocks.sqlite` | The repo: every record and tree node, by content hash, plus the head (the latest commit) and the firehose position, so a reboot resumes where it left off. |
 
-Two of these are secrets, `signing.key` and `wg.key`, and neither ever
-leaves the machine. Nothing else in the directory is one.
+Two of these are secrets, and neither ever leaves the machine.
+`signing.key` is the pen, alice's signing key: it signs everything alice
+writes. `wg.key` is for alice's private tunnel, which comes in part 4.
 
-Now read alice's DID document the way any verifier would, from a different
-machine, over the LAN:
+A `did:web` name leads to one small file, its DID document. It says which
+public key checks that identity's signatures, and where to reach it. Bob
+reads alice's over the network, as any stranger could:
 
-<!-- @demo ask Bob has never spoken to alice. What does bob need from alice to check anything alice signs, and what is deliberately not in it? -->
+<!-- @demo ask Bob has never spoken to alice. Where would bob look for the public key that checks alice's signatures? -->
 
 ```bash
 ./lab.sh bob sh -c 'curl -s alice.lan/.well-known/did.json | python -m json.tool'
@@ -1038,57 +1042,55 @@ machine, over the LAN:
 }
 ```
 
-The `verificationMethod` with fragment `#atproto` is alice's public signing
-key in Multikey form. `alsoKnownAs` names the twin. The first service is where alice's repo lives, the second
-is alice's tunnel: the public WireGuard key and the address it answers on.
+The key is under `verificationMethod`: the public half of alice's pen. The
+first service is where alice's repo lives. The second is alice's tunnel:
+the public key it uses and the address it answers on. `alsoKnownAs` names
+a second page that keeps alice's key history.
 
-The address alice uses *inside* the tunnel is not in the document, because
-anyone who has the public key can derive it, and the kernel on both ends does.
-Publishing the WireGuard *public* key is the point; it lets anyone pair
-with alice, and pairing grants nothing.
+The private halves are nowhere in it. Publishing the tunnel's *public* key
+lets anyone ask alice for a tunnel, and asking grants nothing.
+
+<!-- @demo terminal -->The address alice uses *inside* the tunnel is not in the document,
+because anyone who has the public key can derive it, and the kernel on both
+ends does.<!-- @demo /terminal -->
 
 > 🔑 **Key concept: a did:web is a hostname you control.** `did:web:alice.lan`
-> means nothing more than "fetch `alice.lan/.well-known/did.json`". Other
-> kinds of DID exist: most Bluesky accounts use `did:plc`, which doesn't
-> depend on a domain. The
-> identity is permanent only as long as you control that name, so in
-> production it is a domain you own, served over HTTPS, and the document is
-> a static file there. Everything a stranger needs to verify you, or to
-> reach your tunnel, is in that one file. `.lan` names work here because
-> the lab provides DNS for them.
+> means nothing more than "fetch `alice.lan/.well-known/did.json`". That one
+> file says which key checks alice's signatures and where to reach it. The
+> name is yours for as long as you control the hostname, so in production
+> it is a domain you own, served over HTTPS. Other kinds of DID exist: most
+> Bluesky accounts use `did:plc`, which doesn't depend on a domain. The
+> lab's own DNS makes `.lan` names work here.
 
 ![did:web:alice.lan is a fetch of one document: the public signing key, the repo endpoint and the public tunnel key](sketches/did-hostname.svg)
 
 <!-- @demo point bob.terminal diagram -->
 
-<!-- @demo ask Whoever controls alice.lan can publish a new public key. What stops that from passing as alice rotating on purpose? -->
+<!-- @demo ask Whoever controls alice.lan can publish a new public key. What stops that from passing as alice changing keys on purpose? -->
 
-> 🔑 **Key concept: taking over a FastATP identity needs the domain *and* the
-> rotation key.** Plain did:web has one weakness: whoever controls `alice.lan` can
-> publish a new public key, and to every reader that looks like alice rotating on
-> purpose. FastATP adds a chain. Beside `did:web:alice.lan` the peer keeps a
-> twin, `did:web:alice.lan:<slug>`, whose slug is the hash of the first DID
-> document, and the twin serves `chain.json`: every DID document the identity
-> has had (its keys and endpoints, never its records), each new one signed by
-> the rotation key the previous one named, the key printed once at boot and
-> never kept on the server. A document names its next rotation key only by a
-> hash, so nobody can work the key out from what the twin serves. A reader that checks the chain
-> (`ContinuityResolver`, which wraps `WebResolver`) refuses any served public
-> key that is not the chain's head. So a thief with the domain but not the
-> rotation key cannot extend the chain, and their key fails closed. A thief
-> with the rotation key but not the domain cannot publish a page, and alice
-> rotates to a fresh one while they watch. Only both together are alice. One limit: ordinary atproto
-> resolvers ignore the twin, so they still trust the domain alone. A
-> FastATP peer checks the chain by default, and so does every script in
-> this lab (`dids.py`); it refuses any DID without one.
+> 🔑 **Key concept: a stolen domain isn't enough.** Whoever controls
+> alice's domain could publish a key of their own, and to most readers that
+> looks like alice changing keys on purpose. FastATP keeps a second key, the
+> rotation key, off the machine to catch it. Alice's peer also serves the
+> history of alice's keys, and only the rotation key can add to it. A reader
+> that checks the history, as every FastATP peer does by default, refuses
+> the thief's key. Ordinary atproto readers don't check, and still trust the
+> domain alone. Part 3 shows it working.
 
 <!-- @demo point bob.terminal -->
+
+<!-- @demo terminal -->The history is `chain.json`, served by a second DID, the twin that
+`alsoKnownAs` names. `ContinuityResolver` is what checks it, and every script
+in this lab uses it (`dids.py`); it refuses a DID that has no history at all.
+A thief with the rotation key but not the domain has nowhere to publish.
+[Part 3](ROTATION.md) takes the chain apart.<!-- @demo /terminal -->
 
 <!-- @demo chapter 2 "A signed record" -->
 <!-- @demo blurb One note dropped into alice's repo, and the same call tried from bob's machine. -->
 
-Drop the first record into alice's repo. `/commit` only answers on alice's own loopback, so the
-command runs *on alice's machine*:
+Now alice writes something. This command asks alice's peer to add a note to
+alice's repo, and it runs *on alice's machine*, the only place the peer
+takes such a request from:
 
 <!-- @demo code peer.py "async def commit(" -->
 ```bash
@@ -1103,32 +1105,31 @@ command runs *on alice's machine*:
 
 <!-- @demo save rkey 3mz23h6bv4dmd -->
 
-Four things happened inside the process: a `Note` was validated, written
-into the tree, the new root was signed with `signing.key` into a commit
-with revision `3mz23h6bwy242`, and a frame went out on the firehose as
-sequence number 3. The `uri` is the record's permanent address.
+Alice's peer checked the note, put it in the repo's tree, signed the tree
+with the pen, and announced the new commit to anyone listening.
+
+The `uri` is the note's permanent address. After alice's DID comes the
+record's path in the repo: the type of record, then a key of its own, the
+rkey, `3mz23h6bv4dmd`.
+
+<!-- @demo terminal -->`rev` is the commit's revision, and `seq` is its number on the firehose,
+the stream of commits.<!-- @demo /terminal -->
 
 <!-- @demo point alice.repo -->
 
-> 🔑 **Key concept: a lexicon is a contract that can grow.** A record's
-> `$type` names its lexicon, and that is the whole agreement between a
-> writer and a reader: these fields, these limits, this namespace. Each
-> side chooses what to honour. A reader that imports `lexicons.py` gets
-> typed `Note` and `Reply` objects. A reader that never heard of them still
-> receives every record, verified, as plain data, and `follow.py` shows how
-> to carry on when a type is unknown. Changes that only add are backward
-> compatible on their own: a writer who adds a `mood` field to notes
-> tomorrow breaks no reader running today, because unknown fields are kept
-> and passed through, not refused. Removing a field, renaming one, or
-> tightening a limit is a new contract, and the honest move is a new nsid.
-> A subscriber supports the lexicons it chooses, all of them, some of them,
-> or none; the repo does not care, and the signatures hold either way.
+> 🔑 **Key concept: a lexicon is an agreement that can grow.** A lexicon is
+> a record's type. It names the fields and the limits both sides expect, and
+> `Note` is this lab's. Add an optional field and today's readers keep
+> working: they keep what they don't recognise and pass it on. Remove a
+> field or tighten a limit and you have made a new agreement, so give it a
+> new name. A reader picks the types it understands. A type it doesn't know
+> still arrives, still checked, as plain data.
 
 <!-- @demo point alice.repo -->
 
-Prove that the route really is local. The same call from bob's machine:
+Now the same request from bob's machine:
 
-<!-- @demo ask Will alice's peer take a record for alice's repo from bob's machine? Bob has the route, the port and the same JSON. -->
+<!-- @demo ask Will alice's peer take a record for alice's repo from bob's machine? Bob has the right address and sends the same kind of request. -->
 <!-- @demo code peer.py "async def commit(" -->
 ```bash
 ./lab.sh bob curl -s -X POST alice.lan/commit -H 'content-type: application/json' -d '{"repo":"public","text":"nope"}'
@@ -1138,12 +1139,12 @@ Prove that the route really is local. The same call from bob's machine:
 {"error":"local only"}
 ```
 
-> 🔑 **Key concept: the write path is the key.** The private signing key is a
-> file on alice's machine and nothing else can produce a valid commit. So
-> the only thing `/commit` protects is *who may ask alice's process to sign*,
-> and the answer is "this machine", enforced by listening on loopback. In
-> production you reach it over your own VPN or from the box itself. There
-> is no login because there is nothing to log in to.
+> 🔑 **Key concept: nobody else can write as alice.** Alice's peer refused
+> bob because it takes these requests only from alice's own machine. And if
+> bob skipped the peer and made a commit alone, it would still need alice's
+> pen, a file that never leaves alice's machine. In production you reach
+> your peer from the box itself, or over your own VPN. There is no login,
+> because there is nothing to log in to. The write path is the key.
 
 ![the signing key and the peer inside alice's machine; /commit answers loopback only, and bob's call is refused](sketches/write-path.svg)
 
@@ -1154,11 +1155,10 @@ Prove that the route really is local. The same call from bob's machine:
 
 ### Inside the repo
 
-`ls -la` showed the repo as one SQLite file. It is not a folder of JSON
-files, and it is worth seeing what it is instead. `blocks.py` opens the
-file read-only and decodes every block in it:
+Alice's whole repo is one file on disk. `blocks.py` opens it read-only and
+prints every block in it, a block being one stored piece:
 
-<!-- @demo ask `ls` showed the repo as one SQLite file. How many kinds of block does it hold? -->
+<!-- @demo ask The note is one line of text. What else would a repo have to store to prove alice wrote it? -->
 
 ```bash
 ./lab.sh alice python blocks.py alice.lan
@@ -1172,17 +1172,13 @@ file read-only and decodes every block in it:
 one record, as stored: b'\xa3dtextjhello, LANe$typex\x19com.example.tutorial.notejcreat'...
 ```
 
-Three blocks, and there are only ever three kinds. The record is your
-`Note`, encoded as DAG-CBOR: a binary form of the same data model JSON
-uses, which is why the decoded block is exactly the JSON you dropped into the repo and
-the raw bytes still read `hello, LAN`.
+Three blocks: the note, an index, and a signed commit. A repo only ever has
+these three kinds. The first is your note, stored in a compact binary form
+of JSON, and you can still read `hello, LAN` in the raw bytes.
 
-The tree node is the repo's index: it maps the record's path to the
-record's CID. The commit holds the tree node's CID, the revision and the
-DID, and carries the signature.
-
-A CID is the hash of one block's bytes and nothing more. The commit's CID
-is the one you saw in the commit response. Drawn as what holds what:
+The tree node is the index. It lists each record's path beside the hash of
+that record's bytes. The commit holds the hash of the tree node, and alice's
+signature. A block's hash is called its CID, and here is what holds what:
 
 ![a signed commit holds the tree node's CID, and the tree node holds the record's CID](sketches/block-store.svg)
 
@@ -1190,24 +1186,23 @@ A CID covers one block, but each block holds the CIDs of the blocks under
 it. So the tree node's bytes depend on the record, and the commit's bytes
 depend on the tree node.
 
-The commit is the only block that is signed, and that one signature
-covers everything under it. Change one byte of the record and its hash is
-no longer the CID the tree node holds. That is all of the tree you need
-to know here, and you will see it refuse a changed byte in a moment.
+Only the commit is signed, and that one signature covers everything under
+it. Change one byte of the note, and its hash is no longer the one the tree
+node holds. That is all of the tree you need here, and you will see it
+refuse a changed byte in a moment.
 
-> 🔑 **Key concept: the repo is a content-addressed block store, and none
-> of it is encrypted.** Every record sits in `blocks.sqlite` as readable
-> bytes. Anyone who gets the disk, the file, or a CAR export has every
-> record, which is fine, because the records are public. The only secret
-> in the directory is `signing.key`, and what it protects is not reading
-> but writing: without it, nobody can produce a commit that verifies as
-> alice's. In production, keep private data in a gated repo and the disk
-> encrypted like any other disk.
+> 🔑 **Key concept: a repo is signed, and none of it is encrypted.** Every
+> record sits on alice's disk as readable bytes. Anyone who gets the disk, or
+> a copy of the repo, can read them all, which is fine, because these
+> records are public. What the pen protects is not reading but writing:
+> without it, nobody can make a commit that checks out as alice's. In
+> production, keep private data in a private repo, and encrypt the disk like
+> any other disk.
 
 <!-- @demo point alice.repo -->
 
-Ask alice's sync surface what it hosts, from eve, the way a relay (a
-server that mirrors many repos) would:
+Anyone can ask a peer which repos it hosts, and what the latest commit is.
+Eve asks alice:
 
 ```bash
 ./lab.sh eve sh -c 'curl -s alice.lan/xrpc/com.atproto.sync.listRepos | python -m json.tool'
@@ -1219,11 +1214,10 @@ server that mirrors many repos) would:
 {"cid":"bafyreifoptzpoxh2j5unvodufj6szfkedvrhsrl7u2upvk5shspca5kfwu","rev":"3mz23h6bwy242"}
 ```
 
-Fetch one record *with its proof* and verify it as a stranger would, on
-bob's machine. `verify.py` takes four arguments, and three of them are the
-parts of the record's URI. The commit response above returned
-`at://did:web:alice.lan/com.example.tutorial.note/3mz23h6bv4dmd`, which
-reads as `at://<did>/<collection>/<rkey>`:
+Now the check this guide is about. Bob fetches the note *with its proof*,
+and `verify.py` checks it. Its arguments say whose note it is, which machine
+to fetch it from, and the note's path, taken from the address alice's
+commit gave back:
 
 | Argument | Meaning | From the URI above |
 | --- | --- | --- |
@@ -1247,15 +1241,15 @@ verified, signed by did:web:alice.lan: Note(text='hello, LAN', created_at='2026-
 saved to note.proof: the proof and the DID document it was checked under
 ```
 
-Those 534 bytes, a proof slice, are the whole product: the signed commit,
-the tree path from the root to this record, and the record itself. Bob's
-machine resolved alice's DID document over the LAN, took the public key out
-of it, and checked the signature. The document was the one thing bob
-needed, and bob kept it with the proof in `note.proof`.
+Alice wrote it, and bob can prove it. Those 534 bytes are the note and
+everything needed to check it: the signed commit, the piece of the tree
+that leads to the note, and the note itself.
 
-Now change one byte. Run the same check with `--tamper`, and `verify.py`
-flips one byte of the record after fetching it, as a failing disk or a
-dishonest mirror might:
+The one other thing bob needed was alice's public key, from alice's DID
+document. Bob kept both in `note.proof`.
+
+Now the same check with `--tamper`: after fetching the note, `verify.py`
+changes one byte of it, as a failing disk or a dishonest go-between might:
 
 <!-- @demo ask If one byte of the note changed on its way from alice to bob, what would bob's check say? -->
 
@@ -1269,19 +1263,19 @@ changed one byte of the record: b'9.303514Z' -> b'9.303514['
 refused: malformed proof: CAR block does not hash to its CID (bafyreidf3vy5xl...)
 ```
 
-One byte, and the record no longer hashes to the CID the tree node holds
-for it, so the check refuses the whole slice. Bob needed nothing from
-alice to notice.
+One byte, and the note's hash is no longer the one the tree node holds, so
+the check refuses all of it. Bob needed nothing from alice to notice.
 
 ![one byte of the record changed: its hash no longer matches the CID the tree node holds, and the check refuses it](sketches/tamper.svg)
 
-To get a changed record past that check, a forger would have to put its
-new CID in the tree node, put the tree node's new CID in the commit, and
-then sign that commit. Signing it takes alice's signing key.
+To get a changed note past that check, a forger would have to put its new
+hash in the tree node, put the tree node's new hash in the commit, and then
+sign that commit. Signing it takes alice's pen.
 
-Now the wire itself, unverified, replayed from the beginning:
+Alice's peer also announces every commit on a live stream, the firehose.
+`tail.py` prints that stream as it arrives, here from the beginning:
 
-<!-- @demo ask The firehose replays from the beginning. Which frame carries the note, and what do the frames before it carry? -->
+<!-- @demo ask The firehose replays from the beginning. Alice has written one note. What else would alice's peer have announced? -->
 
 ```bash
 ./lab.sh bob python tail.py alice.lan --cursor 0
@@ -1295,23 +1289,21 @@ on the wire at ws://alice.lan/xrpc/com.atproto.sync.subscribeRepos?cursor=0
          'rev': '3mz23h6bwy242', 'seq': 3, 'repo': 'did:web:alice.lan', ..., 'since': '...', ..., 'blocks': '<... bytes of CAR>'}
 ```
 
-Frames 1 and 2 announce the identity and that the account is active.
-Relays ignore commits from accounts they never saw activate.
+Three messages. The first two announce who alice is, and that the account
+is active. The third is the note: `ops` says what changed, and `blocks`
+carries the note and enough of the tree to check it.
 
-Frame 3 is
-your note: the ops say what changed, `since` names the previous revision,
-and `blocks` carries the record plus just enough tree nodes for a verifier
-to check the new root.
+<!-- @demo terminal -->Relays, servers that mirror many repos, ignore commits from accounts
+they never saw activate. The listing above elides the rest of the frame:
+`commit` is the new commit's CID, `since` names the previous revision,
+`prevData` is the tree root before this write, `blobs` is empty because notes
+carry no media, and `rebase` and `tooBig` are always false here. Leave
+`tail.py` running in this terminal, open a second one, and drop another note
+into the repo as alice; it appears live.<!-- @demo /terminal -->
 
-The frame is long<!-- @demo terminal -->, so the listing above elides the
-rest<!-- @demo /terminal -->: `commit` is the new commit's CID, `prevData` is the tree root before
-this write, `blobs` is empty because notes carry no media, and `rebase` and
-`tooBig` are always false here. <!-- @demo terminal -->Leave `tail.py` running in this terminal,
-open a second one, and drop another note into the repo as alice; it appears live.<!-- @demo /terminal -->
-
-`tail.py` verifies nothing. It shows you the bytes and trusts them. Never
+`tail.py` checks nothing. It shows you the bytes and trusts them, so never
 build on it. <!-- @demo terminal -->Ctrl-C it.<!-- @demo /terminal --> One last thing:
-switch alice off, so nothing on the LAN answers for alice any more.
+switch alice off, so nothing on the network answers for alice any more.
 
 <!-- @demo stop bob -->
 
@@ -1359,6 +1351,13 @@ the same disk, with the same repo:
   document.
 
 ## Where this leads
+
+<!-- @demo start -->
+You can now:
+- check who wrote a record without asking whoever wrote it
+- spot a single changed byte
+- explain why there was nothing to log in to
+<!-- @demo end -->
 
 Alice has an identity, a repo and one signed note, and bob has checked
 that note once. In [part 2](FOLLOWER.md) bob follows alice: every commit

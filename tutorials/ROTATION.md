@@ -2,12 +2,11 @@
 
 <!-- @demo about Someone may have copied alice's key. Here alice changes it, and is still alice to everyone who checks. -->
 
-This is part 3 of [Getting Started](GETTING_STARTED.md). Every commit
-alice makes is signed with one key, the pen, and that key sits on alice's
-disk. Here alice replaces it. What allows the change is a second key that
-is not kept on the machine: a person keeps it, as 24 words. Afterwards alice
-is still alice: the same DID, the same records, and bob can check the
-change without being told about it.
+Someone may have copied the key alice signs with. How does alice change it
+and still be alice? This is part 3 of [Getting Started](GETTING_STARTED.md),
+and the answer is a second key, one that is not kept on the machine: a person
+keeps it, as 24 words. Afterwards alice has the same name and the same
+records, and bob can check the change without being told about it.
 
 You need Docker and nothing else:
 [Getting Started](GETTING_STARTED.md#setup) has the two checks to run
@@ -21,34 +20,36 @@ what it keeps on disk.
 <!-- @demo chapter 1 "Two keys" -->
 <!-- @demo blurb Alice's identity has two keys with two jobs. Bob reads alice's key history and checks it. -->
 
-Two machines this time, alice and bob, each running the same peer.
+Someone may have copied the key alice signs with, and whoever has it can
+write as alice. How does alice change that key and still be alice? Two
+machines find out: alice, and bob, which checks everything alice says.
 
 > 🔑 **Key concept: the words in this guide, one line each.**
 >
-> - **Peer**: one process with an identity of its own that hosts repos: its
->   own, and any others it registers, each with its own DID and signing key.
->   There is no client and no server; every participant is a peer.
-> - **DID**: the identity's name. `did:web:alice.lan` means "the
->   document at `alice.lan/.well-known/did.json`".
-> - **DID document**: public key plus service endpoints. What verifiers fetch.
->   Here it also carries the machine's WireGuard identity.
-> - **Repo**: one signed tree of records per DID. Present state only.
-> - **Record**: one typed object in the repo, addressed as
->   `at://<did>/<collection>/<rkey>`. The *collection* is the record's
->   lexicon name, and the *rkey* (record key) is the part that is unique
->   within it. Together they are the record's path in the repo.
-> - **Commit**: the signed root of that tree, with a revision `rev`. Every
->   change is one: a create, an update, or a delete.
-> - **Pen**: FastATP's name for the signing key, the private key that signs
->   every commit. It stays on the machine that made it.
-> - **Rotation key**: a second private key, shown once when an identity is
->   minted and kept off the machine. It alone can move the identity to a
->   new pen.
+> - **Peer**: one program with an identity of its own. There is no client
+>   and no server; every machine here runs a peer.
+> - **DID**: an identity's name. `did:web:alice.lan` is alice.
+> - **Record**: one typed thing somebody wrote, such as a note.
+> - **Repo**: all of one identity's records, in one signed tree.
+> - **Commit**: a signed statement of what that tree holds now. Every
+>   create, update and delete makes a new one.
+> - **Pen**: FastATP's name for the signing key. It signs every
+>   commit.
+> - **Rotation key**: a second private key, kept elsewhere. Only it can
+>   change the pen.
 
 <!-- @demo glossary -->
 The rest of the guide's words, each one line. On the conductor's screen a
 dotted word shows its line when you hover it.
 
+- **DID document**: what a DID points at: the public key that checks its
+  signatures, and where to reach it. `did:web:alice.lan` means "the
+  document at `alice.lan/.well-known/did.json`". Here it also carries the
+  machine's WireGuard identity.
+- **Path**: where a record is in its repo: `<collection>/<rkey>`. The
+  *collection* is the record's type, and the *rkey* (record key) is the
+  part that is unique within it. With the DID in front it is the record's
+  address, `at://<did>/<collection>/<rkey>`.
 - **Identity**: a DID and the keys behind it.
 - **Signature**: bytes that only the holder of a private key could have
   made over some data. Anyone with the matching public key can check them.
@@ -82,9 +83,9 @@ dotted word shows its line when you hover it.
 - **Wire**: what a request arrived on: the plain LAN, or one peer's tunnel.
 <!-- @demo /glossary -->
 
-This part starts where part 1 ended: alice has published one note,
-`hello, LAN`. When alice first booted, the lab printed alice's rotation
-key, and it is not on alice's disk.
+Alice has published one note, `hello, LAN`, as part 1 left it. Alice's
+pen signed the repo the note is in, and that is how a reader knows alice
+wrote it. So the pen is what a thief would want.
 
 <!-- @demo terminal -->If you have just finished part 1, your machines are
 already there. On fresh machines, boot them and drop the note in:<!-- @demo /terminal -->
@@ -305,7 +306,8 @@ document. Anyone can run it, later, with no connection to the author.
 
 ### Two keys, two jobs
 
-Alice's identity was minted with two keys. Look at alice's log again:
+Alice's identity was made with two keys, not one. The lab printed the
+second when alice first booted, in alice's log:
 
 <!-- @demo ask Alice signs every commit with one key. Why would an identity be given a second one? -->
 
@@ -334,12 +336,12 @@ does not need to be on the machine, and it must not be.
 <!-- @demo point alice.terminal -->
 
 > 🔑 **Key concept: two keys, two jobs.** The pen signs every commit, so
-> it lives on the machine, and it is the key most likely to be copied. The
-> rotation key signs one thing only, a change of pen, so it can be kept
-> where no network reaches. Someone who copies alice's disk has the pen and
-> can sign as alice until alice notices. Then alice uses the rotation key
-> to name a new pen, and the copied one stops counting. The thief cannot do
-> the same, because the rotation key was never on the disk.
+> it lives on the machine, where it can be copied. The rotation key signs
+> one thing only, a change of pen, so it can be kept where no network
+> reaches. Someone who copies alice's disk has the pen, and can sign as
+> alice until alice notices. Then alice names a new pen with the rotation
+> key, and the copied pen stops counting. The thief can't do the same: the
+> rotation key was never on the disk.
 
 ![the pen on alice's machine signs every commit; the rotation key, kept off the machine as 24 words, signs only a change of pen](sketches/two-keys.svg)
 
@@ -353,12 +355,11 @@ leaves how a person keeps it to whoever builds the app.
 
 > 🔑 **Key concept: a key a person keeps is words, kept outside the app.**
 > Copy 64 hex characters by hand and one will be wrong, and nothing says
-> so until the day the key is needed. 24 words can be read out and checked,
-> and the last one is a checksum, so a slip is nearly always caught when
-> the words are typed and not after. Where they go is the user's choice, and a good app
-> says it plainly: a password manager, or paper in a safe. Not a file
-> beside the app, not a screenshot, not an email to yourself. The app shows
-> the words once and keeps no copy.
+> so until the day the key is needed. 24 words can be read out, and part of
+> the last one is a checksum, so a slip is nearly always caught as the words
+> are typed. Keep them in a password manager, or on paper in a safe: not in
+> a file beside the app, a screenshot or an email to yourself. A good app
+> shows the words once and keeps no copy.
 
 ![one key shown as 64 hex characters and as 24 words; the words go to a password manager or paper, never a file beside the app](sketches/key-as-words.svg)
 
@@ -396,8 +397,9 @@ page 1
 the pen did:web:alice.lan serves today: zQ3shpMgtFpiZgXQForwAztGx9sRJGzxXeGMpSkcpHj7Cvv1d (page 1's)
 ```
 
-One page so far. It names alice's pen by its public half, and that is the
-same key bob finds in alice's DID document.
+One page so far. It names alice's pen by its public half. Bob finds the
+same key in alice's DID document, the small file alice's peer serves to say
+which key checks its signatures.
 
 <!-- @demo point bob.terminal -->
 
@@ -409,13 +411,12 @@ nowhere: not in the chain, not in the DID document, not on alice's disk.
 <!-- @demo ask A public key is safe to publish. Why does the chain publish only a hash of the rotation key's? -->
 
 > 🔑 **Key concept: the chain names the next rotation key by its hash,
-> never the key.** A public key is safe to publish today. A large enough
-> quantum computer would change that, because it could work a private key
-> out from its public half. A hash gives it nothing to work on. So a
-> rotation key stays unseen until the moment it signs, and by then it is
-> spent: the page it signs names the hash of the next one. A rotation key
-> works once. It is also a post-quantum key (ML-DSA), where the pen is an
-> ordinary one that every atproto reader already understands.
+> never the key.** A rotation key stays unseen until the moment it signs,
+> and by then it is spent: the page it signs names the hash of the next
+> one. A public key is safe to publish today, but a large enough quantum
+> computer could work the private key out from it. A hash gives it nothing
+> to work on. The rotation key is itself a post-quantum key (ML-DSA); the
+> pen is an ordinary one that every atproto reader already understands.
 
 ![page 1 names a pen and the hash of a rotation key; page 2 is signed by that key, now shown, and names a new pen and the hash of the next one](sketches/chain-pages.svg)
 
@@ -565,8 +566,8 @@ verified, signed by did:web:alice.lan: Note(text='hello, LAN', ...)
 
 It verifies. Records are not signed one by one: a commit signs the whole
 tree, and the rotation signed alice's newest commit again with the new
-pen. The note's bytes did not change, so its CID did not, and every link
-anyone holds to it still points at it.
+pen. The note itself did not change by a byte, so every link anyone holds
+to it still points at it.
 
 <!-- @demo point bob.terminal -->
 
@@ -583,7 +584,7 @@ refused: did:web:alice.lan: commit signature does not verify
 ```
 
 No. The saved proof carries the old commit, signed by the old pen, and
-alice's document names the new pen now. Bob can't tell alice's old
+alice's DID document names the new pen now. Bob can't tell alice's old
 signature from one a thief made with the old pen, so neither counts. The
 note is fine: every record still in alice's repo checks, and bob fetches
 a fresh proof, as above.
@@ -591,14 +592,12 @@ a fresh proof, as above.
 <!-- @demo point bob.terminal -->
 
 > 🔑 **Key concept: a rotation changes the key, not the identity.**
-> `did:web:alice.lan` is the same DID before and after. So is the twin, and
-> so is the CID of every record. What changed is one line of the DID
-> document, the pen, and the chain grew by a page that proves the change
-> was alice's to make. A reader who checks the chain accepts the new pen
-> without being told. A reader who does not check it, and plain atproto
-> readers do not, trusts whatever the domain serves, which is why the chain
-> is worth checking. Every script in this lab checks it, as a default
-> FastATP peer does; `chain.py` is the one that prints it.
+> `did:web:alice.lan` is the same DID before and after, with the same
+> records. One line of the DID document changed, the pen, and the chain
+> grew by a page that proves the change was alice's to make. A reader who
+> checks the chain accepts the new pen without being told, as a FastATP
+> peer does by default. A plain atproto reader does not check it, and
+> trusts whatever the domain serves.
 
 <!-- @demo point bob.terminal -->
 
@@ -624,16 +623,20 @@ nothing.
 
 <!-- @demo point alice.terminal -->
 
-> ⚠️ **Important: nobody can reset a rotation key.** There is no account
-> recovery, because there is no account: no company holds a copy, and
-> nobody can send a reset link. If the words are lost, the identity keeps
-> working for as long as its pen is safe, and can never change pens again.
-> If the words are stolen together with the domain, the thief is alice.
-> Keep them the way you would keep the deed to a house. A page may name
-> more than one rotation key, kept in different places, so that losing one
-> is not losing all of them.
+> ⚠️ **Important: nobody can reset a rotation key.** No company holds a
+> copy, so nobody can send a reset link. Lose the words, and the identity
+> works for as long as its pen is safe, and can never change pens again.
+> Have them stolen together with the domain, and the thief is alice. Keep
+> them the way you would keep the deed to a house. A page may name more
+> than one rotation key, so they can be kept in different places and losing
+> one is not losing all.
 
 <!-- @demo point alice.terminal -->
+
+You can now:
+- replace a copied key without losing the name or the records
+- check that a change of key was the owner's to make
+- say which saved proofs still count after it, and why
 <!-- @demo end -->
 
 ## Things to try before moving on
