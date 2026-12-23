@@ -11,7 +11,7 @@ This is tool calling, the thing MCP is for: an agent finding tools, calling
 them, and acting on what comes back. Here nobody calls anybody. The agent
 writes a record in its own repo; whoever can help writes an answer in theirs.
 That makes some hard things easy: asking every ride company at once, letting
-the work run as long as it takes with nothing held open, and keeping a chain
+the work run as long as it takes with no call held open for it, and keeping a chain
 of custody where every step is signed by whoever took it.
 
 This guide builds on the two before it: [Getting Started](GETTING_STARTED.md)
@@ -1983,7 +1983,7 @@ production there is no conductor, and no one view of all this exists
 anywhere. That is the point: no central thing made a single call.
 
 <!-- @demo chapter 3 "The ride" -->
-<!-- @demo blurb The bank holds the money for the winner, Hoot sends a car, and the car drives for seventeen minutes with nothing held open. MCP and A2A, side by side. -->
+<!-- @demo blurb The bank holds the money for the winner, Hoot sends a car, and the car drives for seventeen minutes with no call held open for it. MCP and A2A, side by side. -->
 
 ## Part 3: the ride
 
@@ -2034,23 +2034,18 @@ followed the car; the concierge followed Hoot.
 
 <!-- @demo point cab-17.repo hoot.repo -->
 
-<!-- @demo ask The ride took twenty-one minutes. What was held open, waiting, all that time? -->
+<!-- @demo ask The ride took twenty-one minutes. Who was stuck waiting on it? -->
 
-> 🔑 **Key concept: nothing waited on a connection.** Over MCP, an agent
-> calls a tool and holds the call open for its answer; MCP has added
-> long-running tasks, but the result still comes back to the caller who
-> asked. A2A hands a task to another agent and gets updates by a stream or
-> a push to a webhook the caller must expose. Here every party wrote signed
-> records in its own repo, in its own time, and the others followed. The
-> car could have driven for a day. And afterwards, anyone let in can check
-> every step, not just the two ends of a call. Here the bids closed three
-> seconds after alice's note, and twenty-one minutes of ride ran in about
-> twenty-five seconds. The deal lives in the records, not in anyone's
-> session: the concierge could sleep, or restart, and see where things stand
-> by reading the repos again. A real one keeps its own repos on disk; this
-> lab keeps them in memory, so a restart here would start it afresh.
+> 🔑 **Key concept: nobody sat waiting on the ride.** It took twenty-one
+> minutes, and no call stayed open for it. Each party wrote down what it
+> did, in its own repo, and the others picked it up. Followers do hold
+> connections open, but none belongs to a task: drop one, reconnect, and
+> catch up from the records. The concierge could sleep or restart and see
+> where things stand by reading the repos again. (This lab keeps its repos
+> in memory, so a restart here would start afresh.) The table at the end
+> sets this beside MCP and A2A.
 
-![MCP: an agent calls each server, held open, with a token; A2A: a task, then a push to a webhook; records: each party signs its own, the other follows; who can check it later: the two ends, the two ends, anyone let in](sketches/three-ways.svg)
+![MCP: an agent calls each server, and a long call becomes a task it polls; A2A: a task, then poll, stream or a push to a webhook; records: each party signs its own, the other follows; who can check it later: the two ends, the two ends, anyone let in](sketches/three-ways.svg)
 
 Jitney lost. The concierge let Jitney go from its rides repo the moment it
 chose Hoot: it deleted the record that let Jitney in.
@@ -2070,7 +2065,8 @@ concierge.lan announces 3 private repo(s); jitney.lan asks each:
 jitney.lan read 0 of 3
 ```
 
-No. The tunnel is still there, but no record lets Jitney through. A
+No. The tunnel is still there, but no record lets Jitney through. Jitney
+keeps what it already read; the door closes on what comes next. A
 deleted record is the door closed; the next request lets every company back
 in. Hoot is let go too, once the bank has paid it. Taking away access is not
 cancelling a deal, though: what was agreed changes only by a new signed
@@ -2159,14 +2155,14 @@ The last thing alice checked was a photo of the curb, signed by the car.
 
 <!-- @demo ask The car signed the photo. Does that prove the car was at alice's curb? -->
 
-> 🔑 **Key concept: a signature proves who; your eyes check what.** The
-> signature proves cab-17 took the photo, and the hash proves it is the
-> photo the car named. Whether it shows alice's curb, as it looks right now,
-> day or night, only alice can say. A car can't sign a photo of alice's
-> curb without being at alice's curb, so a picture you can check by eye,
-> signed by who took it, is hard to fake.
+> 🔑 **Key concept: a signature proves who; your eyes check what.** No: it
+> proves who signed it. The signature proves cab-17 signed the photo, and the
+> hash proves it is the photo the car named. A car can sign any picture,
+> an old one or a made-up one. Whether it shows alice's curb, as it looks
+> right now, only alice can say. The one-time code below dates the
+> signing, not the picture.
 
-![the curb photo, signed by cab-17, its hash matching; who took it the signature says, what it shows only alice can say](sketches/curb-photo.svg)
+![the curb photo, signed by cab-17, its hash matching; who signed it the signature says, what it shows only alice can say](sketches/curb-photo.svg)
 
 > 💡 **Did you know: privacy and security compose as deep as the builder
 > needs.** This lab does the simplest private thing. Each of these is one
@@ -2180,7 +2176,8 @@ The last thing alice checked was a photo of the curb, signed by the car.
 >   next ride never reads the last one.
 > - The award carries a fresh nonce, for the winner only. The car's arrival
 >   must repeat it, and alice's peer doesn't even show a photo whose nonce is
->   wrong.
+>   wrong. That proves the car signed after the award, not that the picture
+>   is new: the camera itself would have to sign the code into the shot.
 > - For a robotaxi, alice photographs the car as the car photographs the
 >   curb, each signing its own and checking the other's, and the door stays
 >   locked until alice signs as walking up. A door is a follower like the
@@ -2210,13 +2207,15 @@ in your browser, and your browser holds your key.
 ## MCP, A2A and records, side by side
 
 The show's comparison, as a table. MCP and A2A are both moving quickly;
-this is as of late 2026, from their current specifications.
+this is as of December 2026, from their current specifications:
+[MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)
+and [A2A 1.0.0](https://a2a-protocol.org/v1.0.0/specification/).
 
 | | MCP | A2A | Signed records (this guide) |
 | --- | --- | --- | --- |
 | The unit | a tool call to a server | a task handed to another agent | a record in the writer's own repo |
-| Who must know whom | the agent knows every server | the agent knows every agent | whoever follows the repo can answer |
-| Long-running work | experimental tasks the caller checks back on | updates by a stream, or a push to a webhook the caller exposes | records land when they land; nothing is held open |
+| Who must know whom | the agent knows every server | the agent knows every agent, by an agent card, which may be signed (JWS) | whoever follows the repo can answer |
+| Long-running work | tasks, an official extension the caller polls (`tasks/get`) | the caller polls the task, streams updates, or takes a push to a webhook it exposes | records land when they land; no call is held open for the task |
 | Asking many at once | one call per server | one task per agent | one record, any number of answers |
 | Authorization | OAuth 2.1 bearer tokens, for remote servers | standard schemes each agent advertises (OAuth, API keys, ...) | capability records, read through tunnels; no shared secret |
 | Who can check it later | the caller, and the server's own logs | the two agents | anyone let in, step by step, back to the start |

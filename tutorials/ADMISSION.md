@@ -30,7 +30,7 @@ peer:
 > - **Peer**: one process with an identity of its own that hosts repos: its
 >   own, and any others it registers, each with its own DID and signing key.
 >   There is no client and no server; every participant is a peer.
-> - **DID**: the permanent identifier. `did:web:alice.lan` means "the
+> - **DID**: the identity's name. `did:web:alice.lan` means "the
 >   document at `alice.lan/.well-known/did.json`".
 > - **DID document**: public key plus service endpoints. What verifiers fetch.
 >   Here it also carries the machine's WireGuard identity.
@@ -330,7 +330,10 @@ no route to fd5a:7a7f:9c3e:0:5c0e:7a19:2bd4:8f31: ConnectTimeout (is there a tun
 ```
 
 Eve's handshakes are dropped, eve's pings vanish, and the channel does not
-exist on eve's network. Eve cannot learn it is there. Nothing about this
+exist on eve's network. Eve can work out that alice runs a private side,
+because alice's DID document publishes the tunnel's key and where to
+send to it (the address inside is worked out from the key), but
+cannot read the repo behind it. Nothing about this
 depends on eve behaving; eve can send anything at all to
 alice's port 51820 and the kernel discards it before any of alice's code
 runs.
@@ -382,8 +385,9 @@ connection times out. <!-- @demo terminal -->Ctrl-C it, and confirm:<!-- @demo /
 no route to fd5a:7a7f:9c3e:0:5c0e:7a19:2bd4:8f31: ConnectTimeout (is there a tunnel?)
 ```
 
-Presence of the record was admission. Absence is revocation. There is no
-token to expire and no session to invalidate, because neither ever
+Bob keeps what bob already read; eviction closes the door on what comes
+next. Presence of the record was admission. Absence is revocation. There is no
+token to expire and no login session to invalidate, because neither ever
 existed, and there is no live connection to hunt down, because the tunnel
 it rode on is gone.
 
@@ -445,8 +449,10 @@ alice is not answering, a fact eve only learns from the silence.
 > gets the endpoints, the fact that it is WireGuard, when a session began,
 > and the sizes and timing of what crossed. A patient observer could guess
 > "a checkpoint, then a small event" from the shape above. That is
-> metadata, and it is all there is. Content, identities, and even the
-> existence of the gated repo are not on the wire. For the public side,
+> metadata, and it is all there is. Both ends publish their tunnel's
+> address in their DID documents, so the observer can work out that alice
+> and bob have a tunnel. It can't learn which repo is behind it, or what it
+> says. For the public side,
 > everything is on the wire, by design, and the protection is that none of
 > it can be forged.
 
@@ -606,8 +612,8 @@ addresses are.
 
 You can orchestrate workloads with signed records too. Everything the
 conductor did to play these five parts, cueing three machines and waiting for each one's
-signed answer, was asked for and answered in records, with no connection
-held and no secret shared. The next tutorial,
+signed answer, was asked for and answered in records, with no call held
+open for any of it and no secret shared. The next tutorial,
 [the conductor and the orchestra](CONDUCTOR_AND_ORCHESTRA.md), looks under
 the hood at how these tutorials get orchestrated by FastATP, then puts the
 engine to work: a task is a signed record in the asker's repo, its result a

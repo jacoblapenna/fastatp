@@ -274,6 +274,10 @@ def parse(text: str, lab: Path | None = None) -> dict:
             }
         if who == "restart" and rest in machines:
             return {"kind": "restart", "machine": rest, "display": line}
+        if who == "off" and rest in machines:
+            # a change to the machine's power, as a reboot is: the same kind of
+            # step, whose command says which way (the player stops its peer)
+            return {"kind": "restart", "machine": rest, "cmd": "off", "display": line}
         if who not in machines:
             return None
         step = {

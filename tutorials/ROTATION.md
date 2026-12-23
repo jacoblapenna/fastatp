@@ -28,7 +28,7 @@ Two machines this time, alice and bob, each running the same peer.
 > - **Peer**: one process with an identity of its own that hosts repos: its
 >   own, and any others it registers, each with its own DID and signing key.
 >   There is no client and no server; every participant is a peer.
-> - **DID**: the permanent identifier. `did:web:alice.lan` means "the
+> - **DID**: the identity's name. `did:web:alice.lan` means "the
 >   document at `alice.lan/.well-known/did.json`".
 > - **DID document**: public key plus service endpoints. What verifiers fetch.
 >   Here it also carries the machine's WireGuard identity.
@@ -422,9 +422,21 @@ nowhere: not in the chain, not in the DID document, not on alice's disk.
 <!-- @demo point bob.terminal -->
 
 <!-- @demo chapter 2 "A new pen" -->
-<!-- @demo blurb Made-up words are refused. The right ones give alice a new pen, and every record alice signed still checks. -->
+<!-- @demo blurb Made-up words are refused. The right ones give alice a new pen: every record in alice's repo still checks, and a proof bob saved before does not. -->
 
 ### Someone without the words
+
+First, bob saves a proof of alice's note, as in part 1, to check again
+once the pen has changed<!-- @demo terminal --> (use the rkey from your own commit
+response)<!-- @demo /terminal -->:
+
+```bash
+./lab.sh bob python verify.py did:web:alice.lan alice.lan com.example.tutorial.note 3mz23h6bv4dmd --save note.proof
+```
+
+```text
+saved to note.proof: the proof and the DID document it was checked under
+```
 
 Suppose someone has alice's disk, or alice's domain, and wants to move
 alice's identity to a pen of their own. They run the script alice would
@@ -558,6 +570,26 @@ anyone holds to it still points at it.
 
 <!-- @demo point bob.terminal -->
 
+<!-- @demo ask Bob saved a proof of the same note before the rotation. Does that one still check? -->
+<!-- @demo fails -->
+
+```bash
+./lab.sh bob python verify.py --proof note.proof
+```
+
+```text
+checking against did:web:alice.lan's DID document as it is now
+refused: did:web:alice.lan: commit signature does not verify
+```
+
+No. The saved proof carries the old commit, signed by the old pen, and
+alice's document names the new pen now. Bob can't tell alice's old
+signature from one a thief made with the old pen, so neither counts. The
+note is fine: every record still in alice's repo checks, and bob fetches
+a fresh proof, as above.
+
+<!-- @demo point bob.terminal -->
+
 > 🔑 **Key concept: a rotation changes the key, not the identity.**
 > `did:web:alice.lan` is the same DID before and after. So is the twin, and
 > so is the CID of every record. What changed is one line of the DID
@@ -617,7 +649,11 @@ nothing.
 
 ## Where this leads
 
-Alice has a new pen, and everything alice ever signed still checks. So
+Alice has a new pen, and everything in alice's repo still checks. A proof
+saved under the old pen does not, checked against alice's document as it is
+now, which is the point: the old pen no longer counts, for alice or for a
+thief. Checked `--offline` against the document saved with it, it still
+passes, and that only says what it always said: the old pen signed it. So
 far everything alice has published is public. In
 [part 4](PRIVATE.md) alice keeps a second repo that is not, and bob and
 eve find out what "private" means on a network. `./lab.sh clean` removes

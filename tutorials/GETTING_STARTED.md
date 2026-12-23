@@ -77,7 +77,7 @@ fastatp/                     the fastatp repository; the lab installs the packag
     ├── conductor/           the demo engine: the conductor and its page
     ├── tools/md_manifest.py turns a guide into the score the conductor plays
     └── lab/
-        ├── lab.sh           the only command you run: up, down, logs, restart, clean, <machine> <cmd>
+        ├── lab.sh           the only command you run: up, down, logs, off, restart, clean, <machine> <cmd>
         ├── compose.yml      three machines on one LAN            (docker; you do not need to read it)
         ├── Dockerfile       python + wireguard-tools + fastatp   (docker; you do not need to read it)
         ├── entrypoint.sh    boots a machine: wg0 up, then peer.py (a few lines of shell)
@@ -108,6 +108,7 @@ The wrapper, in full:
 ./lab.sh up                  # build the image and boot alice, bob and eve
 ./lab.sh logs alice          # what alice's process prints (Ctrl-C to stop watching)
 ./lab.sh alice <command...>  # run a command on alice's machine (curl, python follow.py, wg show, ...)
+./lab.sh off alice           # switch alice's machine off; restart brings it back
 ./lab.sh restart alice       # reboot alice's machine
 ./lab.sh conductor           # boot the machines with the demo engine playing part 1, on http://localhost:8080
 ./lab.sh tap <tcpdump args>  # watch the LAN from outside with tcpdump, an observer on the wire (optional)
