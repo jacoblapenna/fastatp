@@ -16,6 +16,7 @@ The browser is not a peer; it only watches what the conductor verified.
 """
 
 import asyncio
+import collections
 import contextlib
 import json
 import math
@@ -150,6 +151,15 @@ async def sign(collection: str, rkey: str, record) -> None:
 # --- the show ---------------------------------------------------------------
 
 events: list[dict] = []  # everything the page has been told, so a tab opened late sees it all
+# ...except the streams the page keeps only the newest of: the packets on the
+# wire and the requests a browser sent an app. A long show puts hundreds of
+# thousands of packets on the wire; sent whole, a tab opened late would fetch
+# them all and freeze while it threw away all but the last few hundred. The
+# lengths are the page's own (`live.svelte.js`, `apply`).
+recent: dict[str, collections.deque[dict]] = {
+    "wire": collections.deque(maxlen=500),
+    "http": collections.deque(maxlen=200),
+}
 browsers: set[WebSocket] = set()
 state = {
     "cursor": -1,
@@ -199,13 +209,20 @@ async def tell(event: dict) -> None:
     # A view is what a machine sees now, not a history: a tab opened late
     # needs only the newest, so each replaces the one before. A machine whose
     # repos change every second would otherwise fill the replay with copies.
-    if event["type"] == "view" and event["machine"] in latest_view:
+    if event["type"] in recent:
+        recent[event["type"]].append(event)
+    elif event["type"] == "view" and event["machine"] in latest_view:
         events[latest_view[event["machine"]]] = event
     else:
         if event["type"] == "view":
             latest_view[event["machine"]] = len(events)
         events.append(event)
     await broadcast({"type": "event", "event": event})
+
+
+def replay() -> list[dict]:
+    """What a tab opened late is told: the history, then each stream's newest."""
+    return [*events, *(event for kept in recent.values() for event in kept)]
 
 
 async def status() -> None:
@@ -618,7 +635,7 @@ async def browser(ws: WebSocket) -> None:
     await ws.accept()
     browsers.add(ws)
     await ws.send_text(
-        json.dumps({"type": "hello", "did": did, "manifest": score, "events": events, **state})
+        json.dumps({"type": "hello", "did": did, "manifest": score, "events": replay(), **state})
     )
     try:
         while True:
