@@ -43,6 +43,9 @@ GUIDES = {
     "GEESE.md": 1,
 }
 
+# The most words a key concept's card may hold; aim for about 80
+CARD_WORDS = 100
+
 # The steps the headless play holds to an outcome: a command that must end as
 # the guide says, a reboot that must come back, a committed record whose
 # members must answer (or stay silent), a viewer's turn in the app that must
@@ -100,6 +103,9 @@ def test_a_guide_is_a_playable_score(guide):
         assert any(s["kind"] in OUTCOMES and not s.get("setup") for s in steps[a:b]), steps[a][
             "title"
         ]
+    # a card holds one idea: past this it wants splitting, or its detail wants docs/
+    long = {c["title"]: n for c in concepts if (n := len(c["body"].split())) > CARD_WORDS}
+    assert not long, long
     # the pictures under the key concepts are the guide's own images, exist, and fit
     named = [s["sketch"] for s in concepts if "sketch" in s]
     assert named and len(set(named)) == len(named)

@@ -27,25 +27,26 @@ peer:
 
 > 🔑 **Key concept: the words in this guide, one line each.**
 >
-> - **Peer**: one process with an identity of its own that hosts repos: its
->   own, and any others it registers, each with its own DID and signing key.
->   There is no client and no server; every participant is a peer.
-> - **DID**: the identity's name. `did:web:alice.lan` means "the
->   document at `alice.lan/.well-known/did.json`".
-> - **DID document**: public key plus service endpoints. What verifiers fetch.
->   Here it also carries the machine's WireGuard identity.
-> - **Repo**: one signed tree of records per DID. Present state only.
-> - **Record**: one typed object in the repo, addressed as
->   `at://<did>/<collection>/<rkey>`. The *collection* is the record's
->   lexicon name, and the *rkey* (record key) is the part that is unique
->   within it. Together they are the record's path in the repo.
-> - **Commit**: the signed root of that tree, with a revision `rev`. Every
->   change is one: a create, an update, or a delete.
+> - **Peer**: one program with an identity of its own. There is no client
+>   and no server; every machine here runs a peer.
+> - **DID**: an identity's name. `did:web:alice.lan` is alice.
+> - **Record**: one typed thing somebody wrote, such as a note.
+> - **Repo**: all of one identity's records, in one signed tree.
+> - **Commit**: the signature on that tree after a change. Every create,
+>   update and delete makes one.
 
 <!-- @demo glossary -->
 The rest of the guide's words, each one line. On the conductor's screen a
 dotted word shows its line when you hover it.
 
+- **DID document**: what a DID points at: the public key that checks its
+  signatures, and where to reach it. `did:web:alice.lan` means "the
+  document at `alice.lan/.well-known/did.json`". Here it also carries the
+  machine's WireGuard identity.
+- **Path**: where a record is in its repo: `<collection>/<rkey>`. The
+  *collection* is the record's type, and the *rkey* (record key) is the
+  part that is unique within it. With the DID in front it is the record's
+  address, `at://<did>/<collection>/<rkey>`.
 - **Identity**: a DID and the keys behind it.
 - **Signature**: bytes that only the holder of a private key could have
   made over some data. Anyone with the matching public key can check them.
