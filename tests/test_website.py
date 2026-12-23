@@ -234,8 +234,14 @@ def test_a_model_is_told_what_to_read_first(built: tuple[Path, list]) -> None:
     places = [llms.index(mark) for mark in order]
     assert places == sorted(places), order
     full = (out / "llms-full.txt").read_text()
-    for url in ("/status/", "/readme/", "/philosophy/", "/tutorials/agents/"):
+    for url in ("/status/", "/readme/", "/philosophy/", "/tutorials/agents/", *site.GUIDES):
         assert f"Source: {site.SITE}{url}" in full
+    # the guides the README's detail moved to are listed once, under Start here
+    llms = (out / "llms.txt").read_text()
+    for url in site.GUIDES:
+        assert llms.count(f"{site.SITE}{site.twin_url(url)})") == 1, url
+    docs = (out / "docs/index.html").read_text()
+    assert docs.index(">Guides<") < docs.index(">Design notes<")
 
 
 def test_the_status_page_links_to_what_it_cites(built: tuple[Path, list]) -> None:
@@ -249,7 +255,7 @@ def test_the_status_page_links_to_what_it_cites(built: tuple[Path, list]) -> Non
         "tests/cross_sdk/test_harvested.py": "blob",
         "tests/test_sensorthings_interop.py": "blob",
         "tests/test_wireguard_netns.py": "blob",
-        "rust/crates": "tree",
+        "tests/test_cross_app.py": "blob",
     }
     for path, kind in cited.items():
         assert (site.ROOT / path).exists(), path
