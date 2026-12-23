@@ -1,5 +1,12 @@
 """One-shot posting CLI: commit a profile and/or post to the durable repo.
 
+The simplest possible proof of concept: it shows a signed post reaching
+Bluesky, and nothing more. Don't build on this shape. A real setup commits
+from inside the running peer, either an interface built into the peer's
+own process (docs/PEERAPP.md) or a peer of its own that this one follows
+(examples/hub_and_spoke, docs/TOPOLOGIES.md); the pipeline demo
+(bluesky_peer/pipeline) already signs in-process.
+
 Run this while peer.py is STOPPED (both open the same durable state; sqlite
 + the head file are single-writer). Commits made here are picked up by
 relays when they next crawl (`getRepo`) — a relay does not need to witness
