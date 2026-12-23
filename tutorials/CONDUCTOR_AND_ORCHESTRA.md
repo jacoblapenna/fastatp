@@ -308,12 +308,13 @@ import os
 import socket
 from datetime import UTC, datetime
 from fractions import Fraction
+from urllib.parse import quote
 
 import peer  # this machine's peer, exactly as guide one left it
 import uvicorn
-from backstage import follow
 from music import Play, Tempo, Tone, hertz
-from pydantic import ValidationError
+
+from fastatp import PeerApp
 
 CONDUCTOR = os.environ.get("CONDUCTOR") or "did:web:conductor.stage"
 CONDUCTOR_HOST = os.environ.get("CONDUCTOR_HOST", "conductor.stage")
@@ -355,18 +356,14 @@ def pitch_of(note: str, octave: int) -> int | None:
     return round(NOTES[note] * Fraction(2) ** (octave - 4))
 
 
-def my_parts(path: str, record: dict, me: str, tick_ms: int) -> list[tuple[str, Tone]]:
+def my_parts(path: str, play: Play, me: str, tick_ms: int) -> list[tuple[str, Tone]]:
     """What this member writes for one Play in the conductor's repo: (rkey, Tone) pairs.
 
-    A Play this member's model refuses is skipped, not obeyed: reading a
-    record is not a promise to do what it says.
+    A part this member's model refuses is skipped, not obeyed: reading a
+    record is not a promise to do what it says. (A record that is not a Play
+    at all never gets here: the library checks every record against its
+    lexicon before a handler sees it.)
     """
-    try:
-        play = Play.model_validate(record)
-    except ValidationError as e:
-        problems = "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
-        print(f"[orchestra] {path} is not a Play this member understands: {problems}")
-        return []
     rkey = path.split("/")[1]
     tones = []
     for i, part in enumerate(play.parts):
@@ -392,60 +389,92 @@ def my_parts(path: str, record: dict, me: str, tick_ms: int) -> list[tuple[str, 
         )
         # The Tone's rkey is the Play's rkey and the part's place in it, so
         # the same part always lands at the same path. That is what makes
-        # playing it idempotent: see on_record.
+        # playing it idempotent: see on_play.
         tones.append((f"{rkey}-{i}", tone))
     return tones
 
 
 tempo: dict[str, int | None] = {"tick_ms": None}  # the Tempo in force, once one is seen
-held: list[tuple[str, dict]] = []  # Plays seen before any Tempo: they wait for one
+held: list[tuple[str, Play]] = []  # Plays seen before any Tempo: they wait for one
+
+# PeerApp is the library's follower: it checkpoints a repo, verifies it,
+# tails its firehose, resumes from where it was when the connection drops,
+# and hands each record it verified to the handler registered for its type.
+# ordered=True hands them over one at a time, in the order they were written.
+#
+# dedupe=False: by default the library hands over a record once per content
+# (its CID). A Play has no timestamp, so the same notes for the same members
+# twice are the same content at two paths, and both must be played. This
+# member keys what it did on the path instead: see play_parts.
+#
+# The app is made in main(), once peer.py has booted its server; the two
+# handlers below are registered on it there.
 
 
-async def on_record(path: str, record: dict) -> None:
-    kind = record.get("$type")
-    if kind == Tempo.nsid:
-        # Not addressed to anyone: every member reads it, and it sets the speed
-        # of everything played from here on. A new one replaces the old.
-        try:
-            tempo["tick_ms"] = Tempo.model_validate(record).tick_ms
-        except ValidationError:
-            print(f"[orchestra] {path} is not a Tempo this member understands")
-            return
-        print(f"[{peer.domain}] tempo: a tick is {tempo['tick_ms']} ms")
-        waiting, held[:] = held[:], []
-        for play_path, play in waiting:
-            await on_record(play_path, play)
-        return
-    if kind != Play.nsid:
-        return  # anything else in the conductor's repo is not ours to act on
+async def on_tempo(record: Tempo, envelope) -> None:
+    # Not addressed to anyone: every member reads it, and it sets the speed
+    # of everything played from here on. A new one replaces the old.
+    tempo["tick_ms"] = record.tick_ms
+    print(f"[{peer.domain}] tempo: a tick is {tempo['tick_ms']} ms")
+    waiting, held[:] = held[:], []
+    for path, play in waiting:
+        await play_parts(path, play)
+
+
+async def on_play(record: Play, envelope) -> None:
+    path = f"{envelope.collection}/{envelope.rkey}"
     if tempo["tick_ms"] is None:
         # A checkpoint lists records by collection, so a late member can meet
         # Plays before the Tempo. Without a tempo a tick has no length: wait.
         held.append((path, record))
         return
-    for rkey, tone in my_parts(path, record, peer.identity.did, tempo["tick_ms"]):
-        # A follow that reconnects sees its checkpoint again, Plays and all.
-        # A Tone already at this path means this part was played: once is enough.
+    await play_parts(path, record)
+
+
+async def play_parts(path: str, play: Play) -> None:
+    assert tempo["tick_ms"] is not None
+    for rkey, tone in my_parts(path, play, peer.identity.did, tempo["tick_ms"]):
+        # A member that restarts reads the conductor's repo from the top,
+        # Plays and all. A Tone already at this path means this part was
+        # played: once is enough.
         if peer.server.repo.get_record(Tone.nsid, rkey) is not None:
             continue
         await peer.server.put_record(Tone.nsid, rkey, tone)
         print(f"[{peer.domain}] played {tone.text} for {tone.duration_ms} ms, for {tone.play}")
 
 
+async def follow_the_conductor(app: PeerApp) -> None:
+    # The lab is plain http, so the follow names the conductor's firehose
+    # itself: the library takes plain http only from an address its operator
+    # wrote. Until there is a conductor to answer, keep trying.
+    firehose = f"ws://{CONDUCTOR_HOST}/xrpc/com.atproto.sync.subscribeRepos"
+    firehose += f"?did={quote(CONDUCTOR, safe='')}"
+    while True:
+        try:
+            # start_cursor=0: from the conductor's first commit, so a member
+            # that starts late still reads every Play written before it
+            await app.follow(CONDUCTOR, firehose_url=firehose, start_cursor=0)
+            return
+        except Exception as e:
+            print(f"[{peer.domain}] no conductor yet ({e!r}); trying again")
+            await asyncio.sleep(1)
+
+
 async def main() -> None:
-    app = await peer.boot()
-    # The eye on the conductor. follow() checkpoints the conductor's repo,
-    # verifies it, then tails it, and starts over from a checkpoint whenever
-    # the connection drops. If there is no conductor yet, it keeps trying.
-    eye = asyncio.create_task(follow(CONDUCTOR, CONDUCTOR_HOST, on_record))
+    web = await peer.boot()
+    app = PeerApp(peer.server, dedupe=False)
+    app.on(Tempo, ordered=True)(on_tempo)
+    app.on(Play, ordered=True)(on_play)
     sockets = [peer.listen(socket.AF_INET, "0.0.0.0"), peer.listen(socket.AF_INET6, "::")]
     print(
         f"[{peer.domain}] serving on http://{peer.domain} (LAN)"
         f" and http://[{peer.tunnel_ip}] (tunnel)"
     )
+    eye = asyncio.create_task(follow_the_conductor(app))
     print(f"[{peer.domain}] following {CONDUCTOR} for Plays")
-    await uvicorn.Server(uvicorn.Config(app, port=80, log_level="warning")).serve(sockets=sockets)
+    await uvicorn.Server(uvicorn.Config(web, port=80, log_level="warning")).serve(sockets=sockets)
     eye.cancel()
+    await app.aclose()
 
 
 if __name__ == "__main__":
@@ -686,7 +715,9 @@ land on its own, well after alice's `mi`.
 > bob would have written nothing. A Tone's record key is the Play's key plus
 > the part's place in it, so a part already played is already at its
 > path, and bob skips it. Acting once per record is the rule for any
-> follower, because every reconnect starts again from the whole repo.
+> follower: a member that restarts reads the whole repo again, and even the
+> library's follower, which picks a dropped connection up where it left
+> off, promises to deliver every record, not to deliver it only once.
 
 <!-- @demo chapter 3 "Scales and chords" -->
 <!-- @demo blurb A scale passed from member to member, one note at a time, then chords for two and three, then Beethoven, conducted note by note. -->

@@ -43,7 +43,7 @@ def lab(monkeypatch):
 def put(seen, did, key, record, at):
     """A record lands in did's repo, and this test's one shared view sees it at `at`."""
     value = datamodel.to_json(dagcbor.decode(record.to_dag_cbor()))
-    seen.add(did, f"{record.nsid}/{key}", value, at=at)
+    seen.add(did, f"{record.nsid}/{key}", value, record.cid().encode(), at=at)
 
 
 def act(seen, did, decide, at, lab):
