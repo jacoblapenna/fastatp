@@ -1200,7 +1200,13 @@ DESCRIPTIONS = {
 # The pages of docs/ that teach rather than record a design: the docs page
 # lists them as guides, apart from the design notes, and models read them
 # with the README they grew out of.
-GUIDES = ("/docs/features/", "/docs/building/", "/docs/sharing/", "/docs/comparison/")
+GUIDES = (
+    "/docs/features/",
+    "/docs/building/",
+    "/docs/sharing/",
+    "/docs/direct/",
+    "/docs/comparison/",
+)
 
 # The pages a model should read first, and the ones llms-full.txt carries whole.
 CORE = ("/status/", "/readme/", *GUIDES, "/rust/", "/philosophy/", "/tutorials/agents/", "/")

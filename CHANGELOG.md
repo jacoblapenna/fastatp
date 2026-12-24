@@ -90,6 +90,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - Python: the copy of a followed repo an app reads, `app.mirror(did)`, has
   `prove` and `prove_absent`, as Rust's does: an app that collects records
   can keep each one's proof with it.
+- docs/DIRECT.md, "Two peers, introduced by an app, then talking
+  directly": an app introduces two peers and steps aside, how two machines reach each other
+  from anywhere, and what a phone app needs in place of the `wg` tool. With
+  an example in both languages that is run as a test.
 - docs/SHARING.md, "Sharing different things with different readers": a repo
   for each audience, from making it to the reader finding it, with an example
   in both languages that is run as a test.
