@@ -38,9 +38,18 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - Python: `Envelope` and `fastatp.peer.VerifiedRecord` have a new required
   field, `rev`. Only code that builds one itself, such as a test that calls
   a handler, has to give it. A handler that is handed one is unaffected.
+- Rust: `app::push_proof` answers `AppError::PushRefused` when the host
+  answers that it did not take the proof, where it answered
+  `AppError::PushFailed`. `PushFailed` now means only that the push got no
+  answer.
 
 ### Added
 
+- Rust: a refused push says why. `AppError::PushRefused` has the host's
+  `status` and its `reason` (up to 4 KiB of the answer's body), so a
+  device can show a person what the host said, and tell a 503, which may
+  be pushed again, from a 403. Python's `push_proof` already raised an
+  error with both.
 - A handler can tell which of two proofs about one path is newer:
   `Envelope.rev`, in Python and Rust, is the rev of the commit the record
   was seen in, and Python's `VerifiedRecord` has `rev` as Rust's does. With
