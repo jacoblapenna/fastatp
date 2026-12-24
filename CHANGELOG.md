@@ -91,8 +91,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   may go in a repo, and a write or an import of any other raises
   `RecordTypeNotAllowed` (Rust `RepoError::NotAllowed`) with nothing
   committed. For a repo kept for one reader, which should not take a record
-  meant for another. `com.example.*` is everything below, a `*` in the
-  middle is one part, and capabilities and revocations are always let in.
+  meant for another. `com.example.*` is everything below, and a `*` in the
+  middle is one part. Capabilities and revocations are always let in, a
+  delegation has to be listed, and deleting is always allowed.
   Without a list a repo takes anything, as before.
 - Rust: a refused push says why. `AppError::PushRefused` has the host's
   `status` and its `reason` (up to 4 KiB of the answer's body), so a

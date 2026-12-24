@@ -1,6 +1,8 @@
 """Repo semantics: signed commits, CAR round-trip, present-state GC,
 and steady-state size under sustained FIFO churn."""
 
+import asyncio
+
 import pytest
 
 from fastatp import crypto, dagcbor
@@ -451,6 +453,28 @@ async def test_a_list_is_refused_when_the_repo_already_holds_something_else(repo
     for collection in ("com.old.note", "com.new.note"):  # each is on one list only
         with pytest.raises(RecordTypeNotAllowed):
             await r.put_record(collection, "c", PLAIN)
+
+
+async def test_a_list_is_not_given_while_a_write_it_would_refuse_is_being_signed(repo):
+    r = repo
+    signing, signed = asyncio.Event(), asyncio.Event()
+
+    class Slow(crypto.SoftwareSigner):
+        async def sign(self, message: bytes) -> bytes:
+            signing.set()
+            await signed.wait()
+            return await super().sign(message)
+
+    r.signer = Slow(crypto.generate_keypair("k256"))
+    write = asyncio.create_task(r.put_record("com.other.note", "a", PLAIN))
+    await signing.wait()
+    with pytest.raises(RepoError, match="under way"):
+        r.allow_only(["com.things.*"])
+    signed.set()
+    await write
+    # and now it says what it finds there
+    with pytest.raises(RecordTypeNotAllowed):
+        r.allow_only(["com.things.*"])
 
 
 async def test_a_list_that_is_no_list_of_record_types_is_refused(repo):
