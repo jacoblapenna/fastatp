@@ -61,6 +61,8 @@ FIXED = {
     "README.md": "/readme/",
     # the `fastatp` crate's own page on crates.io: the README for Rust
     "rust/crates/fastatp/README.md": "/rust/",
+    # an example whose README is a guide to follow, not notes beside code
+    "examples/bluesky_peer/README.md": "/examples/bluesky-peer/",
     "PHILOSOPHY.md": "/philosophy/",
     "CHANGELOG.md": "/changelog/",
     "CONTRIBUTING.md": "/contributing/",

@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 HERE = ROOT / "brand"
 THEME = ROOT / "tutorials" / "conductor" / "src" / "brand"
 SKETCHES = ROOT / "tutorials" / "sketches"
+EXAMPLES = ROOT / "examples"  # an example's README may have a picture of its own
 PAGE_FAVICON = ROOT / "tutorials" / "conductor" / "public" / "favicon.svg"
 
 GROUNDS = ("bg", "surface", "surface-raised", "terminal-bg")
@@ -246,7 +247,7 @@ def outputs() -> dict[Path, str]:
         out[HERE / f"lockup-{theme}.svg"] = lockup(theme)
         out[HERE / f"mark-{theme}.svg"] = mark(theme)
         out[HERE / f"goose-{theme}.svg"] = one_goose(theme)
-    for path in sorted(SKETCHES.glob("*.svg")):
+    for path in sorted((*SKETCHES.glob("*.svg"), *EXAMPLES.glob("*/*.svg"))):
         out[path] = sketch(path.read_text())
     return out
 

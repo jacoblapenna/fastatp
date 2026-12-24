@@ -5,17 +5,13 @@ in a repo on a machine you own. You never sign up, because there is nothing to
 sign up to: no password, no session, no token. Bluesky reads your repo the way
 it reads anyone's.
 
+I host my account based on this design:
+[@jacoblapenna.here](https://bsky.app/profile/jacoblapenna.here).
+
 You post from your laptop. The laptop is a peer too, with a key and a small
 repo of its own, and it never holds the account's key.
 
-```
- LAPTOP  device.py                 BOX  peer.py                      the world
- its own key and repo              the account's key and repo
-        │                                 │
-        │  a post, signed by the laptop   │  the same post, signed
-        └────────── port 8101 ───────────>│  by the account
-             private: ssh or a tailnet    └── port 8100 ── tunnel ──> relay ──> bsky.app
-```
+![your laptop signs a post with its own key and sends it over a private link to your always-on box; the box checks that the laptop is one of its devices, signs the same post with the account's key and publishes it; a relay reads it through an https tunnel and bsky.app shows it](how-a-post-travels.svg)
 
 The box checks who signed each post and whether your public repo names that
 device. Then it writes the same post with the account's key. What crosses the
@@ -32,12 +28,17 @@ and not in FastATP. FastATP names no relay for you either: you choose one.
 - **LAPTOP**: where you write. It must be able to reach the box.
 - A tunnel or another way to serve `https` from the box.
 
-On both machines, `pip install fastatp`, get this folder and work in it:
+On both machines, get this folder, install FastATP from the same copy, and
+work here:
 
 ```bash
 git clone https://github.com/jacoblapenna/fastatp
 cd fastatp/examples/bluesky_peer
+pip install ../..
 ```
+
+That compiles it, so it needs [Rust](https://rustup.rs). From version 0.6.0 on,
+`pip install fastatp` does instead; 0.5.2 lacks parts this example uses.
 
 ## Set it up, in this order
 
