@@ -1136,8 +1136,8 @@ impl PeerServer {
 
     /// The doorman's answer for a read of `host` by `caller`. A public
     /// repo is open. A gated one admits its owner when the host chose
-    /// owner pull, and otherwise only a caller with a live `subscribe`
-    /// capability in that repo's own records. Every other case is refused.
+    /// owner pull, and otherwise only a caller with a live capability
+    /// in that repo's own records. Every other case is refused.
     async fn admits(&self, caller: Option<&ResolvedCaller>, host: &Host) -> Verdict {
         admits(caller, host).await.0
     }

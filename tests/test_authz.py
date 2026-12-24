@@ -213,7 +213,8 @@ async def test_reconcile_respects_pinned_pubkeys():
     assert operator_key in interface.peers()
 
 
-async def test_a_record_that_is_no_capability_does_not_stop_reconcile(grantor):
+@pytest.mark.parametrize("limit", [{"collections": ["com.example.public"]}, {"actions": ["send"]}])
+async def test_a_record_that_is_no_capability_does_not_stop_reconcile(grantor, limit):
     """It admits nobody, its key comes off the interface, and the expired
     grant beside it still ends."""
     server, interface, reconciler = grantor
@@ -222,7 +223,7 @@ async def test_a_record_that_is_no_capability_does_not_stop_reconcile(grantor):
         "$type": Capability.nsid,
         "subject": BOB,
         "wgPublicKey": BOB_KEY,
-        "collections": ["com.example.public"],
+        **limit,
     }
     # first in the repo's order, so the sweep meets it before alice's
     await server.put_record(Capability.nsid, "2222222222222", limited)
@@ -514,12 +515,12 @@ async def test_a_regrant_keeps_a_key_another_grant_still_names(grantor):
 
 
 async def test_a_record_without_a_key_is_reported_not_resolved(grantor):
-    """A record written by a pre-0.3 reconciler for a did:web grantee carries
-    no key. Reconcile does not go and fetch one: it reports the record and
-    admits nobody for it until the grantor grants again."""
+    """A grant written by hand, or for a browser, carries no key. Reconcile
+    does not go and fetch one: it reports the record and admits nobody for it
+    until the grantor grants again."""
     server, interface, reconciler = grantor
-    old = Capability(subject=ALICE)  # as 0.2 wrote it
-    await server.put_record(Capability.nsid, generate_tid(), old)
+    keyless = Capability(subject=ALICE)
+    await server.put_record(Capability.nsid, generate_tid(), keyless)
     report = await reconciler.reconcile()
     assert "grant again" in report.failed[ALICE]
     assert interface.peers() == {}
@@ -530,12 +531,11 @@ async def test_a_record_without_a_key_is_reported_not_resolved(grantor):
 
 
 async def test_regranting_a_keyless_record_prunes_the_peer_it_once_opened(grantor):
-    """0.2 programmed the kernel from the document and wrote no key. When the
-    grantor grants again after a rotation, the record cannot say which old
-    peer to remove, so grant prunes every peer no live record explains, the
-    way revoke does for such a record."""
+    """A record with no key cannot say which peer was opened for it. When the
+    grantor grants again after a rotation, grant prunes every peer no live
+    record explains, the way revoke does for such a record."""
     server, interface, reconciler = grantor
-    stale = _wg_key(7)  # the key 0.2 resolved and programmed back then
+    stale = _wg_key(7)  # opened for it before the rotation
     await server.put_record(Capability.nsid, generate_tid(), Capability(subject=ALICE))
     interface.add_peer(stale, f"{overlay_address(stale)}/128")
     await reconciler.grant(ALICE)  # alice's document now says ALICE_KEY
@@ -585,7 +585,7 @@ async def test_a_keyed_revoke_removes_no_peer_while_a_keyless_record_is_live(gra
 
 
 async def test_revoking_a_keyless_record_asks_no_document_which_key_to_cut(grantor):
-    """A record written before 0.3 names no key. The key the grantee's
+    """The record names no key. The key the grantee's
     document names today is not one the grantor signed for, so it is not cut
     on the document's word: what no live record explains is pruned."""
     server, interface, reconciler = grantor

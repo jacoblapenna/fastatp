@@ -19,8 +19,9 @@ writes, and not the rest.
 
 ## Decision
 
-A capability means one thing: its subject may read the repo the record is
-in, all of it. The record being there is the grant, and deleting it is the
+A capability means one thing: its subject may read the gated repo the
+record is in, all of it. (A public repo is open to anyone and asks for no
+capability.) The record being there is the grant, and deleting it is the
 revocation. It carries a subject, and optionally an expiry, a note and the
 subject's WireGuard key. It has no list.
 
@@ -41,8 +42,11 @@ that for a repo, so the scope is a repo.
 How a reader learns that a repo exists, and what one repo is to another,
 is the builder's choice.
 
-A record that still names `collections` or `actions` is refused rather than
-read without them, because it would then grant more than its signer wrote.
+A record that still names `collections` or `actions` is not a grant. Read
+without them it would grant more than its signer wrote. The `Capability` type
+refuses to be built from one, and the doorman and the reconciler pass over
+it. `put_record` still stores one given as plain JSON, as it does any
+record, and it admits nobody.
 
 ## Rejected
 
@@ -57,8 +61,8 @@ read without them, because it would then grant more than its signer wrote.
   so it could only mean "alice will act on what bob sends". That is already
   sayable. That bob's key speaks for alice is a delegation. That bob may ask
   alice for something is a rule of the app, in a record type of its own.
-- **Read an old record and ignore the lists.** `["send"]` would become leave
-  to read.
+- **Read an old record and ignore the lists.** A reader granted only
+  `["send"]` could then read the repo.
 
 ## Consequences
 
