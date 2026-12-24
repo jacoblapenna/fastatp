@@ -1288,9 +1288,10 @@ async def test_a_delegated_device_that_starts_late_is_followed() -> None:
     async def resolver(did: str) -> object:
         return documents.get(did)
 
-    sock, port = _bind()  # bound, and not listening: it refuses
-    keyed = crypto.generate_keypair()
-    keyed_did = crypto.encode_did_key(keyed.public_key())
+    # bound, and not listening: they refuse
+    (keyed_sock, keyed_port), (named_sock, named_port) = _bind(), _bind()
+    pen = crypto.generate_keypair()
+    keyed_did = crypto.encode_did_key(pen.public_key())
     named_did = "did:web:late.example"
     # takes a connection and never answers it
     reached, hung_up = asyncio.Event(), asyncio.Event()
@@ -1312,11 +1313,11 @@ async def test_a_delegated_device_that_starts_late_is_followed() -> None:
                 await asyncio.sleep(0.01)
 
     app = await _solo_app(resolver=resolver)
-    at = f"http://127.0.0.1:{port}"
-    for rkey, did, where in (("keyed", keyed_did, at), ("named", named_did, None)):
+    keyed_at = f"http://127.0.0.1:{keyed_port}"
+    for rkey, did, where in (("keyed", keyed_did, keyed_at), ("named", named_did, None)):
         vouch = Delegation(issuer=app.did, subject=did, served_at=where)
         await app.emit(Delegation.nsid, rkey, vouch)
-    serving = task = None
+    serving: list[tuple[uvicorn.Server, asyncio.Task[None]]] = []
     try:
         await app.follow_delegates()
         assert app.mirror(keyed_did) is None and app.mirror(named_did) is None
@@ -1326,11 +1327,14 @@ async def test_a_delegated_device_that_starts_late_is_followed() -> None:
         await app.emit(Delegation.nsid, "hanging", vouch)
         await asyncio.wait_for(reached.wait(), 5)
 
-        device = await PeerServer.create(Peer(did=keyed_did, signing_key=keyed))
-        serving = uvicorn.Server(uvicorn.Config(device.app, log_level="error"))
-        task = asyncio.create_task(serving.serve(sockets=[sock]))
+        for did, sock in ((keyed_did, keyed_sock), (named_did, named_sock)):
+            device = await PeerServer.create(Peer(did=did, signing_key=pen))
+            server = uvicorn.Server(uvicorn.Config(device.app, log_level="error"))
+            serving.append((server, asyncio.create_task(server.serve(sockets=[sock]))))
         documents[named_did] = build_did_document(
-            did=named_did, signing_key=keyed.public_key(), pds_endpoint=at
+            did=named_did,
+            signing_key=pen.public_key(),
+            pds_endpoint=f"http://127.0.0.1:{named_port}",
         )
         await until(lambda: app.mirror(keyed_did) is not None)
         await until(lambda: app.mirror(named_did) is not None)
@@ -1343,11 +1347,42 @@ async def test_a_delegated_device_that_starts_late_is_followed() -> None:
         await app.aclose()
         assert not app._trying
         hanging.close()
-        if serving is not None and task is not None:
-            serving.should_exit = True
+        for server, task in serving:
+            server.should_exit = True
             await task
-        else:
-            sock.close()
+        keyed_sock.close()
+        named_sock.close()
+
+
+async def test_a_device_is_not_tried_past_its_delegations_end() -> None:
+    """An expiry changes nothing in the repo, so the tries look for it: a
+    device that starts after its delegation ran out is not followed."""
+    from datetime import UTC, datetime, timedelta
+
+    from fastatp.authz import Delegation
+
+    asked: list[str] = []
+
+    async def resolver(did: str) -> object:
+        asked.append(did)
+        return None  # never there, so it is tried for as long as may be
+
+    app = await _solo_app(resolver=resolver)
+    ends = datetime.now(UTC) + timedelta(seconds=0.9)
+    vouch = Delegation(
+        issuer=app.did,
+        subject="did:web:brief.example",
+        expires_at=ends.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+    )
+    try:
+        await app.emit(Delegation.nsid, "brief", vouch)
+        await app.follow_delegates()
+        assert asked == ["did:web:brief.example"]
+        _served_at, tries = app._trying["did:web:brief.example"]
+        await asyncio.wait_for(asyncio.shield(tries), 5)
+        assert asked == ["did:web:brief.example"]  # not asked for again
+    finally:
+        await app.aclose()
 
 
 async def test_an_app_closed_while_it_lets_a_device_go_still_closes() -> None:

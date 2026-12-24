@@ -2625,6 +2625,17 @@ impl PeerApp {
         Ok(())
     }
 
+    /// Each device a live delegation of this app's names, with where the
+    /// delegation says it is served.
+    async fn delegated_now(&self) -> BTreeMap<String, Option<String>> {
+        let own = self.inner.server.primary();
+        let repo = own.repo().await;
+        crate::authz::live_delegations(&repo, now_micros(), Some(&self.did()))
+            .into_iter()
+            .map(|(device, (_, delegation))| (device, delegation.served_at))
+            .collect()
+    }
+
     /// Bring the follows in step with the delegations there are now:
     /// unfollow, and stop trying, the devices whose delegation is gone, and
     /// start trying those that are not followed. What comes back resolves
@@ -2634,15 +2645,7 @@ impl PeerApp {
         trying: &mut HashMap<String, Trying>,
     ) -> Vec<oneshot::Receiver<()>> {
         let me = self.did();
-        // each delegated device, with where its delegation says it is served
-        let live: BTreeMap<String, Option<String>> = {
-            let own = self.inner.server.primary();
-            let repo = own.repo().await;
-            crate::authz::live_delegations(&repo, now_micros(), Some(&me))
-                .into_iter()
-                .map(|(device, (_, delegation))| (device, delegation.served_at))
-                .collect()
-        };
+        let live = self.delegated_now().await;
         // tries that are over, or whose delegation is gone or moved. Each is
         // waited for, so none begins a follow after the look at them below
         let over: Vec<String> = trying
@@ -3099,9 +3102,14 @@ async fn keep_trying(
         let Some(inner) = app.upgrade() else {
             return;
         };
-        let outcome = PeerApp { inner }
-            .follow_delegate(&device, served_at.as_ref())
-            .await;
+        let app = PeerApp { inner };
+        // a delegation that is deleted ends these tries; one that expires
+        // changes nothing in the repo, so it is looked for here
+        if attempt > 0 && app.delegated_now().await.get(&device) != Some(&served_at) {
+            return;
+        }
+        let outcome = app.follow_delegate(&device, served_at.as_ref()).await;
+        drop(app);
         drop(tried.take());
         let Err(why) = outcome else {
             return;
@@ -3737,5 +3745,52 @@ async fn call(handler: Handler, envelope: Envelope) {
         Ok(Ok(())) => {}
         Ok(Err(error)) => log::error!("the handler for {collection} {rkey} failed: {error}"),
         Err(_) => log::error!("the handler for {collection} {rkey} panicked"),
+    }
+}
+
+#[cfg(test)]
+mod delegate_tests {
+    use super::*;
+    use crate::authz::DELEGATION_COLLECTION;
+
+    /// Knows nobody, and counts who asked.
+    #[derive(Clone, Default)]
+    struct Nobody(Arc<AtomicU64>);
+
+    impl Resolver for Nobody {
+        fn resolve<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<Value, ResolveError>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async move { Err(ResolveError::NoResolver(did.to_owned())) })
+        }
+    }
+
+    // an expiry changes nothing in the repo, so the tries look for it
+    #[tokio::test]
+    async fn a_device_is_not_tried_past_its_delegations_end() {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let repo = Repo::create(pen.did_key(), pen, Storage::memory())
+            .await
+            .unwrap();
+        let asked = Nobody::default();
+        let app = PeerApp::new(PeerServer::new(repo), asked.clone());
+        let brief = "did:web:brief.example";
+        let vouch = Delegation::new(app.did(), brief).expires_at(iso(now_micros() + 900_000));
+        app.emit(DELEGATION_COLLECTION, "brief", vouch.to_value())
+            .await
+            .unwrap();
+
+        let mut trying = HashMap::new();
+        for tried in app.mind_delegates(&mut trying).await {
+            let _ = tried.await;
+        }
+        assert_eq!(asked.0.load(Ordering::Relaxed), 1);
+        let tries = &mut trying.get_mut(brief).unwrap().task;
+        tokio::time::timeout(Duration::from_secs(5), tries)
+            .await
+            .expect("the tries ended with the delegation")
+            .unwrap();
+        // not asked for again
+        assert_eq!(asked.0.load(Ordering::Relaxed), 1);
+        app.close().await;
     }
 }

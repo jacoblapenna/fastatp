@@ -2011,19 +2011,21 @@ class PeerApp:
         for tried in first_tries:
             await tried.wait()
 
+    def _delegated_now(self) -> dict[str, str | None]:
+        """Each device a live delegation of this app's names, with where the
+        delegation says it is served."""
+        from fastatp.authz.delegation import live_delegations
+
+        live = live_delegations(self.server.repo, issuer=self.did)
+        return {device: delegation.served_at for device, (_, delegation) in live.items()}
+
     async def _mind_delegates(self) -> list[asyncio.Event]:
         """Bring the follows in step with the delegations there are now:
         unfollow, and stop trying, the devices whose delegation is gone, and
         start trying those that are not followed. Each event is set once a
         device started here has been tried once."""
-        from fastatp.authz.delegation import live_delegations
-
         me = self.did
-        # each delegated device, with where its delegation says it is served
-        live = {
-            device: delegation.served_at
-            for device, (_, delegation) in live_delegations(self.server.repo, issuer=me).items()
-        }
+        live = self._delegated_now()
         # tries that are over, or whose delegation is gone or moved. Each is
         # waited for, so none begins a follow after the look at them below
         for device, (at, tries) in list(self._trying.items()):
@@ -2056,6 +2058,11 @@ class PeerApp:
         try."""
         for attempt in itertools.count():
             try:
+                # a delegation that is deleted ends these tries; one that
+                # expires changes nothing in the repo, so it is looked for here
+                live = self._delegated_now()
+                if device not in live or live[device] != served_at:
+                    return
                 await self._follow_delegate(device, served_at)
                 return
             except Exception as exc:
