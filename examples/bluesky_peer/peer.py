@@ -21,10 +21,11 @@ on this machine alone. Never point the tunnel at that one.
 
 Usage:
   python peer.py --domain alice.example.com --state ./state [--port 8100] [--pds URL]
-      [--device laptop=did:key:... | --hub did:key:...] [--profile profile.json]
+      [--device laptop=did:key:... ] [--private-devices] [--profile profile.json]
 
-``--hub`` names a private peer (``hub.py``) in the public repo, and your devices
-only in that peer's own repo.
+``--private-devices`` keeps the list of devices in a hub, a second repo on this
+same peer, and a private one. The public repo then vouches for the hub and names
+no device.
 
 ``--profile`` is a file you write: {"name": "Alice", "bio": "...", "avatar":
 "me.jpg"}. The peer publishes it when told to (SIGHUP) and not at its start,
@@ -48,6 +49,7 @@ from fastatp.exceptions import IdentityError
 from fastatp.identity import Identity
 from fastatp.lex.types import validate_did, validate_record_key
 from fastatp.repo.blobs import SqliteBlobStore
+from fastatp.server.peer_server import RepoHandle
 
 try:
     from . import records
@@ -116,25 +118,36 @@ async def build_server(
     return identity, server
 
 
-async def delegate(
-    server: PeerServer, devices: dict[str, str], served_at: str | None = None
-) -> None:
+async def delegate(host: PeerServer | RepoHandle, devices: dict[str, str]) -> None:
     """Make this repo delegate to these (name -> DID) and to nobody else. The
-    record is the permission: there is no list beside it. ``served_at`` is where
-    a hub's repo is read; a device serves nothing and has none."""
-    me = server.repo.did
-    held = {}
-    for name, _ in server.repo.list_records(Delegation.nsid):
-        record = server.repo.get_record(Delegation.nsid, name) or {}
-        held[name] = (record.get("subject"), record.get("servedAt"))
+    record is the permission: there is no list beside it."""
+    me = host.repo.did
+    held = {
+        name: (host.repo.get_record(Delegation.nsid, name) or {}).get("subject")
+        for name, _ in host.repo.list_records(Delegation.nsid)
+    }
     for name in held.keys() - devices.keys():
-        await server.delete_record(Delegation.nsid, name)
+        await host.delete_record(Delegation.nsid, name)
         print(f"{name} no longer speaks for {me}")
     for name, did in devices.items():
-        if held.get(name) != (did, served_at):
-            vouch = Delegation(issuer=me, subject=did, served_at=served_at)
-            await server.put_record(Delegation.nsid, name, vouch)
+        if held.get(name) != did:
+            await host.put_record(Delegation.nsid, name, Delegation(issuer=me, subject=did))
             print(f"{name} speaks for {me}: {did}")
+
+
+async def delegate_privately(
+    server: PeerServer, state: Path, devices: dict[str, str]
+) -> RepoHandle:
+    """The same, with the devices named in the hub: a private repo on this
+    server. The public repo delegates to the hub's key, and the hub to the
+    devices. A stranger who asks for the hub's repo is told what they are told
+    of one that is not here."""
+    hub = await Identity.bootstrap(state_dir=state / "hub")
+    hub.repo.allow_only([Delegation.nsid])  # it holds the list, and nothing else
+    private = await server.register(hub.repo, public=False)
+    await delegate(private, devices)
+    await delegate(server, {"hub": hub.did})
+    return private
 
 
 # the usual signs of what a camera or an editor writes in a picture, which can
@@ -169,13 +182,6 @@ async def publish_profile(server: PeerServer, file: Path) -> bool:
     return bool(writes)
 
 
-def a_key(did: str) -> str:
-    validate_did(did)
-    if not did.startswith("did:key:"):
-        raise argparse.ArgumentTypeError("it is a did:key:...")
-    return did
-
-
 def a_device(given: str) -> tuple[str, str]:
     name, _, did = given.partition("=")
     try:
@@ -204,12 +210,10 @@ async def main() -> None:
         help="a device that may post, by the DID `device.py init` printed (repeatable)",
     )
     ap.add_argument(
-        "--hub",
-        type=a_key,
-        metavar="DID",
-        help="a private hub that names the devices instead (hub.py), by its DID",
+        "--private-devices",
+        action="store_true",
+        help="name the devices in a private repo on this peer, not in the public one",
     )
-    ap.add_argument("--hub-at", default="http://127.0.0.1:8101", help="where the hub is, here")
     ap.add_argument(
         "--intake-port",
         type=int,
@@ -218,31 +222,24 @@ async def main() -> None:
     )
     ap.add_argument("--profile", type=Path, help="the profile to publish on SIGHUP (JSON)")
     args = ap.parse_args()
-    if args.device and args.hub:
-        ap.error("--hub is so that this repo names no device: give the devices to hub.py")
-    if args.hub and args.hub_at.endswith(f":{args.intake_port}"):
-        ap.error("the hub is on --intake-port already: give another, such as 8102")
-    if (args.device or args.hub) and args.intake_port == args.port:
+    if args.device and args.intake_port == args.port:
         ap.error("--intake-port must not be --port: the tunnel reaches that one")
     if args.profile and not hasattr(signal, "SIGHUP"):
         ap.error("--profile is published on SIGHUP, which this system does not have")
 
     identity, server = await build_server(args.domain, args.state, pds=args.pds)
-    if args.hub:
-        await delegate(server, {"hub": args.hub}, served_at=args.hub_at)
+    hub = None
+    if args.private_devices:
+        private = await delegate_privately(server, Path(args.state), dict(args.device))
+        hub = private.repo.did
     else:
         await delegate(server, dict(args.device))
     print(f"hosting {identity.did} (public) on {args.host}:{args.port}")
     print("firehose: /xrpc/com.atproto.sync.subscribeRepos")
     serving = [server.serve(host=args.host, port=args.port)]
-    if args.device or args.hub:
-        intake = Intake(server, Path(args.state), hub=args.hub)
-        if args.hub:  # read who its devices are, and keep reading; either may start first
-            await intake.trust.follow_delegates()
-        print(
-            f"{'the hub pushes' if args.hub else 'devices push'} to http://127.0.0.1:{args.intake_port}",
-            flush=True,
-        )
+    if args.device:
+        intake = Intake(server, Path(args.state), hub=hub)
+        print(f"devices push to http://127.0.0.1:{args.intake_port}", flush=True)
         config = uvicorn.Config(intake.app, port=args.intake_port, lifespan="off")
         serving.append(uvicorn.Server(config).serve())
 

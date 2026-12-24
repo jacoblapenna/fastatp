@@ -171,8 +171,9 @@ python device.py --state ./laptop init       # LAPTOP
 It prints the laptop's DID, which is not a secret.
 
 **The next command names the laptop in your public repo, where anyone can read
-it.** If you mind, do [this instead](#keep-your-devices-out-of-the-public-repo),
-and do it now: what was public once may have been copied.
+it.** If you mind, add
+[one more argument](#keep-your-devices-out-of-the-public-repo), and do it now:
+what was public once may have been copied.
 
 Stop the peer on the box (Ctrl-C), and start it again with one more argument:
 
@@ -241,14 +242,12 @@ From now on, `systemctl --user reload bluesky-peer` publishes the profile.
 
 ### 10. Back it up (BOX)
 
-```bash
-systemctl --user stop bluesky-peer
-python ../hygiene/backup.py --state ./state --dest ~/bluesky-backup-1
-systemctl --user start bluesky-peer
-```
+Back up `state/` now, and then as often as you would mind losing posts.
+[hygiene/README.md](../hygiene/README.md) says how, and why not to copy it while
+the peer runs.
 
-Then copy that folder to another machine. It holds no key. A new box starts from
-the copy and your rotation key: [hygiene/README.md](../hygiene/README.md).
+With any backup, even today's, and the rotation key from step 1, you can always
+get the account back on a new box. Only the posts since that backup are lost.
 
 **Never put an old copy back while the newer one still exists.** The relay is
 ahead of the old copy, and it drops a host whose posts go backwards. And never
@@ -257,34 +256,23 @@ when the box is gone.
 
 ## Keep your devices out of the public repo
 
-Put a private peer between them and the account: a hub, on the same box. The
-public repo then names only the hub, at an address like `http://127.0.0.1:8101`,
-which leads a stranger nowhere. The hub's own repo names your devices, and only
-your own machines can read it. Adding or removing a device no longer shows.
-
-In place of step 7's command on the box, make the hub's key and start the hub:
-
-```bash
-python device.py --state ./hub init          # BOX: prints the hub's DID
-python hub.py --state ./hub --device laptop=did:key:THE-LAPTOP
-```
-
-Stop the peer, and start it in another terminal with the hub's DID and no device:
+Add `--private-devices` to step 7's command on the box:
 
 ```bash
 python peer.py --domain alice.example.com --state ./state --profile profile.json \
-    --hub did:key:THE-HUB --intake-port 8102
+    --device laptop=did:key:zQ3... --private-devices
 ```
 
-The hub now has port 8101, so the laptop does what it did before, `ssh` and all.
-The peer listens for the hub on 8102. **Neither port goes behind the tunnel.**
+The peer then hosts a second repo beside the public one: the hub. It is private,
+it has a key of its own, and your devices are named there. The public repo names
+only the hub, by its key. Adding or removing a device no longer shows.
 
-The hub ([hub.py](hub.py)) checks who signed a post and passes the same bytes on.
-It cannot post: the peer checks the device's own signature again, and that the
-public repo vouches for the hub and the hub for the device. For step 9, give it a
-service like the peer's. It needs no backup: if it is lost, make another.
+It is the same peer on the same ports, and the laptop does nothing different. A
+stranger who asks the peer for the hub's repo gets the answer they would get if it
+were not there. The hub's key cannot post.
 
-What anyone can still see is that you have a hub.
+What anyone can still see is that the account has a hub. It needs no backup: if it
+is lost, the peer makes another when it starts.
 
 ## What the peer does with a post
 
@@ -292,8 +280,7 @@ What anyone can still see is that you have a hub.
 answer is yes:
 
 1. Is the proof sound, and whose key signed it?
-2. Does the public repo delegate to that key, right now, itself or through your
-   hub?
+2. Does the public repo delegate to that key, right now, itself or through the hub?
 3. Is it a plain post: text, its links, and what it answers? A link that goes
    somewhere other than it says is refused.
 4. Is it new? A proof is sound for ever, so a deleted post could be pushed
@@ -307,12 +294,16 @@ what it wrote for that device.
 
 ## Before you rely on it
 
-- **Without a hub, your devices are public.** Anyone can see that a laptop posts
-  for you, and when it was added.
-  [Run a hub](#keep-your-devices-out-of-the-public-repo) if you mind.
-- **It does not hear anything.** Replies and mentions are what strangers write.
-  Read those with another peer that has its own key and cannot post, so that
-  nothing in a stranger's post is ever handled beside the account's key.
+- **Your devices are public unless you say otherwise.** Anyone can see that a
+  laptop posts for you, and when it was added.
+  [`--private-devices`](#keep-your-devices-out-of-the-public-repo) hides that.
+- **It does not hear anything.** To follow what interests you, and what people do
+  with your posts, add another private repo for that. Ask an index, such as
+  [Constellation](https://constellation.microcosm.blue), who replied to, quoted,
+  mentioned or followed you. The index only says where to look: read each record
+  from its author's own host, check it, and keep it in that repo, which your
+  devices follow. Strangers wrote what is in there, so give it a program and a key
+  of its own, and delegate nothing to that key.
 - **One name, one account.** Bluesky reads a `did:web` only at the top of a
   domain. Keep it to the few accounts that are people: a relay limits each new
   host and may block one that grows fast. Never point a swarm of agents at a

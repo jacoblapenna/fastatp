@@ -17,9 +17,13 @@ sys.path.insert(0, str(REPO_ROOT / "examples"))
 
 from bluesky_peer import records  # noqa: E402
 from bluesky_peer.device import Device, read_post  # noqa: E402
-from bluesky_peer.hub import build_hub  # noqa: E402
 from bluesky_peer.intake import TAKE_BACK_PATH, WRITE_PATH, Intake  # noqa: E402
-from bluesky_peer.peer import build_server, delegate, publish_profile  # noqa: E402
+from bluesky_peer.peer import (  # noqa: E402
+    build_server,
+    delegate,
+    delegate_privately,
+    publish_profile,
+)
 
 from fastatp import Identity, build_did_document  # noqa: E402
 from fastatp.authz import Delegation  # noqa: E402
@@ -231,85 +235,53 @@ async def test_a_device_may_ask_for_a_plain_post_and_nothing_else(up):
         assert (await client.get(up.pushes + WRITE_PATH)).status_code == 405
 
 
-async def _until(true):
-    async with asyncio.timeout(10):
-        while not await true():
-            await asyncio.sleep(0.02)
-
-
-async def test_with_a_hub_the_public_repo_names_the_hub_and_no_device(up):
-    hub_state = up.folder / "hub"
-    hub_did = (await Identity.bootstrap(state_dir=hub_state)).did
-    peer = Intake(up.server, up.folder / "state", hub=hub_did)
+async def test_private_devices_are_named_in_no_public_repo(up):
     laptop, me = up.laptop, up.server.repo.did
-    async with _serving(peer.app) as intake:
-        hub = await build_hub(hub_state, {"laptop": laptop.repo.did}, intake)
-        async with _serving(hub.app) as hub_at:
-            await delegate(up.server, {"hub": hub_did}, served_at=hub_at)
-            await peer.trust.follow_delegates()
-            try:
-                await _until(lambda: peer.trust.speaks_for(laptop.repo.did, me))
-                # all the public repo says of it: the hub, at an address on this machine
-                named = up.server.repo.list_records(Delegation.nsid)
-                assert [name for name, _ in named] == ["hub"]
-                public = up.server.repo.get_record(Delegation.nsid, "hub")
-                assert (public["subject"], public["servedAt"]) == (hub_did, hub_at)
-                assert laptop.repo.did.encode() not in up.server.repo.export_car()
+    devices = {"laptop": laptop.repo.did}
+    private = await delegate_privately(up.server, up.folder / "state", devices)
+    hub = private.repo.did
+    # the public repo names the hub, and no longer the laptop
+    named = [name for name, _ in up.server.repo.list_records(Delegation.nsid)]
+    assert named == ["hub"]
+    assert laptop.repo.did.encode() not in up.server.repo.export_car()
 
-                laptop.peer = hub_at
-                rkey = await laptop.post("through the hub")
-                assert up.held(rkey) == laptop.repo.get_record(POST, rkey)
-                await laptop.take_back(rkey)
-                assert up.held(rkey) is None
-                # what the peer refuses, the device hears refused
-                await laptop.repo.put_record(POST, rkey, records.post("again"))
-                up.pushes = hub_at
-                again = await up.push(laptop.repo.prove(POST, rkey))
-                assert again == (403, "that post was taken back")
+    peer = Intake(up.server, up.folder / "state", hub=hub)
+    async with _serving(peer.app) as laptop.peer:
+        rkey = await laptop.post("hello")
+        assert up.held(rkey) == laptop.repo.get_record(POST, rkey)
+        await laptop.take_back(rkey)
+        assert up.held(rkey) is None
 
-                stranger = await up.device("stranger")
-                await stranger.repo.put_record(POST, rkey, records.post("let me in"))
-                status, why = await up.push(stranger.repo.prove(POST, rkey))
-                assert status == 403 and "not a device of this hub" in why
-                # the hub's key vouches for devices, and cannot post
-                hubs = (await Identity.bootstrap(state_dir=up.folder / "copy")).repo
-                posing = Intake(up.server, up.folder / "state", hub=hubs.did)
-                await hubs.put_record(POST, generate_tid(), records.post("I am the hub"))
-                key, _ = hubs.list_records(POST)[0]
-                await delegate(up.server, {"hub": hubs.did})
-                async with _serving(posing.app) as up.pushes:
-                    status, why = await up.push(hubs.prove(POST, key))
-                assert status == 403 and "not a device of this peer" in why
-                await delegate(up.server, {"hub": hub_did}, served_at=hub_at)
-                await _until(lambda: peer.trust.speaks_for(laptop.repo.did, me))
+        # a stranger learns nothing of the hub's repo, not even that it is here
+        nobody = (await Identity.bootstrap(state_dir=up.folder / "nobody")).did
+        sync = up.url + "/xrpc/com.atproto.sync."
+        async with httpx.AsyncClient() as client:
+            listed = (await client.get(sync + "listRepos")).text
+            assert me in listed and hub not in listed
+            for ask in ("getRepo", "getLatestCommit", "getRepoStatus"):
+                refused, absent = [
+                    await client.get(sync + ask, params={"did": d}) for d in (hub, nobody)
+                ]
+                assert refused.status_code == absent.status_code >= 400, ask
+                assert refused.text.replace(hub, nobody) == absent.text, ask
 
-                # taken off the hub, a device is refused, and the public repo never moved
-                before = up.server.repo.rev
-                await delegate(hub.trust.server, {})
-                with pytest.raises(httpx.HTTPStatusError):
-                    await laptop.post("am I still here?")
-                gone = await _gone(peer.trust, laptop.repo.did, me)
-                assert gone and up.server.repo.rev == before
-            finally:
-                await peer.trust.aclose()
+        # taken off the list, a device is refused, and nothing public changed
+        before = up.server.repo.rev
+        await delegate(private, {})
+        with pytest.raises(httpx.HTTPStatusError):
+            await laptop.post("am I still here?")
+        assert up.server.repo.rev == before
 
 
-async def _gone(trust, did, me) -> bool:
-    async def refused():
-        return not await trust.speaks_for(did, me)
-
-    await _until(refused)
-    return True
-
-
-async def test_a_post_is_kept_when_the_hub_cannot_reach_the_peer(up):
-    hub_state = up.folder / "hub"
-    await Identity.bootstrap(state_dir=hub_state)
-    hub = await build_hub(hub_state, {"laptop": up.laptop.repo.did}, "http://127.0.0.1:1")
-    async with _serving(hub.app) as up.laptop.peer:
-        with pytest.raises(RuntimeError, match="It may be public"):
-            await up.laptop.post("anyone there?")
-    assert len(up.laptop.repo.list_records(POST)) == 1
+async def test_the_hub_vouches_for_devices_and_cannot_post(up):
+    # a key the public repo vouches for, as it does for the hub's
+    posing = (await Identity.bootstrap(state_dir=up.folder / "posing")).repo
+    await delegate(up.server, {"hub": posing.did})
+    rkey = generate_tid()
+    await posing.put_record(POST, rkey, records.post("I am the hub"))
+    async with _serving(Intake(up.server, up.folder / "state", hub=posing.did).app) as up.pushes:
+        status, why = await up.push(posing.prove(POST, rkey))
+    assert status == 403 and "not a device" in why
 
 
 async def test_the_public_port_takes_no_proof(up):

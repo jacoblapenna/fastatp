@@ -46,10 +46,6 @@ LONGEST_PROOF = 1 << 20  # bytes; a post's is a few thousand
 class Refused(Exception):
     """The proof is sound, and the answer is no."""
 
-    def __init__(self, why: str, status: int = 403) -> None:
-        super().__init__(why)
-        self.status = status
-
 
 def answering(act):
     """A route that hands ``act`` the proof it was sent, and answers what came of it."""
@@ -64,7 +60,7 @@ def answering(act):
             return PlainTextResponse(await act(proof, request))
         except Refused as why:
             print(f"refused: {why}", flush=True)
-            return PlainTextResponse(str(why), why.status)
+            return PlainTextResponse(str(why), 403)
         except (FastATPError, ValueError) as why:
             return PlainTextResponse(f"not a sound proof: {why}", 400)
 
@@ -75,7 +71,7 @@ class Intake:
     def __init__(self, server: PeerServer, state: Path, hub: str | None = None) -> None:
         self.server = server
         self.me = server.repo.did
-        self.hub = hub  # vouches for devices, and may ask for nothing itself
+        self.hub = hub  # names the devices, and may ask for nothing itself
         self.trust = PeerApp(server)  # answers who speaks for this peer
         self.checker = Peer()  # it only checks: it has no key
         self.lock = asyncio.Lock()  # one post at a time
@@ -156,8 +152,8 @@ class Intake:
 
     async def _only_a_device(self, did: str) -> None:
         # asked of the repos each time: delete the delegation, and the device's
-        # next proof is refused. With a hub, the public repo vouches for it and
-        # its repo, which this peer follows, vouches for the device
+        # next proof is refused. With a hub, the public repo vouches for it, and
+        # the hub's private repo, on this same peer, for the device
         if did in (self.me, self.hub) or not await self.trust.speaks_for(did, self.me):
             raise Refused(f"{did} is not a device of this peer")
 
