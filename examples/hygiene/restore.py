@@ -31,7 +31,14 @@ from pathlib import Path
 from fastatp.exceptions import FastATPError
 from fastatp.identity import Identity
 
-PLAIN_FILES = ("identity.json", "chain.json", "repo_head", "blocks.sqlite", "blobs.sqlite")
+PLAIN_FILES = (
+    "identity.json",
+    "chain.json",
+    "repo_head",
+    "blocks.sqlite",
+    "blobs.sqlite",
+    "devices.sqlite",
+)
 
 
 async def main() -> None:

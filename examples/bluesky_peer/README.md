@@ -1,193 +1,274 @@
-# bluesky_peer — an ordinary Bluesky account, sovereignly hosted
+# bluesky_peer: a Bluesky account on your own machine
 
-A FastATP peer as a readable, indexable member of the live atproto network:
-crawled by a Relay, indexed by the AppView, rendered by bsky.app as an
-ordinary account — with **zero custodial machinery**. No account
-creation, no OAuth, no sessions, no shared secrets. The relay's read path
-is unauthenticated by design; membership needs no auth substrate, only a
-sync surface that actually conforms and one open read about
-the host: `com.atproto.server.describeServer`, which a relay asks before it
-crawls a host and which answers with the host's DID and an empty
-`availableUserDomains` list (no account can be made here). A `PeerServer`
-leaves it off unless given the host's DID; this example asks a relay to
-crawl it, so `peer.py` turns it on (`describe_server=` the persona's DID).
+An ordinary account on bsky.app, with a profile, posts and replies, that lives
+in a repo on a machine you own. You never sign up, because there is nothing to
+sign up to: no password, no session, no token. Bluesky reads your repo the way
+it reads anyone's.
 
-The demo sentence this example makes true:
-
-> Every byte that reached Bluesky was signed on my own hardware, traversed
-> only signed records, and no credential ever existed to leak.
-
-Everything Bluesky-specific lives HERE, never in the package: the
-`app.bsky.*` record shapes are user-authored raw dicts ([records.py](records.py)),
-and the relay you announce to is always your explicit choice
-([request_crawl.py](request_crawl.py) has no default — the anti-registry
-rule).
-
-## Topology (reference deployment)
+You post from your laptop. The laptop is a peer too, with a key and a small
+repo of its own, and it never holds the account's key.
 
 ```
-      your peer at https://alice.example.com (any always-on box, reachable
-      via any https tunnel): peer.py — PeerServer
-        identity documents, served by the peer itself
-          /.well-known/did.json
-          /.well-known/atproto-did
-          /<slug>/did.json        <- the continuity twin
-          /<slug>/chain.json      <- FastATP peers verify this;
-                                     the network sees the DID doc
-        repos
-          ├─ did:web:alice.example.com          PUBLIC  (the persona; Bluesky sees this)
-          └─ did:web:alice.example.com:<slug>   GATED   (internal agents; never announced)
-                       ▲
-      relay <──requestCrawl── you (one-shot, your chosen relay)
+ LAPTOP  device.py                 BOX  peer.py                      the world
+ its own key and repo              the account's key and repo
+        │                                 │
+        │  a post, signed by the laptop   │  the same post, signed
+        └────────── port 8101 ───────────>│  by the account
+             private: ssh or a tailnet    └── port 8100 ── tunnel ──> relay ──> bsky.app
 ```
 
-- **One subdomain = one atproto-visible identity**. atproto
-  supports hostname-level did:web only; your internal agents are slug-DID
-  twins — self-certifying, unlimited, and never pointed at a relay.
-- The DID document's `serviceEndpoint` may be ANY https host: Cloudflare
-  Tunnel serves a custom hostname, Tailscale Funnel a `*.ts.net` one.
-  Identity is not tied to the tunnel vendor. WebSockets pass through both.
-- The peer serves its own identity documents, so **`PeerServer` is the only
-  process you run** and the domain needs no other website. A peer behind
-  something private, or one that should answer DID lookups while it is
-  down, exports the same files instead (`bootstrap_identity.py --out`) for
-  any static host (a CDN, Pages, a bucket) at the domain; the document's
-  `serviceEndpoint` (`--pds`) then names wherever the peer is reachable.
+The box checks who signed each post and whether your public repo names that
+device. Then it writes the same post with the account's key. What crosses the
+wire is a signed record, never a command. If the laptop is stolen, you take one
+line off the peer's command and the laptop can no longer post.
 
-## Runbook
+The `app.bsky` record shapes are in [records.py](records.py), in this example
+and not in FastATP. FastATP names no relay for you either: you choose one.
 
-### 1. Mint the identity
+## What you need
 
+- A domain, such as `alice.example.com`. It becomes your name.
+- **BOX**: a machine that stays on. A Raspberry Pi is enough.
+- **LAPTOP**: where you write. It must be able to reach the box.
+- A tunnel or another way to serve `https` from the box.
+
+On both machines, `pip install fastatp`, get this folder and work in it:
+
+```bash
+git clone https://github.com/jacoblapenna/fastatp
+cd fastatp/examples/bluesky_peer
 ```
+
+## Set it up, in this order
+
+The order matters in one place. **A relay hears what a new host writes from the
+moment it connects, and not what the host wrote before.** So the relay comes
+first and the profile after it.
+
+### 1. Make the identity (BOX)
+
+```bash
 python bootstrap_identity.py --domain alice.example.com --state ./state
 ```
 
-Store the printed rotation pen COLD (it is shown exactly once; it is your
-recovery authority, and single-use: a rotation spends it and prints the next
-one). The signing pen is a software key in `./state/`: nothing sends it
-anywhere, but like any secret on disk it is readable by whoever administers
-the machine, so set the folder's permissions accordingly. A hardware key is
-the stronger choice where the machine has one ([docs/HOSTED-PEERS.md](../../docs/HOSTED-PEERS.md)).
+It prints a rotation key, once. Save it in a password manager, not on the box.
+It is the only way to replace a signing key that is lost or stolen, and each
+one works once: using it gives you the next.
 
-The peer (step 3) serves the identity's documents itself. To host them
-elsewhere instead, export them. `bootstrap_identity.py` mints only when
-`./state/identity.json` is absent: run again on the same state directory,
-it opens the identity there and mints nothing, so the export can come later.
+The signing key stays in `./state`. Whoever administers the box can read that
+folder, so keep it to yourself (`chmod 700 state`). A hardware key is stronger
+where the machine has one: see [HOSTED-PEERS.md](../../docs/HOSTED-PEERS.md).
 
+### 2. Start the peer (BOX)
+
+```bash
+python peer.py --domain alice.example.com --state ./state --profile profile.json
 ```
+
+There is no `profile.json` yet: that is step 6. The peer serves your repo, and the few small files that say who you are, on
+`127.0.0.1:8100`. Leave it running. For good, make it a service that starts
+when the box does.
+
+### 3. Let the world reach it
+
+Point your tunnel's `https://alice.example.com` at `http://127.0.0.1:8100`.
+Write the address like that and not as `localhost`, which can mean `::1`, where
+nothing is listening.
+
+What reads your repo is programs, not browsers, so turn off whatever turns
+programs away. On Cloudflare:
+
+- Bot Fight Mode and Browser Integrity Check: off.
+- WebSockets: on. The relay listens over one.
+- No Access application in front of it, and no cache rule.
+
+Your handle is your domain. The peer answers for it at
+`/.well-known/atproto-did`. A DNS record does the same job: a TXT at
+`_atproto.alice.example.com` that says `did=did:web:alice.example.com`. If you
+have both, they must agree.
+
+To keep those files up while the box is off, put them on a static host instead:
+see [below](#the-identity-files-on-a-static-host).
+
+### 4. Check it from outside (LAPTOP)
+
+```bash
+curl -i https://alice.example.com/.well-known/atproto-did
+curl -s https://alice.example.com/xrpc/com.atproto.server.describeServer
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://alice.example.com/post
+```
+
+The first shows your DID and the second is some JSON that names it. The third
+is 404 or 405: the tunnel takes no posts.
+
+If the name is not found, something may be remembering that there was none.
+Whoever asks for a name before it exists has that "no" kept, by a home router
+too, for up to half an hour.
+
+### 5. Tell a relay (LAPTOP)
+
+```bash
+python request_crawl.py --relay bsky.network --hostname alice.example.com
+```
+
+`bsky.network` is Bluesky's own relay. This is the whole sign-up: one request
+that names your host. Wait a minute, and see that the relay lists it:
+
+```bash
+curl -s "https://bsky.network/xrpc/com.atproto.sync.getHostStatus?hostname=alice.example.com"
+```
+
+**Go on when it answers with your hostname and `"status":"active"`.** On
+2026-12-24 a new host was listed within a minute, with nobody to ask first.
+
+### 6. Put up your profile (BOX)
+
+Write `profile.json`. The bio and the picture are optional:
+
+```json
+{"name": "Alice", "bio": "I host this myself.", "avatar": "me.jpg"}
+```
+
+A picture you publish is public as it is, and a phone's photo can say where it
+was taken. Strip that first (`exiftool -all= me.jpg`). The peer refuses one
+that still has it.
+
+The peer is running, so tell it to publish, in a second terminal:
+
+```bash
+pkill -HUP -f "peer.py --domain alice.example.com"
+```
+
+Do that again whenever you change the file. **Your account is up**:
+open `https://bsky.app/profile/alice.example.com`.
+
+The peer also says that nobody can message this account, which takes the
+Message button away. Bluesky's messages are read by logging in, and there is
+nothing here to log in to.
+
+### 7. Make the laptop a device (LAPTOP, then BOX)
+
+```bash
+python device.py --state ./laptop init       # LAPTOP
+```
+
+It prints the laptop's DID, which is not a secret. Start the peer again with it:
+
+```bash
+python peer.py --domain alice.example.com --state ./state --profile profile.json \
+    --device laptop=did:key:zQ3...           # BOX
+```
+
+That writes a delegation into your public repo: "this key may speak for me". It
+is the whole permission. Leave the device out next time and the record is
+deleted, and the device is refused from then on.
+
+The peer now listens on `127.0.0.1:8101` too, for what your devices sign. **Never
+point the tunnel at that port.** Nothing unsigned gets past it, but strangers
+have no business there. Reach it over something private. With `ssh`:
+
+```bash
+ssh -N -L 8101:127.0.0.1:8101 BOX            # LAPTOP, leave it running
+```
+
+### 8. Post (LAPTOP)
+
+```bash
+python device.py --state ./laptop post "Hello from my own machine" --lang en
+python device.py --state ./laptop reply https://bsky.app/profile/WHO/post/KEY "Nice" --lang en
+python device.py --state ./laptop delete KEY
+```
+
+`post` prints the key that `delete` takes. A web address in a post becomes a
+link. `--lang` says what language it is in, so that Bluesky does not offer to
+translate it for people who can read it.
+
+A reply first reads the post it answers from its author's own host, and checks
+it against the author's key.
+
+### 9. Back it up (BOX)
+
+Stop the peer, copy, start it again:
+[`hygiene/backup.py`](../hygiene/README.md) does the copy.
+
+**Never put an old copy back while the newer one still exists.** The relay is
+ahead of the old copy, and it drops a host whose posts go backwards. And never
+run two copies: two writers on one identity split its history. Restoring is for
+when the box is gone.
+
+## What the peer does with a post
+
+[intake.py](intake.py) is where it is decided, and it says no unless every
+answer is yes:
+
+1. Is the proof sound, and whose key signed it?
+2. Does the public repo delegate to that key, right now?
+3. Is it a plain post: text, its links, and what it answers? A link that goes
+   somewhere other than it says is refused.
+4. Is it new? A proof is sound for ever, so a deleted post could be pushed
+   again. The peer keeps a note of every post it has written for a device.
+
+Taking a post back works the same way. The device deletes its own copy and
+pushes a proof that its repo no longer holds the post. The peer deletes only
+what it wrote for that device.
+
+`tests/test_bluesky_device.py` tries each of these, offline.
+
+## Before you rely on it
+
+- **Your devices are public here.** The delegations are in the public repo, so
+  anyone can see that a laptop posts for you, and when it was added. To hide
+  them, put a private peer between: the public repo names only that hub, and
+  the hub's private repo names the devices.
+  [`hub_and_spoke`](../hub_and_spoke/README.md) is that shape.
+- **It does not hear anything.** Replies and mentions are what strangers write.
+  Read those with another peer that has its own key and cannot post, so that
+  nothing in a stranger's post is ever handled beside the account's key.
+- **One name, one account.** Bluesky reads a `did:web` only at the top of a
+  domain. Keep it to the few accounts that are people: a relay limits each new
+  host and may block one that grows fast. Never point a swarm of agents at a
+  public relay.
+- **If the relay says offline**, do step 5 again. A relay gives up on a host it
+  cannot reach for a while, and then goes on from where it stopped.
+
+## The identity files on a static host
+
+The peer serves its own identity files, which is simplest. A static host keeps
+your name working while the box is off. Give the peer a name of its own, such
+as `pds.alice.example.com`, and point the tunnel at that instead:
+
+```bash
 python bootstrap_identity.py --domain alice.example.com --state ./state \
-    --pds https://YOUR-TUNNEL-HOSTNAME --out ./static
+    --pds https://pds.alice.example.com --out ./static
+python peer.py --domain alice.example.com --state ./state --pds https://pds.alice.example.com
 ```
 
-and host `./static/` as the SITE ROOT of `https://alice.example.com/` (e.g.
-Cloudflare Pages): it holds `.well-known/` and the twin's `<slug>/`
-directory, the same bytes the peer would serve.
-
-### 2. Wire the handle
-
-The handle IS the domain. Publish ONE of (they must agree with the DID):
-
-- DNS TXT: `_atproto.alice.example.com` → `did=did:web:alice.example.com`
-- or the `.well-known/atproto-did` file, which the peer serves (or the
-  export in step 1 wrote into `./static/`).
-
-Both directions must agree or the account shows as `invalid handle`.
-
-### 3. Run the peer behind the tunnel
+Run on the same `./state`, the first command makes no new identity. Publish
+`./static` as the root of `https://alice.example.com`. One of the files has no
+extension, so tell the host what it is. On Cloudflare Pages, put this beside the
+others in a file called `_headers`:
 
 ```
-python peer.py --domain alice.example.com --state ./state --port 8100 \
-    [--pds https://YOUR-TUNNEL-HOSTNAME]
+/*
+  Access-Control-Allow-Origin: *
+/.well-known/atproto-did
+  Content-Type: text/plain
 ```
 
-`--pds` is where the DID document says the repo is served; it defaults to
-`https://alice.example.com`, the peer serving its own domain.
+Then use `pds.alice.example.com` in steps 4 and 5 wherever the box is asked, and
+publish the files again after any change of key.
 
-Point your tunnel's https hostname at `127.0.0.1:8100`. Verify locally with
-Bluesky's own tooling (Go): `goat repo export <your-hostname>` and
-`goat firehose --relay-host wss://YOUR-TUNNEL-HOSTNAME --verify-basic
---verify-mst` — the same validation a relay runs (our CI does this too).
+## Changing the key
 
-### 4. Announce to a relay — your choice, once
+Stop the peer and run `python ../hygiene/rotate.py --state ./state`, or
+`recover.py` if the signing key is lost. Both ask for the rotation key and give
+you the next. With a static host, add `--pds` and `--out` as above, and publish
+the files **before** you start the peer: until they are up, nobody can check
+what the new key signs. [hygiene/README.md](../hygiene/README.md) has the rest.
 
-```
-python request_crawl.py --relay <the-relay-you-chose> --hostname YOUR-TUNNEL-HOSTNAME
-```
+## Another shape: a program that chooses what is posted
 
-An unauthenticated POST of your hostname. That is the entire "signup".
-The relay first asks your host `describeServer` (answered because
-`peer.py` turned it on) and refuses the crawl if it gets no answer; later
-it may ask `com.atproto.sync.getRepoStatus` about the account, which every
-FastATP peer answers.
-
-### 5. Post
-
-`post.py` is the simplest proof of concept there is: a one-shot script that
-shows a signed post reaching Bluesky, and nothing more. It opens the same
-durable state as `peer.py`, which has a single writer, so stop `peer.py`
-first and restart it after:
-
-```
-python post.py --domain alice.example.com --state ./state \
-    --profile "Alice" --text "hello from a sovereign peer" \
-    [--image art.png --alt "description"]
-```
-
-Relays pick the commit up on their next crawl (`getRepo`); they do not need
-to have seen it live.
-
-Don't build on this shape. A real setup commits from inside the running
-peer, so each post emits on the firehose the moment it is signed and there
-is never a second process on the state directory. Either build your
-interface into the peer's own process ([PeerApp](../../docs/PEERAPP.md)),
-or run it as a peer of its own that the Bluesky-facing peer follows
-([hub and spoke](../hub_and_spoke/README.md), and the other shapes in
-[TOPOLOGIES.md](../../docs/TOPOLOGIES.md)). Either way the interface hands
-the peer signed records, never an HTTP call that writes.
-
-The pipeline demo is already that shape
-(`cd examples && python -m bluesky_peer.pipeline.demo`): a curator (gated
-slug DID) publishes signed selection records, and the poster (subscribe
-capability) verifies each one, attaches the image as a real blob, signs the
-`app.bsky.feed.post` with the persona pen in-process, and the commit emits
-on the public firehose for the relay to index.
-
-### 6. Verify federation (the AppView check)
-
-- `https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=alice.example.com`
-  returns your DID;
-- `.../xrpc/app.bsky.feed.getAuthorFeed?actor=<your-did>` shows the post;
-- open `https://bsky.app/profile/alice.example.com` — an ordinary account.
-
-## Operational envelope (stated honestly)
-
-- Early-access federation rate-limits self-hosted hosts: **~10 crawled
-  accounts per host, ~1500 events/hr, ~10k events/day.** A persona fits
-  comfortably. **Never point agent swarms at a public relay** — internal
-  repos are gated, slug-addressed, and unannounced by construction.
-- The public relay ecosystem may require a contact step or allowlist for new
-  PDS hostnames; if indexing stalls after `requestCrawl`, that is the first
-  thing to check (then `#account` visibility — this peer emits it).
-- Rotation: with the peer stopped, run
-  `python ../hygiene/rotate.py --state ./state`
-  (or call `await identity.rotate(..., next_rotation_keys=[...])` yourself).
-  The peer serves the new documents when it restarts. If a static host
-  serves them, run
-  `python ../hygiene/rotate.py --state ./state --pds https://YOUR-TUNNEL-HOSTNAME --out ./static`
-  instead, which exports them again, and republish `./static/`. If the
-  signing pen itself is lost, `python ../hygiene/recover.py --state ./state`
-  puts a new one on the identity with the rotation pen (with `--pds
-  https://YOUR-TUNNEL-HOSTNAME --out ./static` for a static host, then
-  republish `./static/`); no backup holds a pen. See
-  `../hygiene/README.md` for the full runbook.
-
-## What is deliberately absent
-
-No account creation endpoint, no session, no token, no OAuth, no password —
-on either side of any request in this directory. Reads are open (public
-repo) or capability-gated (presence IS authorization; absence IS
-revocation). Writes are in-process pen signatures. The CI test
-(`tests/test_bluesky_peer_pipeline.py`) captures every byte that crosses a
-wire during the pipeline and asserts no private-key material appears in any
-of them — the audit passes vacuously, which is the point: **no secret ever
-existed to leak.**
+`cd .. && python -m bluesky_peer.pipeline.demo` runs a second one offline. An
+internal agent with a private repo picks pictures, and the account posts what it
+picked, picture and all. The demo captures every byte that crosses a socket and
+checks that no key is among them.

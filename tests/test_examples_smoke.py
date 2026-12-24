@@ -13,10 +13,12 @@ Nothing here touches the network or needs root: every example below is
 self-contained by design.
 """
 
+import contextlib
 import http.server
 import json
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -98,8 +100,53 @@ def _rotation_pen(bootstrap_stdout: str) -> str:
     return pen
 
 
+@contextlib.contextmanager
+def _peer_running(state, cwd, *args):
+    """peer.py as its operator runs it, until the block ends. Gives its public
+    URL and its intake's, once both answer."""
+    port, intake = free_port(), free_port()
+    log = cwd / f"peer-{port}.log"
+    with log.open("w") as out:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                str(EXAMPLES / "bluesky_peer/peer.py"),
+                *("--domain", DOMAIN, "--state", str(state)),
+                *("--port", str(port), "--intake-port", str(intake)),
+                *map(str, args),
+            ],
+            cwd=cwd,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+        )
+    urls = [f"http://127.0.0.1:{port}", f"http://127.0.0.1:{intake}"]
+    try:
+        deadline = time.monotonic() + 30
+        for url in urls if "--device" in args else urls[:1]:
+            while True:
+                try:
+                    httpx.get(url, timeout=2)  # any answer means it is up
+                    break
+                except httpx.TransportError:
+                    if proc.poll() is not None or time.monotonic() > deadline:
+                        pytest.fail(f"peer.py never served (rc={proc.poll()}):\n{log.read_text()}")
+                    time.sleep(0.05)
+        yield proc, *urls
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def _published(url: str, collection: str, rkey: str, saying: str) -> bool:
+    """Whether the public repo proves it holds a record there saying so."""
+    where = {"did": f"did:web:{DOMAIN}", "collection": collection, "rkey": rkey}
+    r = httpx.get(f"{url}/xrpc/com.atproto.sync.getRecord", params=where, timeout=5)
+    r.raise_for_status()
+    return saying.encode() in r.content
+
+
 def test_operator_runbook(tmp_path):
-    """Mint an identity, post, back up (no pen goes in), restore into a
+    """Mint an identity, post from a device, back up (no pen goes in), restore into a
     fresh state dir, recover a new signing pen there with the rotation pen,
     post under it, then rotate routinely with the next pen. A wrong rotation
     pen is refused without changing anything."""
@@ -123,11 +170,25 @@ def test_operator_runbook(tmp_path):
     pen_file.write_text(_rotation_pen(out) + "\n")
     pen_file.chmod(0o600)
 
-    post = ("bluesky_peer/post.py", "--domain", DOMAIN)
-    _ok(
-        _run_example(*post, "--state", state, "--profile", "Alice", "--text", "hi", cwd=tmp_path),
-        "post",
-    )
+    device = ("bluesky_peer/device.py", "--state", tmp_path / "laptop")
+    out = _ok(_run_example(*device, "init", cwd=tmp_path), "device init")
+    laptop = "laptop=" + out.split()[-1]
+
+    def post_from_the_laptop(home, text):
+        """Start the peer on ``home``, post, take a second post back."""
+        with _peer_running(home, tmp_path, "--device", laptop) as (_, url, intake):
+            to = (*device, "--peer", intake)
+            said = _ok(_run_example(*to, "post", text, "--lang", "en", cwd=tmp_path), "post")
+            kept = said.split()[-1]
+            assert _published(url, "app.bsky.feed.post", kept, text)
+            said = _ok(_run_example(*to, "post", "a mistake", cwd=tmp_path), "post")
+            _ok(_run_example(*to, "delete", said.split()[-1], cwd=tmp_path), "delete")
+            for old in earlier:  # the peer still knows whose they were
+                _ok(_run_example(*to, "delete", old, cwd=tmp_path), "delete an earlier post")
+            earlier[:] = [kept]
+
+    earlier: list[str] = []
+    post_from_the_laptop(state, "hi")
     _ok(
         _run_example(
             "hygiene/backup.py", "--state", state, "--dest", tmp_path / "bk", cwd=tmp_path
@@ -158,7 +219,7 @@ def test_operator_runbook(tmp_path):
         "recover",
     )
     assert (restored / "signing.key").exists(), "recover wrote no new pen"
-    _ok(_run_example(*post, "--state", restored, "--text", "after recovery", cwd=tmp_path), "post")
+    post_from_the_laptop(restored, "after recovery")
 
     # the pen recover.py printed is the next rotation pen; the one it took is spent
     pen_file.write_text(_rotation_pen(out) + "\n")
@@ -169,7 +230,7 @@ def test_operator_runbook(tmp_path):
         "rotate",
     )
     assert (restored / "signing.key").read_bytes() != key_before, "signing pen did not change"
-    _ok(_run_example(*post, "--state", restored, "--text", "after rotation", cwd=tmp_path), "post")
+    post_from_the_laptop(restored, "after rotation")
 
 
 def _stored_head(state, did: str) -> str:
@@ -185,7 +246,7 @@ def _stored_head(state, did: str) -> str:
 
 def test_peer_serves_the_repo(tmp_path):
     """peer.py is a long-running server: start it, read the repo head over
-    the sync API, stop it."""
+    the sync API, have it publish a profile, stop it."""
     state = tmp_path / "state"
     _ok(
         _run_example(
@@ -204,39 +265,29 @@ def test_peer_serves_the_repo(tmp_path):
     )
     head = _stored_head(state, f"did:web:{DOMAIN}")
 
-    port = free_port()
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            str(EXAMPLES / "bluesky_peer/peer.py"),
-            "--domain",
-            DOMAIN,
-            "--state",
-            str(state),
-            "--port",
-            str(port),
-        ],
-        cwd=tmp_path,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    try:
-        url = f"http://127.0.0.1:{port}/xrpc/com.atproto.sync.getLatestCommit"
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                r = httpx.get(url, params={"did": f"did:web:{DOMAIN}"}, timeout=2)
-                break
-            except httpx.TransportError:
-                if proc.poll() is not None or time.monotonic() > deadline:
-                    pytest.fail(f"peer.py never served (rc={proc.poll()}):\n{proc.stdout.read()}")
-                time.sleep(0.2)
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps({"name": "Alice", "bio": "hello"}))
+    with _peer_running(state, tmp_path, "--profile", profile) as (proc, url, intake):
+        r = httpx.get(
+            f"{url}/xrpc/com.atproto.sync.getLatestCommit",
+            params={"did": f"did:web:{DOMAIN}"},
+            timeout=5,
+        )
         assert r.status_code == 200, r.text
         assert r.json()["cid"] == head
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
+        # with no device there is no intake, and it is never on the public port
+        with pytest.raises(httpx.TransportError):
+            httpx.post(f"{intake}/post", timeout=2)
+        assert httpx.post(f"{url}/post", timeout=2).status_code in (404, 405)
+
+        # the profile is published when the running peer is told to, not before
+        proc.send_signal(signal.SIGHUP)
+        deadline = time.monotonic() + 10
+        while _stored_head(state, f"did:web:{DOMAIN}") == head:
+            assert time.monotonic() < deadline, "SIGHUP published nothing"
+            time.sleep(0.05)
+        assert _published(url, "app.bsky.actor.profile", "self", "Alice")
+        assert _published(url, "chat.bsky.actor.declaration", "self", "allowIncoming")
 
 
 def test_request_crawl_posts_to_the_chosen_relay(tmp_path):
