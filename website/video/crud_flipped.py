@@ -1,4 +1,4 @@
-"""Draw the landing page's video: traditional CRUD beside symmetric peers.
+"""Draw the local CUD essay's video: traditional CRUD beside symmetric peers.
 
     python website/video/crud_flipped.py           writes crud-flipped.svg beside this file
     python website/video/crud_flipped.py --check   exits 1 if that file is out of date
