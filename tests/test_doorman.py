@@ -97,6 +97,18 @@ async def _note(handle, rkey: str) -> None:
     await handle.put_record("com.example.note", rkey, {"$type": "com.example.note", "text": rkey})
 
 
+async def test_a_capability_that_names_a_limit_nobody_applies_admits_nobody(serve_app):
+    srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
+    a = await srv.register(await _channel_repo())
+    whole = Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE]).to_json_dict()
+    limited = {**whole, "collections": ["com.example.note"]}
+    async with serve_app(srv.app) as port:
+        await a.put_record(Capability.nsid, generate_tid(), limited)
+        assert (await _get(port, a.did)).status_code != 200
+        await a.put_record(Capability.nsid, generate_tid(), whole)
+        assert (await _get(port, a.did)).status_code == 200
+
+
 async def test_a_stream_open_when_its_capability_goes_gets_no_frame_after_it(serve_app):
     """Absence is revocation for a stream already open: the commit that
     deletes the reader's capability does not reach it, the refusal a

@@ -72,6 +72,27 @@ def test_capability_lexicons_export_valid_docs():
         LexiconDoc.from_json_dict(cls.to_lexicon_json())
 
 
+def test_a_grant_that_names_a_limit_nobody_applies_is_refused():
+    fields = {"subject": ALICE, "actions": ["subscribe"]}
+    with pytest.raises(ValueError, match="whole repo"):
+        Capability(**fields, collections=["com.example.public"])
+
+    class Held:
+        def __init__(self, record: dict) -> None:
+            self.record = record
+
+        def list_records(self, collection: str) -> list:
+            return [("3mz23jmkvekiw", None)]
+
+        def get_record(self, collection: str, rkey: str) -> dict:
+            return self.record
+
+    record = {"$type": Capability.nsid, **fields}
+    assert set(live_capabilities(Held(record))) == {ALICE}
+    limited = {**record, "collections": ["com.example.public"]}
+    assert live_capabilities(Held(limited)) == {}
+
+
 def test_capability_expiry_semantics():
     past = "2020-01-01T00:00:00Z"
     future = "2999-01-01T00:00:00Z"

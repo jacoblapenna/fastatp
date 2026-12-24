@@ -230,6 +230,9 @@ fn strings(items: &[String]) -> Value {
 
 /// A signed grant: `subject` may perform `actions` against the peer whose
 /// repo holds this record.
+///
+/// A grant is for the whole repo. A peer that shows different things to
+/// different peers hosts a repo for each audience.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capability {
     /// The DID that is granted.
@@ -237,8 +240,6 @@ pub struct Capability {
     /// What it may do: [`ACTION_SUBSCRIBE`], [`ACTION_SEND`], or a
     /// builder's own word.
     pub actions: Vec<String>,
-    /// The collections the grant covers. `None` is the whole firehose.
-    pub collections: Option<Vec<String>>,
     /// When the grant ends, as atproto writes a time. `None` never ends.
     pub expires_at: Option<String>,
     /// A note for whoever reads the record.
@@ -258,7 +259,6 @@ impl Capability {
             vec![
                 ("subject", Some(Value::from(self.subject.as_str()))),
                 ("actions", Some(strings(&self.actions))),
-                ("collections", self.collections.as_deref().map(strings)),
                 ("expires_at", self.expires_at.as_deref().map(Value::from)),
                 ("note", self.note.as_deref().map(Value::from)),
                 (
@@ -269,15 +269,16 @@ impl Capability {
         )
     }
 
-    /// The capability a record is, or `None` when it is not one.
+    /// The capability a record is, or `None` when it is not one. A record
+    /// that limits itself to some `collections`, as one could up to 0.5, is
+    /// not one: nothing would hold its subject to them.
     pub fn from_value(value: &Value) -> Option<Self> {
-        if !is_a(value, CAPABILITY_COLLECTION) {
+        if !is_a(value, CAPABILITY_COLLECTION) || value.get("collections").is_some() {
             return None;
         }
         Some(Capability {
             subject: text(value, "subject")?,
             actions: texts(value, "actions")?,
-            collections: texts(value, "collections"),
             expires_at: text(value, "expires_at"),
             note: text(value, "note"),
             wg_public_key: text(value, "wg_public_key"),
@@ -1153,8 +1154,6 @@ fn ips_of(allowed_ips: &str) -> BTreeSet<&str> {
 pub struct Grant {
     /// What the grantee may do. [`ACTION_SUBSCRIBE`] unless set.
     pub actions: Vec<String>,
-    /// The collections covered. `None` is the whole firehose.
-    pub collections: Option<Vec<String>>,
     /// When the grant ends. `None` never ends.
     pub expires_at: Option<String>,
     /// A note for whoever reads the record.
@@ -1170,7 +1169,6 @@ impl Default for Grant {
     fn default() -> Self {
         Grant {
             actions: vec![ACTION_SUBSCRIBE.to_owned()],
-            collections: None,
             expires_at: None,
             note: None,
             wg_public_key: None,
@@ -1363,7 +1361,6 @@ impl Reconciler {
         let capability = Capability {
             subject: did.to_owned(),
             actions: grant.actions,
-            collections: grant.collections,
             expires_at: grant.expires_at,
             note: grant.note,
             wg_public_key: Some(peer.public_key.clone()),

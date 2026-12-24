@@ -172,7 +172,6 @@ class WireGuardReconciler:
         did: str,
         *,
         actions: tuple[str, ...] = (ACTION_SUBSCRIBE,),
-        collections: list[str] | None = None,
         expires_at: str | None = None,
         note: str | None = None,
         wg_public_key: str | None = None,
@@ -219,7 +218,6 @@ class WireGuardReconciler:
         capability = Capability(
             subject=did,
             actions=list(actions),
-            collections=collections,
             expires_at=expires_at,
             note=note,
             wg_public_key=info.public_key,  # the record names the key the doorman admits

@@ -52,10 +52,6 @@ WORDS: dict[str, tuple[str, dict[str, str]]] = {
                 "What it may do. FastATP checks for `subscribe`; an app may write and check "
                 "others, such as `send`."
             ),
-            "collections": (
-                "The collections the grant was meant for. FastATP records this and does not "
-                "enforce it: whoever is admitted can read the whole repo."
-            ),
             "expires_at": "When it stops counting. Without it, when it is deleted.",
             "note": "Free text for people.",
             "wg_public_key": (
