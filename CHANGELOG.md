@@ -87,6 +87,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- Python: the copy of a followed repo an app reads, `app.mirror(did)`, has
+  `prove` and `prove_absent`, as Rust's does: an app that collects records
+  can keep each one's proof with it.
 - Follow a repo at an address you know, and wait for it if it is not there
   yet: `app.follow(did, served_at="http://100.64.0.5:8000",
   keep_trying=True)`, and in Rust

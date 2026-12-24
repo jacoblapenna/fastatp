@@ -683,6 +683,17 @@ class MirrorView:
         ``PeerApp.follow(saved_copy=)``. None before a commit is held."""
         return self._mirror.export_car()
 
+    def prove(self, collection: str, rkey: str) -> bytes:
+        """A standalone proof of a record held, as :meth:`RepoMirror.prove`
+        cuts it: what to keep beside something this app saves from another
+        peer, so whoever reads it later can check who wrote it."""
+        return self._mirror.prove(collection, rkey)
+
+    def prove_absent(self, collection: str, rkey: str) -> bytes:
+        """A standalone proof that the repo held has no such record, as
+        :meth:`RepoMirror.prove_absent` cuts it."""
+        return self._mirror.prove_absent(collection, rkey)
+
     def __repr__(self) -> str:
         return f"MirrorView({self.did!r}, rev={self.rev!r}, records={len(self._mirror.entries)})"
 
