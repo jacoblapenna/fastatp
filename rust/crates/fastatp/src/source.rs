@@ -347,6 +347,7 @@ mod websocket {
     use tokio::io::{AsyncRead, AsyncWrite};
     use tokio::net::TcpStream;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::handshake::client::Request;
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
     use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
     use tokio_tungstenite::tungstenite::Message;
@@ -396,11 +397,17 @@ mod websocket {
             .strip_prefix('[')
             .and_then(|host| host.strip_suffix(']'))
             .unwrap_or(host);
-        let port = uri.port_u16().or(match uri.scheme_str()? {
-            "ws" | "http" => Some(80),
-            "wss" | "https" => Some(443),
-            _ => None,
-        })?;
+        let scheme = match uri.scheme_str()? {
+            "ws" | "http" => 80,
+            "wss" | "https" => 443,
+            _ => return None,
+        };
+        // a port that is no port is not the scheme's own
+        let (_, written) = uri.authority()?.as_str().rsplit_once(uri.host()?)?;
+        let port = match written.strip_prefix(':') {
+            None | Some("") => scheme,
+            Some(port) => port.parse().ok()?,
+        };
         Some((host.to_owned(), port))
     }
 
@@ -536,7 +543,8 @@ mod websocket {
         /// start in any order: a first connection that fails is logged and
         /// tried again as a lost one is, after a second and then after waits
         /// that double up to [`max_backoff`](Self::max_backoff), where
-        /// [`open`](FrameSource::open) would fail. The follow is on the
+        /// [`open`](FrameSource::open) would fail. An address that is
+        /// malformed is an error either way. The follow is on the
         /// books meanwhile, its health reads
         /// [`Health::Lost`](super::Health::Lost) with the reason, and it
         /// fetches the repo once it is connected, so nothing written before
@@ -652,6 +660,25 @@ mod websocket {
             opened
         }
 
+        /// The request to open with, and the host and port to open it at. An
+        /// address this refuses is malformed, and no wait mends it.
+        fn asked(&self) -> Result<(Request, String, u16), SourceError> {
+            let failed = |reason: &str| SourceError::Connect {
+                url: self.url.clone(),
+                reason: reason.to_owned(),
+            };
+            let request = self
+                .full_url()
+                .into_client_request()
+                .map_err(|error| failed(&error.to_string()))?;
+            if !matches!(request.uri().scheme_str(), Some("ws" | "wss")) {
+                return Err(failed("the address is not a ws:// or wss:// one"));
+            }
+            let (host, port) = host_port(request.uri())
+                .ok_or_else(|| failed("the address names no host or port"))?;
+            Ok((request, host, port))
+        }
+
         async fn open_socket(&mut self) -> Result<(), SourceError> {
             let config = WebSocketConfig::default()
                 .max_message_size(Some(self.max_frame))
@@ -660,12 +687,7 @@ mod websocket {
                 url: self.url.clone(),
                 reason,
             };
-            let request = self
-                .full_url()
-                .into_client_request()
-                .map_err(|error| failed(error.to_string()))?;
-            let (host, port) = host_port(request.uri())
-                .ok_or_else(|| failed("the address names no host or port".to_owned()))?;
+            let (request, host, port) = self.asked()?;
             // the dial is taken out first: a borrow of the source, which
             // holds a socket that is not Sync, cannot cross an await
             let opening = match self.dial.clone() {
@@ -814,6 +836,7 @@ mod websocket {
             Box::pin(async move {
                 self.closed = false;
                 self.attempt = 0;
+                self.asked()?;
                 match self.connect().await {
                     Err(error) if self.keep_trying => {
                         log::warn!("{error}; trying again until it is there");

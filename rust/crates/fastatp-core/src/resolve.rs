@@ -696,7 +696,8 @@ fn firehose_where(endpoint: &str, did: &str, plain_http: impl Fn(&str) -> bool) 
     let port = &origin[host.len()..];
     if !port.is_empty() {
         let digits = port.strip_prefix(':')?;
-        if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        // digits alone: a parse to a number would take a `+` too
+        if !digits.bytes().all(|b| b.is_ascii_digit()) || digits.parse::<u16>().ok()? == 0 {
             return None;
         }
     }
@@ -750,6 +751,9 @@ mod tests {
             "ftp://a.example",
             "a.example",
             "http://",
+            "http://a.example:99999",
+            "http://a.example:0",
+            "http://a.example:",
         ] {
             assert_eq!(at(crooked, true), None, "{crooked}");
         }

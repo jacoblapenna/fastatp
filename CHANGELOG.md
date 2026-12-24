@@ -100,7 +100,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   machines can start in any order. Until now a first try that failed ended
   the follow, except for a device the app delegates to, so the reader of a
   private repo had to write its own loop. `follow_health` says how it
-  stands, and `unfollow` ends the tries.
+  stands, and `unfollow` ends the tries. Python's `follow` now refuses more
+  than one of `served_at`, `firehose_url` and `source`; it used to ignore
+  the URL beside a source.
 - `Repo.allow_only([...])` (Rust `Repo::allow_only`): say which record types
   may go in a repo, and a write or an import of any other raises
   `RecordTypeNotAllowed` (Rust `RepoError::NotAllowed`) with nothing

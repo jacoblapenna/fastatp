@@ -2877,7 +2877,8 @@ async fn unfollowing_ends_the_wait_for_a_producer() {
     let app = app().await;
     let source = WebSocketSource::at(&origin, &did).unwrap();
     app.follow(&did, source.keep_trying()).await.unwrap();
-    // less than the wait before a try
+    tokio::time::sleep(Duration::from_millis(50)).await; // it is waiting by now
+                                                         // less than the wait before a try
     tokio::time::timeout(Duration::from_millis(500), app.unfollow(&did))
         .await
         .expect("the wait ended");
@@ -2887,4 +2888,10 @@ async fn unfollowing_ends_the_wait_for_a_producer() {
         let refused = WebSocketSource::at(bad, &did);
         assert!(matches!(refused, Err(SourceError::Connect { .. })), "{bad}");
     }
+    // no wait makes a malformed address a good one
+    for bad in ["nonsense", "http://a.example/x", "ws://a.example:99999/x"] {
+        let source = WebSocketSource::new(bad).keep_trying();
+        assert!(app.follow(&did, source).await.is_err(), "{bad}");
+    }
+    assert!(app.following().is_empty());
 }
