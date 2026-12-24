@@ -1118,8 +1118,8 @@ DESCRIPTIONS = {
         "it offers, its features, and how it stands beside the Python package."
     ),
     "/readme/": (
-        "What FastATP does, how it compares with MCP and A2A and when they fit better, "
-        "how to install it, and a five-minute example that signs a record and verifies it."
+        "What FastATP is in plain words, the shapes you can build with it, how to install "
+        "it, a signed record verified elsewhere, and what to know before you use it."
     ),
     "/docs/features/": (
         "What FastATP is, how to install it on each platform, and everything the library "
