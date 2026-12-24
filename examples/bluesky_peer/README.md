@@ -10,12 +10,13 @@ I host my own account on a sturdier version of this small example:
 This is enough to get a post up and no more, in
 [one Rust file](../../rust/crates/fastatp/examples/bluesky_peer.rs).
 
-![your laptop signs a post with its own key and sends it over a private link to the hub on your always-on box; the hub checks that the laptop is one of your devices and passes the post on to the public peer on the same box, which signs it with the account's key and publishes it; a relay reads it through an https tunnel and bsky.app shows it](how-a-post-travels.svg)
+![your laptop signs a post with its own key and sends it over a private link to the private hub on your always-on box; the hub, which has a key of its own, checks that the laptop is one of your devices and passes the post on to the public peer on the same box, which signs it with the account's key and publishes it; a relay reads it through an https tunnel and bsky.app shows it](how-a-post-travels.svg)
 
 Three programs, each with its own key and its own small repo:
 
 - **The public peer** is your account. Its repo is the one Bluesky reads.
-- **The hub** runs beside it and is private. Its repo names your devices.
+- **The hub** runs beside it and is private. Its repo names your devices, signed
+  with the hub's own key. That key cannot post.
 - **A device** is where you write, such as your laptop.
 
 The laptop signs a post and sends the hub the proof. The hub passes it on if the
@@ -49,7 +50,7 @@ The order matters in one place. **A relay hears what a new host writes from the
 moment it connects, and not what the host wrote before.** So the relay comes
 before the profile and the first post.
 
-### 1. Make the three keys
+### 1. Make the three identities
 
 ```bash
 bluesky_peer init --state ~/bluesky/public --domain alice.example.com   # BOX
