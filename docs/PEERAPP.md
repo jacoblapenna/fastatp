@@ -619,6 +619,10 @@ expires without being deleted ends its follow at the next change to the
 delegations, not at the moment it expires; `speaks_for` refuses it from
 that moment.
 
+The Pi and the phone can start in either order. A device that cannot be
+reached is tried again for as long as its delegation lives: after a second,
+then after waits that double up to about a minute.
+
 A delegation can also say where its device's repo is served: `served_at`,
 an origin such as `http://100.64.0.5:8000` (Rust
 `Delegation::new(..).served_at(..)`). When it does, the app follows the
