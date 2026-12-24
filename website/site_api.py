@@ -321,6 +321,11 @@ def pages(root: Path, rust: str | None = None) -> tuple[list[ApiPage], str]:
         "defines them. Import each one from the top: `from fastatp import Peer`.",
         "",
     ]
+    index += [
+        "The record types FastATP ships, with their fields and lexicons, are on",
+        "[a page of their own](../lexicons.md).",
+        "",
+    ]
     for module in sorted(by_module):
         index += [f"## `{module}`", ""]
         for page in by_module[module]:

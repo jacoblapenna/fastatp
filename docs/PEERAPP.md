@@ -27,7 +27,8 @@ The line, stated as a rule the framework must not cross:
 - The one shipped app-ish namespace, `com.fastatp.auth.*` (Capability /
   Revocation), is the exception because it is **infrastructure** — the authz
   plane itself. The workload pattern is a *use case*, not
-  infrastructure, so it is not shipped.
+  infrastructure, so it is not shipped. Its record types, field by field, are
+  at [fastatp.com/docs/lexicons](https://fastatp.com/docs/lexicons/).
 
 What ships is **`PeerApp`**: a FastAPI-shaped framework that dispatches *any*
 user-defined `Lexicon` to a handler, and gives handlers ergonomic access to the

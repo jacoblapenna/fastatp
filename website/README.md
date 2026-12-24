@@ -86,6 +86,10 @@ uv run python website/build.py --serve   # and serves it on :8000
   on, which `fastatp` does not export. The first page lists every handler
   (a method named `on_...`), since nothing fails when one is never
   registered, and so does `llms.txt`.
+- `site_lexicons.py` writes `/docs/lexicons/`, the page of the record types
+  FastATP ships. The fields and the JSON come from `to_lexicon_json()`;
+  what a field means is written in its `WORDS`, and a type or field
+  without words, or words for one that is gone, fails the build.
 - The `fastatp` crate's reference is rustdoc's own, carried whole to
   `/api/rust/` from `rust/target/doc`, and the Python reference's first
   page points at it. Each of its pages that shows something (one that

@@ -33,6 +33,7 @@ from markdown_it.token import Token
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import site_api  # beside this file, not an installed package
+import site_lexicons
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import set_version  # the repo's own script, which knows where the version is
@@ -82,6 +83,8 @@ DOCS = (
     ("Decisions", "/decisions/"),
     ("Changelog", "/changelog/"),
 )
+# The page of FastATP's own record types, which site_lexicons writes.
+LEXICONS = "/docs/lexicons/"
 # Pages the docs page lists and the menu does not: looked for by few, and
 # by name.
 DOCS_MORE = ("/contributing/", "/security/", "/code-of-conduct/")
@@ -745,7 +748,9 @@ def docs_index(pages: list[Page]) -> Page:
     guides = [by_url[url] for url in GUIDES if url in by_url]
     if guides:
         lines += ["", "## Guides", ""] + [row(p) for p in guides]
-    notes = [p for p in pages if p.url.startswith(DOCS_URL) and p.url not in GUIDES]
+    lines += ["", "## Reference", "", row(by_url[LEXICONS])]
+    apart = (*GUIDES, LEXICONS)
+    notes = [p for p in pages if p.url.startswith(DOCS_URL) and p.url not in apart]
     if notes:
         lines += ["", "## Design notes", ""] + [row(p) for p in notes]
     more = [by_url[url] for url in DOCS_MORE if url in by_url]
@@ -865,6 +870,21 @@ def api_pages(where: dict[str, str]) -> list[Page]:
         raise BuildError("two public names share an API page address")
     where.update({p.src: p.url for p in made if p.src})
     return made
+
+
+def lexicons_page(where: dict[str, str]) -> Page:
+    """The page of FastATP's own record types, added to `where` like the API's."""
+    if LEXICONS in where.values():
+        raise BuildError(f"a file in docs/ and the record types both want {LEXICONS}: rename it")
+    where[site_lexicons.SRC] = LEXICONS
+    return Page(
+        LEXICONS,
+        site_lexicons.TITLE,
+        site_lexicons.DESCRIPTION,
+        site_lexicons.markdown(ROOT),
+        src=site_lexicons.SRC,
+        generated=True,
+    )
 
 
 # The picture Slack, LinkedIn and the rest show under a shared link. They
@@ -1361,6 +1381,7 @@ def build(
     watched = {f"tutorials/{g.name}.md": g.name for g in series if g.name}
     next(p for p in pages if p.url == "/decisions/").markdown += decision_list()
     pages += api_pages(where)
+    pages.append(lexicons_page(where))
     where[RESOURCES] = "/resources/"
     where[DOCS_PAGE] = DOCS_URL
 
