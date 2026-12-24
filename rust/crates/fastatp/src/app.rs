@@ -271,10 +271,24 @@ pub enum AppError {
     /// may still be written.
     #[error("no reply came in {0:?}; nothing was cancelled on the peer")]
     CallTimedOut(Duration),
-    /// A proof could not be pushed: the host could not be reached, or it
-    /// answered that it did not take it.
-    #[error("the proof was not taken: {0}")]
+    /// A proof could not be pushed: the host could not be reached, or did
+    /// not answer. One that answered no is
+    /// [`PushRefused`](Self::PushRefused).
+    #[error("the proof was not pushed: {0}")]
     PushFailed(String),
+    /// The host a proof was pushed to answered that it did not take it.
+    /// An app's own intake answers 503 when it has no room, and the same
+    /// proof may be pushed again; its 400 and 403 are a no to this proof.
+    #[error("the proof was not taken: the host answered {status}{}", said(.reason))]
+    PushRefused {
+        /// The HTTP status it answered.
+        status: u16,
+        /// What it said, as text: the first 4 KiB of the body, and empty
+        /// if it said nothing. These are the host's own words, unsigned,
+        /// for a person or a log. The error's message escapes the control
+        /// characters in them; this field does not.
+        reason: String,
+    },
     /// The DID document of a producer followed by its DID alone could not
     /// be had.
     #[error("{did}'s DID document: {error}")]
@@ -294,6 +308,23 @@ pub enum AppError {
          on a host not in plain_http_hosts): give its firehose"
     )]
     NoRepoHost(String),
+}
+
+/// The end of [`AppError::PushRefused`]'s message: the host's words, with
+/// its control characters escaped, so none reaches a terminal.
+fn said(reason: &str) -> String {
+    let mut said = String::new();
+    for c in reason.trim().chars() {
+        if said.is_empty() {
+            said.push_str(": ");
+        }
+        if c.is_control() {
+            said.extend(c.escape_default());
+        } else {
+            said.push(c);
+        }
+    }
+    said
 }
 
 /// Why a pushed proof was not taken in.
@@ -2952,11 +2983,15 @@ impl PeerApp {
     }
 }
 
+/// The most of a refusal's body that [`push_proof`] keeps.
+const REASON_BYTES: usize = 4096;
+
 /// Push one record proof ([`Repo::prove`](crate::repo::Repo::prove)) to
 /// the app at `url`, its [`PUSH_INTAKE_PATH`]. It is the one thing a peer
 /// that hosts nothing sends: the proof stands on its own, and whoever
 /// takes it verifies it against the signer's DID. No redirect is
-/// followed.
+/// followed. A host that does not take it is
+/// [`AppError::PushRefused`], with the status and the reason it gave.
 pub async fn push_proof(url: &str, proof: &[u8]) -> Result<(), AppError> {
     let failed = |error: reqwest::Error| AppError::PushFailed(error.without_url().to_string());
     let client = crate::http_client::Client::build(|builder| {
@@ -2965,7 +3000,7 @@ pub async fn push_proof(url: &str, proof: &[u8]) -> Result<(), AppError> {
             .timeout(Duration::from_secs(10))
     })
     .map_err(AppError::PushFailed)?;
-    let answer = client
+    let mut answer = client
         .to(url)
         .map_err(AppError::PushFailed)?
         .post(url)
@@ -2975,10 +3010,19 @@ pub async fn push_proof(url: &str, proof: &[u8]) -> Result<(), AppError> {
         .await
         .map_err(failed)?;
     if !answer.status().is_success() {
-        return Err(AppError::PushFailed(format!(
-            "the host answered {}",
-            answer.status().as_u16()
-        )));
+        // what was read before the body ended, broke off or ran long
+        let mut body = Vec::new();
+        while let Ok(Some(chunk)) = answer.chunk().await {
+            body.extend_from_slice(&chunk);
+            if body.len() >= REASON_BYTES {
+                body.truncate(REASON_BYTES);
+                break;
+            }
+        }
+        return Err(AppError::PushRefused {
+            status: answer.status().as_u16(),
+            reason: String::from_utf8_lossy(&body).into_owned(),
+        });
     }
     Ok(())
 }

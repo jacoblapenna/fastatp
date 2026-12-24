@@ -2652,7 +2652,8 @@ async def push_proof(url: str, proof: bytes, *, timeout: float = 10.0) -> None:
 
     The zero-infrastructure requester's one outbound write — a documentless
     ``did:key`` peer can post a signed want ad to a public board with just this
-    (no hosted firehose). Raises on a non-2xx response.
+    (no hosted firehose). A non-2xx answer raises ``httpx.HTTPStatusError``;
+    its ``response`` has the ``status_code`` and, in ``text``, the host's reason.
     """
     import httpx
 

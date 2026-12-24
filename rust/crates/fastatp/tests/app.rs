@@ -1358,13 +1358,108 @@ mod calling {
         push_proof(&url, &proof).await.unwrap();
         assert_eq!(next(&mut notes).await.issuer_did, poster.did());
 
-        // a host that does not take it says so
-        let refused = push_proof(&url, b"not a proof").await;
-        assert!(matches!(refused, Err(AppError::PushFailed(why)) if why.contains("400")));
+        // a host that does not take it says so, and why
+        match push_proof(&url, b"not a proof").await {
+            Err(AppError::PushRefused { status, reason }) => {
+                assert_eq!(status, 400);
+                assert!(!reason.is_empty());
+            }
+            other => panic!("not a refusal: {other:?}"),
+        }
 
         serving.stop().await;
         board.close().await;
         poster.close().await;
+    }
+
+    #[cfg(feature = "axum")]
+    #[tokio::test]
+    async fn a_refused_push_carries_the_hosts_status_and_words() {
+        use axum::{http::StatusCode, routing::post, Router};
+        use fastatp::app::push_proof;
+
+        let long = "x".repeat(10_000);
+        let hub = Router::new()
+            .route(
+                "/no",
+                post(|| async { (StatusCode::FORBIDDEN, "not one of this hub's devices\n") }),
+            )
+            .route(
+                "/silent",
+                post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+            )
+            .route(
+                "/long",
+                post(move || async move { (StatusCode::FORBIDDEN, long) }),
+            )
+            .route(
+                "/bytes",
+                post(|| async { (StatusCode::CONFLICT, b"\x1b[2Jgone\xff".to_vec()) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(listener, hub).await.unwrap() });
+        let refused = |path: &'static str| {
+            let url = format!("{at}{path}");
+            async move {
+                let error = push_proof(&url, b"proof").await.unwrap_err();
+                let message = error.to_string();
+                match error {
+                    AppError::PushRefused { status, reason } => (status, reason, message),
+                    other => panic!("not a refusal: {other:?}"),
+                }
+            }
+        };
+
+        let (status, reason, message) = refused("/no").await;
+        assert_eq!(
+            (status, reason.as_str()),
+            (403, "not one of this hub's devices\n")
+        );
+        assert_eq!(
+            message,
+            "the proof was not taken: the host answered 403: not one of this hub's devices"
+        );
+
+        let (status, reason, message) = refused("/silent").await;
+        assert_eq!((status, reason.as_str()), (503, ""));
+        assert_eq!(message, "the proof was not taken: the host answered 503");
+
+        // a host cannot make a caller hold more than a little of it
+        assert_eq!(refused("/long").await.1.len(), 4096);
+
+        // nor write to the terminal its message is printed on
+        let (status, reason, message) = refused("/bytes").await;
+        assert_eq!((status, reason.as_str()), (409, "\u{1b}[2Jgone\u{fffd}"));
+        assert!(!message.contains('\u{1b}'), "{message:?}");
+
+        // what arrived before the answer broke off is kept: this host
+        // promises 100 bytes, sends 12 and hangs up
+        let broken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", broken.local_addr().unwrap());
+        let host = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = broken.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\nproof") {
+                assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+            }
+            let answer = b"HTTP/1.1 403 Forbidden\r\ncontent-length: 100\r\n\r\nnot a device";
+            socket.write_all(answer).await.unwrap();
+        });
+        match push_proof(&url, b"proof").await {
+            Err(AppError::PushRefused { status, reason }) => {
+                assert_eq!((status, reason.as_str()), (403, "not a device"));
+            }
+            other => panic!("not a refusal: {other:?}"),
+        }
+        host.await.unwrap();
+
+        // a host that is not there refused nothing
+        serving.abort();
+        let _ = serving.await;
+        let gone = push_proof(&format!("{at}/no"), b"proof").await;
+        assert!(matches!(gone, Err(AppError::PushFailed(_))), "{gone:?}");
     }
 }
 
