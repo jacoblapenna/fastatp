@@ -30,12 +30,18 @@ class PostRef(BaseModel):
     uri: AtUri
     cid: Cid
 
+    def plain(self) -> dict[str, str]:
+        return {"uri": self.uri, "cid": self.cid}
+
 
 class Thread(BaseModel):
     """Where a reply stands: the post that began it all, and the one it answers."""
 
     root: PostRef
     parent: PostRef
+
+    def plain(self) -> dict[str, Any]:
+        return {"root": self.root.plain(), "parent": self.parent.plain()}
 
 
 class Post(Lexicon):
@@ -110,7 +116,7 @@ def answer_to(uri: str, cid: str, answered: Post) -> dict[str, Any]:
     """The ``reply`` of a post that answers ``answered``. The conversation it
     joins is the one that post says it is in, or the one it began."""
     parent = {"uri": uri, "cid": cid}
-    root = answered.reply.root.model_dump() if answered.reply else parent
+    root = answered.reply.root.plain() if answered.reply else parent
     return {"root": root, "parent": parent}
 
 
@@ -134,8 +140,9 @@ def links(text: str) -> list[dict[str, Any]]:
 def _without_the_sentence(uri: str) -> str:
     """``uri`` less the punctuation after it. A closing bracket stays when the
     address opened it, as some of Wikipedia's do."""
-    while uri[-1] in ".,;:!?'\">\u2026\u2019\u201d" or (
-        uri[-1] == ")" and uri.count(")") > uri.count("(")
+    opened_by = {")": "(", "]": "[", "}": "{"}
+    while (end := uri[-1]) in ".,;:!?'\">\u2026\u2019\u201d" or (
+        end in opened_by and uri.count(end) > uri.count(opened_by[end])
     ):
         uri = uri[:-1]
     return uri

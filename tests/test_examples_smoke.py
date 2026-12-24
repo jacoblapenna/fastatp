@@ -244,6 +244,7 @@ def _stored_head(state, did: str) -> str:
     return head.cid.encode()
 
 
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="the peer is told with SIGHUP")
 def test_peer_serves_the_repo(tmp_path):
     """peer.py is a long-running server: start it, read the repo head over
     the sync API, have it publish a profile, stop it."""

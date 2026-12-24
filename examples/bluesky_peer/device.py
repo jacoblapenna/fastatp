@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import re
 import sys
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -98,9 +99,13 @@ async def read_post(address: str, resolver=None) -> tuple[str, str, records.Post
     did = who if who.startswith("did:") else await HandleResolver(resolver).resolve(who)
     document = await resolver(did)
     services = document.service if document else []
-    host = next((s.service_endpoint for s in services if s.id.endswith("#atproto_pds")), None)
+    named = ("#atproto_pds", f"{did}#atproto_pds")
+    host = next((s.service_endpoint for s in services if s.id in named), None)
     if host is None:
         raise ValueError(f"{did} names no host for its repo")
+    at = urlsplit(host)
+    if at.scheme != "https" and at.hostname not in ("127.0.0.1", "::1", "localhost"):
+        raise ValueError(f"{did} serves its repo at {host}, which is not https")
     async with httpx.AsyncClient(timeout=10) as client:
         answer = await client.get(
             f"{host.rstrip('/')}/xrpc/com.atproto.sync.getRecord",

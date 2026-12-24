@@ -130,8 +130,8 @@ Write `profile.json`. The bio and the picture are optional:
 ```
 
 A picture you publish is public as it is, and a phone's photo can say where it
-was taken. Strip that first (`exiftool -all= me.jpg`). The peer refuses one
-that still has it.
+was taken. Strip that first (`exiftool -all= me.jpg`). The peer refuses a
+picture that shows the usual signs of it, but do not lean on that.
 
 The peer is running, so tell it to publish, in a second terminal:
 
@@ -152,7 +152,8 @@ nothing here to log in to.
 python device.py --state ./laptop init       # LAPTOP
 ```
 
-It prints the laptop's DID, which is not a secret. Start the peer again with it:
+It prints the laptop's DID, which is not a secret. Stop
+the peer on the box, and start it again with one more argument:
 
 ```bash
 python peer.py --domain alice.example.com --state ./state --profile profile.json \

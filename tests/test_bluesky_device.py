@@ -2,6 +2,7 @@
 reads the public firehose, and nothing else pushed to the peer does."""
 
 import asyncio
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -121,6 +122,17 @@ async def test_a_reply_names_what_it_answers_and_the_conversation(up):
     assert up.held(third)["reply"] == deeper
 
 
+async def test_a_post_is_not_read_in_the_clear_from_another_machine(up):
+    async def resolver(did):
+        document = up.document.model_copy(deep=True)
+        there = Service.model_construct(id="#atproto_pds", service_endpoint="http://pds.example")
+        document.service = [there]
+        return document
+
+    with pytest.raises(ValueError, match="not https"):
+        await read_post(f"at://{up.document.id}/{POST}/{generate_tid()}", resolver)
+
+
 async def test_a_stranger_is_refused_and_so_is_a_device_that_was_removed(up):
     stranger = await up.device("stranger")
     with pytest.raises(httpx.HTTPStatusError) as no:
@@ -198,6 +210,13 @@ async def test_a_device_may_ask_for_a_plain_post_and_nothing_else(up):
         (POST, generate_tid(), lying),
         (POST, generate_tid(), {**honest, "labels": {"$type": "com.example.labels"}}),
     ]
+    # a field nobody reads, inside the reply, where a reader may not look
+    ref = {"uri": f"at://{repo.did}/{POST}/{generate_tid()}", "cid": str(repo.commit_cid)}
+    for reply in (
+        {"root": ref, "parent": ref, "more": "x"},
+        {"root": {**ref, "more": "x"}, "parent": ref},
+    ):
+        asked.append((POST, generate_tid(), records.post("hidden", reply=reply)))
     head = up.server.repo.rev
     for collection, rkey, record in asked:
         await repo.put_record(collection, rkey, record)
@@ -247,6 +266,10 @@ async def test_the_profile_is_what_the_file_says(up):
         ),
         ("héllo 🦆 https://example.com/é", ["https://example.com/é"]),
         ("xhttps://example.com https://", []),
+        (
+            "[https://example.com] {https://b.example/a[1]}",
+            ["https://example.com", "https://b.example/a[1]"],
+        ),
     ],
 )
 def test_links_are_marked_by_their_bytes(text, marked):
@@ -255,3 +278,15 @@ def test_links_are_marked_by_their_bytes(text, marked):
     for facet, uri in zip(facets, marked, strict=True):
         at = facet["index"]
         assert text.encode()[at["byteStart"] : at["byteEnd"]].decode() == uri
+
+
+def test_a_restore_does_not_keep_the_ledger_of_the_repo_it_replaces(tmp_path):
+    backup, state = tmp_path / "backup", tmp_path / "state"
+    for folder in (backup, state):
+        folder.mkdir()
+        (folder / "identity.json").write_text("{}")
+    (state / "devices.sqlite").write_bytes(b"another repo's")
+    script = REPO_ROOT / "examples/hygiene/restore.py"
+    told = [sys.executable, script, "--backup", backup, "--state", state, "--force"]
+    subprocess.run(told, check=True, capture_output=True, timeout=60)
+    assert not (state / "devices.sqlite").exists()

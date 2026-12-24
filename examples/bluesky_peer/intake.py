@@ -81,9 +81,11 @@ class Intake:
             post.text,
             created_at=record["createdAt"],
             langs=record.get("langs"),
-            reply=record.get("reply"),
+            reply=post.reply.plain() if post.reply else None,
         )
-        if not post.text.strip() or record != plain:
+        # and the hash is of what the device signed, so what is published is that
+        same = record == plain and post.cid() == asked.record_cid
+        if not post.text.strip() or not same:
             raise Refused("a device's post is text, its links, and what it answers")
         async with self.lock:
             known = self._known(rkey)

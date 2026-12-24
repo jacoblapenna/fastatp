@@ -69,6 +69,10 @@ async def main() -> None:
         if (backup / name).exists():
             shutil.copy2(backup / name, state / name)
             print(f"restored {name}")
+        elif name == "devices.sqlite" and (state / name).exists():
+            # it tells of the posts of the repo that was here, not of this one
+            (state / name).unlink()
+            print(f"removed {name}: the backup has none")
     # stale WAL/SHM sidecars from a previous occupant would shadow the
     # restored databases; the snapshot is self-contained, so drop them
     for stale in (*state.glob("*.sqlite-wal"), *state.glob("*.sqlite-shm")):

@@ -43,6 +43,7 @@ from fastatp import IdentityDocuments, PeerServer, WriteOp
 from fastatp.authz import Delegation
 from fastatp.exceptions import IdentityError
 from fastatp.identity import Identity
+from fastatp.lex.types import validate_did, validate_record_key
 from fastatp.repo.blobs import SqliteBlobStore
 
 try:
@@ -117,7 +118,7 @@ async def delegate(server: PeerServer, devices: dict[str, str]) -> None:
     nobody else. The record is the permission: there is no list beside it."""
     me = server.repo.did
     held = {
-        name: server.repo.get_record(Delegation.nsid, name)["subject"]
+        name: (server.repo.get_record(Delegation.nsid, name) or {}).get("subject")
         for name, _ in server.repo.list_records(Delegation.nsid)
     }
     for name in held.keys() - devices.keys():
@@ -129,8 +130,9 @@ async def delegate(server: PeerServer, devices: dict[str, str]) -> None:
             print(f"{name} is a device: {did}")
 
 
-# what a camera leaves in a picture, which can say where it was taken
-CAMERA_NOTES = (b"Exif\x00\x00", b"eXIf", b"http://ns.adobe.com/xap/")
+# the usual signs of what a camera or an editor writes in a picture, which can
+# say where it was taken. It catches a forgotten photo; stripping it is yours
+CAMERA_NOTES = (b"Exif\x00\x00", b"eXIf", b"http://ns.adobe.com/xap/", b"Photoshop 3.0\x00")
 
 
 async def publish_profile(server: PeerServer, file: Path) -> bool:
@@ -162,7 +164,12 @@ async def publish_profile(server: PeerServer, file: Path) -> bool:
 
 def a_device(given: str) -> tuple[str, str]:
     name, _, did = given.partition("=")
-    if not name or not did.startswith("did:key:"):
+    try:
+        validate_record_key(name)  # the delegation is kept under it
+        validate_did(did)
+    except ValueError as why:
+        raise argparse.ArgumentTypeError(f"a device is NAME=did:key:... ({why})") from None
+    if not did.startswith("did:key:"):
         raise argparse.ArgumentTypeError("a device is NAME=did:key:...")
     return name, did
 
@@ -190,6 +197,10 @@ async def main() -> None:
     )
     ap.add_argument("--profile", type=Path, help="the profile to publish on SIGHUP (JSON)")
     args = ap.parse_args()
+    if args.device and args.intake_port == args.port:
+        ap.error("--intake-port must not be --port: the tunnel reaches that one")
+    if args.profile and not hasattr(signal, "SIGHUP"):
+        ap.error("--profile is published on SIGHUP, which this system does not have")
 
     identity, server = await build_server(args.domain, args.state, pds=args.pds)
     await delegate(server, dict(args.device))
@@ -202,9 +213,12 @@ async def main() -> None:
         config = uvicorn.Config(intake.app, port=args.intake_port, lifespan="off")
         serving.append(uvicorn.Server(config).serve())
 
+    one_at_a_time = asyncio.Lock()
+
     async def show() -> None:
         try:
-            changed = await publish_profile(server, args.profile)
+            async with one_at_a_time:
+                changed = await publish_profile(server, args.profile)
             print("the profile is published" if changed else "the profile is as it was", flush=True)
         except (OSError, KeyError, ValueError) as why:
             print(f"the profile is left as it was: {why!r}", flush=True)
