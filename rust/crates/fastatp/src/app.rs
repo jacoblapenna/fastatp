@@ -140,10 +140,8 @@ impl Envelope {
     /// the request it answers. The app assumes nothing else of a record's
     /// shape.
     pub fn context_id(&self) -> Option<&str> {
-        let named = self.record.get("context_id");
-        named
-            .or_else(|| self.record.get("contextId"))
-            .and_then(Value::as_str)
+        let named = |field| self.record.get(field).and_then(Value::as_str);
+        named("context_id").or_else(|| named("contextId"))
     }
 }
 

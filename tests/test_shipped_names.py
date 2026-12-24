@@ -57,29 +57,72 @@ def test_the_scan_reads_the_whole_authority():
     assert NAME.search("from fastatp.authz import x") is None
 
 
-def test_every_field_is_spelled_as_atproto_spells_one():
+DID = "did:web:bob.example"
+TIME = "2030-01-01T00:00:00Z"
+CID = "bafyreigihryyhwr2r3feeddnhbasneg5sjvtonlsjm2cq5vdzp3pfebmta"
+# every field of every record, as it is spelled in one
+RECORDS = {
+    Capability: {
+        "subject": DID,
+        "actions": ["subscribe"],
+        "expiresAt": TIME,
+        "note": "a reader",
+        "wgPublicKey": "key",
+    },
+    Revocation: {
+        "subject": DID,
+        "capabilityRkey": "3mz23jmkvekiw",
+        "capabilityCid": CID,
+        "revokedAt": TIME,
+        "reason": "revoked",
+    },
+    Delegation: {
+        "subject": DID,
+        "issuer": DID,
+        "expiresAt": TIME,
+        "scope": "reserved",
+        "note": "a phone",
+        "servedAt": "https://bob.example",
+    },
+    Attestation: {
+        "contextId": "request-1",
+        "ephemeralDid": DID,
+        "wgPublicKey": "key",
+        "endpoint": "wg://host",
+        "expiresAt": TIME,
+    },
+}
+RENAMED = [
+    (record, name, field.alias)
+    for record in RECORDS
+    for name, field in record.model_fields.items()
+    if field.alias != name
+]
+
+
+@pytest.mark.parametrize("record", RECORDS)
+def test_every_field_is_spelled_as_atproto_spells_one(record):
     """In the record, that is. The lexicon's own words may not name a field
     by the name it has in Python either: they are published with it."""
-    for record in (Capability, Delegation, Attestation, Revocation):
-        main = record.to_lexicon_json()["defs"]["main"]
-        for name in main["record"]["properties"]:
-            assert re.fullmatch(r"[a-z][a-zA-Z0-9]*", name), f"{record.nsid}: {name}"
-        for field in record.model_fields:
-            assert "_" not in field or field not in main["description"], f"{record.nsid}: {field}"
+    main = record.to_lexicon_json()["defs"]["main"]
+    assert set(main["record"]["properties"]) == set(RECORDS[record])
+    for field in record.model_fields:
+        assert "_" not in field or field not in main["description"], field
+    whole = {"$type": record.nsid, **RECORDS[record]}
+    assert record.from_json_dict(whole).to_json_dict() == whole
 
 
-@pytest.mark.parametrize(
-    ("record", "fields"),
-    [
-        (Capability, {"subject": "did:web:bob.example", "actions": ["subscribe"]}),
-        (Delegation, {"subject": "did:web:bob.example", "issuer": "did:web:hub.example"}),
-    ],
-)
-def test_a_record_with_a_field_spelled_the_old_way_is_refused(record, fields):
+@pytest.mark.parametrize(("record", "old", "new"), RENAMED)
+def test_a_record_with_a_field_spelled_the_old_way_is_refused(record, old, new):
     """Read without it, a grant that ends would be one that never does. Rust
     refuses the same ones (``a_field_spelled_the_old_way_is_refused``)."""
-    ends = "2030-01-01T00:00:00Z"
-    assert record.from_json_dict({**fields, "expiresAt": ends}).expires_at == ends
-    with pytest.raises(LexiconValidationError, match="expiresAt"):
-        record.from_json_dict({**fields, "expires_at": ends})
-    assert record(**fields, expires_at=ends).to_json_dict()["expiresAt"] == ends
+    fields = RECORDS[record]
+    with pytest.raises(LexiconValidationError, match=new):
+        record.from_json_dict({**fields, old: fields[new]})
+    only_old = {name: value for name, value in fields.items() if name != new}
+    with pytest.raises(LexiconValidationError, match=new):
+        record.from_json_dict({**only_old, old: fields[new]})
+
+
+def test_every_renamed_field_is_tried():
+    assert len(RENAMED) == 11

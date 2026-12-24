@@ -1108,6 +1108,29 @@ fn a_field_spelled_the_old_way_is_refused() {
     for old in ["expires_at", "served_at"] {
         assert_eq!(Delegation::from_value(&with(vouch(), old, ends())), None);
     }
+
+    let ended = Revocation {
+        subject: BOB_WEB.into(),
+        capability_rkey: "3mz23jmkvekiw".into(),
+        capability_cid: "bafyexample".into(),
+        revoked_at: "2030-01-01T00:00:00Z".into(),
+        reason: None,
+    };
+    assert_eq!(
+        Revocation::from_value(&ended.to_value()),
+        Some(ended.clone())
+    );
+    for old in ["capability_rkey", "capability_cid", "revoked_at"] {
+        let record = with(ended.to_value(), old, ends());
+        assert_eq!(Revocation::from_value(&record), None);
+    }
+
+    let channel = Attestation::new("one", did_key(), KEY_A, "2030-01-01T00:00:00Z", None).unwrap();
+    assert!(Attestation::from_value(&channel.to_value()).is_some());
+    for old in ["context_id", "ephemeral_did", "wg_public_key", "expires_at"] {
+        let record = with(channel.to_value(), old, ends());
+        assert_eq!(Attestation::from_value(&record), None);
+    }
 }
 
 // Python reads the record the same way
