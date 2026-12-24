@@ -35,6 +35,16 @@ body { font-size: 17px; line-height: 1.65; }
 }
 .page pre code { border: 0; padding: 0; background: none; font-size: inherit; }
 
+/* Code in colour. The build marks each part of a block with Pygments' short
+   class names (build.py, `in_colour`); anything not named here is plain. */
+.page pre :is(.k, .kc, .kd, .kn, .kp, .kr, .kt, .ow, .nt) { color: var(--color-code-keyword); }
+.page pre :is(.s, .sa, .sb, .sc, .dl, .s1, .s2, .se, .sh, .si, .sr, .ss, .sx,
+  .m, .mb, .mf, .mh, .mi, .mo, .il) { color: var(--color-code-literal); }
+.page pre :is(.nf, .fm, .nc, .nd, .ne, .nb, .bp, .na) { color: var(--color-code-name); }
+/* `ip link set` is not the shell's own `set`, and the lexer cannot tell */
+.page pre :is(.language-bash, .language-sh) .nb { color: inherit; }
+.page pre :is(.c, .c1, .ch, .cm, .cp, .cs, .sd) { color: var(--color-code-comment); }
+
 /* An example in two languages: a radio button per language, and the block
    of the one that is checked. */
 .page .langs-pair { margin: 0 0 16px; }

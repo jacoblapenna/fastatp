@@ -30,6 +30,10 @@ from pathlib import Path
 from markdown_it import MarkdownIt
 from markdown_it.rules_core import StateCore
 from markdown_it.token import Token
+from pygments import highlight
+from pygments.formatters import HtmlFormatter
+from pygments.lexers import get_lexer_by_name
+from pygments.util import ClassNotFound
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import site_api  # beside this file, not an installed package
@@ -535,13 +539,25 @@ def twin_text(page: Page, pages: dict[str, str], out: Path) -> str:
 
 # An example in both languages: a Python block with a Rust block right under
 # it (scripts/docs_examples.py holds the pair to files that run in CI).
-# The renderer escapes a block's code, so there is no `<` inside one:
-# `[^<]*` ends at the block's own close, and a Python block with no Rust
-# block under it cannot reach on to a pair further down the page.
+# The renderer escapes a block's code, so the only tags inside one are the
+# spans that colour it: CODE ends at the block's own close, and a Python block
+# with no Rust block under it cannot reach on to a pair further down the page.
+CODE = r"(?:[^<]|</?span\b)*"
 PAIR = re.compile(
-    r'<pre><code class="language-python">(?P<python>[^<]*)</code></pre>\n'
-    r'<pre><code class="language-rust">(?P<rust>[^<]*)</code></pre>\n'
+    rf'<pre><code class="language-python">(?P<python>{CODE})</code></pre>\n'
+    rf'<pre><code class="language-rust">(?P<rust>{CODE})</code></pre>\n'
 )
+
+
+def in_colour(code: str, language: str, attrs: str) -> str:
+    """A block's code as HTML, each part in a span that site.css colours.
+    Empty for a language Pygments does not know, or none: the renderer then
+    escapes the code itself and shows it plain."""
+    try:  # `rust,no_run` is rust
+        lexer = get_lexer_by_name(language.partition(",")[0], stripnl=False, ensurenl=False)
+    except ClassNotFound:
+        return ""
+    return highlight(code, lexer, HtmlFormatter(nowrap=True))
 
 
 def language_tabs(body: str, url: str) -> str:
@@ -594,7 +610,7 @@ def new_tabs(body: str) -> str:
 
 def render(page: Page, pages: dict[str, str], out: Path) -> Linker:
     # a docstring is text, never markup: `<did>` in one must show, not vanish
-    md = MarkdownIt("commonmark", {"html": not page.generated})
+    md = MarkdownIt("commonmark", {"html": not page.generated, "highlight": in_colour})
     md.enable(["table", "strikethrough"])
     md.core.ruler.before("text_join", "keep_escaped_brackets", keep_escaped_brackets)
     assert page.src is not None

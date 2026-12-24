@@ -49,6 +49,10 @@
   --color-code-bg: #0c0e10;
   --color-code-text: #dfe3e7;
   --color-code-border: #333a42;
+  --color-code-keyword: #cdb0ff; /* code in colour: these four mean nothing else */
+  --color-code-literal: #93c9ff; /* strings and numbers */
+  --color-code-name: #f5a9cc; /* what is defined here, and what is built in */
+  --color-code-comment: #939ba5;
   --color-backdrop: rgba(6, 7, 8, 0.72);
   --shadow-strong: 0 20px 60px rgba(0, 0, 0, 0.66);
 
@@ -81,6 +85,10 @@
   --color-code-bg: #eceef0;
   --color-code-text: #15181b;
   --color-code-border: #cdd2d8;
+  --color-code-keyword: #6b3bb8;
+  --color-code-literal: #0b5595;
+  --color-code-name: #96276a;
+  --color-code-comment: #58616b;
   --color-backdrop: rgba(244, 245, 246, 0.78);
   --shadow-strong: 0 20px 60px rgba(21, 24, 27, 0.25);
 
