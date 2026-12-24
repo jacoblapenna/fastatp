@@ -72,7 +72,7 @@ struct Post {
 
 /// The account's profile, under the key `self`.
 #[derive(Lexicon)]
-#[lexicon(nsid = "app.bsky.actor.profile")]
+#[lexicon(nsid = "app.bsky.actor.profile", key = "literal:self")]
 struct Profile {
     #[lexicon(rename = "displayName", max_length = 640, max_graphemes = 64)]
     name: String,
