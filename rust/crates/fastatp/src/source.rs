@@ -332,6 +332,8 @@ pub trait FrameSource: Send {
 }
 
 #[cfg(feature = "http")]
+pub(crate) use websocket::backoff;
+#[cfg(feature = "http")]
 pub use websocket::{Connection, WebSocketSource};
 
 #[cfg(feature = "http")]
@@ -461,6 +463,18 @@ mod websocket {
                 .field("connected", &self.socket.is_some())
                 .finish_non_exhaustive()
         }
+    }
+
+    /// How long to wait before try `attempt` (from 0): doubling from a
+    /// second, never more than `longest`, and never quite the same twice so
+    /// that followers of one producer do not all come back at once.
+    pub(crate) fn backoff(attempt: u32, longest: Duration) -> Duration {
+        let doubled = Duration::from_secs(1u64 << attempt.min(16));
+        // jitter needs to differ, not to be unguessable
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |now| now.subsec_nanos());
+        (doubled + Duration::from_millis(u64::from(nanos % 500))).min(longest)
     }
 
     impl WebSocketSource {
@@ -623,17 +637,11 @@ mod websocket {
             Ok(())
         }
 
-        /// How long to wait before the next attempt: doubling, never
-        /// more than the cap, and never quite the same twice so that followers of one
-        /// producer do not all come back at once.
+        /// How long to wait before the next attempt.
         fn backoff(&mut self) -> Duration {
-            let doubled = Duration::from_secs(1u64 << self.attempt.min(16));
+            let wait = backoff(self.attempt, self.max_backoff);
             self.attempt = self.attempt.saturating_add(1);
-            // jitter needs to differ, not to be unguessable
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |now| now.subsec_nanos());
-            (doubled + Duration::from_millis(u64::from(nanos % 500))).min(self.max_backoff)
+            wait
         }
 
         /// One read off the open socket: a frame, the end of the stream,

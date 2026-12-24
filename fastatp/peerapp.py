@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
 import random
 import socket
@@ -672,6 +673,11 @@ def _backoff(attempt: int, max_backoff: float) -> float:
     return min(2.0 ** min(attempt, 16), max_backoff) + random.uniform(0, 0.5)
 
 
+#: the longest wait between two tries at a delegated device that could not be
+#: followed: a :class:`WebSocketFrameSource`'s own, unless told otherwise
+_LONGEST_DELEGATE_WAIT = 64.0
+
+
 def _host_port(url: str) -> tuple[str, int, bool]:
     """The host (an IPv6 address without brackets), the port (from the
     scheme when the address names none) and whether it is TLS."""
@@ -831,11 +837,14 @@ class PeerApp:
         self._attestation_waiters: dict[tuple[str, str], asyncio.Future[Attestation]] = {}
         self._registrations: dict[str, _Registration] = {}
         self._followed: dict[str, tuple[asyncio.Task[None], FrameSource]] = {}
-        # the devices followed because this app delegates to them, and the
-        # task that keeps that so, once follow_delegates started it
         # the follows follow_delegates began, each with the address its
         # delegation named when it began (None: found in its document)
         self._delegated: dict[str, str | None] = {}
+        # the delegated devices not followed yet, each with that address and
+        # the task that tries it until it is
+        self._trying: dict[str, tuple[str | None, asyncio.Task[None]]] = {}
+        # keeps both in step with this app's delegations, once
+        # follow_delegates started it
         self._delegates: asyncio.Task[None] | None = None
         # set when its follow ends, however it ends: what wakes a wait in
         # follow_health_changed whatever the source does on close
@@ -1959,21 +1968,21 @@ class PeerApp:
 
         A device found nowhere is not followed: a ``did:key`` whose
         delegation names no origin, a ``served_at`` that is not an origin,
-        or a document that names no repo host or cannot be read. A device
+        or a document that names no repo host. A device
         that serves no repo pushes its records to the app instead
-        (``enable_push_intake``);
-        a device whose document could not be read is tried again at the
-        next change to the app's delegations. A delegation that expires
+        (``enable_push_intake``). A delegation that expires
         without being deleted ends its follow at the next change too, and
         ``speaks_for``, not the follow, is what decides whether a device's
         request is acted on. A producer the builder followed itself is left
         to the builder.
 
-        Returns after one pass over the delegations there are now: a device
-        that could not be followed in it (its document unread, its host
-        unreachable) is tried again at the next change to the delegations,
-        and why it was not followed is logged. Calling it again does
-        nothing more; ``aclose`` stops it.
+        Returns once each device delegated to now has been tried. One that
+        could not be followed (its document unread, its host unreachable) is
+        tried again on its own, after a second and then after waits that
+        double up to about a minute, for as long as its delegation lives:
+        the app and its devices can start in any order. Why it was not
+        followed is logged, the first time as a warning. Calling this again
+        does nothing more; ``aclose`` stops it.
         """
         if self._closed:
             raise RuntimeError("follow_delegates on a closed PeerApp")
@@ -1981,9 +1990,10 @@ class PeerApp:
             return
         grants = self.server._grants
         since = grants.count
+        first_tries: list[asyncio.Event] = []
         try:
-            await self._follow_delegated_now()
-        except Exception:  # the watch below still starts, and tries again
+            first_tries = await self._mind_delegates()
+        except Exception:  # the watch below still starts, and looks again
             log.exception("following this app's delegates")
         if self._closed or self._delegates is not None:
             return
@@ -1993,90 +2003,124 @@ class PeerApp:
             while True:
                 seen = await grants.changed_from(seen)
                 try:
-                    await self._follow_delegated_now()
-                except Exception:  # one bad pass must not end the watch
+                    await self._mind_delegates()
+                except Exception:  # one bad look must not end the watch
                     log.exception("following this app's delegates")
 
         self._delegates = asyncio.create_task(keep())
+        for tried in first_tries:
+            await tried.wait()
 
-    async def _follow_delegated_now(self) -> None:
-        """Follow the devices delegated now that are not followed, and
-        unfollow those followed for a delegation that is gone."""
-        from fastatp import _core
+    def _delegated_now(self) -> dict[str, str | None]:
+        """Each device a live delegation of this app's names, with where the
+        delegation says it is served."""
         from fastatp.authz.delegation import live_delegations
-        from fastatp.did.document import DIDDocument
 
+        live = live_delegations(self.server.repo, issuer=self.did)
+        return {device: delegation.served_at for device, (_, delegation) in live.items()}
+
+    async def _mind_delegates(self) -> list[asyncio.Event]:
+        """Bring the follows in step with the delegations there are now:
+        unfollow, and stop trying, the devices whose delegation is gone, and
+        start trying those that are not followed. Each event is set once a
+        device started here has been tried once."""
         me = self.did
-        # each delegated device, with where its delegation says it is served
-        live = {
-            device: delegation.served_at
-            for device, (_, delegation) in live_delegations(self.server.repo, issuer=me).items()
-        }
+        live = self._delegated_now()
+        # tries that are over, or whose delegation is gone or moved. Each is
+        # waited for, so none begins a follow after the look at them below
+        for device, (at, tries) in list(self._trying.items()):
+            if tries.done() or device not in live or live[device] != at:
+                await _end(tries)
+                self._trying.pop(device, None)
         # gone, or moved: a follow begun at an address its delegation no
         # longer names is ended, and begun again below at the new one
         gone = [d for d, at in self._delegated.items() if d not in live or live[d] != at]
         for device in sorted(gone):
             del self._delegated[device]
             await self.unfollow(device)
+        first_tries: list[asyncio.Event] = []
+        if self._closed:
+            return first_tries
         for device in sorted(live):
-            if device in self._followed or device == me:
+            if device in self._followed or device in self._trying or device == me:
                 continue
-            served_at = live[device]
-            if served_at is not None:
-                # this app's own record says where: an address of its
-                # operator's choosing, so plain HTTP is taken on any host
-                url = _core.resolve_firehose_at(served_at, device)
-                if url is None:
+            tried = asyncio.Event()
+            task = asyncio.create_task(self._keep_trying(device, live[device], tried))
+            # also when it is cancelled before it began
+            task.add_done_callback(lambda _task, tried=tried: tried.set())  # type: ignore[misc]
+            self._trying[device] = (live[device], task)
+            first_tries.append(tried)
+        return first_tries
+
+    async def _keep_trying(self, device: str, served_at: str | None, tried: asyncio.Event) -> None:
+        """Try to follow a device this app delegates to until it is followed,
+        or there is nowhere to follow it. ``tried`` is set after the first
+        try."""
+        for attempt in itertools.count():
+            try:
+                # a delegation that is deleted ends these tries; one that
+                # expires changes nothing in the repo, so it is looked for here
+                live = self._delegated_now()
+                if device not in live or live[device] != served_at:
+                    return
+                await self._follow_delegate(device, served_at)
+                return
+            except Exception as exc:
+                if self._closed:
+                    return
+                if attempt == 0:
                     log.warning(
-                        "not following delegated %s: its delegation's served_at is not an origin",
-                        device,
-                    )
-                    continue
-            elif device.startswith("did:key:"):
-                # its document is derived from the key and names no repo
-                # host: its delegation can say where, or it can push
-                log.debug("not following delegated %s: a did:key names no repo host", device)
-                continue
-            else:
-                resolver = self._channel_resolver()
-                try:
-                    document = await resolver(device)
-                except Exception as exc:
-                    log.warning(
-                        "not following delegated %s: its DID document: %s; tried again at the "
-                        "next change to the delegations",
+                        "not following delegated %s: %s; trying again until it answers",
                         device,
                         exc,
                     )
-                    continue
-                if isinstance(document, DIDDocument):
-                    document = document._served_json()
-                url = (
-                    _core.resolve_firehose_url(document, device, list(self.plain_http_hosts))
-                    if document
-                    else None
-                )
-                if url is None:
-                    log.info(
-                        "not following delegated %s: its document names no repo host this app "
-                        "follows (none, or plain http on a host not in plain_http_hosts)",
-                        device,
-                    )
-                    continue
-            try:
-                began = await self._follow(device, firehose_url=url)
-            except Exception as exc:
+                else:
+                    log.debug("not following delegated %s yet: %s", device, exc)
+            tried.set()
+            await asyncio.sleep(_backoff(attempt, _LONGEST_DELEGATE_WAIT))
+
+    async def _follow_delegate(self, device: str, served_at: str | None) -> None:
+        """Try once to follow a device this app delegates to. Raising is a
+        reason to try again; a device with nowhere to follow it is none."""
+        from fastatp import _core
+        from fastatp.did.document import DIDDocument
+
+        if served_at is not None:
+            # this app's own record says where: an address of its
+            # operator's choosing, so plain HTTP is taken on any host
+            url = _core.resolve_firehose_at(served_at, device)
+            if url is None:
                 log.warning(
-                    "not following delegated %s: %s; tried again at the next change to the "
-                    "delegations",
+                    "not following delegated %s: its delegation's served_at is not an origin",
                     device,
-                    exc,
                 )
-                continue
-            # claimed only when this pass began it: a follow the builder
-            # began meanwhile stays the builder's
-            if began:
-                self._delegated[device] = served_at
+                return
+        elif device.startswith("did:key:"):
+            # its document is derived from the key and names no repo
+            # host: its delegation can say where, or it can push
+            log.debug("not following delegated %s: a did:key names no repo host", device)
+            return
+        else:
+            try:
+                document = await self._channel_resolver()(device)
+            except Exception as exc:
+                raise RuntimeError(f"its DID document: {exc}") from exc
+            if document is None:  # not there yet, as a resolver may also raise
+                raise RuntimeError("its DID document was not found")
+            if isinstance(document, DIDDocument):
+                document = document._served_json()
+            url = _core.resolve_firehose_url(document, device, list(self.plain_http_hosts))
+            if url is None:
+                log.info(
+                    "not following delegated %s: its document names no repo host this app "
+                    "follows (none, or plain http on a host not in plain_http_hosts)",
+                    device,
+                )
+                return
+        # claimed only when this try began it: a follow the builder began
+        # meanwhile stays the builder's
+        if await self._follow(device, firehose_url=url):
+            self._delegated[device] = served_at
 
     async def _let_go_attested(self, producer_did: str) -> None:
         """The follow of ``producer_did`` is over: if it was an attested
@@ -2629,6 +2673,9 @@ class PeerApp:
         if self._delegates is not None:
             await _end(self._delegates)
             self._delegates = None
+        for _served_at, tries in list(self._trying.values()):
+            await _end(tries)
+        self._trying.clear()
         for did in list(self._followed):
             await self.unfollow(did)
         for queue in list(self._queues.values()):

@@ -1176,12 +1176,31 @@ struct Followed {
     draining: Vec<AbortHandle>,
     /// The queue pushed records leave by and its worker, once one came.
     pushed: Option<(mpsc::Sender<Envelope>, AbortHandle)>,
-    /// The devices followed because this app delegates to them, and the
-    /// task that keeps that so, once `follow_delegates` started it.
     /// The follows `follow_delegates` began, each with the address its
     /// delegation named when it began (`None`: found in its document).
     delegated: BTreeMap<String, Option<String>>,
+    /// The task that keeps those in step with this app's delegations, once
+    /// `follow_delegates` started it. It holds the tries still under way,
+    /// so ending it ends them.
     delegates: Option<AbortHandle>,
+}
+
+/// The longest wait between two tries at a delegated device that could
+/// not be followed: a [`WebSocketSource`]'s own, unless told otherwise.
+const LONGEST_DELEGATE_WAIT: Duration = Duration::from_secs(64);
+
+/// A delegated device not followed yet: the task that tries it until it
+/// is. Dropped, it stops trying.
+struct Trying {
+    /// The address its delegation named when the tries began.
+    served_at: Option<String>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Trying {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 struct Follow {
@@ -2550,21 +2569,21 @@ impl PeerApp {
     ///
     /// A device found nowhere is not followed: a `did:key` whose
     /// delegation names no origin, a `served_at` that is not an origin,
-    /// or a document that names no repo host or cannot be read. A device
+    /// or a document that names no repo host. A device
     /// that serves no repo pushes its records to the app instead
-    /// ([`take_pushed`](Self::take_pushed));
-    /// a device whose document could not be read is tried again at the
-    /// next change to the app's delegations. A delegation that expires
+    /// ([`take_pushed`](Self::take_pushed)). A delegation that expires
     /// without being deleted ends its follow at the next change too, and
     /// [`speaks_for`](Self::speaks_for), not the follow, is what decides
     /// whether a device's request is acted on. A producer the builder
     /// followed itself is left to the builder.
     ///
-    /// Answers after one pass over the delegations there are now: a device
-    /// that could not be followed in it (its document unread, its host
-    /// unreachable) is tried again at the next change to the delegations,
-    /// and why it was not followed is logged. Calling it again does
-    /// nothing more; [`close`](Self::close) stops it.
+    /// Answers once each device delegated to now has been tried. One that
+    /// could not be followed (its document unread, its host unreachable)
+    /// is tried again on its own, after a second and then after waits that
+    /// double up to about a minute, for as long as its delegation lives:
+    /// the app and its devices can start in any order. Why it was not
+    /// followed is logged, the first time as a warning. Calling this again
+    /// does nothing more; [`close`](Self::close) stops it.
     pub async fn follow_delegates(&self) -> Result<(), AppError> {
         {
             let followed = lock(&self.inner.followed);
@@ -2576,7 +2595,8 @@ impl PeerApp {
             }
         }
         let since = self.inner.server.grants().count();
-        self.follow_delegated_now().await;
+        let mut trying = HashMap::new();
+        let first_tries = self.mind_delegates(&mut trying).await;
         let app = Arc::downgrade(&self.inner);
         let server = self.inner.server.clone();
         let watch = tokio::spawn(async move {
@@ -2586,31 +2606,61 @@ impl PeerApp {
                 let Some(inner) = app.upgrade() else {
                     return;
                 };
-                PeerApp { inner }.follow_delegated_now().await;
+                PeerApp { inner }.mind_delegates(&mut trying).await;
             }
         });
-        let mut followed = lock(&self.inner.followed);
-        if followed.closed || followed.delegates.is_some() {
-            watch.abort();
-        } else {
-            followed.delegates = Some(watch.abort_handle());
+        {
+            let mut followed = lock(&self.inner.followed);
+            if followed.closed || followed.delegates.is_some() {
+                watch.abort();
+            } else {
+                followed.delegates = Some(watch.abort_handle());
+            }
+        }
+        for tried in first_tries {
+            // nothing is ever sent: the sender goes once the first try is
+            // over, or the tries were ended
+            let _ = tried.await;
         }
         Ok(())
     }
 
-    /// Follow the devices delegated now that are not followed, and
-    /// unfollow those followed for a delegation that is gone.
-    async fn follow_delegated_now(&self) {
+    /// Each device a live delegation of this app's names, with where the
+    /// delegation says it is served.
+    async fn delegated_now(&self) -> BTreeMap<String, Option<String>> {
+        let own = self.inner.server.primary();
+        let repo = own.repo().await;
+        crate::authz::live_delegations(&repo, now_micros(), Some(&self.did()))
+            .into_iter()
+            .map(|(device, (_, delegation))| (device, delegation.served_at))
+            .collect()
+    }
+
+    /// Bring the follows in step with the delegations there are now:
+    /// unfollow, and stop trying, the devices whose delegation is gone, and
+    /// start trying those that are not followed. What comes back resolves
+    /// as each device started here has been tried once.
+    async fn mind_delegates(
+        &self,
+        trying: &mut HashMap<String, Trying>,
+    ) -> Vec<oneshot::Receiver<()>> {
         let me = self.did();
-        // each delegated device, with where its delegation says it is served
-        let live: BTreeMap<String, Option<String>> = {
-            let own = self.inner.server.primary();
-            let repo = own.repo().await;
-            crate::authz::live_delegations(&repo, now_micros(), Some(&me))
-                .into_iter()
-                .map(|(device, (_, delegation))| (device, delegation.served_at))
-                .collect()
-        };
+        let live = self.delegated_now().await;
+        // tries that are over, or whose delegation is gone or moved. Each is
+        // waited for, so none begins a follow after the look at them below
+        let over: Vec<String> = trying
+            .iter()
+            .filter(|(device, tries)| {
+                tries.task.is_finished() || live.get(*device) != Some(&tries.served_at)
+            })
+            .map(|(device, _)| device.clone())
+            .collect();
+        for device in over {
+            if let Some(mut tries) = trying.remove(&device) {
+                tries.task.abort();
+                let _ = (&mut tries.task).await;
+            }
+        }
         // gone, or moved: a follow begun at an address its delegation no
         // longer names is ended, and begun again below at the new one
         let gone: Vec<String> = {
@@ -2626,68 +2676,79 @@ impl PeerApp {
             lock(&self.inner.followed).delegated.remove(&device);
             self.unfollow(&device).await;
         }
+        let mut first_tries = Vec::new();
         for (device, served_at) in live {
-            let known = {
-                let followed = lock(&self.inner.followed);
-                followed.live.contains_key(&device)
-            };
-            if known || device == me {
+            let known = lock(&self.inner.followed).live.contains_key(&device);
+            if known || device == me || trying.contains_key(&device) {
                 continue;
             }
-            let url = if let Some(origin) = &served_at {
-                // this app's own record says where: an address of its
-                // operator's choosing, so plain HTTP is taken on any host
-                let Some(url) = fastatp_core::resolve::firehose_at(origin, &device, true) else {
-                    log::warn!(
-                        "not following delegated {device}: its delegation's served_at is \
-                         not an origin"
-                    );
-                    continue;
-                };
-                url
-            } else if device.starts_with("did:key:") {
-                // its document is derived from the key and names no repo
-                // host: its delegation can say where, or it can push
-                log::debug!("not following delegated {device}: a did:key names no repo host");
-                continue;
-            } else {
-                let document = match self.inner.resolver.resolve(&device).await {
-                    Ok(document) => document,
-                    Err(error) => {
-                        log::warn!(
-                            "not following delegated {device}: its DID document: {error}; \
-                             tried again at the next change to the delegations"
-                        );
-                        continue;
-                    }
-                };
-                let Some(url) = fastatp_core::resolve::firehose_url(
-                    &document,
-                    &device,
-                    &self.inner.plain_http_hosts,
-                ) else {
-                    log::info!(
-                        "not following delegated {device}: its document names no repo host this \
-                         app follows (none, or plain HTTP on a host not in plain_http_hosts)"
-                    );
-                    continue;
-                };
-                url
+            let (tried, first_try) = oneshot::channel();
+            let task = tokio::spawn(keep_trying(
+                Arc::downgrade(&self.inner),
+                device.clone(),
+                served_at.clone(),
+                tried,
+            ));
+            trying.insert(device, Trying { served_at, task });
+            first_tries.push(first_try);
+        }
+        first_tries
+    }
+
+    /// Try once to follow a device this app delegates to. An error is a
+    /// reason to try again: a device with nowhere to follow it is none.
+    async fn follow_delegate(
+        &self,
+        device: &str,
+        served_at: Option<&String>,
+    ) -> Result<(), String> {
+        let url = if let Some(origin) = served_at {
+            // this app's own record says where: an address of its
+            // operator's choosing, so plain HTTP is taken on any host
+            let Some(url) = fastatp_core::resolve::firehose_at(origin, device, true) else {
+                log::warn!(
+                    "not following delegated {device}: its delegation's served_at is not an origin"
+                );
+                return Ok(());
             };
-            let source = Box::new(WebSocketSource::new(url));
-            match self.follow_from(&device, source, None, None, true).await {
-                Ok(()) => {
-                    // remembered only where this pass's follow was claimed
-                    let mut followed = lock(&self.inner.followed);
-                    if let Some(at) = followed.delegated.get_mut(&device) {
-                        *at = served_at;
-                    }
+            url
+        } else if device.starts_with("did:key:") {
+            // its document is derived from the key and names no repo
+            // host: its delegation can say where, or it can push
+            log::debug!("not following delegated {device}: a did:key names no repo host");
+            return Ok(());
+        } else {
+            let document = self
+                .inner
+                .resolver
+                .resolve(device)
+                .await
+                .map_err(|error| format!("its DID document: {error}"))?;
+            let Some(url) = fastatp_core::resolve::firehose_url(
+                &document,
+                device,
+                &self.inner.plain_http_hosts,
+            ) else {
+                log::info!(
+                    "not following delegated {device}: its document names no repo host this \
+                     app follows (none, or plain HTTP on a host not in plain_http_hosts)"
+                );
+                return Ok(());
+            };
+            url
+        };
+        let source = Box::new(WebSocketSource::new(url));
+        match self.follow_from(device, source, None, None, true).await {
+            Ok(()) => {
+                // remembered only where this try's follow was claimed
+                let mut followed = lock(&self.inner.followed);
+                if let Some(at) = followed.delegated.get_mut(device) {
+                    *at = served_at.cloned();
                 }
-                Err(error) => log::warn!(
-                    "not following delegated {device}: {error}; tried again at the next \
-                     change to the delegations"
-                ),
+                Ok(())
             }
+            Err(AppError::Closed) => Ok(()),
+            Err(error) => Err(error.to_string()),
         }
     }
 
@@ -3025,6 +3086,41 @@ pub async fn push_proof(url: &str, proof: &[u8]) -> Result<(), AppError> {
         });
     }
     Ok(())
+}
+
+/// Try to follow a device `app` delegates to until it is followed, or
+/// there is nowhere to follow it. `tried` is dropped after the first try.
+/// The app is not held between tries, so waiting never keeps it alive.
+async fn keep_trying(
+    app: Weak<Inner>,
+    device: String,
+    served_at: Option<String>,
+    tried: oneshot::Sender<()>,
+) {
+    let mut tried = Some(tried);
+    for attempt in 0u32.. {
+        let Some(inner) = app.upgrade() else {
+            return;
+        };
+        let app = PeerApp { inner };
+        // a delegation that is deleted ends these tries; one that expires
+        // changes nothing in the repo, so it is looked for here
+        if attempt > 0 && app.delegated_now().await.get(&device) != Some(&served_at) {
+            return;
+        }
+        let outcome = app.follow_delegate(&device, served_at.as_ref()).await;
+        drop(app);
+        drop(tried.take());
+        let Err(why) = outcome else {
+            return;
+        };
+        if attempt == 0 {
+            log::warn!("not following delegated {device}: {why}; trying again until it answers");
+        } else {
+            log::debug!("not following delegated {device} yet: {why}");
+        }
+        tokio::time::sleep(crate::source::backoff(attempt, LONGEST_DELEGATE_WAIT)).await;
+    }
 }
 
 /// The app's deprecated-key handler, looked up when a key is seen.
@@ -3649,5 +3745,52 @@ async fn call(handler: Handler, envelope: Envelope) {
         Ok(Ok(())) => {}
         Ok(Err(error)) => log::error!("the handler for {collection} {rkey} failed: {error}"),
         Err(_) => log::error!("the handler for {collection} {rkey} panicked"),
+    }
+}
+
+#[cfg(test)]
+mod delegate_tests {
+    use super::*;
+    use crate::authz::DELEGATION_COLLECTION;
+
+    /// Knows nobody, and counts who asked.
+    #[derive(Clone, Default)]
+    struct Nobody(Arc<AtomicU64>);
+
+    impl Resolver for Nobody {
+        fn resolve<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Result<Value, ResolveError>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async move { Err(ResolveError::NoResolver(did.to_owned())) })
+        }
+    }
+
+    // an expiry changes nothing in the repo, so the tries look for it
+    #[tokio::test]
+    async fn a_device_is_not_tried_past_its_delegations_end() {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let repo = Repo::create(pen.did_key(), pen, Storage::memory())
+            .await
+            .unwrap();
+        let asked = Nobody::default();
+        let app = PeerApp::new(PeerServer::new(repo), asked.clone());
+        let brief = "did:web:brief.example";
+        let vouch = Delegation::new(app.did(), brief).expires_at(iso(now_micros() + 900_000));
+        app.emit(DELEGATION_COLLECTION, "brief", vouch.to_value())
+            .await
+            .unwrap();
+
+        let mut trying = HashMap::new();
+        for tried in app.mind_delegates(&mut trying).await {
+            let _ = tried.await;
+        }
+        assert_eq!(asked.0.load(Ordering::Relaxed), 1);
+        let tries = &mut trying.get_mut(brief).unwrap().task;
+        tokio::time::timeout(Duration::from_secs(5), tries)
+            .await
+            .expect("the tries ended with the delegation")
+            .unwrap();
+        // not asked for again
+        assert_eq!(asked.0.load(Ordering::Relaxed), 1);
+        app.close().await;
     }
 }

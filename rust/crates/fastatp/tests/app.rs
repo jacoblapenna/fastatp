@@ -2520,6 +2520,68 @@ async fn a_delegated_did_key_is_followed_where_its_delegation_says() {
     serving.abort();
 }
 
+// the app and its devices start in any order, and a device that hangs
+// holds up no other
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn a_delegated_device_that_starts_late_is_followed() {
+    use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+    use tokio::io::AsyncReadExt;
+
+    // bound, and not listening: it refuses until it does
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let origin = format!("http://{}", socket.local_addr().unwrap());
+    let pen = Signer::generate(SIGNING_ALGORITHM);
+    let late = pen.did_key();
+    let hub = app().await;
+    let vouch = Delegation::new(hub.did(), late.clone()).served_at(origin);
+    hub.emit(DELEGATION_COLLECTION, "late", vouch.to_value())
+        .await
+        .unwrap();
+    hub.follow_delegates().await.unwrap();
+    assert!(hub.following().is_empty());
+
+    // one that takes the connection and never answers is being tried
+    let hanging = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let vouch = Delegation::new(hub.did(), Signer::generate(SIGNING_ALGORITHM).did_key())
+        .served_at(format!("http://{}", hanging.local_addr().unwrap()));
+    hub.emit(DELEGATION_COLLECTION, "hanging", vouch.to_value())
+        .await
+        .unwrap();
+    let (mut held, _) = tokio::time::timeout(Duration::from_secs(5), hanging.accept())
+        .await
+        .expect("the hanging device was tried")
+        .unwrap();
+
+    // the late device starts, with no change to any delegation
+    let repo = Repo::create(late.clone(), pen, Storage::memory())
+        .await
+        .unwrap();
+    let router = PeerServer::new(repo).router();
+    let listener = socket.listen(16).unwrap();
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+    until("the late device to be followed", || {
+        hub.following() == [late.clone()]
+    })
+    .await;
+
+    // revoked while it is tried, the hanging one is let go of at once
+    hub.server()
+        .primary()
+        .delete_record(DELEGATION_COLLECTION, "hanging")
+        .await
+        .unwrap();
+    let mut sent = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), held.read_to_end(&mut sent))
+        .await
+        .expect("the app hung up")
+        .unwrap();
+
+    hub.close().await;
+    serving.abort();
+}
+
 /// This test's documents, and every DID the app asked them for.
 #[cfg(feature = "axum")]
 #[derive(Clone)]

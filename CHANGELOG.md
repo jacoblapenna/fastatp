@@ -228,7 +228,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
   document's `#atproto_pds` service names (with `?did=` for a host of
   several repos), and unfollows it when the delegation is deleted; a
   delegation that expires without being deleted ends its follow at the
-  next change to the delegations. Following decides only what the app
+  next change to the delegations. A device that cannot be reached is tried
+  again, after waits that double up to about a minute, for as long as its
+  delegation lives, so the app and its devices can start in any order.
+  Following decides only what the app
   hears: `speaks_for` still decides what is acted on. A device with no
   repo to follow, such as a `did:key` whose delegation names no address,
   is not followed; it can push

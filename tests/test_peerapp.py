@@ -205,10 +205,10 @@ def _src(producer_peer, follower_peer) -> GatedInProcessSource:
     return GatedInProcessSource(producer_peer.server, producer_peer.iface, follower_peer.wg)
 
 
-async def _solo_app() -> PeerApp:
+async def _solo_app(**settings) -> PeerApp:
     """A standalone app with no reconciler, for error-branch unit tests."""
     peer = Peer(did="did:web:solo.example", signing_key=crypto.generate_keypair("k256"))
-    return PeerApp(await PeerServer.create(peer))
+    return PeerApp(await PeerServer.create(peer), **settings)
 
 
 # --- tests --------------------------------------------------------------------
@@ -1275,6 +1275,114 @@ async def test_a_shelved_peer_is_followed_from_its_did_alone() -> None:
         await peer.aclose()
         serving.should_exit = True
         await task
+
+
+async def test_a_delegated_device_that_starts_late_is_followed() -> None:
+    """The app's first try is not its last: a device that is not served yet,
+    or whose document is not there yet, is found once it is, and one that
+    hangs holds up no other."""
+    from fastatp.authz import Delegation
+
+    documents: dict[str, object] = {}
+
+    async def resolver(did: str) -> object:
+        return documents.get(did)
+
+    # bound, and not listening: they refuse
+    (keyed_sock, keyed_port), (named_sock, named_port) = _bind(), _bind()
+    pen = crypto.generate_keypair()
+    keyed_did = crypto.encode_did_key(pen.public_key())
+    named_did = "did:web:late.example"
+    # takes a connection and never answers it
+    reached, hung_up = asyncio.Event(), asyncio.Event()
+
+    async def hang(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        reached.set()
+        while await reader.read(1024):
+            pass
+        hung_up.set()
+        writer.close()
+
+    hanging = await asyncio.start_server(hang, "127.0.0.1", 0)
+    hanging_at = f"http://127.0.0.1:{hanging.sockets[0].getsockname()[1]}"
+    hanging_did = crypto.encode_did_key(crypto.generate_keypair().public_key())
+
+    async def until(done: Callable[[], bool]) -> None:
+        async with asyncio.timeout(8):
+            while not done():
+                await asyncio.sleep(0.01)
+
+    app = await _solo_app(resolver=resolver)
+    keyed_at = f"http://127.0.0.1:{keyed_port}"
+    for rkey, did, where in (("keyed", keyed_did, keyed_at), ("named", named_did, None)):
+        vouch = Delegation(issuer=app.did, subject=did, served_at=where)
+        await app.emit(Delegation.nsid, rkey, vouch)
+    serving: list[tuple[uvicorn.Server, asyncio.Task[None]]] = []
+    try:
+        await app.follow_delegates()
+        assert app.mirror(keyed_did) is None and app.mirror(named_did) is None
+
+        # one that hangs is being tried all the while
+        vouch = Delegation(issuer=app.did, subject=hanging_did, served_at=hanging_at)
+        await app.emit(Delegation.nsid, "hanging", vouch)
+        await asyncio.wait_for(reached.wait(), 5)
+
+        for did, sock in ((keyed_did, keyed_sock), (named_did, named_sock)):
+            device = await PeerServer.create(Peer(did=did, signing_key=pen))
+            server = uvicorn.Server(uvicorn.Config(device.app, log_level="error"))
+            serving.append((server, asyncio.create_task(server.serve(sockets=[sock]))))
+        documents[named_did] = build_did_document(
+            did=named_did,
+            signing_key=pen.public_key(),
+            pds_endpoint=f"http://127.0.0.1:{named_port}",
+        )
+        await until(lambda: app.mirror(keyed_did) is not None)
+        await until(lambda: app.mirror(named_did) is not None)
+
+        # revoked while it is tried, it is let go of at once
+        await app.server.delete_record(Delegation.nsid, "hanging")
+        await asyncio.wait_for(hung_up.wait(), 5)
+        await until(lambda: hanging_did not in app._trying)
+    finally:
+        await app.aclose()
+        assert not app._trying
+        hanging.close()
+        for server, task in serving:
+            server.should_exit = True
+            await task
+        keyed_sock.close()
+        named_sock.close()
+
+
+async def test_a_device_is_not_tried_past_its_delegations_end() -> None:
+    """An expiry changes nothing in the repo, so the tries look for it: a
+    device that starts after its delegation ran out is not followed."""
+    from datetime import UTC, datetime, timedelta
+
+    from fastatp.authz import Delegation
+
+    asked: list[str] = []
+
+    async def resolver(did: str) -> object:
+        asked.append(did)
+        return None  # never there, so it is tried for as long as may be
+
+    app = await _solo_app(resolver=resolver)
+    ends = datetime.now(UTC) + timedelta(seconds=0.9)
+    vouch = Delegation(
+        issuer=app.did,
+        subject="did:web:brief.example",
+        expires_at=ends.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+    )
+    try:
+        await app.emit(Delegation.nsid, "brief", vouch)
+        await app.follow_delegates()
+        assert asked == ["did:web:brief.example"]
+        _served_at, tries = app._trying["did:web:brief.example"]
+        await asyncio.wait_for(asyncio.shield(tries), 5)
+        assert asked == ["did:web:brief.example"]  # not asked for again
+    finally:
+        await app.aclose()
 
 
 async def test_an_app_closed_while_it_lets_a_device_go_still_closes() -> None:
