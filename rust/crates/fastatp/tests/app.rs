@@ -2814,3 +2814,84 @@ async fn a_shelved_peer_is_followed_from_its_did_alone() {
     peer.close().await;
     serving.abort();
 }
+
+// followed where the app says it is, before it is there: on the books, and
+// once the producer starts it holds what was written before and hears what
+// comes after
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn a_producer_at_a_known_address_is_waited_for() {
+    use fastatp::source::{Health, WebSocketSource};
+
+    // bound, and not listening: it refuses until it does
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let origin = format!("http://{}", socket.local_addr().unwrap());
+    let pen = Signer::generate(SIGNING_ALGORITHM);
+    let did = pen.did_key();
+    let repo = Repo::create(did.clone(), pen, Storage::memory())
+        .await
+        .unwrap();
+    let producer = PeerServer::new(repo);
+    let said = |text: &str| Value::map(vec![("text", Value::from(text))]);
+    let handle = producer.primary();
+    handle.put_record(NOTE, "a", said("early")).await.unwrap();
+    let written = handle.repo().await.rev().to_owned();
+
+    let app = app().await;
+    let source = || WebSocketSource::at(&origin, &did).unwrap();
+    // without it, one try
+    assert!(app.follow(&did, source()).await.is_err());
+    assert!(app.following().is_empty());
+    app.follow(&did, source().keep_trying()).await.unwrap();
+    assert!(matches!(app.follow_health(&did), Some(Health::Lost { .. })));
+
+    let router = producer.clone().router();
+    let listener = socket.listen(16).unwrap();
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+    let soon = Duration::from_secs(8);
+    let first = tokio::time::timeout(soon, app.follow_changed(&did, None))
+        .await
+        .expect("the producer was found once it was there");
+    assert_eq!(first, Some(written.clone()));
+    handle.put_record(NOTE, "b", said("late")).await.unwrap();
+    let next = tokio::time::timeout(soon, app.follow_changed(&did, Some(&written)))
+        .await
+        .expect("the next record came");
+    assert!(next > first);
+
+    app.close().await;
+    serving.abort();
+}
+
+// nor does an unfollow wait with a source that waits
+#[cfg(feature = "http")]
+#[tokio::test]
+async fn unfollowing_ends_the_wait_for_a_producer() {
+    use fastatp::source::{SourceError, WebSocketSource};
+
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let origin = format!("http://{}", socket.local_addr().unwrap());
+    let did = Signer::generate(SIGNING_ALGORITHM).did_key();
+    let app = app().await;
+    let source = WebSocketSource::at(&origin, &did).unwrap();
+    app.follow(&did, source.keep_trying()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await; // it is waiting by now
+                                                         // less than the wait before a try
+    tokio::time::timeout(Duration::from_millis(500), app.unfollow(&did))
+        .await
+        .expect("the wait ended");
+    assert!(app.following().is_empty());
+
+    for bad in ["alice.example", "http://alice.example/a/path", ""] {
+        let refused = WebSocketSource::at(bad, &did);
+        assert!(matches!(refused, Err(SourceError::Connect { .. })), "{bad}");
+    }
+    // no wait makes a malformed address a good one
+    for bad in ["nonsense", "http://a.example/x", "ws://a.example:99999/x"] {
+        let source = WebSocketSource::new(bad).keep_trying();
+        assert!(app.follow(&did, source).await.is_err(), "{bad}");
+    }
+    assert!(app.following().is_empty());
+}

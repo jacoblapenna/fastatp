@@ -87,6 +87,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- Follow a repo at an address you know, and wait for it if it is not there
+  yet: `app.follow(did, served_at="http://100.64.0.5:8000",
+  keep_trying=True)`, and in Rust
+  `app.follow(did, WebSocketSource::at(origin, did)?.keep_trying())`. Two
+  machines can start in any order. Until now a first try that failed ended
+  the follow, except for a device the app delegates to, so the reader of a
+  private repo had to write its own loop. `follow_health` says how it
+  stands, and `unfollow` ends the tries. Python's `follow` now refuses more
+  than one of `served_at`, `firehose_url` and `source`; it used to ignore
+  the URL beside a source.
 - `Repo.allow_only([...])` (Rust `Repo::allow_only`): say which record types
   may go in a repo, and a write or an import of any other raises
   `RecordTypeNotAllowed` (Rust `RepoError::NotAllowed`) with nothing
@@ -426,6 +436,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- Rust: `unfollow` and `close` no longer wait for the first fetch of a
+  repo to finish, which could take a minute when the producer was slow.
 - `PeerApp.aclose()` returns when it is called while an app that follows
   its delegates is letting a device go. The watch over the delegations
   could take the close for something else and go on watching, and the

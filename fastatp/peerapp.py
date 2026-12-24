@@ -46,8 +46,8 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from fastatp import _core, hooks
 from fastatp import crypto as _crypto
-from fastatp import hooks
 from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.authz.delegation import walk_delegation_chain
 from fastatp.authz.reconciler import WireGuardReconciler
@@ -339,6 +339,13 @@ class WebSocketFrameSource(FrameSource):
     end of a ``socket.socketpair()`` bridged into a tunnel that lives
     inside the program. For ``wss`` the source still speaks TLS over it and
     checks the certificate against the machine's store.
+
+    With ``keep_trying`` a producer that is not there yet is waited for: a
+    first connection that fails is logged and tried again as a lost one is,
+    where ``open`` would raise. An address that is malformed raises either
+    way. The follow is on the books meanwhile, its
+    :attr:`health` reads ``"lost"`` with the reason, and it fetches the repo
+    once it is connected, so nothing written before then is missed.
     """
 
     #: transport-shaped failures that warrant a backoff + reconnect; anything
@@ -360,8 +367,12 @@ class WebSocketFrameSource(FrameSource):
         max_checkpoint: int = 64 * 1024 * 1024,
         connector: Callable[[str, int], Awaitable[socket.socket]] | None = None,
         connect_timeout: float = 10.0,
+        keep_trying: bool = False,
     ) -> None:
         self.url = url
+        self.keep_trying = keep_trying
+        self._reached = False  # connected at least once
+        self._attempt = 0  # failed tries since the link was last live
         #: how long opening a connection may take, the connector's part and
         #: the WebSocket handshake together; a try that takes longer fails,
         #: and the source tries again as after any failure
@@ -432,6 +443,7 @@ class WebSocketFrameSource(FrameSource):
             self._drop()
             self._health = SourceHealth("closed")
             return
+        self._reached = True
         self._health = SourceHealth("connected", datetime.now(UTC))
 
     async def _open_socket(self) -> None:
@@ -446,8 +458,30 @@ class WebSocketFrameSource(FrameSource):
         self._ws = await websockets.connect(url, sock=sock, max_size=self.max_size)
 
     async def open(self) -> None:
+        from websockets.uri import parse_uri
+
         self._closed = False
-        await self._connect()
+        self._attempt = 0
+        parse_uri(self.url)  # no wait makes a malformed address a good one
+        try:
+            await self._connect()
+        except Exception as e:
+            if not self.keep_trying:
+                raise
+            log.warning("peerapp: %s is not there yet (%s); trying again until it is", self.url, e)
+
+    async def _reach(self) -> None:
+        """Try until connected or closed: capped exponential backoff with
+        jitter, resuming at ``self.cursor``, which advance() keeps fresh."""
+        while not self._closed:
+            delay = _backoff(self._attempt, self.max_backoff)
+            self._attempt += 1
+            await asyncio.sleep(delay)
+            try:
+                await self._connect()
+                return
+            except Exception as e:  # connect failures loop back into backoff
+                log.warning("peerapp: firehose reconnect failed (%s); backing off", e)
 
     def _reconnectable(self, e: BaseException) -> bool:
         from websockets import exceptions as ws_exc
@@ -471,7 +505,6 @@ class WebSocketFrameSource(FrameSource):
 
         # a source whose open() failed holds no connection, and starts by
         # trying again, as after one it lost
-        attempt = 0
         while not self._closed:
             try:
                 while not self._closed and self._ws is not None:
@@ -481,7 +514,7 @@ class WebSocketFrameSource(FrameSource):
                     # follow being let go would read on for ever
                     async with asyncio.timeout(self.recv_timeout):
                         message = await ws.recv()
-                    attempt = 0  # a delivered frame proves the link is live
+                    self._attempt = 0  # a delivered frame proves the link is live
                     if isinstance(message, bytes):
                         yield message
             except ws_exc.ConnectionClosedOK as e:
@@ -510,7 +543,7 @@ class WebSocketFrameSource(FrameSource):
                 )
                 # a link that held for a whole recv_timeout was not
                 # failing, so the check waits as after a frame
-                attempt = 0
+                self._attempt = 0
             except Exception as e:
                 if self._closed:
                     return
@@ -524,17 +557,7 @@ class WebSocketFrameSource(FrameSource):
             # may still be open, and a failed reconnect must not fall back
             # to waiting on it
             self._drop()
-            while not self._closed:
-                # capped exponential backoff with jitter; resumes at
-                # self.cursor, which advance() has been keeping fresh
-                delay = _backoff(attempt, self.max_backoff)
-                attempt += 1
-                await asyncio.sleep(delay)
-                try:
-                    await self._connect()
-                    break
-                except Exception as e:  # connect failures loop back into backoff
-                    log.warning("peerapp: firehose reconnect failed (%s); backing off", e)
+            await self._reach()
 
     def _drop(self) -> None:
         """Let the open connection go at once, without a closing handshake a
@@ -552,9 +575,13 @@ class WebSocketFrameSource(FrameSource):
             self._ws = None
 
     async def checkpoint(self, did: str) -> bytes | None:
-        """Fetch getRepo over HTTP from the same host serving the firehose."""
+        """Fetch getRepo over HTTP from the same host serving the firehose.
+        A source that keeps trying connects first, so that nothing written
+        after the fetch is missed."""
         import httpx
 
+        if self.keep_trying and not self._reached:
+            await self._reach()
         url = self.url
         if url.startswith("ws://"):
             url = "http://" + url[len("ws://") :]
@@ -1501,7 +1528,7 @@ class PeerApp:
         firehose its document's ``#atproto_pds`` service points to, the
         document read with this app's resolver (a strict one checks it
         against its chain first)."""
-        from fastatp import _core
+
         from fastatp.did.document import DIDDocument
 
         document = await self._channel_resolver()(producer_did)
@@ -1618,6 +1645,8 @@ class PeerApp:
         *,
         source: FrameSource | None = None,
         firehose_url: str | None = None,
+        served_at: str | None = None,
+        keep_trying: bool = False,
         start_cursor: int | None = None,
         newer_than: FollowStatus | None = None,
         saved_copy: bytes | None = None,
@@ -1636,10 +1665,28 @@ class PeerApp:
         fetches nothing first, and so does a ``source`` of your own, unless
         it says it starts at the live tail (:attr:`FrameSource.starts_live`).
 
-        With neither ``source`` nor ``firehose_url``, the producer is found
-        from its DID alone: its DID document, read with this app's resolver
-        (a strict one checks it against its chain first), names its repo
-        host as an ``#atproto_pds`` service, and the follow reads the
+        ``served_at`` is the origin the producer's repo is served at, such
+        as ``http://100.64.0.5:8000``: an address you know, as a private
+        repo's reader does, for a producer no document says where to find.
+        It is your own word, so plain ``http`` is taken there on any host.
+        Anything but an origin raises ``ValueError``. ``firehose_url`` is
+        the whole address instead.
+
+        With ``keep_trying`` the producer need not be there yet, so two
+        machines can start in any order. This returns after the first try,
+        and a producer that did not answer is tried again, after a second
+        and then after waits that double up to about a minute, until it
+        does or :meth:`unfollow` is called. :meth:`follow_health` says so
+        meanwhile. Once connected it is a follow like any other: a producer
+        that says it is done ends it. A ``source`` of your own decides this
+        for itself (``WebSocketFrameSource(..., keep_trying=True)``), and
+        an address that has to be read from the producer's DID document
+        first still raises when the document cannot be had.
+
+        With none of ``source``, ``firehose_url`` and ``served_at``, the
+        producer is found from its DID alone: its DID document, read with
+        this app's resolver (a strict one checks it against its chain
+        first), names its repo host as an ``#atproto_pds`` service, and the follow reads the
         firehose there. A document that cannot be had raises the
         resolver's :class:`DIDError`; one that names no repo host (a
         ``did:key``) raises ``ValueError``: give its firehose then.
@@ -1692,6 +1739,8 @@ class PeerApp:
             producer_did,
             source=source,
             firehose_url=firehose_url,
+            served_at=served_at,
+            keep_trying=keep_trying,
             start_cursor=start_cursor,
             newer_than=newer_than,
             saved_copy=saved_copy,
@@ -1703,6 +1752,8 @@ class PeerApp:
         *,
         source: FrameSource | None = None,
         firehose_url: str | None = None,
+        served_at: str | None = None,
+        keep_trying: bool = False,
         start_cursor: int | None = None,
         newer_than: FollowStatus | None = None,
         saved_copy: bytes | None = None,
@@ -1711,6 +1762,16 @@ class PeerApp:
         False when one was already running, or when another follow of the
         same producer got there while this one opened. A close that got
         there raises."""
+        if sum(given is not None for given in (served_at, firehose_url, source)) > 1:
+            raise ValueError("give one of served_at=, firehose_url= and source=")
+        if served_at is not None:
+            firehose_url = _core.resolve_firehose_at(served_at, producer_did)
+            if firehose_url is None:
+                raise ValueError(
+                    f"served_at={served_at!r} is not an origin (https://host or http://host:port)"
+                )
+        if keep_trying and source is not None:
+            raise ValueError("a source of your own decides whether it keeps trying")
         if producer_did in self._followed:
             return False
         if saved_copy is not None and newer_than is None:
@@ -1720,7 +1781,7 @@ class PeerApp:
         if source is None:
             if firehose_url is None:
                 firehose_url = await self._firehose_of(producer_did)
-            source = WebSocketFrameSource(firehose_url, start_cursor)
+            source = WebSocketFrameSource(firehose_url, start_cursor, keep_trying=keep_trying)
         mirror = RepoMirror(
             producer_did,
             resolver=self.resolver,
@@ -2079,7 +2140,7 @@ class PeerApp:
     async def _follow_delegate(self, device: str, served_at: str | None) -> None:
         """Try once to follow a device this app delegates to. Raising is a
         reason to try again; a device with nowhere to follow it is none."""
-        from fastatp import _core
+
         from fastatp.did.document import DIDDocument
 
         if served_at is not None:

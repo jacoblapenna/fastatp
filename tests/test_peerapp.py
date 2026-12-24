@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 import uvicorn
+from websockets.exceptions import InvalidURI
 
 from fastatp import (
     DIDServer,
@@ -1433,3 +1434,89 @@ async def test_an_app_closed_while_it_lets_a_device_go_still_closes() -> None:
         await closing
     assert done, "aclose never returned"
     assert watch.cancelled() and source.closed
+
+
+async def test_a_producer_at_a_known_address_is_waited_for() -> None:
+    """Followed where the app says it is, before it is there: the follow is
+    on the books, says why it is not connected, and once the producer
+    starts holds what was written before and hears what comes after."""
+    sock, port = _bind()  # bound, and not listening: it refuses
+    pen = crypto.generate_keypair()
+    did = crypto.encode_did_key(pen.public_key())
+    producer = await PeerServer.create(Peer(did=did, signing_key=pen))
+    await producer.put_record("com.example.note", "before", {"text": "early"})
+    served_at = f"http://127.0.0.1:{port}"
+
+    async def until(done: Callable[[], bool]) -> None:
+        async with asyncio.timeout(8):
+            while not done():
+                await asyncio.sleep(0.01)
+
+    def held(rkey: str) -> bool:
+        view = app.mirror(did)
+        return view is not None and view.get_record("com.example.note", rkey) is not None
+
+    app = await _solo_app()
+    server = uvicorn.Server(uvicorn.Config(producer.app, log_level="error"))
+    serving = None
+    try:
+        with pytest.raises(OSError):  # without it, one try
+            await app.follow(did, served_at=served_at)
+        assert app.follow_health(did) is None
+        await app.follow(did, served_at=served_at, keep_trying=True)
+        health = app.follow_health(did)
+        assert health is not None and health.state == "lost" and health.reason
+
+        serving = asyncio.create_task(server.serve(sockets=[sock]))
+        await until(lambda: held("before"))
+        await producer.put_record("com.example.note", "after", {"text": "late"})
+        await until(lambda: held("after"))
+        health = app.follow_health(did)
+        assert health is not None and health.state == "connected"
+    finally:
+        await app.aclose()
+        server.should_exit = True
+        if serving is not None:
+            await serving
+        sock.close()
+
+
+async def test_unfollowing_ends_the_wait_for_a_producer() -> None:
+    sock, port = _bind()
+    did = crypto.encode_did_key(crypto.generate_keypair().public_key())
+    app = await _solo_app()
+    try:
+        source = WebSocketFrameSource(f"ws://127.0.0.1:{port}", keep_trying=True)
+        await app.follow(did, source=source)
+        async with asyncio.timeout(5):
+            while source._attempt == 0:  # until it is waiting to try again
+                await asyncio.sleep(0)
+        async with asyncio.timeout(0.5):  # less than the wait before a try
+            await app.unfollow(did)
+        assert app.follow_health(did) is None
+    finally:
+        await app.aclose()
+        sock.close()
+
+
+async def test_an_address_that_cannot_be_used_is_refused() -> None:
+    did = crypto.encode_did_key(crypto.generate_keypair().public_key())
+    app = await _solo_app()
+    try:
+        for bad in ("alice.example", "http://alice.example/a/path", "http://a.example:99999", ""):
+            with pytest.raises(ValueError, match="not an origin"):
+                await app.follow(did, served_at=bad, keep_trying=True)
+        with pytest.raises(ValueError, match="one of"):
+            await app.follow(did, served_at="http://a.example", firehose_url="ws://a.example")
+        source = WebSocketFrameSource("ws://a.example")
+        with pytest.raises(ValueError, match="one of"):
+            await app.follow(did, source=source, firehose_url="ws://a.example")
+        with pytest.raises(ValueError, match="keeps trying"):
+            await app.follow(did, source=source, keep_trying=True)
+        # no wait makes a malformed address a good one
+        for bad in ("nonsense", "http://a.example/x", "ws://a.example:99999/x"):
+            with pytest.raises((InvalidURI, ValueError)):
+                await app.follow(did, firehose_url=bad, keep_trying=True)
+        assert app.follow_health(did) is None
+    finally:
+        await app.aclose()
