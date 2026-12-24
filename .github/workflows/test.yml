@@ -515,7 +515,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        guide: [PEER, FOLLOWER, ROTATION, PRIVATE, ADMISSION, CONDUCTOR_AND_ORCHESTRA, HOOT, GEESE]
+        guide: [SIGNED_NOTE, PEER, FOLLOWER, ROTATION, PRIVATE, ADMISSION, CONDUCTOR_AND_ORCHESTRA, HOOT, GEESE]
     env:
       GUIDE: ${{ matrix.guide }}
       # every build in this job, the play's own `up --build` included, goes to

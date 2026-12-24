@@ -29,10 +29,12 @@ def _tool(name: str):
 
 # Every guide, and how many lab files it quotes in full. CI plays each one
 # (the tutorial job in .github/workflows/test.yml has the same list). The
-# first five are the parts of Getting Started, in order: a part quotes the
-# files it adds, and names the ones an earlier part already quoted.
+# opener quotes none and names the ones PEER does. The next five are the parts
+# of Getting Started, in order: a part quotes the files it adds, and names the
+# ones an earlier part already quoted.
 STARTED = ("PEER.md", "FOLLOWER.md", "ROTATION.md", "PRIVATE.md", "ADMISSION.md")
 GUIDES = {
+    "SIGNED_NOTE.md": 0,
     "PEER.md": 7,
     "FOLLOWER.md": 1,
     "ROTATION.md": 2,
@@ -229,6 +231,25 @@ def test_getting_started_is_five_playable_scores():
         )
 
 
+def test_the_opener_is_short_and_opens_a_door_to_every_series():
+    """SIGNED_NOTE is what plays with no guide named: one chapter, a couple of
+    minutes, no private side, and a last caption that names a command for each
+    thing a reader may have come for."""
+    score = _tool("md_manifest").parse((TUTORIALS / "SIGNED_NOTE.md").read_text())
+    assert score["machines"] == ["alice", "bob"]
+    (chapter,) = score["chapters"]
+    assert chapter["presses"] <= 13  # three minutes on the menu, at fifteen seconds a press
+    ran = [s["display"] for s in score["steps"] if s["kind"] in ("run", "restart")]
+    # alice is off when bob checks the saved copy, and on again at the end
+    assert "--offline" in ran[ran.index("./lab.sh off alice") + 1]
+    assert ran[-1] == "./lab.sh restart alice"
+    doors = score["steps"][-1]
+    assert doors["kind"] == "say"
+    named = re.findall(r"`\./lab\.sh conductor (\w+)`", doors["text"])
+    assert named == ["PEER", "HOOT", "CONDUCTOR_AND_ORCHESTRA", "GEESE", "PRIVATE"]
+    assert all(f"{name}.md" in GUIDES for name in named)
+
+
 def test_a_later_part_starts_from_where_the_one_before_left_the_machines():
     """A part plays on fresh machines on its own. `@demo setup` above a bash
     block is the few commands that put them where the part before ended: the
@@ -402,11 +423,13 @@ def test_every_guide_is_built_and_played():
     played = re.search(r"^\s+guide: \[([^\]]+)\]$", workflow, re.M)
     assert played and [g.strip() for g in played.group(1).split(",")] == names
     # and the series as the README lists it, in the same order
-    # (Getting Started's own row is its front page, which is not a score)
+    # (Getting Started's own row is its front page, which is not a score; the opener is before it)
     table = re.findall(r"^\| [\d.]+ \| \[(\w+)\.md\]", (TUTORIALS / "README.md").read_text(), re.M)
-    assert table == ["GETTING_STARTED", *names]
-    # with no guide named, lab.sh plays the first
-    assert f"echo {names[0]} ;;" in (TUTORIALS / "lab" / "lab.sh").read_text()
+    assert table == [names[0], "GETTING_STARTED", *names[1:]]
+    # with no guide named, the lab plays the first, whichever way it is started
+    assert f'"") echo {names[0]} ;;' in (TUTORIALS / "lab" / "lab.sh").read_text()
+    assert f"${{SCORE:-{names[0]}}}" in (TUTORIALS / "lab" / "compose.yml").read_text()
+    assert f'"SCORE", "{names[0]}"' in (TUTORIALS / "conductor" / "conductor.py").read_text()
 
 
 @pytest.mark.parametrize("guide", GUIDES)
@@ -461,9 +484,10 @@ def test_a_cue_carries_its_whole_step(guide):
     if guide == "GEESE.md":
         assert {"say", "concept", "heading", "run", "you", "open", "chapter", "ask"} <= seen
         return
-    # the five parts of Getting Started
+    # the opener, and the five parts of Getting Started
     assert {"say", "concept", "heading", "run", "chapter", "ask"} <= seen
     also = {
+        "SIGNED_NOTE.md": {"restart"},
         "PEER.md": {"stop", "collapse"},
         "FOLLOWER.md": {"stop", "restart", "wait", "open", "close"},
         "ROTATION.md": {"restart"},

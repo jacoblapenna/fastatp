@@ -51,7 +51,7 @@
     <div class="title">
       <h1>{live.manifest?.title || 'The show'}</h1>
       {#if live.manifest?.about}<p class="about">{@html md(live.manifest.about)}</p>{/if}
-      <p>{chapters.length} chapters, about {minutes(chapters.reduce((n, c) => n + c.presses, 0))} minutes. Each builds on the one before: start with the first, or choose one and the machines play their way to it.</p>
+      <p>{count(chapters.length, 'chapter')}, about {count(minutes(chapters.reduce((n, c) => n + c.presses, 0)), 'minute')}.{#if chapters.length > 1}{' '}Each builds on the one before: start with the first, or choose one and the machines play their way to it.{/if}</p>
     </div>
     {#if live.cursor >= 0}
       <button class="close" onclick={onClose} aria-label="back to the show">✕</button>
@@ -98,6 +98,8 @@
     padding: 20px 22px; border-radius: 14px; border: 1px solid var(--color-border);
     background: var(--color-surface); color: var(--color-text); transition: border-color 0.3s, box-shadow 0.3s;
   }
+  .card:only-child { max-width: 560px; align-self: start; } /* a guide of one chapter: a card, not a wall */
+  .card:only-child .concepts { margin-top: 12px; }
   .card:hover:not(:disabled) { border-color: var(--color-primary); box-shadow: 0 0 0 1px var(--color-primary); }
   .card:disabled { cursor: default; opacity: 0.7; }
   .card.now { border-color: var(--color-highlight); box-shadow: 0 0 0 1px var(--color-highlight); }

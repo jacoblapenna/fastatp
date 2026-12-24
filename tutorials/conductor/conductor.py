@@ -39,7 +39,7 @@ from fastatp import DIDServer, Identity, WebResolver, build_did_document, dagcbo
 from fastatp.cid import CID
 from fastatp.tid import generate_tid
 
-SCORE = os.environ.get("SCORE", "PEER")
+SCORE = os.environ.get("SCORE", "SIGNED_NOTE")
 with open(f"{SCORE}.json", encoding="utf-8") as f:
     score = json.load(f)
 steps = score["steps"]

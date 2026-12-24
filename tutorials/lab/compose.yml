@@ -97,7 +97,7 @@ services:
     profiles: [conductor]
     hostname: conductor.stage
     init: true
-    environment: {SCORE: "${SCORE:-PEER}"}
+    environment: {SCORE: "${SCORE:-SIGNED_NOTE}"}
     networks: {stage: {aliases: [conductor.stage]}}
     volumes: ["./state/backstage/conductor.stage:/srv/backstage"]
     ports: ["127.0.0.1:8080:80"]

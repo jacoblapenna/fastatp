@@ -110,7 +110,7 @@ The wrapper, in full:
 ./lab.sh alice <command...>  # run a command on alice's machine (curl, python follow.py, wg show, ...)
 ./lab.sh off alice           # switch alice's machine off; restart brings it back
 ./lab.sh restart alice       # reboot alice's machine
-./lab.sh conductor           # boot the machines with the demo engine playing part 1, on http://localhost:8080
+./lab.sh conductor PEER      # boot the machines with the demo engine playing part 1, on http://localhost:8080
 ./lab.sh tap <tcpdump args>  # watch the LAN from outside with tcpdump, an observer on the wire (optional)
 ./lab.sh down                # stop the machines; state survives
 ./lab.sh clean               # stop the machines and delete all state
@@ -152,7 +152,7 @@ minted identity:
 
 ```bash
 ./lab.sh clean
-./lab.sh conductor
+./lab.sh conductor PEER
 ```
 
 ```text
