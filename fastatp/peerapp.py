@@ -708,6 +708,62 @@ def _backoff(attempt: int, max_backoff: float) -> float:
 _LONGEST_DELEGATE_WAIT = 64.0
 
 
+async def _reconnected(source: FrameSource, seen: SourceHealth | None) -> None:
+    """Wait until ``source`` has a connection later than the one in ``seen``."""
+    now = source.health
+    while now is not None and (now.state != "connected" or now == seen):
+        now = await source.health_changed_from(now)
+    if now is None:  # it keeps no track, so there is nothing to wait for
+        await asyncio.Event().wait()
+
+
+async def _next(frames: AsyncIterator[bytes]) -> bytes:
+    return await anext(frames)
+
+
+async def _frames_and_reconnects(
+    source: FrameSource, owed: Callable[[], bool]
+) -> AsyncIterator[bytes | None]:
+    """The frames of ``source``, and while ``owed()`` a None each time it is
+    connected again."""
+    frames = aiter(source)
+    seen = source.health if owed() else None
+    waiting: asyncio.Task[bytes] | None = None
+    try:
+        while owed():
+            if waiting is None:
+                waiting = asyncio.create_task(_next(frames))
+            back = asyncio.create_task(_reconnected(source, seen))
+            both: set[asyncio.Task[Any]] = {waiting, back}
+            try:
+                await asyncio.wait(both, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                back.cancel()
+            if not waiting.done():
+                seen = source.health
+                yield None
+                continue
+            try:
+                frame = waiting.result()
+            except StopAsyncIteration:
+                return
+            waiting = None
+            yield frame
+        # nothing is owed any more, nor will be: read on with no task between
+        if waiting is not None:
+            try:
+                frame = await waiting
+            except StopAsyncIteration:
+                return
+            waiting = None
+            yield frame
+        async for frame in frames:
+            yield frame
+    finally:
+        if waiting is not None:
+            waiting.cancel()
+
+
 def _host_port(url: str) -> tuple[str, int, bool]:
     """The host (an IPv6 address without brackets), the port (from the
     scheme when the address names none) and whether it is TLS."""
@@ -2220,6 +2276,13 @@ class PeerApp:
         # nothing written meanwhile is missed: the events the copy already
         # holds come first, and only tell the follow where the stream is
         overlap = first_copy
+
+        def owed() -> bool:
+            # the first fetch failed, as it does for a reader not let in yet
+            # (a source written to the shape of one may have no health at all)
+            tracked = getattr(source, "health", None) is not None
+            return first_copy and tracked and mirror.status is None
+
         try:
             if first_copy:
                 learned = await self._recover(producer_did, source, mirror)
@@ -2229,7 +2292,17 @@ class PeerApp:
                 # newer_than, or not fetched) holds nothing to overlap
                 overlap = mirror.status is not None
                 await self._deliver(producer_did, learned)
-            async for frame in source:
+            frames = _frames_and_reconnects(source, owed)
+            async for frame in frames:
+                if frame is None:
+                    # connected again and holding nothing: ask for the repo
+                    # again, or it would wait for the producer's next write
+                    learned = await self._recover(producer_did, source, mirror)
+                    if learned is None:
+                        return
+                    overlap = mirror.status is not None
+                    await self._deliver(producer_did, learned)
+                    continue
                 try:
                     envelopes = await self._frame_to_envelopes(frame, mirror, source)
                     # only an event that moved the repo ends the overlap: an
@@ -2278,6 +2351,10 @@ class PeerApp:
                             e,
                             _NEXT[answer],
                         )
+                    if answer == "recover" and kind == "producer-error" and owed():
+                        # a refusal, and nothing held: the repo is asked for
+                        # when the source is connected again
+                        continue
                     if answer == "recover":
                         learned = await self._recover(producer_did, source, mirror)
                         if learned is None:

@@ -436,6 +436,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A reader let into a private repo after it began to follow gets what the
+  repo already holds as soon as it is connected. It held nothing until the
+  owner next wrote. Both languages.
 - A reader that is refused, or dropped for reading too slowly, comes back.
   The Python server closed such a stream with WebSocket code 1000, which
   says the producer is done, so the follow ended for good, in either

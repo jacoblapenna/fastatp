@@ -536,11 +536,13 @@ async def test_a_reader_refused_and_then_let_in_hears_the_repo():
         await reconciler.grant(reader.did, wg_public_key=wg_key)
         copy = reader.mirror(private.did)
         assert copy is not None
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(10):  # with nothing written since
             while copy.get_record("com.example.note", "early") is None:
-                await private.put_record("com.example.note", "late", {"text": "you are in"})
-                await private.put_record("com.example.note", "late", {"text": "still in"})
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.01)
+        await private.put_record("com.example.note", "late", {"text": "you are in"})
+        async with asyncio.timeout(10):
+            while copy.get_record("com.example.note", "late") is None:
+                await asyncio.sleep(0.01)
         health = reader.follow_health(private.did)
         assert health is not None and health.state == "connected"
     finally:

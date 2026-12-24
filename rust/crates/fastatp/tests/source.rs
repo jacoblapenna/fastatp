@@ -945,19 +945,24 @@ async fn a_reader_refused_and_then_let_in_hears_the_repo() {
     .grant(&reader.did(), Grant::by_key(WG_KEY))
     .await
     .unwrap();
-    tokio::time::timeout(soon, async {
-        for n in 0.. {
-            let text = format!("you are in, {n}");
-            private.put_record(NOTE, "late", note(&text)).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let copy = reader.mirror(&did).await.expect("it is still following");
-            if copy.get_record(NOTE, "early").unwrap().is_some() {
-                break;
-            }
+    // the first with nothing written since, and the second as it is written
+    for (key, text) in [("early", None), ("late", Some("you are in"))] {
+        if let Some(text) = text {
+            private.put_record(NOTE, key, note(text)).await.unwrap();
         }
-    })
-    .await
-    .expect("let in, it heard the repo");
+        tokio::time::timeout(soon, async {
+            loop {
+                let copy = reader.mirror(&did).await.expect("it is still following");
+                if copy.get_record(NOTE, key).unwrap().is_some() {
+                    break;
+                }
+                drop(copy);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("let in, it never held {key}"));
+    }
     reader.close().await;
     serving.stop().await;
 }

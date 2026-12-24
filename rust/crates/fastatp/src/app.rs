@@ -2471,6 +2471,7 @@ impl PeerApp {
             queue,
             stop: stop.clone(),
             overlap: first_copy,
+            owed: false,
         };
         // the lock is held across both spawns: the follow is on the books
         // before its task can ask to be taken off them
@@ -3259,6 +3260,9 @@ struct Following {
     /// before the fetch, so nothing written meanwhile is missed: such an
     /// event is not news, and only tells the follow where the stream is.
     overlap: bool,
+    /// Set while the repo is still to be fetched for the first time,
+    /// because the producer would not give it: each new connection asks.
+    owed: bool,
 }
 
 impl Following {
@@ -3266,6 +3270,7 @@ impl Following {
         // set when the follow ends and nobody asked it to
         let mut ended: Option<(Ended, Option<SourceError>)> = None;
         let mut carry_on = true;
+        let first_copy = self.overlap;
         if self.overlap {
             // a source may wait a long time for a producer that is not there
             // yet, and an unfollow does not wait with it
@@ -3285,15 +3290,36 @@ impl Following {
                 None => carry_on = false,
             }
         }
+        let watch = self.source.health();
+        let mut seen = watch.as_ref().map(HealthWatch::get);
         loop {
             // a first copy that ended the follow leaves nothing to read
             if !carry_on {
                 break;
             }
+            // the first fetch failed, as it does for a reader not let in yet
+            self.owed =
+                first_copy && watch.is_some() && self.mirror.read().await.status().is_none();
             let frame = tokio::select! {
                 biased;
                 () = self.stop.notified() => break,
                 frame = self.source.next() => frame,
+                now = reconnected(watch.as_ref(), seen.as_ref()), if self.owed => {
+                    // connected again and holding nothing: ask for the repo
+                    // again, or it would wait for the producer's next write
+                    seen = Some(now);
+                    let stop = self.stop.clone();
+                    let learned = tokio::select! {
+                        biased;
+                        () = stop.notified() => None,
+                        learned = self.recover() => learned,
+                    };
+                    let Some(learned) = learned else { break };
+                    self.status.set(self.mirror.read().await.status());
+                    self.overlap = self.mirror.read().await.status().is_some();
+                    self.deliver(learned).await;
+                    continue;
+                }
             };
             match frame {
                 Ok(Some(frame)) => {
@@ -3598,6 +3624,9 @@ impl Following {
             );
         }
         match next {
+            // a refusal, and nothing held: the repo is asked for when the
+            // source is connected again
+            Next::Recover if kind == Refusal::ProducerError && self.owed => {}
             Next::Recover => match self.recover().await {
                 Some(learned) => self.deliver(learned).await,
                 None => return false,
@@ -3678,6 +3707,19 @@ impl Following {
         }
         Ok(learned_since(&self.mirror, &before).await)
     }
+}
+
+/// Wait until `watch` tells of a connection later than the one in `seen`,
+/// and answer with it.
+async fn reconnected(watch: Option<&HealthWatch>, seen: Option<&Health>) -> Health {
+    let Some(watch) = watch else {
+        return std::future::pending().await;
+    };
+    let mut now = watch.get();
+    while !matches!(now, Health::Connected { .. }) || Some(&now) == seen {
+        now = watch.changed_from(&now).await;
+    }
+    now
 }
 
 /// The records held now that were not held in `before`, or were
