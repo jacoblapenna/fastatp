@@ -94,7 +94,9 @@ Consequences the framework must honor:
   it takes a peer off, so revoking a reader in one repo leaves it reading the
   others. `repo.allow_only(["com.example.shared.*"])` keeps such a repo to the
   record types meant for it: a new record of any other type raises, except the
-  capabilities and revocations it is shared with. `PeerApp` is built around **one DID per app instance**; a builder who
+  capabilities and revocations it is shared with.
+  [Sharing different things with different readers](SHARING.md) walks through it.
+  `PeerApp` is built around **one DID per app instance**; a builder who
   wants several surfaces runs several `PeerApp`s, or hosts more repos beside
   one.
 - **DIDs are cheap; run many peers in one process.** Under `did:web` a DID is a

@@ -26,6 +26,7 @@ from fastatp import (
     crypto,
 )
 from fastatp.authz import MemoryWireGuardInterface, WireGuardReconciler, build_wireguard_service
+from fastatp.exceptions import RepoError
 from fastatp.lex.types import Datetime, Tid
 from fastatp.lexicon import Lexicon
 from fastatp.peerapp import FrameSource, WebSocketFrameSource
@@ -309,6 +310,23 @@ async def test_the_copy_of_a_followed_repo_shows_what_its_owner_deleted(two_apps
     assert copy.did == agent.did and copy.status is not None
     with pytest.raises(TypeError):
         copy.entries["x/y"] = None  # type: ignore[index]
+
+    # what the copy holds, and what it no longer does, can be shown to anyone
+    # who can look up the agent's keys
+    reader = Peer(resolver=agent.app.resolver)
+    shown = await reader.verify(
+        copy.prove(QuoteRequest.nsid, "kept"),
+        expected_signer=agent.did,
+        path=f"{QuoteRequest.nsid}/kept",
+    )
+    assert isinstance(shown, QuoteRequest) and shown.pair == "kept"
+    await reader.verify_absent(
+        copy.prove_absent(QuoteRequest.nsid, "gone"),
+        f"{QuoteRequest.nsid}/gone",
+        expected_signer=agent.did,
+    )
+    with pytest.raises(RepoError):
+        copy.prove(QuoteRequest.nsid, "gone")
 
     await tool.app.unfollow(agent.did)
     assert tool.app.mirror(agent.did) is None
