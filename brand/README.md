@@ -36,6 +36,7 @@ it are in the text color.
 | `lockup-dark.svg`, `lockup-light.svg` | The skein beside the name, `ATP` in orange | The title of a README or a page. The letters are outlines, so it looks the same with no font installed. |
 | `mark-dark.svg`, `mark-light.svg` | The skein of five | Wherever there is room: a README title, a landing page, a chapter menu. About 48 pixels tall or more. |
 | `goose-dark.svg`, `goose-light.svg` | One goose, in orange | Beside the name in a header, or anywhere the skein would be smaller than 48 pixels. |
+| `banner.png` | The skein and the slogan on their own dark ground, 1600 by 480 | The top of the main README. One file for both themes. Drawn by hand, not by `make.py`. |
 | `favicon.svg` | One goose in the mark's orange, the same on a light tab and a dark one | Browser tabs. |
 
 "Dark" and "light" name the page the file sits on: the lead bird is the

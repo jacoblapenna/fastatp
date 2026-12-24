@@ -75,7 +75,7 @@ pip install fastatp    # Python
 cargo add fastatp      # Rust
 ```
 
-[Sign a record and verify it elsewhere](../../README.md#five-minute-prove--verify),
+[Sign a record and verify it elsewhere](../../README.md#sign-a-record-verify-it-elsewhere),
 then [build an app](../../docs/BUILDING.md).
 
 ## Hand it to your agent

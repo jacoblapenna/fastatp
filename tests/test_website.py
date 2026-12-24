@@ -461,6 +461,25 @@ def test_the_landing_page_video_is_the_picture_its_script_draws(built: tuple[Pat
     assert "/website/video/crud-flipped.svg" in (out / "readme" / "index.html").read_text()
 
 
+def test_the_readme_opens_on_the_banner_in_words_a_newcomer_has() -> None:
+    """Before its first section the README says what FastATP is, with none of
+    the protocol's words, and it stays a front door: the detail is in docs/."""
+    readme = (BUILD.parent.parent / "README.md").read_text()
+    assert "/fastatp/main/brand/banner.png" in readme.split("<h1", 1)[0]
+    assert (BUILD.parent.parent / "brand" / "banner.png").is_file()
+    opening = re.sub(r"<[^>]+>|\(https?:[^)]*\)", "", readme.split("\n## ", 1)[0])
+    for word in ("PDS", "DID", "MCP", "symmetric"):
+        assert not re.search(rf"\b{word}\b", opening), word
+    # it links the film to where it plays
+    landing = (BUILD.parent / "pages" / "index.md").read_text()
+    assert "fastatp.com/#fastatp-in-90-seconds" in readme
+    assert "\n## FastATP in 90 seconds\n" in landing
+    # three pages and outside links use its anchor
+    assert "\n### When MCP or A2A is the better choice\n" in readme
+    prose = re.sub(r"```.*?```|<[^>]+>|\(https?:[^)]*\)", "", readme, flags=re.S)
+    assert len(prose.split()) < 1200
+
+
 def test_the_landing_page_opens_on_its_film_and_only_that_one_plays_itself(
     built: tuple[Path, list],
 ) -> None:
