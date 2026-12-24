@@ -42,14 +42,14 @@ def test_the_core_is_told_the_time_in_microseconds() -> None:
 
 
 def test_a_grant_expires_at_its_expiry_not_after() -> None:
-    cap = Capability(subject=BOB, actions=["subscribe"], expires_at="2026-12-05T12:00:00-08:00")
+    cap = Capability(subject=BOB, expires_at="2026-12-05T12:00:00-08:00")
     assert not cap.is_expired(NOW - timedelta(microseconds=1))
     assert cap.is_expired(NOW)
-    assert not Capability(subject=BOB, actions=[]).is_expired(NOW)
+    assert not Capability(subject=BOB).is_expired(NOW)
 
 
 def test_digits_past_a_microsecond_are_dropped() -> None:
-    cap = Capability(subject=BOB, actions=[], expires_at="2026-12-05T20:00:00.0000019Z")
+    cap = Capability(subject=BOB, expires_at="2026-12-05T20:00:00.0000019Z")
     assert not cap.is_expired(NOW)
     assert cap.is_expired(NOW + timedelta(microseconds=1))
 
@@ -66,10 +66,10 @@ def test_an_expiry_that_is_not_an_atproto_datetime_has_passed(expiry: str) -> No
 
 def test_a_naive_now_is_an_error_when_a_grant_can_expire() -> None:
     naive = datetime(2026, 12, 5, 20, 0, 0)
-    assert not Capability(subject=BOB, actions=[]).is_expired(naive)
+    assert not Capability(subject=BOB).is_expired(naive)
     with pytest.raises(TypeError):
-        Capability(subject=BOB, actions=[], expires_at="2099-01-01T00:00:00Z").is_expired(naive)
-    repo = FakeRepo(Capability.nsid, [("self", {"subject": BOB, "actions": []})])
+        Capability(subject=BOB, expires_at="2099-01-01T00:00:00Z").is_expired(naive)
+    repo = FakeRepo(Capability.nsid, [("self", {"subject": BOB})])
     assert set(live_capabilities(repo, naive)) == {BOB}
 
 
@@ -79,14 +79,14 @@ def test_record_keys_supersede_by_when_they_were_minted() -> None:
     assert rkey_sort_key("literal") == (0, "literal")
     assert _core.authz_rkey_minted("\ud800") == 0
     rows = [
-        (old, {"subject": BOB, "actions": ["send"]}),
-        (new, {"subject": BOB, "actions": ["subscribe"]}),
-        ("literal", {"subject": BOB, "actions": ["other"]}),
+        (old, {"subject": BOB, "note": "old"}),
+        (new, {"subject": BOB, "note": "new"}),
+        ("literal", {"subject": BOB, "note": "literal"}),
         ("gone", None),
     ]
     live = live_capabilities(FakeRepo(Capability.nsid, rows), NOW)
     assert live[BOB][0] == new
-    assert live[BOB][1].actions == ["subscribe"]
+    assert live[BOB][1].note == "new"
 
 
 def test_newest_live_answers_positions_in_first_seen_order() -> None:

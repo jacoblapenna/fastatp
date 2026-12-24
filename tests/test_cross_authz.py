@@ -85,7 +85,7 @@ async def test_a_rust_grant_opens_a_python_door_and_its_revocation_closes_it(
     held = await Repo.create(made["did"], crypto.generate_keypair("k256"))
     await held.import_car(granted, verify_key=crypto.decode_ecdsa_did_key(made["did"]))
     rkey, capability = live_capabilities(held)[bob]
-    assert capability.wg_public_key == WG_KEY and capability.actions == ["subscribe"]
+    assert capability.wg_public_key == WG_KEY
 
     assert await _python_door(granted, made["did"], overlay_address(WG_KEY)) == 200
     # a stranger's address, with the grant in place, is refused

@@ -98,19 +98,17 @@ impl Verdict {
 
 /// What the host knows about a caller of a gated repo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Standing<'a> {
+pub struct Standing {
     /// The caller is the owner and the host opted the repo into owner
     /// pull.
     pub owner: bool,
-    /// The actions of the caller's live capability in this repo, or None
-    /// when it holds none.
-    pub granted: Option<&'a [&'a str]>,
+    /// The caller holds a live capability in this repo.
+    pub granted: bool,
 }
 
-/// May this caller perform `action` (reading is `subscribe`) on the repo?
-/// `standing` is None when the connection named nobody. Every way of not
+/// May this caller read the repo? `standing` is None when the connection named nobody. Every way of not
 /// being admitted fails closed.
-pub fn admit(public: bool, standing: Option<Standing<'_>>, action: &str) -> Verdict {
+pub fn admit(public: bool, standing: Option<Standing>) -> Verdict {
     if public {
         return Verdict::Public;
     }
@@ -120,9 +118,10 @@ pub fn admit(public: bool, standing: Option<Standing<'_>>, action: &str) -> Verd
     if standing.owner {
         return Verdict::Owner;
     }
-    match standing.granted {
-        Some(actions) if actions.contains(&action) => Verdict::Granted,
-        _ => Verdict::NotAdmitted,
+    if standing.granted {
+        Verdict::Granted
+    } else {
+        Verdict::NotAdmitted
     }
 }
 
@@ -226,33 +225,22 @@ mod tests {
     fn the_doorman_fails_closed() {
         let nobody = Standing {
             owner: false,
-            granted: None,
+            granted: false,
         };
-        assert_eq!(admit(true, None, "subscribe"), Verdict::Public);
-        assert_eq!(admit(false, None, "subscribe"), Verdict::NoIdentity);
-        assert_eq!(
-            admit(false, Some(nobody), "subscribe"),
-            Verdict::NotAdmitted
-        );
+        assert_eq!(admit(true, None), Verdict::Public);
+        assert_eq!(admit(false, None), Verdict::NoIdentity);
+        assert_eq!(admit(false, Some(nobody)), Verdict::NotAdmitted);
         let owner = Standing {
             owner: true,
-            granted: None,
+            granted: false,
         };
-        assert_eq!(admit(false, Some(owner), "subscribe"), Verdict::Owner);
-        let sender = Standing {
+        assert_eq!(admit(false, Some(owner)), Verdict::Owner);
+        let reader = Standing {
             owner: false,
-            granted: Some(&["send"]),
+            granted: true,
         };
-        assert_eq!(
-            admit(false, Some(sender), "subscribe"),
-            Verdict::NotAdmitted
-        );
-        assert_eq!(admit(false, Some(sender), "send"), Verdict::Granted);
-        let none = Standing {
-            owner: false,
-            granted: Some(&[]),
-        };
-        assert_eq!(admit(false, Some(none), "subscribe"), Verdict::NotAdmitted);
+        assert_eq!(admit(false, Some(reader)), Verdict::Granted);
+        assert_eq!(admit(false, None), Verdict::NoIdentity);
         assert!(Verdict::Granted.admits() && Verdict::Owner.admits() && Verdict::Public.admits());
         assert!(!Verdict::NoIdentity.admits() && !Verdict::NotAdmitted.admits());
     }

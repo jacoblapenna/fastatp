@@ -64,7 +64,6 @@ CID = "bafyreigihryyhwr2r3feeddnhbasneg5sjvtonlsjm2cq5vdzp3pfebmta"
 RECORDS = {
     Capability: {
         "subject": DID,
-        "actions": ["subscribe"],
         "expiresAt": TIME,
         "note": "a reader",
         "wgPublicKey": "key",

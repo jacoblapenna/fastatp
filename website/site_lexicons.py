@@ -43,16 +43,12 @@ a record is `expires_at` in code.
 # each field means.
 WORDS: dict[str, tuple[str, dict[str, str]]] = {
     "com.fastatp.auth.capability": (
-        "A grant: the peer whose repo it is in lets `subject` do what `actions` lists. "
-        "It counts while the record is there and has not expired. Deleting it takes the "
-        "grant back. It is for a gated repo: a public one lets anyone read, and asks for "
-        "no grant.",
+        "A grant: the peer whose repo it is in lets `subject` read that repo, all of it. "
+        "The server hosting the repo checks for it at each read. It counts while the "
+        "record is there and has not expired. Deleting it takes the grant back. It is "
+        "for a gated repo: a public one lets anyone read, and asks for no grant.",
         {
             "subject": "The DID that is let in.",
-            "actions": (
-                "What it may do. FastATP checks for `subscribe`; an app may write and check "
-                "others, such as `send`."
-            ),
             "expiresAt": "When it stops counting. Without it, when it is deleted.",
             "note": "Free text for people.",
             "wgPublicKey": (

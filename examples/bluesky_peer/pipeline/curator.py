@@ -7,9 +7,9 @@ same process as the public persona repo. Its output is signed *records* in
 its own repo — signed mail, not calls: the poster subscribes and reacts;
 nobody invokes anybody.
 
-Authorization is presence: the curator grants the persona a ``subscribe``
-capability by committing a Capability record into its OWN repo. Deleting
-that record is revocation; there is no token to leak or expire.
+Authorization is presence: the curator admits the persona by
+committing a Capability record into its OWN repo. Deleting that record is
+revocation; there is no token to leak or expire.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import base64
 from pathlib import Path
 from typing import Any
 
-from fastatp.authz.capability import ACTION_SUBSCRIBE, Capability
+from fastatp.authz.capability import Capability
 from fastatp.did.document import DIDDocument
 from fastatp.identity import Identity
 from fastatp.server.peer_server import PeerServer, RepoHandle
@@ -52,9 +52,9 @@ class Curator:
         """The self-certifying document from its chain (what a verifier resolves)."""
         return self.identity.twin_document()
 
-    async def grant_subscribe(self, subject_did: str) -> None:
+    async def admit(self, subject_did: str) -> None:
         """Presence IS authorization: commit the capability into OUR repo."""
-        cap = Capability(subject=subject_did, actions=[ACTION_SUBSCRIBE])
+        cap = Capability(subject=subject_did)
         await self.handle.put_record(Capability.nsid, "persona-poster", cap)
 
     async def publish_selection(self, caption: str, image_png: bytes, alt: str) -> dict[str, Any]:

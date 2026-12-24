@@ -25,14 +25,12 @@ class _StubRepo:
 
 
 def _cap(subject: str, expires_at: str | None = None) -> dict:
-    return Capability(subject=subject, actions=["subscribe"], expires_at=expires_at).to_json_dict()
+    return Capability(subject=subject, expires_at=expires_at).to_json_dict()
 
 
 def test_unparseable_expiry_fails_closed():
     # a persisted record whose expiry can't be parsed is treated as expired
-    cap = Capability.model_construct(
-        subject=ALICE, actions=["subscribe"], expires_at="garbage-not-a-datetime"
-    )
+    cap = Capability.model_construct(subject=ALICE, expires_at="garbage-not-a-datetime")
     assert cap.is_expired() is True
 
 

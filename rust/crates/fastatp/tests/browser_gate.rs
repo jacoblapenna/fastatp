@@ -12,8 +12,7 @@ use fastatp::policy::{DeprecatedKey, Seen};
 use fastatp::repo::Repo;
 use fastatp::server::{
     challenge_message, BrowserGate, GateError, Hosting, PeerServer, RepoHandle, Request, Response,
-    ACTION_SUBSCRIBE, CAPABILITY_COLLECTION, CHALLENGE_PATH, FIREHOSE_PATH, GET_REPO_PATH,
-    LIST_REPOS_PATH,
+    CAPABILITY_COLLECTION, CHALLENGE_PATH, FIREHOSE_PATH, GET_REPO_PATH, LIST_REPOS_PATH,
 };
 use fastatp::storage::Storage;
 use fastatp_core::sync::{decode_frame, FrameError};
@@ -40,7 +39,6 @@ async fn server_with_gate() -> PeerServer {
 fn capability(subject: &str) -> Value {
     Capability {
         subject: subject.to_owned(),
-        actions: vec![ACTION_SUBSCRIBE.to_owned()],
         expires_at: None,
         note: None,
         wg_public_key: None,
@@ -48,7 +46,7 @@ fn capability(subject: &str) -> Value {
     .to_value()
 }
 
-/// Host ROOT's gated repo, holding a subscribe capability for `subject`.
+/// Host ROOT's gated repo, holding a capability for `subject`.
 async fn user_repo(server: &PeerServer, subject: &str) -> RepoHandle {
     let handle = server
         .register(new_repo(ROOT).await, Hosting::gated())

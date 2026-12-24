@@ -42,7 +42,7 @@ use crate::resolver::{ResolveError, Resolver};
 use crate::server::{now_iso, now_micros, PeerServerError, RepoHandle};
 use crate::BoxFuture;
 
-pub use crate::server::{ACTION_SUBSCRIBE, CAPABILITY_COLLECTION};
+pub use crate::server::CAPABILITY_COLLECTION;
 pub use fastatp_core::wireguard::{WireGuardError, OVERLAY_PREFIX};
 
 /// The collection a repo keeps its revocation records in.
@@ -51,8 +51,6 @@ pub const REVOCATION_COLLECTION: &str = "com.fastatp.auth.revocation";
 pub const ATTESTATION_COLLECTION: &str = "com.fastatp.auth.attestation";
 /// The collection delegations are written in.
 pub const DELEGATION_COLLECTION: &str = "com.fastatp.auth.delegation";
-/// The action a capability grants for its subject to send to the grantor.
-pub const ACTION_SEND: &str = "send";
 /// The type of the DID document service that carries a peer's WireGuard
 /// public key.
 pub const WIREGUARD_SERVICE_TYPE: &str = "WireGuardFirehose";
@@ -189,14 +187,6 @@ fn text(record: &Value, field: &str) -> Option<String> {
     record.get(field).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn texts(record: &Value, field: &str) -> Option<Vec<String>> {
-    let items = record.get(field).and_then(Value::as_array)?;
-    items
-        .iter()
-        .map(|item| item.as_str().map(str::to_owned))
-        .collect()
-}
-
 /// A record of `collection` as a value: its `$type` and the fields that
 /// are there.
 fn record(collection: &str, fields: Vec<(&str, Option<Value>)>) -> Value {
@@ -236,27 +226,14 @@ fn optional(record: &Value, field: &str) -> Option<Option<String>> {
     }
 }
 
-fn strings(items: &[String]) -> Value {
-    Value::Array(
-        items
-            .iter()
-            .map(|item| Value::from(item.as_str()))
-            .collect(),
-    )
-}
-
-/// A signed grant: `subject` may perform `actions` against the peer whose
-/// repo holds this record.
+/// A signed grant: `subject` may read the repo that holds this record.
 ///
-/// A grant is for the whole repo. A peer that shows different things to
+/// The record is the access, and it is for the whole repo (ADR 0016). A peer that shows different things to
 /// different peers hosts a repo for each audience.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capability {
     /// The DID that is granted.
     pub subject: String,
-    /// What it may do: [`ACTION_SUBSCRIBE`], [`ACTION_SEND`], or a
-    /// builder's own word.
-    pub actions: Vec<String>,
     /// When the grant ends, as atproto writes a time. `None` never ends.
     pub expires_at: Option<String>,
     /// A note for whoever reads the record.
@@ -275,7 +252,6 @@ impl Capability {
             CAPABILITY_COLLECTION,
             vec![
                 ("subject", Some(Value::from(self.subject.as_str()))),
-                ("actions", Some(strings(&self.actions))),
                 ("expiresAt", self.expires_at.as_deref().map(Value::from)),
                 ("note", self.note.as_deref().map(Value::from)),
                 (
@@ -287,16 +263,15 @@ impl Capability {
     }
 
     /// The capability a record is, or `None` when it is not one. A record
-    /// that limits itself to some `collections`, as one could up to 0.5, is
-    /// not one: nothing would hold its subject to them.
+    /// that names `collections` or `actions`, as one could up to 0.5, is
+    /// not one: read without them it would grant more than it said.
     pub fn from_value(value: &Value) -> Option<Self> {
-        let old = ["expires_at", "wg_public_key", "collections"];
+        let old = ["expires_at", "wg_public_key", "collections", "actions"];
         if !is_a(value, CAPABILITY_COLLECTION, &old) {
             return None;
         }
         Some(Capability {
             subject: text(value, "subject")?,
-            actions: texts(value, "actions")?,
             expires_at: optional(value, "expiresAt")?,
             note: optional(value, "note")?,
             wg_public_key: optional(value, "wgPublicKey")?,
@@ -1162,10 +1137,8 @@ fn ips_of(allowed_ips: &str) -> BTreeSet<&str> {
 }
 
 /// What a grant says beyond who it is for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grant {
-    /// What the grantee may do. [`ACTION_SUBSCRIBE`] unless set.
-    pub actions: Vec<String>,
     /// When the grant ends. `None` never ends.
     pub expires_at: Option<String>,
     /// A note for whoever reads the record.
@@ -1177,19 +1150,8 @@ pub struct Grant {
     pub wg_public_key: Option<String>,
 }
 
-impl Default for Grant {
-    fn default() -> Self {
-        Grant {
-            actions: vec![ACTION_SUBSCRIBE.to_owned()],
-            expires_at: None,
-            note: None,
-            wg_public_key: None,
-        }
-    }
-}
-
 impl Grant {
-    /// A grant to subscribe, for a `did:key` grantee with this WireGuard
+    /// A grant for a `did:key` grantee with this WireGuard
     /// key.
     pub fn by_key(wg_public_key: impl Into<String>) -> Self {
         Grant {
@@ -1372,7 +1334,6 @@ impl Reconciler {
         let _one_at_a_time = self.writer.authz_lock().await;
         let capability = Capability {
             subject: did.to_owned(),
-            actions: grant.actions,
             expires_at: grant.expires_at,
             note: grant.note,
             wg_public_key: Some(peer.public_key.clone()),

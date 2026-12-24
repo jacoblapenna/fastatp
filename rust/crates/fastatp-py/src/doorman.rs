@@ -104,25 +104,13 @@ pub fn doorman_owner_claim(
 /// The doorman's answer for one read: `"public"`, `"owner"` or `"granted"`
 /// (admitted), `"no-identity"` or `"not-admitted"` (refused). `known` says
 /// whether the connection named anybody; `owner` that the caller owns the
-/// repo and owner pull is allowed; `granted` is the actions of its live
-/// capability in this repo, or None.
+/// repo and owner pull is allowed; `granted` that it holds a
+/// live capability in this repo.
 #[pyfunction]
-#[pyo3(signature = (public, known, owner, granted, action))]
-pub fn doorman_admit(
-    public: bool,
-    known: bool,
-    owner: bool,
-    granted: Option<Vec<String>>,
-    action: &str,
-) -> &'static str {
-    let actions: Option<Vec<&str>> = granted
-        .as_ref()
-        .map(|actions| actions.iter().map(String::as_str).collect());
-    let standing = known.then_some(Standing {
-        owner,
-        granted: actions.as_deref(),
-    });
-    let verdict = doorman::admit(public, standing, action);
+#[pyo3(signature = (public, known, owner, granted))]
+pub fn doorman_admit(public: bool, known: bool, owner: bool, granted: bool) -> &'static str {
+    let standing = known.then_some(Standing { owner, granted });
+    let verdict = doorman::admit(public, standing);
     if let Some(why) = verdict.unadmitted() {
         // the name a builder's on_refused_read handler is given
         return why.name();

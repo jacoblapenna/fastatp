@@ -8,8 +8,6 @@ second equal to the first.
 """
 
 from fastatp.authz.capability import (
-    ACTION_SEND,
-    ACTION_SUBSCRIBE,
     AUTH_NAMESPACE,
     Capability,
     Revocation,
@@ -37,8 +35,6 @@ from fastatp.authz.wireguard import (
 )
 
 __all__ = [
-    "ACTION_SEND",
-    "ACTION_SUBSCRIBE",
     "AUTH_NAMESPACE",
     "OVERLAY_PREFIX",
     "WIREGUARD_SERVICE_TYPE",

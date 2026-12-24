@@ -100,7 +100,7 @@ async fn the_sender_is_admitted_and_only_what_is_advertised_is_published(
             // the reply. Without it a first-time sender isn't admitted to your
             // firehose and your response broadcasts where they can't reach it.
             // Admission is a sovereign act, so the handler says it: no flag does it
-            // unasked. It grants subscribe on your WHOLE firehose (the DID/repo is
+            // unasked. It may then read your WHOLE firehose (the DID/repo is
             // the boundary); for reply-only exposure, reply from a dedicated response
             // DID/repo instead.
             admits.admit(&ctx.issuer_did, Grant::default()).await?;

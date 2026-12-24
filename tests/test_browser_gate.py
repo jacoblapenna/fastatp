@@ -55,9 +55,7 @@ async def _user_repo(srv: PeerServer, *, subject: str = ROOT):
     """Host ROOT's gated repo, holding its own subscribe capability."""
     repo = await Repo.create(ROOT, crypto.generate_keypair("k256"))
     handle = await srv.register(repo)  # gated by default
-    await handle.put_record(
-        Capability.nsid, generate_tid(), Capability(subject=subject, actions=["subscribe"])
-    )
+    await handle.put_record(Capability.nsid, generate_tid(), Capability(subject=subject))
     return handle
 
 
@@ -325,9 +323,7 @@ async def test_list_repos_resolves_a_knock_once_and_lists_what_the_pen_holds(ser
     other = await srv.register(
         await Repo.create("did:web:other.example:x", crypto.generate_keypair("k256"))
     )
-    await other.put_record(
-        Capability.nsid, generate_tid(), Capability(subject=ROOT, actions=["subscribe"])
-    )
+    await other.put_record(Capability.nsid, generate_tid(), Capability(subject=ROOT))
     hidden = await srv.register(
         await Repo.create("did:web:hidden.example:x", crypto.generate_keypair("k256"))
     )

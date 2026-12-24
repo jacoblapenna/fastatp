@@ -180,9 +180,7 @@ async def test_another_identity_is_never_an_owner_but_capabilities_still_work(se
 
     async with serve_app(srv.app) as port:
         assert (await _get_repo(port, ROOT)).status_code == 404
-        await pen.put_record(
-            Capability.nsid, generate_tid(), Capability(subject=other, actions=["subscribe"])
-        )
+        await pen.put_record(Capability.nsid, generate_tid(), Capability(subject=other))
         await _push(pen, handle)  # the owner's word, pushed; the host could not have written it
         assert (await _get_repo(port, ROOT)).status_code == 200
 
@@ -304,9 +302,7 @@ async def test_an_unscoped_identity_is_never_an_owner(serve_app):
 
     async with serve_app(srv.app) as port:
         assert (await _get_repo(port, ROOT)).status_code == 404
-        await pen.put_record(
-            Capability.nsid, generate_tid(), Capability(subject=pen_did, actions=["subscribe"])
-        )
+        await pen.put_record(Capability.nsid, generate_tid(), Capability(subject=pen_did))
         await _push(pen, handle)
         assert (await _get_repo(port, ROOT)).status_code == 200  # capability rule still works
 
@@ -335,18 +331,18 @@ async def test_a_binding_in_another_repo_never_makes_an_owner_here(serve_app):
         await attacker.put_record(
             Capability.nsid,
             generate_tid(),
-            Capability(subject=claimed, actions=["send"], wg_public_key=attacker_wg),
+            Capability(subject=claimed, wg_public_key=attacker_wg),
         )
 
     async with serve_app(srv.app) as port:
         assert (await _get_repo(port, ROOT)).status_code == 404  # resolved as ROOT/pen, not owner
 
-    # the same binding written by the repo itself IS the owner's own word
+    # the same record written into the repo itself admits its subject
     await attacker.unregister()
     await pen.put_record(
         Capability.nsid,
         generate_tid(),
-        Capability(subject=pen_did, actions=["send"], wg_public_key=attacker_wg),
+        Capability(subject=pen_did, wg_public_key=attacker_wg),
     )
     await _push(pen, victim)
     async with serve_app(srv.app) as port:

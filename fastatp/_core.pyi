@@ -518,9 +518,7 @@ def doorman_owner_claim(did: str, proof: str | None, repo_did: str) -> str | Non
     """What a caller could be to a repo, going by its proof alone: ``"pen"``,
     ``"identity"`` or None."""
 
-def doorman_admit(
-    public: bool, known: bool, owner: bool, granted: Sequence[str] | None, action: str
-) -> str:
+def doorman_admit(public: bool, known: bool, owner: bool, granted: bool) -> str:
     """The doorman's answer for one read: ``"public"``, ``"owner"`` or
     ``"granted"`` (admitted), ``"no-identity"`` or ``"not-admitted"``."""
 

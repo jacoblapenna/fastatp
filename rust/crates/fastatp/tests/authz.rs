@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use fastatp::authz::{
     check_overlay_support, live_capabilities, overlay_address, walk_delegation_chain, Attestation,
     AuthzError, Capability, Delegation, Grant, MemoryWireGuard, Reconciler, Revocation, WgTool,
-    WireGuardInterface, WireGuardPeer, ACTION_SUBSCRIBE, CAPABILITY_COLLECTION,
-    DELEGATION_COLLECTION, REVOCATION_COLLECTION,
+    WireGuardInterface, WireGuardPeer, CAPABILITY_COLLECTION, DELEGATION_COLLECTION,
+    REVOCATION_COLLECTION,
 };
 use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
@@ -151,7 +151,6 @@ fn a_grant_is_a_signed_record_and_then_a_peer_on_the_interface() {
             .await
             .unwrap();
         assert_eq!(capability.subject, alice);
-        assert_eq!(capability.actions, [ACTION_SUBSCRIBE]);
         assert_eq!(capability.wg_public_key.as_deref(), Some(KEY_A));
         let held = me.handle.repo().await;
         let record = held.get_record(CAPABILITY_COLLECTION, &rkey).unwrap();
@@ -357,7 +356,6 @@ fn a_record_that_names_no_key_is_reported_and_nothing_is_cut() {
         // as a release before 0.3 wrote one for a did:web grantee
         let keyless = Capability {
             subject: BOB_WEB.to_owned(),
-            actions: vec![ACTION_SUBSCRIBE.to_owned()],
             expires_at: None,
             note: None,
             wg_public_key: None,
@@ -394,7 +392,6 @@ fn revoking_a_keyless_record_asks_no_document_which_key_to_cut() {
         let me = peer().await;
         let keyless = Capability {
             subject: BOB_WEB.to_owned(),
-            actions: vec![ACTION_SUBSCRIBE.to_owned()],
             expires_at: None,
             note: None,
             wg_public_key: None,
@@ -425,7 +422,6 @@ fn a_keyed_revoke_removes_no_peer_while_a_keyless_record_is_live() {
         let me = peer().await;
         let keyless = Capability {
             subject: BOB_WEB.to_owned(),
-            actions: vec![ACTION_SUBSCRIBE.to_owned()],
             expires_at: None,
             note: None,
             wg_public_key: None,
@@ -576,7 +572,6 @@ fn another_repo_keeps_a_superseded_key_and_its_keyless_record_holds_nothing() {
         // first removes
         let keyless = Capability {
             subject: BOB_WEB.to_owned(),
-            actions: vec![ACTION_SUBSCRIBE.to_owned()],
             expires_at: None,
             note: None,
             wg_public_key: None,
@@ -1086,16 +1081,11 @@ fn a_field_spelled_the_old_way_is_refused() {
         Value::Map(fields)
     };
     let ends = || Value::from("2030-01-01T00:00:00Z");
-    let grant = || {
-        Value::map(vec![
-            ("subject", Value::from(BOB_WEB)),
-            ("actions", Value::Array(vec![Value::from("subscribe")])),
-        ])
-    };
+    let grant = || Value::map(vec![("subject", Value::from(BOB_WEB))]);
     let read = Capability::from_value(&with(grant(), "expiresAt", ends())).unwrap();
     assert!(read.expires_at.is_some());
     assert_eq!(read.to_value().get("expiresAt"), Some(&ends()));
-    for old in ["expires_at", "wg_public_key", "collections"] {
+    for old in ["expires_at", "wg_public_key", "collections", "actions"] {
         assert_eq!(Capability::from_value(&with(grant(), old, ends())), None);
     }
     // nor is an expiry that is not text "no expiry"

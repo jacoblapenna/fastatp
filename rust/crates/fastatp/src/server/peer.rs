@@ -27,8 +27,6 @@ use crate::BoxFuture;
 
 /// The collection a repo keeps its capability records in.
 pub const CAPABILITY_COLLECTION: &str = "com.fastatp.auth.capability";
-/// The action a capability must grant for its subject to read the repo.
-pub const ACTION_SUBSCRIBE: &str = "subscribe";
 
 const DEFAULT_BACKFILL: usize = 512;
 
@@ -657,7 +655,7 @@ impl PeerServerBuilder {
     }
 
     /// Host the primary repo gated: readable only by callers the doorman
-    /// admits, by a live `subscribe` capability in its own records, as any
+    /// admits, by a live capability in its own records, as any
     /// other gated repo. Without this it is public: anyone who reaches the
     /// server reads it, admitted to a hosted repo or not. That is right for
     /// a server hosting one repo behind a tunnel, where reaching the server
@@ -1002,7 +1000,9 @@ impl PeerServer {
             return true;
         }
         let repo = host.repo.read().await;
-        granted_actions(&repo, &caller.did).is_some_and(|(_, expires)| expires)
+        live_capabilities(&repo, now_micros())
+            .get(&caller.did)
+            .is_some_and(|(_, grant)| grant.expires_at.is_some())
     }
 
     /// Who `request` comes from, going by the signed challenge it
@@ -1136,8 +1136,8 @@ impl PeerServer {
 
     /// The doorman's answer for a read of `host` by `caller`. A public
     /// repo is open. A gated one admits its owner when the host chose
-    /// owner pull, and otherwise only a caller with a live `subscribe`
-    /// capability in that repo's own records. Every other case is refused.
+    /// owner pull, and otherwise only a caller with a live capability
+    /// in that repo's own records. Every other case is refused.
     async fn admits(&self, caller: Option<&ResolvedCaller>, host: &Host) -> Verdict {
         admits(caller, host).await.0
     }
@@ -1689,7 +1689,7 @@ async fn is_owner(caller: &ResolvedCaller, host: &Host) -> bool {
 /// The doorman's answer for a read of `host` by `caller`, and whether it
 /// rests on a capability that can expire. A public repo is open. A gated
 /// one admits its owner when the host chose owner pull, and otherwise only
-/// a caller with a live `subscribe` capability in that repo's own records.
+/// a caller with a live capability in that repo's own records.
 /// Every other case is refused.
 async fn admits(caller: Option<&ResolvedCaller>, host: &Host) -> (Verdict, bool) {
     if host.public {
@@ -1700,28 +1700,18 @@ async fn admits(caller: Option<&ResolvedCaller>, host: &Host) -> (Verdict, bool)
         None => false,
     };
     let repo = host.repo.read().await;
-    let granted = match caller {
-        Some(caller) if !owner => granted_actions(&repo, &caller.did),
+    // presence is authorization and absence is revocation, so this is read
+    // from the repo each time it is asked
+    let held = match caller {
+        Some(caller) if !owner => live_capabilities(&repo, now_micros()).remove(&caller.did),
         _ => None,
     };
-    let expires = granted.as_ref().is_some_and(|(_, expires)| *expires);
-    let actions: Option<Vec<&str>> = granted
-        .as_ref()
-        .map(|(actions, _)| actions.iter().map(String::as_str).collect());
     let standing = caller.map(|_| Standing {
         owner,
-        granted: actions.as_deref(),
+        granted: held.is_some(),
     });
-    (doorman::admit(false, standing, ACTION_SUBSCRIBE), expires)
-}
-
-/// The actions `did`'s live capability in `repo` grants, if it holds one,
-/// and whether that capability can expire. Presence is authorization and
-/// absence is revocation, so this is read from the repo each time it is
-/// asked. A record that is not a capability grants nobody.
-fn granted_actions(repo: &Repo, did: &str) -> Option<(Vec<String>, bool)> {
-    let (_, held) = live_capabilities(repo, now_micros()).remove(did)?;
-    Some((held.actions, held.expires_at.is_some()))
+    let expires = held.is_some_and(|(_, grant)| grant.expires_at.is_some());
+    (doorman::admit(false, standing), expires)
 }
 
 struct Live {

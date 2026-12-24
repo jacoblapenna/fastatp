@@ -99,10 +99,11 @@ Consequences the framework must honor:
   slug; `DIDServer` serves `/{slug}/did.json`. One RPi process hosts a fleet of
   `PeerApp`s, each independently grantable/killable. **Identity boundary !=
   process boundary.**
-- **Do NOT make collections a subscription/security boundary.** Per-collection
-  firehose filtering needs per-collection proofs — a separate project,
-  explicitly deferred. `PeerApp` must not offer an API that implies
-  per-collection admission works today.
+- **Do NOT make collections a subscription/security boundary.** A reader who
+  may see part of a repo would need a Merkle tree of just that part to check it
+  against, and a signed Merkle tree is a repo
+  ([ADR 0016](decisions/0016-a-grant-is-a-whole-repo.md)). `PeerApp` must not
+  offer an API that implies per-collection admission.
 - **The ergonomic cost is real and acknowledged.** A tool with N visibility
   tiers runs N `PeerApp`s (N DIDs/repos/firehoses/reconcilers), cross-admitted.
   "DIDs are cheap" keeps this *possible*, not *free* — fleet management and
@@ -460,7 +461,7 @@ async def handle(req: InspectionRequest, ctx: Envelope) -> None:
     # the reply. Without it a first-time sender isn't admitted to your
     # firehose and your response broadcasts where they can't reach it.
     # Admission is a sovereign act, so the handler says it: no flag does it
-    # unasked. It grants subscribe on your WHOLE firehose (the DID/repo is
+    # unasked. It may then read your WHOLE firehose (the DID/repo is
     # the boundary); for reply-only exposure, reply from a dedicated response
     # DID/repo instead.
     await tool_app.admit(ctx.issuer_did)
@@ -509,7 +510,7 @@ tool_app.on_record(move |_req: InspectionRequest, ctx: Envelope| {
         // the reply. Without it a first-time sender isn't admitted to your
         // firehose and your response broadcasts where they can't reach it.
         // Admission is a sovereign act, so the handler says it: no flag does it
-        // unasked. It grants subscribe on your WHOLE firehose (the DID/repo is
+        // unasked. It may then read your WHOLE firehose (the DID/repo is
         // the boundary); for reply-only exposure, reply from a dedicated response
         // DID/repo instead.
         admits.admit(&ctx.issuer_did, Grant::default()).await?;
@@ -1018,10 +1019,10 @@ default). `app.call` ships in v1.
 
 ## Deferred (do not build; do not let the framework assume it)
 
-- **Per-collection firehose filtering / per-subscriber views.** Needs
-  per-collection proofs to stay inductively verifiable. Until then collections
-  are intra-identity organization only; "different listeners per record in one
-  repo" is answered by "use another DID/repo."
+- **Per-collection firehose filtering / per-subscriber views.** Decided against,
+  not only deferred ([ADR 0016](decisions/0016-a-grant-is-a-whole-repo.md)):
+  collections are intra-identity organization only; "different listeners per
+  record in one repo" is answered by "use another DID/repo."
 - **Push intake** (accept a pushed, self-verifying proof slice at a public
   route). Pull is enough for v1 and for every *private* service forever — a
   private service's only move is outbound. Push intake is needed exactly once

@@ -430,7 +430,7 @@ class Desk:
                 tunnel_key = parse_wireguard_service(await resolver()(did)).public_key
             except Exception:
                 continue  # its machine is not up yet: next time
-            cap = Capability(subject=did, actions=["subscribe"], wg_public_key=tunnel_key)
+            cap = Capability(subject=did, wg_public_key=tunnel_key)
             await handle.put_record(Capability.nsid, generate_tid(), cap)
             print(f"[{host(self.me)}] let {host(did)} read {name}", flush=True)
         for did in sorted(set(live) - wanted):
