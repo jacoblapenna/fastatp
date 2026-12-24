@@ -93,7 +93,8 @@ Consequences the framework must honor:
   the reconciler reads the capabilities of every repo the server hosts before
   it takes a peer off, so revoking a reader in one repo leaves it reading the
   others. `repo.allow_only(["com.example.shared.*"])` keeps such a repo to the
-  record types meant for it: a write of any other raises. `PeerApp` is built around **one DID per app instance**; a builder who
+  record types meant for it: a write of any other raises.
+  [Sharing different things with different readers](SHARING.md) walks through it. `PeerApp` is built around **one DID per app instance**; a builder who
   wants several surfaces runs several `PeerApp`s, or hosts more repos beside
   one.
 - **DIDs are cheap; run many peers in one process.** Under `did:web` a DID is a
