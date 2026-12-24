@@ -43,7 +43,14 @@ uv run python website/build.py --serve   # and serves it on :8000
   and LinkedIn ignore SVG), and every page names its card in `og:image`.
   With no Chrome installed the pages are built without cards;
   `--require-cards`, which the deploy passes, fails the build instead.
-- The landing page's video is drawn by `video/crud_flipped.py`, which
+- The landing page opens on `video/many-shapes.mp4`, "FastATP in 90
+  seconds". No script in the repo draws it: it was made in a motion tool,
+  exported by hand and compressed with `ffmpeg` (H.264, no audio track).
+  `many-shapes.png` is its still, shown first and when motion is reduced,
+  and `many-shapes-play.png` is the same still with a play button, for the
+  main README, which cannot play a video, to link here with. To change the
+  film, export it again and replace all three.
+- The page's second video, under "Under the hood", is drawn by `video/crud_flipped.py`, which
   writes `video/crud-flipped.svg`: one SVG that animates itself, so the
   README shows it as an image. `video/render.py` draws the same picture
   from the script again (it does not read the SVG file, so an edit made
