@@ -352,7 +352,7 @@ pub enum PushError {
 }
 
 /// Where an app that takes pushed proofs takes them: a POST of one proof.
-pub const PUSH_INTAKE_PATH: &str = "/xrpc/dev.fastatp.repo.pushProof";
+pub const PUSH_INTAKE_PATH: &str = "/xrpc/com.fastatp.repo.pushProof";
 
 /// Whether a pushed proof that has verified is taken in.
 ///

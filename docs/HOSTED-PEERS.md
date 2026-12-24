@@ -101,7 +101,7 @@ Chosen model:
   `extractable: false`; browser peers default to **p256** since WebCrypto has
   no secp256k1). FastATP has no call that takes the pen off the device,
   and the browser itself refuses to export it.
-- **Device pens are bound by delegation records** (`dev.fastatp.auth.delegation`),
+- **Device pens are bound by delegation records** (`com.fastatp.auth.delegation`),
   NOT DID-document verification methods and NOT the `attestation` record (which
   is a WG channel-location pointer and does not cover pen binding). The durable
   DID's genesis pen delegates device pen #1; any live pen delegates pen N+1.
@@ -877,7 +877,7 @@ the product they are building rather than a flaw to be engineered away.
   reference flow (a rotation-less genesis can never append a page).
 - p256-by-default for browser pens: forced, not chosen — WebCrypto has no
   secp256k1; non-extractable pens require WebCrypto.
-- Case-1 delegation record shape: the same `dev.fastatp.auth.delegation`,
+- Case-1 delegation record shape: the same `com.fastatp.auth.delegation`,
   deposited by the user into their own repo via their own host; presence-checked
   via `sync.getRecord`; deposit-side OAuth is builder edge composition, never a
   package dependency.

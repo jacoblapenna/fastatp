@@ -48,7 +48,7 @@ ShelfAccept = Callable[[str, ContinuityChain], "bool | Awaitable[bool]"]
 (rate limit, size cap, payment, known users). Edge business logic, never
 substrate; default accepts everything that self-certifies."""
 
-SHELF_INTAKE_PATH = "/xrpc/dev.fastatp.shelf.putChain"
+SHELF_INTAKE_PATH = "/xrpc/com.fastatp.shelf.putChain"
 
 _PLAIN_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 _CACHE_CONTROL = "max-age=60"

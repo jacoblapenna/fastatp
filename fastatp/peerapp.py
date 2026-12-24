@@ -115,7 +115,7 @@ PushPolicy = Callable[[str, str, int], bool]
 """``policy(issuer_did, nsid, proof_size) -> bool`` — a board's edge decision
 to accept a pushed record (rate-limit / size-cap / filter). Default: accept."""
 
-PUSH_INTAKE_PATH = "/xrpc/dev.fastatp.repo.pushProof"
+PUSH_INTAKE_PATH = "/xrpc/com.fastatp.repo.pushProof"
 
 
 class _PushShed(Exception):

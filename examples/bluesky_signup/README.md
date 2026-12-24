@@ -8,7 +8,7 @@ app consumes it **by presence**:
 
 1. The user approves your app at *their own* host via atproto OAuth.
 2. Your app (client-side) calls `com.atproto.repo.createRecord` to write a
-   `dev.fastatp.auth.delegation` record — "this identity vouches for this
+   `com.fastatp.auth.delegation` record — "this identity vouches for this
    app pen" — into *their* repo. Their PDS signs the commit; custodial
    users have no accessible pen, and don't need one: **presence in their
    signed repo is the proof** (DNS-TXT-shaped).

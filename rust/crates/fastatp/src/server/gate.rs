@@ -40,7 +40,7 @@ pub use fastatp_core::challenge::{
 };
 
 /// Where a host with a browser gate hands out a nonce.
-pub const CHALLENGE_PATH: &str = "/xrpc/dev.fastatp.auth.getChallenge";
+pub const CHALLENGE_PATH: &str = "/xrpc/com.fastatp.auth.getChallenge";
 
 /// How long a nonce nobody answered stays good, when not set.
 const DEFAULT_TTL: Duration = Duration::from_secs(60);

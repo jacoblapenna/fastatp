@@ -1,6 +1,6 @@
 """The Attestation lexicon + WG keypair/endpoint helpers.
 
-The shipped dev.fastatp.auth.attestation record — signed pointer to a
+The shipped com.fastatp.auth.attestation record — signed pointer to a
 WireGuard-reachable repo — round-trips, exports a valid lexicon doc, verifies
 via its commit signature against the poster's DID, and parses back to WG
 coordinates. Keypair generation yields valid WG keys."""
@@ -95,7 +95,7 @@ def test_attestation_peer_info_rejects_key_mismatch():
 def test_attestation_exports_valid_lexicon_doc():
     doc = Attestation.to_lexicon_json()
     assert doc["lexicon"] == 1
-    assert doc["id"] == "dev.fastatp.auth.attestation"
+    assert doc["id"] == "com.fastatp.auth.attestation"
     props = doc["defs"]["main"]["record"]["properties"]
     assert set(props) >= {"context_id", "ephemeral_did", "wg_public_key", "endpoint", "expires_at"}
 

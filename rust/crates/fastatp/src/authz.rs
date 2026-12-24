@@ -46,11 +46,11 @@ pub use crate::server::{ACTION_SUBSCRIBE, CAPABILITY_COLLECTION};
 pub use fastatp_core::wireguard::{WireGuardError, OVERLAY_PREFIX};
 
 /// The collection a repo keeps its revocation records in.
-pub const REVOCATION_COLLECTION: &str = "dev.fastatp.auth.revocation";
+pub const REVOCATION_COLLECTION: &str = "com.fastatp.auth.revocation";
 /// The collection a repo keeps its attestation records in.
-pub const ATTESTATION_COLLECTION: &str = "dev.fastatp.auth.attestation";
+pub const ATTESTATION_COLLECTION: &str = "com.fastatp.auth.attestation";
 /// The collection delegations are written in.
-pub const DELEGATION_COLLECTION: &str = "dev.fastatp.auth.delegation";
+pub const DELEGATION_COLLECTION: &str = "com.fastatp.auth.delegation";
 /// The action a capability grants for its subject to send to the grantor.
 pub const ACTION_SEND: &str = "send";
 /// The type of the DID document service that carries a peer's WireGuard

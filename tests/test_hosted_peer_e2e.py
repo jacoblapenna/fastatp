@@ -204,7 +204,7 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
         assert secret_raw not in data, f"paper secret leaked (raw) in {body.name}"
 
     # the delegation lexicon the flow relied on is the shipped one
-    assert Delegation.nsid == "dev.fastatp.auth.delegation"
+    assert Delegation.nsid == "com.fastatp.auth.delegation"
 
 
 async def test_hosted_peer_end_to_end_against_the_rust_host(tmp_path):

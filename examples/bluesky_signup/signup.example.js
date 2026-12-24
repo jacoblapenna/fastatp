@@ -11,7 +11,7 @@
 
 import { BrowserOAuthClient } from "@atproto/oauth-client-browser";
 
-const DELEGATION_NSID = "dev.fastatp.auth.delegation";
+const DELEGATION_NSID = "com.fastatp.auth.delegation";
 
 // 1. OAuth to the user's OWN host (their PDS decides the login UX).
 //    client_metadata is your app's published OAuth metadata document.

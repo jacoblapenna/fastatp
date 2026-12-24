@@ -59,7 +59,7 @@ it forbids.
    (the Lexicon palette) and the framework (PeerApp). Users define their own
    lexicons and build their own systems. FastATP never guesses your domain —
    no shipped `WorkOrder`, no `app.bsky.*`. The sole shipped app-ish namespace,
-   `dev.fastatp.auth.*`, is authorization *infrastructure*, not an application.
+   `com.fastatp.auth.*`, is authorization *infrastructure*, not an application.
 
 8. **The market emerges; it is not shipped.** Directories, reputation,
    discovery, an "app store" of tools — all of it is built by users on top of

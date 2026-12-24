@@ -73,7 +73,7 @@ const pushCar = (name, peer, did = twin) =>
 // `iss` names the identity the pen speaks for through a delegation record;
 // omitted, the pen speaks only for itself (the owner's own pull).
 async function knock(name, pen, penDid, { iss, repo = twin } = {}) {
-  const challenge = await (await fetch(`${peerUrl}/xrpc/dev.fastatp.auth.getChallenge`)).json();
+  const challenge = await (await fetch(`${peerUrl}/xrpc/com.fastatp.auth.getChallenge`)).json();
   const sig = await sign_challenge(pen, challenge.nonce, repo);
   const params = new URLSearchParams({ did: repo, pen: penDid, nonce: challenge.nonce, sig });
   if (iss) params.set("iss", iss);
@@ -102,7 +102,7 @@ report.rotation_secret = d1.rotation_secret; // test artifact: the value to grep
 const peer = d1.take_peer();
 
 // --- 2. shelf the chain, then sign up -------------------------------------------
-await send("shelf-put-chain", `${shelfUrl}/xrpc/dev.fastatp.shelf.putChain`, {
+await send("shelf-put-chain", `${shelfUrl}/xrpc/com.fastatp.shelf.putChain`, {
   body: d1.chain_json,
   headers: { "content-type": "application/json" },
 });
@@ -129,9 +129,9 @@ for (const [rkey, subject] of [
   ["pen3", pen3Did],
 ]) {
   await peer.put_record(
-    "dev.fastatp.auth.delegation",
+    "com.fastatp.auth.delegation",
     rkey,
-    JSON.stringify({ $type: "dev.fastatp.auth.delegation", issuer: twin, subject }),
+    JSON.stringify({ $type: "com.fastatp.auth.delegation", issuer: twin, subject }),
   );
 }
 const firstCar = peer.export_car(); // kept to replay later
@@ -165,7 +165,7 @@ const stranger = await generate_pen();
 await knock("sync-stranger", stranger, await pen_did(stranger));
 
 // --- 6. severance: absence IS revocation ------------------------------------------
-await peer.delete_record("dev.fastatp.auth.delegation", "pen2");
+await peer.delete_record("com.fastatp.auth.delegation", "pen2");
 await pushCar("push-severance", peer);
 await knock("sync-device2-severed", pen2, pen2Did, { iss: twin });
 // a replay of the earlier, correctly signed checkpoint must not undo the
@@ -187,7 +187,7 @@ const turned = await rotate_pen(d1.chain_json, d1.rotation_secret, newPen);
 const rotated = turned.chain_json;
 report.next_secret_differs = turned.rotation_secret !== d1.rotation_secret;
 report.rotated_chain_pages = JSON.parse(rotated).chain.length;
-await send("recovery-put-chain", `${shelfUrl}/xrpc/dev.fastatp.shelf.putChain`, {
+await send("recovery-put-chain", `${shelfUrl}/xrpc/com.fastatp.shelf.putChain`, {
   body: rotated,
   headers: { "content-type": "application/json" },
 });
@@ -201,7 +201,7 @@ if (pull.status === 200) {
   const restored = await BrowserPeer.restore(car, newPen, d1.pen_did);
   report.restored_rev = restored.rev();
   // prune the devices that were lost with the old pen, write, push
-  await restored.delete_record("dev.fastatp.auth.delegation", "pen3");
+  await restored.delete_record("com.fastatp.auth.delegation", "pen3");
   await restored.put_record(
     "com.example.hosted.note",
     "note-recovered",

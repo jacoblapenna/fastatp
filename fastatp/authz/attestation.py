@@ -33,7 +33,7 @@ from fastatp.authz.wireguard import (
 from fastatp.lex.types import Datetime, Did
 from fastatp.lexicon import Lexicon
 
-AUTH_NAMESPACE = "dev.fastatp.auth"
+AUTH_NAMESPACE = "com.fastatp.auth"
 
 
 class Attestation(Lexicon):
