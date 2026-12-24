@@ -289,6 +289,12 @@ pub fn frame_identity_body<'py>(
     to_python(py, sync::identity_frame_body(did, seq, time, handle))
 }
 
+/// Whether a firehose frame is the producer's error frame.
+#[pyfunction]
+pub fn frame_is_error(frame: &[u8]) -> bool {
+    sync::is_error_frame(frame)
+}
+
 /// The `#info` frame a subscriber gets when its cursor is older than what
 /// the host kept, before the checkpoint.
 #[pyfunction]

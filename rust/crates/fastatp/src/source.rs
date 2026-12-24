@@ -859,8 +859,12 @@ mod websocket {
                     }
                     match self.read().await {
                         Read::Frame(frame) => {
-                            // a delivered frame proves the link is live
-                            self.attempt = 0;
+                            // a delivered frame proves the link is live. One
+                            // that refuses this reader does not: it asks
+                            // again after longer and longer waits
+                            if !fastatp_core::sync::is_error_frame(&frame) {
+                                self.attempt = 0;
+                            }
                             self.heard = Instant::now();
                             return Ok(Some(frame));
                         }

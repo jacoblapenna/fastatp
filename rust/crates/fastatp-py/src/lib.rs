@@ -131,6 +131,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(serve::frame_account_body, module)?)?;
     module.add_function(wrap_pyfunction!(serve::frame_identity_body, module)?)?;
     module.add_function(wrap_pyfunction!(serve::frame_outdated_cursor, module)?)?;
+    module.add_function(wrap_pyfunction!(serve::frame_is_error, module)?)?;
+    module.add("REFUSED_CLOSE_CODE", fastatp_core::sync::REFUSED_CLOSE_CODE)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_did, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_handle, module)?)?;
     module.add_function(wrap_pyfunction!(syntax::syntax_at_identifier, module)?)?;

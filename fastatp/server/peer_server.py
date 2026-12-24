@@ -193,9 +193,13 @@ def _refused(refusal: Refusal) -> JSONResponse:
     return JSONResponse({"error": error, "message": message}, status_code=status)
 
 
-def _refusal_frame(refusal: Refusal) -> bytes:
+async def _refuse_stream(websocket: WebSocket, refusal: Refusal) -> None:
+    """Say why, and close with 1008 (policy), as atproto does. A normal
+    closure (1000) would tell the reader this producer is done, and one that
+    was only slow, or is let in later, would not come back."""
     _status, error, message = refusal
-    return encode_error_frame(error, message)
+    await websocket.send_bytes(encode_error_frame(error, message))
+    await websocket.close(_core.REFUSED_CLOSE_CODE, error)
 
 
 def _repo_not_found(did: str | None) -> Refusal:
@@ -382,8 +386,7 @@ class _HostedRepo:
             return self.seq if joined_at is None else max(joined_at, cursor or 0)
         assert cursor is not None
         if plan == "future":
-            await websocket.send_bytes(_refusal_frame(_core.serve_future_cursor(cursor, self.seq)))
-            await websocket.close()
+            await _refuse_stream(websocket, _core.serve_future_cursor(cursor, self.seq))
             return None
         if plan == "checkpoint":
             # gap beyond the retained window: checkpoint fallback
@@ -1444,8 +1447,7 @@ class PeerServer:
 
         async def refuse(refusal: tuple[int, str, str]) -> None:
             await websocket.accept()
-            await websocket.send_bytes(_refusal_frame(refusal))
-            await websocket.close()
+            await _refuse_stream(websocket, refusal)
 
         if host is None:
             return await refuse(_repo_not_found(did))
@@ -1489,7 +1491,7 @@ class PeerServer:
                     break
                 seq, frame = getter.result()
                 if seq == _EVICTED:
-                    await websocket.send_bytes(_refusal_frame(_core.serve_refusal("too-slow")))
+                    await _refuse_stream(websocket, _core.serve_refusal("too-slow"))
                     break
                 if seq <= last_sent:
                     continue
@@ -1499,7 +1501,7 @@ class PeerServer:
                     seen = self._grants.count
                     still, recheck = await self._still_reading(reader, host)
                     if not still:
-                        await websocket.send_bytes(_refusal_frame(_repo_not_found(did)))
+                        await _refuse_stream(websocket, _repo_not_found(did))
                         break
                 await websocket.send_bytes(frame)
                 last_sent = seq

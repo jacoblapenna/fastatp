@@ -476,3 +476,74 @@ def test_rotation_key_excluded_even_in_legacy_encoding():
     )
     with pytest.raises(DIDDocumentInvalid, match="no usable signing key"):
         signing_key_candidates(doc)
+
+
+async def test_a_reader_refused_and_then_let_in_hears_the_repo():
+    """The server says no with an error and closes with 1008 (policy), as
+    atproto's does. 1000 would say the producer is done, and the follow of a
+    reader let in a moment later would already be over."""
+    import socket
+
+    import uvicorn
+    import websockets
+
+    from fastatp import TunnelIdentityResolver
+    from fastatp.authz import MemoryWireGuardInterface, WireGuardReconciler, overlay_address
+    from fastatp.authz.wireguard import generate_wireguard_keypair
+    from fastatp.did.resolver import default_resolver
+    from fastatp.repo.repo import Repo
+
+    def a_peer() -> Peer:
+        key = crypto.generate_keypair()
+        return Peer(did=crypto.encode_did_key(key.public_key()), signing_key=key)
+
+    wg_key = generate_wireguard_keypair()[1]
+    server = await PeerServer.create(a_peer(), identity_resolver=TunnelIdentityResolver())
+    pen = crypto.generate_keypair()
+    private = await server.register(
+        await Repo.create(crypto.encode_did_key(pen.public_key()), pen), public=False
+    )
+    await private.put_record("com.example.note", "early", {"text": "hello"})
+
+    async def through_the_tunnel(scope: Any, receive: Any, send: Any) -> None:
+        await server.app({**scope, "client": (overlay_address(wg_key), 0)}, receive, send)
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    uv = uvicorn.Server(uvicorn.Config(through_the_tunnel, log_level="error", lifespan="off"))
+    serving = asyncio.create_task(uv.serve(sockets=[sock]))
+    url = (
+        f"ws://127.0.0.1:{sock.getsockname()[1]}"
+        f"/xrpc/com.atproto.sync.subscribeRepos?did={private.did}"
+    )
+    reader = PeerApp(await PeerServer.create(a_peer()))
+    try:
+        while not uv.started:
+            await asyncio.sleep(0.01)
+        async with websockets.connect(url) as ws:
+            with pytest.raises(FirehoseErrorFrame, match="RepoNotFound"):
+                decode_frame(await ws.recv())
+            with pytest.raises(websockets.ConnectionClosedError):
+                await ws.recv()
+            assert (ws.close_code, ws.close_reason) == (1008, "RepoNotFound")
+
+        source = WebSocketFrameSource(url, max_backoff=0.05)
+        await reader.follow(private.did, source=source)
+        async with asyncio.timeout(10):
+            while source._attempt < 3:  # refused each time, and each a longer wait
+                await asyncio.sleep(0.01)
+        reconciler = WireGuardReconciler(private, MemoryWireGuardInterface(), default_resolver)
+        await reconciler.grant(reader.did, wg_public_key=wg_key)
+        copy = reader.mirror(private.did)
+        assert copy is not None
+        async with asyncio.timeout(10):
+            while copy.get_record("com.example.note", "early") is None:
+                await private.put_record("com.example.note", "late", {"text": "you are in"})
+                await private.put_record("com.example.note", "late", {"text": "still in"})
+                await asyncio.sleep(0.05)
+        health = reader.follow_health(private.did)
+        assert health is not None and health.state == "connected"
+    finally:
+        await reader.aclose()
+        uv.should_exit = True
+        await serving
