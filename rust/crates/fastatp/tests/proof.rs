@@ -411,6 +411,12 @@ fn a_proof_of_absence_speaks_for_its_commit_only() {
                 .unwrap();
         assert_eq!(absent.rev, then);
         assert!(absent.rev.as_str() < repo.rev());
+        // the same answer, and the type of the key it was signed under
+        let path = "com.example.note/three";
+        let detailed = proof::verify_absent_detailed(&gone, path, &directory, Expect::any())
+            .await
+            .unwrap();
+        assert_eq!(detailed, (absent.clone(), SIGNING_ALGORITHM.into()));
         // the repo as it is now proves the record there, at a later rev
         let there = repo.prove(NOTE, "three").unwrap();
         let read = proof::verify(&there, &directory, Expect::any())

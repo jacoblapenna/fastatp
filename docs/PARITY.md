@@ -139,7 +139,7 @@ Python to Rust.
 | `Peer.verify(expected_signer=)` | `proof::Expect::signer` |  |
 | `Peer.verify(path=)` | `proof::Expect::path` |  |
 | `Peer.verify(context=)` | none | It is handed to `authorize`, which Rust does not have: see `Peer(authorize=)`. |
-| `Peer.verify_absent` | `proof::verify_absent` | The path is an argument in both. Rust answers with the tree root as well (`VerifiedAbsence.data`); Python with the algorithm of the key. |
+| `Peer.verify_absent` | `proof::verify_absent` | The path is an argument in both. Rust answers with the tree root as well (`VerifiedAbsence.data`), and with the algorithm of the key from `proof::verify_absent_detailed`; Python's answer always has the algorithm. |
 | `Peer.verify_absent(expected_signer=)` | `proof::Expect::signer` |  |
 | `Peer.verify_detailed` | `proof::verify_detailed` |  |
 | `Peer.verify_detailed(expected_signer=)` | `proof::Expect::signer` |  |
@@ -474,6 +474,7 @@ Python to Rust.
 | `Envelope.received_at` | `app::Envelope::received_at` |  |
 | `Envelope.record` | `app::Envelope::record` |  |
 | `Envelope.record_cid` | `app::Envelope::record_cid` |  |
+| `Envelope.rev` | `app::Envelope::rev` |  |
 | `Envelope.rkey` | `app::Envelope::rkey` |  |
 | `PrivateChannel` | `app::PrivateChannel` |  |
 | `PrivateChannel.close` | `app::PrivateChannel::close` |  |

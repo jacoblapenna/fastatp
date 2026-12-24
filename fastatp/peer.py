@@ -42,13 +42,16 @@ class VerifiedRecord:
     """A fully verified record plus the metadata computed during verification.
 
     Returned by :meth:`Peer.verify_detailed` so callers get the issuer, the
-    record CID, and its ``collection/rkey`` path without re-decoding the proof.
+    record CID, its ``collection/rkey`` path and the commit's rev without re-decoding the proof.
     """
 
     record: Lexicon
     issuer_did: str
     record_cid: CID
     path: str
+    #: The rev of the commit the proof is rooted at. Of two proofs about one
+    #: path, a record's or its absence, the later rev is the newer word.
+    rev: str
     #: The type of the key the commit verified under, as
     #: :func:`fastatp.crypto.algorithm_of` names it.
     algorithm: str | None = None
@@ -205,6 +208,7 @@ class Peer:
             issuer_did=issuer,
             record_cid=record_cid,
             path=resolved_path,
+            rev=commit.rev,
             algorithm=algorithm_of(proved),
         )
 

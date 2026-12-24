@@ -58,6 +58,7 @@ def _envelope(record, issuer_did):
         record=record,
         collection=type(record).nsid,
         rkey="req",
+        rev="3mpxxxxxxxx2a",
     )
 
 

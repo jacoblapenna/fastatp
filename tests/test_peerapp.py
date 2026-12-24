@@ -237,6 +237,34 @@ async def test_dispatch_by_type_and_unknown_ignored(two_apps):
     assert seen == [("EURUSD", agent.did, cid)]
 
 
+async def test_a_followed_record_says_which_commit_it_was_seen_in(two_apps):
+    """``Envelope.rev`` is the commit held when the record arrived: the head
+    for one caught up on, and its own commit for one heard live."""
+    agent, tool = two_apps
+    heard: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+
+    @tool.app.on(QuoteRequest)
+    async def handle(req: QuoteRequest, ctx: Envelope) -> None:
+        heard.put_nowait((ctx.rkey, ctx.rev))
+
+    async def ask(rkey: str) -> str:
+        request = QuoteRequest(context_id=generate_tid(), pair=rkey)
+        await agent.app.emit(QuoteRequest.nsid, rkey, request)
+        return agent.server.repo.rev
+
+    await agent.app.admit(tool.did)
+    written = await ask("early")
+    head = await ask("second")
+    assert written < head
+    await tool.app.follow(agent.did, source=_src(agent, tool))
+    async with asyncio.timeout(5):
+        caught_up = {await heard.get(), await heard.get()}
+        assert caught_up == {("early", head), ("second", head)}
+        live = await ask("live")
+        assert await heard.get() == ("live", live)
+    assert live > head
+
+
 async def test_the_copy_of_a_followed_repo_shows_what_its_owner_deleted(two_apps):
     agent, tool = two_apps
     assert tool.app.mirror(agent.did) is None
@@ -338,6 +366,7 @@ async def test_call_is_answered_only_by_the_peer_that_was_called(two_apps):
             record=quote,
             collection=Quote.nsid,
             rkey=generate_tid(),
+            rev=generate_tid(),
         )
 
     # the very same content, so the same CID: it is not the reply, and it
@@ -633,7 +662,7 @@ async def test_push_intake_documentless_requester(two_apps):
 
     @board.app.on(WantAd)
     async def on_ad(ad: WantAd, ctx: Envelope) -> None:
-        seen.append((ad.seeking, ctx.issuer_did))
+        seen.append((ad.seeking, ctx.issuer_did, ctx.rev))
 
     board.app.enable_push_intake()
 
@@ -644,13 +673,16 @@ async def test_push_intake_documentless_requester(two_apps):
     ctx = generate_tid()
     await repo.put_record(WantAd.nsid, "ad", WantAd(context_id=ctx, seeking="fx quotes"))
     proof = repo.prove(WantAd.nsid, "ad")
+    proved_at = repo.rev
+    await repo.put_record(WantAd.nsid, "later", WantAd(context_id=ctx, seeking="more"))
 
     transport = httpx.ASGITransport(app=board.server.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://board") as client:
         resp = await client.post(PUSH_INTAKE_PATH, content=proof)
         assert resp.status_code == 202
     await asyncio.sleep(0.1)
-    assert seen == [("fx quotes", req_did)]  # verified against the did:key, dispatched
+    # verified against the did:key, dispatched, at the rev the proof is of
+    assert seen == [("fx quotes", req_did, proved_at)]
 
 
 async def test_push_intake_rejects_bad_proof_and_policy(two_apps):

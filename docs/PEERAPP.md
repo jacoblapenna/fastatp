@@ -206,7 +206,8 @@ Required surface — all generic, nothing domain-specific:
   stays a `$type`->class resolver); two apps in one process must not collide.
 - `Envelope` — verified context handed to every handler: `issuer_did`,
   `record_cid`, `context_id` (if present on the record — read generically, not
-  assumed), `received_at`, and the raw record.
+  assumed), `received_at`, the raw record, and the `rev` of the commit it was
+  seen in, which says which of two proofs about one path is newer.
 - `await app.emit(collection, rkey, record)` — write a record into this app's repo
   and broadcast it. This is the *only* "response" primitive; the developer
   builds request/reply, status updates, fan-out, or anything else out of it.
@@ -632,6 +633,89 @@ is not followed: it pushes its records to the app instead, once the app
 turns on push intake.
 Following decides only whether the app hears the device. Whether a request
 is acted on is still `speaks_for`'s answer.
+
+### A device that serves nothing takes something back
+
+A followed device's deletion reaches the app through its copy of the
+device's repo. A device that only pushes has no copy there, so it pushes
+the other kind of proof: `prove_absent` shows that its repo holds nothing
+at a path. The app takes it at a route of its own and checks it with
+`verify_absent`. The device sends the path beside the proof, because the
+proof does not name one: it is the question the app asks of it.
+
+An old proof stays sound for good, so anyone who kept the note's could
+push it again after the note was taken back. What settles it is the `rev`,
+which both the `Envelope` and the checked absence carry: for one device and
+one path, the later `rev` is the newer word. Compare them as text.
+
+<!-- example: take_back -->
+```python
+# the last word on each device's path: its rev, and the text, or None
+ledger: dict[tuple[str, str], tuple[str, str | None]] = {}
+
+
+def heard(did: str, path: str, rev: str, text: str | None) -> None:
+    last = ledger.get((did, path))
+    if last is None or rev > last[0]:
+        ledger[did, path] = (rev, text)
+
+
+@app.on(Note)
+async def on_note(note: Note, mail: Envelope) -> None:
+    heard(mail.issuer_did, f"{mail.collection}/{mail.rkey}", mail.rev, note.text)
+
+
+checker = Peer(resolver=app.resolver)
+
+
+async def take_back(proof: bytes, path: str) -> None:
+    gone = await checker.verify_absent(proof, path)
+    heard(gone.issuer_did, gone.path, gone.rev, None)
+```
+
+```rust
+/// Whose path it is: the device's DID, and the path in its repo.
+type Whose = (String, String);
+/// The last word on it: the rev, and the text, or none.
+type Word = (String, Option<String>);
+
+#[derive(Clone, Default)]
+struct Ledger(Arc<Mutex<HashMap<Whose, Word>>>);
+
+impl Ledger {
+    fn heard(&self, did: String, path: String, rev: String, text: Option<String>) {
+        let mut held = self.0.lock().unwrap();
+        let last = held.entry((did, path)).or_default();
+        if rev > last.0 {
+            *last = (rev, text);
+        }
+    }
+
+    fn listen(&self, app: &PeerApp) {
+        let ledger = self.clone();
+        app.on_record(move |note: Note, mail: Envelope| {
+            let path = format!("{}/{}", mail.collection, mail.rkey);
+            ledger.heard(mail.issuer_did, path, mail.rev, Some(note.text));
+            async { Ok(()) }
+        });
+    }
+
+    async fn take_back(&self, proof: &[u8], path: &str) -> Result<(), VerifyError> {
+        // KeyResolver reads a did:key; use your app's resolver for other DIDs
+        let gone = proof::verify_absent(proof, path, &KeyResolver, Expect::any()).await?;
+        self.heard(gone.did, path.to_owned(), gone.rev, None);
+        Ok(())
+    }
+}
+```
+
+This remembers a deletion for as long as the app keeps the ledger, and it
+takes the word of any DID about its own repo. How long to keep one, whose
+deletions count (`speaks_for` again), and what a deletion means to the app
+are the builder's to decide. Push intake's policy and deprecated-key
+handler are not asked about a route of your own. The key's type is there to
+ask about: `algorithm` on Python's answer, and Rust's
+`proof::verify_absent_detailed`.
 
 ## The private-response pattern (ephemeral channels, no encryption)
 

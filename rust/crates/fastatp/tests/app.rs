@@ -421,9 +421,16 @@ async fn a_sync_brings_the_records_a_follower_did_not_hold() {
 
     // alice asserts where her repo is: bob fetches it and learns the note
     alice.server().primary().emit_sync().await.unwrap();
-    assert_eq!(next(&mut notes).await.rkey, "before");
+    let mail = next(&mut notes).await;
+    assert_eq!(mail.rkey, "before");
+    // each says the commit it was seen in, so the two can be ordered
+    let caught_up = alice.server().primary().repo().await.rev().to_owned();
+    assert_eq!(mail.rev, caught_up);
     alice.emit(NOTE, "after", note("after")).await.unwrap();
-    assert_eq!(next(&mut notes).await.rkey, "after");
+    let mail = next(&mut notes).await;
+    assert_eq!(mail.rkey, "after");
+    assert_eq!(mail.rev, alice.server().primary().repo().await.rev());
+    assert!(mail.rev > caught_up);
     bob.close().await;
 }
 
@@ -1245,6 +1252,7 @@ mod calling {
         let mail = next(&mut notes).await;
         assert_eq!(mail.issuer_did, poster.did());
         assert_eq!((mail.collection.as_str(), mail.rkey.as_str()), (NOTE, "ad"));
+        assert_eq!(mail.rev, poster.server().primary().repo().await.rev());
         // everything else is still the server's to answer
         let listed = board.handle(Request::get(GET_REPO_PATH)).await;
         assert_eq!(listed.status, 200);
