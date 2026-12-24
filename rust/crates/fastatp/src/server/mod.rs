@@ -51,8 +51,7 @@ pub(crate) use peer::iso;
 pub(crate) use peer::{now_iso, now_micros};
 pub use peer::{
     AddressLookup, CallerResolver, Hosting, PeerServer, PeerServerBuilder, PeerServerError,
-    RepoHandle, RepoRead, RepoWrite, ResolvedCaller, Subscription, ACTION_SUBSCRIBE,
-    CAPABILITY_COLLECTION,
+    RepoHandle, RepoRead, RepoWrite, ResolvedCaller, Subscription, CAPABILITY_COLLECTION,
 };
 
 /// The HTTP methods a FastATP server answers.

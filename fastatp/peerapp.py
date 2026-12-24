@@ -49,7 +49,6 @@ from urllib.parse import urlsplit
 from fastatp import crypto as _crypto
 from fastatp import hooks
 from fastatp.authz.attestation import Attestation, build_attestation
-from fastatp.authz.capability import ACTION_SUBSCRIBE
 from fastatp.authz.delegation import walk_delegation_chain
 from fastatp.authz.reconciler import WireGuardReconciler
 from fastatp.authz.wireguard import _check_interface, overlay_address
@@ -1218,12 +1217,10 @@ class PeerApp:
                 raise ValueError(
                     "a did:key issuer must be admitted by public key: pass issuer_wg_public_key"
                 )
-            _, granted = await recon.grant(
-                issuer_did, wg_public_key=issuer_wg_public_key, actions=(ACTION_SUBSCRIBE,)
-            )
+            _, granted = await recon.grant(issuer_did, wg_public_key=issuer_wg_public_key)
         else:
             # resolve the doc
-            _, granted = await recon.grant(issuer_did, actions=(ACTION_SUBSCRIBE,))
+            _, granted = await recon.grant(issuer_did)
         self._hold_channel_peer(ephemeral_did, granted.wg_public_key, ttl)
 
         expires_at = _iso(datetime.now(UTC) + timedelta(seconds=ttl))

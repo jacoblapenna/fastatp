@@ -587,7 +587,7 @@ async def admit(request: Request) -> JSONResponse:
     # they changed tunnel keys since, the key they were admitted with before
     # is shut out here too.
     earlier = live_capabilities(channel.repo).get(body["did"])
-    cap = Capability(subject=body["did"], actions=["subscribe"], wg_public_key=info.public_key)
+    cap = Capability(subject=body["did"], wg_public_key=info.public_key)
     await channel.put_record(Capability.nsid, generate_tid(), cap)
     if earlier is not None:
         earlier_rkey, earlier_cap = earlier

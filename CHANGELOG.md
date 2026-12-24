@@ -42,6 +42,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - Rust: a capability or a revocation with an optional field that is not
   text is refused, as in Python. A capability whose expiry was a number was
   read as one that never expires.
+- A capability no longer has `actions`, and neither does a grant
+  (`WireGuardReconciler.grant(actions=...)`, Rust `authz::Grant` and
+  `authz::Capability`). `ACTION_SUBSCRIBE` and `ACTION_SEND` are gone from
+  both languages. The record is the access: its subject may read the repo it
+  is in (ADR 0016). Nothing in FastATP checked `send`. An app that did, or
+  that wrote words of its own there, writes a record type of its own
+  instead. A record that names `actions` admits nobody, as below, so one
+  that said only `send` does not become leave to read.
 - A capability no longer has `collections`, and neither does a grant
   (`WireGuardReconciler.grant(collections=...)`, Rust `authz::Grant` and
   `authz::Capability`). **The limit was never applied:** a peer granted some

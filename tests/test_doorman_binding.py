@@ -52,15 +52,13 @@ def test_a_caller_owns_a_repo_only_on_that_repos_word_or_its_own_signature(
 
 def test_the_doorman_fails_closed() -> None:
     admit = _core.doorman_admit
-    assert admit(True, False, False, None, "subscribe") == "public"
-    assert admit(False, False, False, None, "subscribe") == "no-identity"
-    assert admit(False, True, False, None, "subscribe") == "not-admitted"
-    assert admit(False, True, False, [], "subscribe") == "not-admitted"
-    assert admit(False, True, False, ["send"], "subscribe") == "not-admitted"
-    assert admit(False, True, False, ["send", "subscribe"], "subscribe") == "granted"
-    assert admit(False, True, True, None, "subscribe") == "owner"
-    # an owner flag without an identity is still nobody
-    assert admit(False, False, True, ["subscribe"], "subscribe") == "no-identity"
+    assert admit(True, False, False, False) == "public"
+    assert admit(False, False, False, False) == "no-identity"
+    assert admit(False, True, False, False) == "not-admitted"
+    assert admit(False, True, False, True) == "granted"
+    assert admit(False, True, True, False) == "owner"
+    # an owner or a grant without an identity is still nobody
+    assert admit(False, False, True, True) == "no-identity"
 
 
 def test_a_cursor_says_where_the_stream_starts() -> None:

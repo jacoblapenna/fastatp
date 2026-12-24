@@ -121,14 +121,10 @@ impl CallerResolver for Door {
     }
 }
 
-fn capability(subject: &str, actions: &[&str], expires_at: Option<&str>) -> Value {
+fn capability(subject: &str, expires_at: Option<&str>) -> Value {
     let mut fields = vec![
         ("$type", Value::from(CAPABILITY_COLLECTION)),
         ("subject", Value::from(subject)),
-        (
-            "actions",
-            Value::Array(actions.iter().map(|action| Value::from(*action)).collect()),
-        ),
     ];
     if let Some(expires_at) = expires_at {
         fields.push(("expiresAt", Value::from(expires_at)));
@@ -616,18 +612,8 @@ fn a_gated_repo_is_read_only_by_a_caller_its_own_records_admit() {
         );
         assert!(!listed().await);
 
-        // a capability for another action does not open a read
-        handle
-            .put_record(
-                CAPABILITY_COLLECTION,
-                "3kaaaaaaaaa22",
-                capability(bob, &["send"], None),
-            )
-            .await
-            .unwrap();
-        assert_eq!(server.handle(read.clone()).await.status, 404);
         // a record that says it is something else is not a capability
-        let mut mistyped = capability(bob, &["subscribe"], None);
+        let mut mistyped = capability(bob, None);
         if let Value::Map(fields) = &mut mistyped {
             fields[0].1 = Value::from("com.example.note");
         }
@@ -641,7 +627,7 @@ fn a_gated_repo_is_read_only_by_a_caller_its_own_records_admit() {
             .put_record(
                 CAPABILITY_COLLECTION,
                 "3kbbbbbbbbb22",
-                capability(bob, &["subscribe"], None),
+                capability(bob, None),
             )
             .await
             .unwrap();
@@ -662,7 +648,7 @@ fn a_gated_repo_is_read_only_by_a_caller_its_own_records_admit() {
             .put_record(
                 CAPABILITY_COLLECTION,
                 "3kccccccccc22",
-                capability(bob, &["subscribe"], Some("2020-01-01T00:00:00Z")),
+                capability(bob, Some("2020-01-01T00:00:00Z")),
             )
             .await
             .unwrap();
@@ -746,7 +732,7 @@ fn a_tunnel_stream_ends_when_the_capability_naming_its_address_runs_out() {
             .put_record(
                 CAPABILITY_COLLECTION,
                 "3kaaaaaaaaa22",
-                capability(alice, &["subscribe"], None),
+                capability(alice, None),
             )
             .await
             .unwrap();
@@ -755,7 +741,6 @@ fn a_tunnel_stream_ends_when_the_capability_naming_its_address_runs_out() {
         let binding = Value::map(vec![
             ("$type", Value::from(CAPABILITY_COLLECTION)),
             ("subject", Value::from(alice)),
-            ("actions", Value::Array(vec![Value::from("subscribe")])),
             ("expiresAt", Value::from(iso_in(Duration::from_secs(3)))),
             ("wgPublicKey", Value::from(key)),
         ]);
@@ -800,18 +785,19 @@ fn a_capability_that_names_a_limit_nobody_applies_admits_nobody() {
         let alice = "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme";
         door.is(Some(ResolvedCaller::unscoped(alice)));
 
-        let mut limited = capability(alice, &["subscribe"], None);
-        if let Value::Map(fields) = &mut limited {
-            let only = Value::Array(vec![Value::from(NOTE)]);
-            fields.push(("collections".into(), only));
-        }
         let read = || server.handle(Request::get(GET_REPO_PATH).with_query("did", &did));
-        gated
-            .put_record(CAPABILITY_COLLECTION, "3kaaaaaaaaa22", limited)
-            .await
-            .unwrap();
-        assert_eq!(read().await.status, 404);
-        let whole = capability(alice, &["subscribe"], None);
+        for (limit, only) in [("collections", NOTE), ("actions", "send")] {
+            let mut limited = capability(alice, None);
+            if let Value::Map(fields) = &mut limited {
+                fields.push((limit.into(), Value::Array(vec![Value::from(only)])));
+            }
+            gated
+                .put_record(CAPABILITY_COLLECTION, "3kaaaaaaaaa22", limited)
+                .await
+                .unwrap();
+            assert_eq!(read().await.status, 404, "{limit}");
+        }
+        let whole = capability(alice, None);
         gated
             .put_record(CAPABILITY_COLLECTION, "3kbbbbbbbbb22", whole)
             .await
@@ -843,14 +829,13 @@ fn a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out() {
             .put_record(
                 CAPABILITY_COLLECTION,
                 "3kaaaaaaaaa22",
-                capability(alice, &["subscribe"], None),
+                capability(alice, None),
             )
             .await
             .unwrap();
         let binding = Value::map(vec![
             ("$type", Value::from(CAPABILITY_COLLECTION)),
             ("subject", Value::from(alice)),
-            ("actions", Value::Array(vec![Value::from("subscribe")])),
             ("wgPublicKey", Value::from(key)),
         ]);
         naming
@@ -897,7 +882,7 @@ fn a_stream_open_when_its_capability_goes_gets_no_frame_after_it() {
             .put_record(
                 CAPABILITY_COLLECTION,
                 "3kbbbbbbbbb22",
-                capability(bob, &["subscribe"], None),
+                capability(bob, None),
             )
             .await
             .unwrap();
@@ -914,7 +899,7 @@ fn a_stream_open_when_its_capability_goes_gets_no_frame_after_it() {
             .put_record(
                 CAPABILITY_COLLECTION,
                 "3kccccccccc22",
-                capability("did:web:carol.example", &["subscribe"], None),
+                capability("did:web:carol.example", None),
             )
             .await
             .unwrap();
@@ -942,7 +927,7 @@ fn a_stream_open_when_its_capability_goes_gets_no_frame_after_it() {
                 CAPABILITY_COLLECTION,
                 "3kddddddddd22",
                 // to the second, so at least two seconds from now and at most three
-                capability(bob, &["subscribe"], Some(&iso_in(Duration::from_secs(3)))),
+                capability(bob, Some(&iso_in(Duration::from_secs(3)))),
             )
             .await
             .unwrap();
@@ -987,7 +972,7 @@ fn a_gated_primary_is_read_only_by_whom_its_own_records_admit() {
             .put_record(
                 CAPABILITY_COLLECTION,
                 "3kbbbbbbbbb22",
-                capability(bob, &["subscribe"], None),
+                capability(bob, None),
             )
             .await
             .unwrap();
@@ -996,7 +981,7 @@ fn a_gated_primary_is_read_only_by_whom_its_own_records_admit() {
             .put_record(
                 CAPABILITY_COLLECTION,
                 "3kccccccccc22",
-                capability(carol, &["subscribe"], None),
+                capability(carol, None),
             )
             .await
             .unwrap();
@@ -1274,11 +1259,7 @@ fn a_gated_repos_status_is_told_only_to_whom_it_admits() {
 
         let bob = "did:web:bob.example";
         handle
-            .put_record(
-                CAPABILITY_COLLECTION,
-                "bob",
-                capability(bob, &["subscribe"], None),
-            )
+            .put_record(CAPABILITY_COLLECTION, "bob", capability(bob, None))
             .await
             .unwrap();
         door.is(Some(ResolvedCaller::unscoped(bob)));
@@ -1423,7 +1404,7 @@ fn the_builder_is_told_of_a_refused_read_and_the_answer_is_the_same() {
             .put_record(
                 CAPABILITY_COLLECTION,
                 "3kaaaaaaaaa22",
-                capability(bob, &["subscribe"], None),
+                capability(bob, None),
             )
             .await
             .unwrap();

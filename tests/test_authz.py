@@ -7,7 +7,6 @@ import pytest
 
 from fastatp import DIDDocument, Peer, PeerServer, RepoMirror, build_did_document, crypto
 from fastatp.authz import (
-    ACTION_SUBSCRIBE,
     Capability,
     MemoryWireGuardInterface,
     Revocation,
@@ -72,10 +71,11 @@ def test_capability_lexicons_export_valid_docs():
         LexiconDoc.from_json_dict(cls.to_lexicon_json())
 
 
-def test_a_grant_that_names_a_limit_nobody_applies_is_refused():
-    fields = {"subject": ALICE, "actions": ["subscribe"]}
+@pytest.mark.parametrize("limit", [{"collections": ["com.example.public"]}, {"actions": ["send"]}])
+def test_a_grant_that_names_a_limit_nobody_applies_is_refused(limit):
+    fields = {"subject": ALICE}
     with pytest.raises(ValueError, match="whole repo"):
-        Capability(**fields, collections=["com.example.public"])
+        Capability(**fields, **limit)
 
     class Held:
         def __init__(self, record: dict) -> None:
@@ -89,16 +89,16 @@ def test_a_grant_that_names_a_limit_nobody_applies_is_refused():
 
     record = {"$type": Capability.nsid, **fields}
     assert set(live_capabilities(Held(record))) == {ALICE}
-    limited = {**record, "collections": ["com.example.public"]}
+    limited = {**record, **limit}
     assert live_capabilities(Held(limited)) == {}
 
 
 def test_capability_expiry_semantics():
     past = "2020-01-01T00:00:00Z"
     future = "2999-01-01T00:00:00Z"
-    assert Capability(subject=ALICE, actions=["subscribe"]).is_expired() is False
-    assert Capability(subject=ALICE, actions=["subscribe"], expires_at=past).is_expired()
-    assert not Capability(subject=ALICE, actions=["subscribe"], expires_at=future).is_expired()
+    assert Capability(subject=ALICE).is_expired() is False
+    assert Capability(subject=ALICE, expires_at=past).is_expired()
+    assert not Capability(subject=ALICE, expires_at=future).is_expired()
 
 
 # --- service entry --------------------------------------------------------------
@@ -135,7 +135,7 @@ async def test_grant_signs_capability_and_opens_tunnel(grantor):
     rkey, _cap = await reconciler.grant(ALICE, note="field gateway")
     # authorization plane: signed record in the repo (firehosed via the server)
     stored = server.repo.get_record(Capability.nsid, rkey)
-    assert stored["subject"] == ALICE and stored["actions"] == ["subscribe"]
+    assert stored["subject"] == ALICE and "actions" not in stored
     # enforcement plane: pubkey present with the grantee's tunnel ip
     assert interface.peers() == {ALICE_KEY: f"{overlay_address(ALICE_KEY)}/128"}
 
@@ -168,7 +168,7 @@ async def test_revoke_kills_record_then_tunnel(grantor):
 async def test_supersession_in_one_commit(grantor):
     server, interface, reconciler = grantor
     rkey1, _ = await reconciler.grant(ALICE)
-    rkey2, _ = await reconciler.grant(ALICE, actions=("subscribe", "send"))
+    rkey2, _ = await reconciler.grant(ALICE, note="again")
     assert rkey1 != rkey2
     live = live_capabilities(server.repo)
     assert set(live) == {ALICE} and live[ALICE][0] == rkey2
@@ -221,7 +221,6 @@ async def test_a_record_that_is_no_capability_does_not_stop_reconcile(grantor):
     limited = {
         "$type": Capability.nsid,
         "subject": BOB,
-        "actions": ["subscribe"],
         "wgPublicKey": BOB_KEY,
         "collections": ["com.example.public"],
     }
@@ -519,7 +518,7 @@ async def test_a_record_without_a_key_is_reported_not_resolved(grantor):
     no key. Reconcile does not go and fetch one: it reports the record and
     admits nobody for it until the grantor grants again."""
     server, interface, reconciler = grantor
-    old = Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE])  # as 0.2 wrote it
+    old = Capability(subject=ALICE)  # as 0.2 wrote it
     await server.put_record(Capability.nsid, generate_tid(), old)
     report = await reconciler.reconcile()
     assert "grant again" in report.failed[ALICE]
@@ -537,9 +536,7 @@ async def test_regranting_a_keyless_record_prunes_the_peer_it_once_opened(granto
     way revoke does for such a record."""
     server, interface, reconciler = grantor
     stale = _wg_key(7)  # the key 0.2 resolved and programmed back then
-    await server.put_record(
-        Capability.nsid, generate_tid(), Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE])
-    )
+    await server.put_record(Capability.nsid, generate_tid(), Capability(subject=ALICE))
     interface.add_peer(stale, f"{overlay_address(stale)}/128")
     await reconciler.grant(ALICE)  # alice's document now says ALICE_KEY
     assert interface.peers() == {ALICE_KEY: f"{overlay_address(ALICE_KEY)}/128"}
@@ -578,7 +575,7 @@ async def test_a_keyed_revoke_removes_no_peer_while_a_keyless_record_is_live(gra
     await server.put_record(
         Capability.nsid,
         generate_tid(),
-        Capability(subject=BOB, actions=[ACTION_SUBSCRIBE]),
+        Capability(subject=BOB),
     )
     other = _did_key_subject()
     await reconciler.grant(other, wg_public_key=ALICE_KEY)
@@ -595,7 +592,7 @@ async def test_revoking_a_keyless_record_asks_no_document_which_key_to_cut(grant
     await server.put_record(
         Capability.nsid,
         generate_tid(),
-        Capability(subject=BOB, actions=[ACTION_SUBSCRIBE]),
+        Capability(subject=BOB),
     )
     # bob's document names BOB_KEY, and somebody else holds a live grant by it
     other = _did_key_subject()
@@ -669,7 +666,7 @@ async def test_another_repo_keeps_a_superseded_key_and_its_keyless_record_holds_
     await second.writer.put_record(
         Capability.nsid,
         generate_tid(),
-        Capability(subject=BOB, actions=[ACTION_SUBSCRIBE]),
+        Capability(subject=BOB),
     )
     stray = _wg_key(9)
     interface.add_peer(stray, "fd5a::9/128")

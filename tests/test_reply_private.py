@@ -8,7 +8,7 @@ the reply into it, and publish a signed engagement attestation."""
 from fastatp import Peer, PeerServer, build_did_document, crypto
 from fastatp.authz import MemoryWireGuardInterface
 from fastatp.authz.attestation import Attestation, build_attestation
-from fastatp.authz.capability import ACTION_SUBSCRIBE, live_capabilities
+from fastatp.authz.capability import live_capabilities
 from fastatp.authz.wireguard import generate_wireguard_keypair
 from fastatp.lexicon import Lexicon
 from fastatp.peerapp import Envelope, PeerApp
@@ -96,7 +96,6 @@ async def test_reply_private_composes_the_producer_side():
     # the channel admits ONLY the requester, by the key from its self-attestation
     caps = live_capabilities(channel.handle.repo)
     assert requester_did in caps
-    assert ACTION_SUBSCRIBE in caps[requester_did][1].actions
     assert caps[requester_did][1].wg_public_key == self_att.wg_public_key
 
     # the reply lives in the channel repo, not the tool's public repo

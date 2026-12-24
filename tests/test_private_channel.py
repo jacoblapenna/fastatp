@@ -20,7 +20,7 @@ import websockets
 from fastatp import Peer, PeerServer, crypto
 from fastatp.authz import MemoryWireGuardInterface
 from fastatp.authz.attestation import Attestation
-from fastatp.authz.capability import ACTION_SUBSCRIBE, live_capabilities
+from fastatp.authz.capability import live_capabilities
 from fastatp.authz.wireguard import generate_wireguard_keypair, overlay_address
 from fastatp.exceptions import RepoError
 from fastatp.peerapp import PeerApp
@@ -65,10 +65,9 @@ async def test_channel_admits_only_its_issuer(serve_app):
     issuer_did, issuer_wg = _issuer()
     channel = await _open(app, issuer_did, issuer_wg)
 
-    # a live subscribe capability for the issuer lives in the CHANNEL repo
+    # a live capability for the issuer lives in the CHANNEL repo
     caps = live_capabilities(channel.handle.repo)
     assert issuer_did in caps
-    assert ACTION_SUBSCRIBE in caps[issuer_did][1].actions
     assert channel.did in server.hosts()  # gated repo is hosted
 
     await channel.put_record("com.x.reply", "r", {"$type": "com.x.reply", "text": "secret"})

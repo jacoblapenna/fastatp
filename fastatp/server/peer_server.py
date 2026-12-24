@@ -41,7 +41,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from fastatp import _core, hooks
-from fastatp.authz.capability import ACTION_SUBSCRIBE, live_capabilities
+from fastatp.authz.capability import live_capabilities
 from fastatp.authz.wireguard import overlay_address
 from fastatp.cid import CID
 from fastatp.crypto import decode_ecdsa_did_key
@@ -1064,8 +1064,7 @@ class PeerServer:
             False,
             caller is not None,
             owner,
-            list(entry[1].actions) if entry is not None else None,
-            ACTION_SUBSCRIBE,
+            entry is not None,
         )
         if verdict == "no-identity":
             if self._identity_resolver is _no_callers:
@@ -1086,8 +1085,7 @@ class PeerServer:
             False,
             True,
             owner,
-            list(entry[1].actions) if entry is not None else None,
-            ACTION_SUBSCRIBE,
+            entry is not None,
         )
         admitted = verdict not in ("no-identity", "not-admitted")
         return admitted, entry is not None and entry[1].expires_at is not None

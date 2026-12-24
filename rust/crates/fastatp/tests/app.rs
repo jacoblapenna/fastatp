@@ -2099,9 +2099,7 @@ mod channels {
 #[cfg(all(feature = "axum", feature = "http"))]
 #[tokio::test]
 async fn a_subscriber_that_has_connected_hears_the_next_commit() {
-    use fastatp::server::{
-        CallerResolver, Hosting, ResolvedCaller, ACTION_SUBSCRIBE, CAPABILITY_COLLECTION,
-    };
+    use fastatp::server::{CallerResolver, Hosting, ResolvedCaller, CAPABILITY_COLLECTION};
     use fastatp::source::WebSocketSource;
     use fastatp_core::sync::decode_frame;
 
@@ -2133,7 +2131,6 @@ async fn a_subscriber_that_has_connected_hears_the_next_commit() {
     let admits = Value::map(vec![
         ("$type", Value::from(CAPABILITY_COLLECTION)),
         ("subject", Value::from(BOB)),
-        ("actions", Value::Array(vec![Value::from(ACTION_SUBSCRIBE)])),
     ]);
     handle
         .put_record(CAPABILITY_COLLECTION, "3kaaaaaaaaa22", admits)

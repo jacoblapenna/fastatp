@@ -19,7 +19,7 @@ import pytest
 import websockets
 
 from fastatp import Peer, PeerServer, crypto
-from fastatp.authz.capability import ACTION_SEND, ACTION_SUBSCRIBE, Capability
+from fastatp.authz.capability import Capability
 from fastatp.authz.wireguard import overlay_address
 from fastatp.exceptions import RepoError
 from fastatp.repo.repo import Repo
@@ -38,10 +38,10 @@ async def _channel_repo() -> Repo:
     return await Repo.create(crypto.encode_did_key(key.public_key()), key)
 
 
-async def _admit(handle, subject, *, actions=(ACTION_SUBSCRIBE,), wg_key=None):
+async def _admit(handle, subject, *, wg_key=None):
     """Write a live capability admitting ``subject`` into the handle's repo,
     optionally by WireGuard key (whose overlay address is derived)."""
-    cap = Capability(subject=subject, actions=list(actions), wg_public_key=wg_key)
+    cap = Capability(subject=subject, wg_public_key=wg_key)
     await handle.put_record(Capability.nsid, generate_tid(), cap)
 
 
@@ -97,11 +97,12 @@ async def _note(handle, rkey: str) -> None:
     await handle.put_record("com.example.note", rkey, {"$type": "com.example.note", "text": rkey})
 
 
-async def test_a_capability_that_names_a_limit_nobody_applies_admits_nobody(serve_app):
+@pytest.mark.parametrize("limit", [{"collections": ["com.example.note"]}, {"actions": ["send"]}])
+async def test_a_capability_that_names_a_limit_nobody_applies_admits_nobody(serve_app, limit):
     srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
     a = await srv.register(await _channel_repo())
-    whole = Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE]).to_json_dict()
-    limited = {**whole, "collections": ["com.example.note"]}
+    whole = Capability(subject=ALICE).to_json_dict()
+    limited = {**whole, **limit}
     async with serve_app(srv.app) as port:
         await a.put_record(Capability.nsid, generate_tid(), limited)
         refused = await _get(port, a.did)
@@ -123,7 +124,7 @@ async def test_a_stream_open_when_its_capability_goes_gets_no_frame_after_it(ser
     srv = await PeerServer.create(_peer(), identity_resolver=resolver)
     a = await srv.register(await _channel_repo())
     rkey = generate_tid()
-    await a.put_record(Capability.nsid, rkey, Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE]))
+    await a.put_record(Capability.nsid, rkey, Capability(subject=ALICE))
 
     async with serve_app(srv.app) as port:
         url = f"ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={a.did}"
@@ -146,7 +147,7 @@ async def test_a_stream_ends_when_its_capability_runs_out(serve_app):
     await a.put_record(
         Capability.nsid,
         generate_tid(),
-        Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE], expires_at=soon),
+        Capability(subject=ALICE, expires_at=soon),
     )
 
     async with serve_app(srv.app) as port:
@@ -172,9 +173,7 @@ async def test_a_tunnel_stream_ends_when_the_capability_naming_its_address_runs_
     await _admit(a, ALICE)  # no key: a admits alice, and names no address
     # to the second, so at least two seconds from now and at most three
     soon = (datetime.now(UTC) + timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    binding = Capability(
-        subject=ALICE, actions=[ACTION_SUBSCRIBE], wg_public_key=WG_KEY, expires_at=soon
-    )
+    binding = Capability(subject=ALICE, wg_public_key=WG_KEY, expires_at=soon)
     await b.put_record(Capability.nsid, generate_tid(), binding)
 
     async with serve_app(srv.app) as port:
@@ -200,7 +199,7 @@ async def test_a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out(se
     # wide enough that the setup below never reaches it
     b = await srv.register(await _channel_repo(), ttl=3.0)
     await _admit(a, ALICE)  # no key: a admits alice, and names no address
-    binding = Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE], wg_public_key=WG_KEY)
+    binding = Capability(subject=ALICE, wg_public_key=WG_KEY)
     await b.put_record(Capability.nsid, generate_tid(), binding)
 
     async with serve_app(srv.app) as port:
@@ -229,7 +228,7 @@ async def test_a_tunnel_stream_ends_when_its_capability_goes_though_another_repo
     a = await srv.register(await _channel_repo())
     b = await srv.register(await _channel_repo())
     rkey = generate_tid()
-    cap = Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE], wg_public_key=WG_KEY)
+    cap = Capability(subject=ALICE, wg_public_key=WG_KEY)
     await a.put_record(Capability.nsid, rkey, cap)
     await _admit(b, ALICE, wg_key=WG_KEY)
 
@@ -281,9 +280,7 @@ async def test_a_gated_primary_is_read_only_by_whom_its_own_records_admit(serve_
     )
     other = await srv.register(await _channel_repo())
     await _admit(other, BOB)
-    await srv.put_record(
-        Capability.nsid, generate_tid(), Capability(subject=ALICE, actions=[ACTION_SUBSCRIBE])
-    )
+    await srv.put_record(Capability.nsid, generate_tid(), Capability(subject=ALICE))
 
     async with serve_app(srv.app) as port:
         assert (await _get(port, other.did)).status_code == 200
@@ -307,16 +304,6 @@ async def test_fail_closed_when_no_tunnel_identity(serve_app):
         assert (await _get(port)).status_code == 200  # primary: public
         with pytest.raises(RepoError, match="RepoNotFound"):
             await _first_frame(port, a.did)
-
-
-async def test_send_only_capability_does_not_confer_read(serve_app):
-    """A 'send' grant (push intake) must not open the firehose."""
-    srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
-    a = await srv.register(await _channel_repo())
-    await _admit(a, ALICE, actions=(ACTION_SEND,))  # send, not subscribe
-
-    async with serve_app(srv.app) as port:
-        assert (await _get(port, a.did)).status_code == 404
 
 
 async def test_a_server_with_no_doorman_refuses_every_gated_read(serve_app, caplog):

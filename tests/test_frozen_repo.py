@@ -130,9 +130,7 @@ async def test_a_gated_frozen_repo_admits_only_live_capability_holders(serve_app
     reader = crypto.encode_did_key(crypto.generate_keypair("p256").public_key())
     stranger = crypto.encode_did_key(crypto.generate_keypair("p256").public_key())
     key, penned = await _penned_repo(MemoryBlockStore())
-    await penned.put_record(
-        Capability.nsid, generate_tid(), Capability(subject=reader, actions=["subscribe"])
-    )
+    await penned.put_record(Capability.nsid, generate_tid(), Capability(subject=reader))
     frozen = Repo(DID, None, store=MemoryBlockStore())
     await frozen.import_car(penned.export_car(), verify_key=key.public_key())
 

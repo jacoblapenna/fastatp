@@ -76,7 +76,7 @@ async def run_demo(domain: str, state_dir: str) -> dict[str, Any]:
     )
     # the curator keeps its own state, beside the persona's
     curator = await Curator.create(server, domain, Path(state_dir) / "curator")
-    await curator.grant_subscribe(identity.did)  # presence IS authorization
+    await curator.admit(identity.did)  # presence IS authorization
 
     # what a verifier resolves: persona doc (pretty) + curator genesis (twin)
     persona_doc = build_did_document(

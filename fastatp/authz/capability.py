@@ -30,20 +30,17 @@ AUTH_NAMESPACE = "com.fastatp.auth"
 Organizations may define their own conforming ``*.auth.capability`` lexicons;
 these are FastATP's canonical ones."""
 
-ACTION_SUBSCRIBE = "subscribe"
-ACTION_SEND = "send"
-
 
 class Capability(AuthRecord):
-    """A signed grant: ``subject`` may perform ``actions`` against this peer.
+    """A signed grant: ``subject`` may read the repo this record is in.
 
-    A grant is for the whole repo. A peer that shows different things to
-    different peers hosts a repo for each audience."""
+    The record is the access, and it is for the whole repo (ADR 0016). A peer
+    that shows different things to different peers hosts a repo for each
+    audience."""
 
     nsid = f"{AUTH_NAMESPACE}.capability"
 
     subject: Did
-    actions: list[str]  # knownValues: subscribe, send (advisory, per Lexicon)
     expires_at: Datetime | None = None
     note: str | None = None
     # the grantee's WireGuard key. The doorman derives the grantee's overlay
@@ -61,14 +58,18 @@ class Capability(AuthRecord):
     @model_validator(mode="before")
     @classmethod
     def _names_no_limit(cls, data: Any) -> Any:
-        # Up to 0.5 a grant could name the collections it was for, and nothing
-        # held a reader to them. A record type keeps fields it does not know,
-        # so without this a limit nobody applies could still be written.
-        if isinstance(data, dict) and "collections" in data:
-            raise ValueError(
-                "a capability cannot be limited to some collections: it admits its "
-                "subject to the whole repo. Host a repo for each audience instead."
-            )
+        # Up to 0.5 a grant could name collections, which nothing held a reader
+        # to, and listed actions, where ``["send"]`` was no leave to read. A
+        # record type keeps fields it does not know, so without this either
+        # would now be read as a grant of the whole repo.
+        if isinstance(data, dict):
+            for limit in ("collections", "actions"):
+                if limit in data:
+                    raise ValueError(
+                        f"a capability has no {limit!r}: it lets its subject read the "
+                        "whole repo, and says nothing else. Host a repo for each "
+                        "audience instead."
+                    )
         return data
 
     def is_expired(self, now: datetime | None = None) -> bool:
