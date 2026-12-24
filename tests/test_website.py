@@ -471,7 +471,10 @@ def test_the_landing_page_opens_on_its_film_and_only_that_one_plays_itself(
     film, crud = re.findall(r"<video.*?</video>", home, re.S)
     assert "many-shapes.mp4" in film and "crud-flipped.mp4" in crud
     assert " autoplay" in film and " muted" in film and " autoplay" not in crud
-    assert all("prefers-reduced-motion: no-preference" in v for v in (film, crud))
+    for video in (film, crud):  # the browser fetches no source when motion is reduced
+        sources = re.findall(r"<source[^>]*>", video)
+        assert sources
+        assert all('media="(prefers-reduced-motion: no-preference)"' in s for s in sources)
     assert re.search(r'<img class="still" src="[^"]*many-shapes\.png"[^>]* alt="[^"]{40,}"', home)
     size = (out / "website" / "video" / "many-shapes.mp4").stat().st_size
     assert 0 < size < 5_000_000
