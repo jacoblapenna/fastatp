@@ -51,6 +51,7 @@ peers that deal with each other as equals might finally have their day.
 | **Agents that take sealed bids** | One signed request goes out, and signed bids come back. | [`HOOT`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/HOOT.md) |
 | **A hub for your own devices** | One signed record lets a device in. Delete it and the device is out. | [`hub_and_spoke`](https://github.com/jacoblapenna/fastatp/tree/main/examples/hub_and_spoke) |
 | **An app for people with just a browser** | A host serves their records, and they keep the keys. | [`hosted_peer`](https://github.com/jacoblapenna/fastatp/tree/main/examples/hosted_peer) |
+| **A Bluesky host for stubborn humans** | Your account lives on your own machine, and each connected device signs what it posts. | [`bluesky_peer`](https://github.com/jacoblapenna/fastatp/tree/main/examples/bluesky_peer) |
 | **A sensor anyone can read** | It speaks atproto, so other atproto software can read it. | [`sensorthings_interop`](https://github.com/jacoblapenna/fastatp/tree/main/examples/sensorthings_interop) |
 
 ## Install

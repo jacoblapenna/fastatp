@@ -443,6 +443,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   source that keeps no health. A follow that
   ends, however it ends, reads closed, so a wait on it is woken. The Rust
   wait runs on any async runtime and adds no dependency.
+- A Rust example, `bluesky_peer`, hosts a Bluesky account on a machine of
+  your own: a public peer, a private hub that names your devices, and a
+  device that posts. Its guide is `examples/bluesky_peer/README.md`.
 
 ### Fixed
 

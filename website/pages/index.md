@@ -32,7 +32,8 @@ peers that deal with each other as equals might finally have their day.
 
 The same pieces also make
 [a hub for your own devices](../../examples/hub_and_spoke/README.md),
-[an app for people with just a browser](../../examples/hosted_peer/README.md)
+[an app for people with just a browser](../../examples/hosted_peer/README.md),
+[a Bluesky host for stubborn humans](../../examples/bluesky_peer/README.md)
 and [a sensor other atproto software can read](../../examples/sensorthings_interop/README.md).
 
 ## What it takes

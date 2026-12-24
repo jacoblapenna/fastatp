@@ -132,11 +132,17 @@ required-features = ["http", "axum"]
 # run as a test too: `cargo test` plays the demo end to end
 test = true
 
+[[example]]
+name = "bluesky_peer"
+required-features = ["http", "axum", "sqlite", "derive"]
+# its own tests run a peer, a hub and a device together, offline
+test = true
+
 [dev-dependencies]
 pollster = "1.0"
 # the tests serve routers of their own beside the crate's
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "ws"] }
 # already in the tree under the HTTP client: the example host reads a query with it
 form_urlencoded = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "signal"] }
 tempfile = "3"
