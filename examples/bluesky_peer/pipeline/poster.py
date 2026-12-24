@@ -2,7 +2,7 @@
 
 The poster holds the persona pen IN-PROCESS (writes are direct method calls
 on the hosted repo — the pen never crosses a wire in any form) and a
-``subscribe`` capability in the curator's repo (how the doorman admits its
+capability in the curator's repo (how the doorman admits its
 firehose connection). Every inbound record is verified — commit signature
 against the curator's resolved document, MST inversion, the works — by
 ``RepoMirror`` before the poster acts on it.

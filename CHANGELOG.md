@@ -48,8 +48,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   both languages. The record is the access: its subject may read the repo it
   is in (ADR 0016). Nothing in FastATP checked `send`. An app that did, or
   that wrote words of its own there, writes a record type of its own
-  instead. A record that names `actions` admits nobody, as below, so one
-  that said only `send` does not become leave to read.
+  instead. A record that names `actions` admits nobody, as below, so the
+  subject of one that said only `send` still cannot read the repo.
 - A capability no longer has `collections`, and neither does a grant
   (`WireGuardReconciler.grant(collections=...)`, Rust `authz::Grant` and
   `authz::Capability`). **The limit was never applied:** a peer granted some

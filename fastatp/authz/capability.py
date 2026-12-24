@@ -51,8 +51,7 @@ class Capability(AuthRecord):
     # the grantor signed, and nothing follows a document on its own. The
     # overlay address is never recorded: it is derived from the key. Optional
     # so a capability that is not about a tunnel at all (a browser-gate
-    # grant) can omit it; a tunnel record without it (written by 0.2 for a
-    # did:web grantee) still parses, and admits nobody until granted again.
+    # grant) can omit it; over a tunnel it admits nobody until granted again.
     wg_public_key: str | None = None
 
     @model_validator(mode="before")
