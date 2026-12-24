@@ -749,8 +749,12 @@ async def _frames_and_reconnects(
             try:
                 await asyncio.wait(both, return_when=asyncio.FIRST_COMPLETED)
             finally:
+                came_back = back.done()
                 back.cancel()
-            if not waiting.done():
+            # before a frame that is ready too, or a busy source would put
+            # the repo off; the frame is kept for the next turn
+            if came_back:
+                back.result()
                 seen = source.health
                 yield None
                 continue

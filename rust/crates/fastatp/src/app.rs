@@ -3303,7 +3303,8 @@ impl Following {
             let frame = tokio::select! {
                 biased;
                 () = self.stop.notified() => break,
-                frame = self.source.next() => frame,
+                // before a frame that is ready too, or a busy source would
+                // put the repo off
                 now = reconnected(watch.as_ref(), seen.as_ref()), if self.owed => {
                     // connected again and holding nothing: ask for the repo
                     // again, or it would wait for the producer's next write
@@ -3320,6 +3321,7 @@ impl Following {
                     self.deliver(learned).await;
                     continue;
                 }
+                frame = self.source.next() => frame,
             };
             match frame {
                 Ok(Some(frame)) => {
