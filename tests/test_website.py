@@ -153,9 +153,14 @@ def test_the_record_types_fastatp_ships_have_a_page(built: tuple[Path, list]) ->
     assert f"{site.SITE}/docs/lexicons.md" in (out / "llms.txt").read_text()
 
 
-def test_a_type_read_from_a_schema_is_not_one_fastatp_ships() -> None:
+def test_a_type_read_from_a_schema_is_not_one_fastatp_ships(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastatp import lexicon
     from fastatp.lex.schema import from_lexicon_json
 
+    # the type made here is for this test only
+    monkeypatch.setattr(lexicon, "_REGISTRY", dict(lexicon._REGISTRY))
     shipped = _site().site_lexicons.shipped
     before = shipped()
     record = {"type": "object", "properties": {"text": {"type": "string"}}}

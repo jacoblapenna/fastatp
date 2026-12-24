@@ -121,6 +121,7 @@ def shipped() -> dict[str, type[Lexicon]]:
         cls.nsid: cls
         for cls in below(Lexicon)
         if cls.__module__.startswith("fastatp.")
+        and "nsid" in vars(cls)
         and getattr(sys.modules[cls.__module__], cls.__name__, None) is cls
     }
 
