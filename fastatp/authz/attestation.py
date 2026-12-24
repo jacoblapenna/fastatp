@@ -25,25 +25,25 @@ from datetime import datetime
 
 from fastatp import _core
 from fastatp.authz.capability import micros
+from fastatp.authz.record import AuthRecord
 from fastatp.authz.wireguard import (
     WireGuardPeerInfo,
     build_wireguard_uri,
     parse_wireguard_uri,
 )
 from fastatp.lex.types import Datetime, Did
-from fastatp.lexicon import Lexicon
 
 AUTH_NAMESPACE = "com.fastatp.auth"
 
 
-class Attestation(Lexicon):
+class Attestation(AuthRecord):
     """A signed pointer to a WireGuard-reachable repo, bound to a context.
 
     ``endpoint`` is a ``wg://[host]?pubkey=..`` URI (the attestation reuses
     the DID-document ``WireGuardFirehose`` URI shape) so a single field
     carries the peer's static key — from which its overlay address, the
     ``/128`` the doorman routes on, is derived — and its optional endpoint
-    host. ``wg_public_key`` repeats the static key at top level for
+    host. The record repeats the static key at top level for
     convenience and cross-checking.
     """
 

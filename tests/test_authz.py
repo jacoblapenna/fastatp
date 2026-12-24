@@ -157,7 +157,7 @@ async def test_revoke_kills_record_then_tunnel(grantor):
     assert len(revs) == 1
     audit = server.repo.get_record(Revocation.nsid, revs[0][0])
     assert audit["subject"] == ALICE and audit["reason"] == "offboarded"
-    assert audit["capability_rkey"] == rkey
+    assert audit["capabilityRkey"] == rkey
     # enforcement plane: pubkey absent = unreachable
     assert interface.peers() == {}
     assert revocation.reason == "offboarded"
@@ -222,7 +222,7 @@ async def test_a_record_that_is_no_capability_does_not_stop_reconcile(grantor):
         "$type": Capability.nsid,
         "subject": BOB,
         "actions": ["subscribe"],
-        "wg_public_key": BOB_KEY,
+        "wgPublicKey": BOB_KEY,
         "collections": ["com.example.public"],
     }
     # first in the repo's order, so the sweep meets it before alice's
@@ -406,7 +406,7 @@ async def test_capability_carries_wg_info_on_by_key_grant(grantor):
     # authorization plane: the capability is self-contained (embeds the WG key)
     assert cap.wg_public_key == CAROL_KEY
     stored = server.repo.get_record(Capability.nsid, rkey)
-    assert stored["wg_public_key"] == CAROL_KEY
+    assert stored["wgPublicKey"] == CAROL_KEY
     # enforcement plane: peer added by key, no resolution needed
     assert interface.peers() == {CAROL_KEY: f"{overlay_address(CAROL_KEY)}/128"}
     # and it still exports as a valid lexicon: 1 doc with the new fields
@@ -457,7 +457,7 @@ async def test_did_web_grant_carries_the_resolved_key(grantor):
     server, interface, reconciler = grantor
     rkey, cap = await reconciler.grant(ALICE)  # resolves the did:web document
     assert cap.wg_public_key == ALICE_KEY
-    assert server.repo.get_record(Capability.nsid, rkey)["wg_public_key"] == ALICE_KEY
+    assert server.repo.get_record(Capability.nsid, rkey)["wgPublicKey"] == ALICE_KEY
     assert interface.peers() == {ALICE_KEY: f"{overlay_address(ALICE_KEY)}/128"}
     # drift heals from the record, not the document
     interface.remove_peer(ALICE_KEY)
@@ -491,7 +491,7 @@ async def test_a_rotated_key_is_a_stranger_until_granted_again(grantor):
         server.repo.get_record(Revocation.nsid, r)
         for r, _ in server.repo.list_records(Revocation.nsid)
     ]
-    assert [(r["capability_rkey"], r["reason"]) for r in revocations] == [(old_rkey, "superseded")]
+    assert [(r["capabilityRkey"], r["reason"]) for r in revocations] == [(old_rkey, "superseded")]
 
 
 async def test_a_regrant_keeps_a_key_another_grant_still_names(grantor):

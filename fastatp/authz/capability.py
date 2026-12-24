@@ -21,9 +21,9 @@ from typing import Any
 from pydantic import model_validator
 
 from fastatp import _core
+from fastatp.authz.record import AuthRecord
 from fastatp.exceptions import FastATPError
 from fastatp.lex.types import Cid, Datetime, Did, RecordKey
-from fastatp.lexicon import Lexicon
 
 AUTH_NAMESPACE = "com.fastatp.auth"
 """Namespace for the shipped capability lexicons.
@@ -34,7 +34,7 @@ ACTION_SUBSCRIBE = "subscribe"
 ACTION_SEND = "send"
 
 
-class Capability(Lexicon):
+class Capability(AuthRecord):
     """A signed grant: ``subject`` may perform ``actions`` against this peer.
 
     A grant is for the whole repo. A peer that shows different things to
@@ -78,7 +78,7 @@ class Capability(Lexicon):
         return _core.authz_is_expired(self.expires_at, micros(now))
 
 
-class Revocation(Lexicon):
+class Revocation(AuthRecord):
     """The audit record left behind when a capability ends.
 
     ``reason`` is free text; the reconciler uses "revoked", "expired", and

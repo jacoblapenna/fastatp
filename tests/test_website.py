@@ -177,12 +177,12 @@ def test_a_record_type_nobody_described_stops_the_build(
     words = dict(lexicons.WORDS)
     about, fields = words.pop("com.fastatp.auth.delegation")
     if change == "field":
-        fields = {k: v for k, v in fields.items() if k != "served_at"}
+        fields = {k: v for k, v in fields.items() if k != "servedAt"}
         words["com.fastatp.auth.delegation"] = (about, fields)
     elif change == "blank":
-        words["com.fastatp.auth.delegation"] = (about, {**fields, "served_at": ""})
+        words["com.fastatp.auth.delegation"] = (about, {**fields, "servedAt": ""})
     monkeypatch.setattr(lexicons, "WORDS", words)
-    with pytest.raises(ValueError, match="delegation" if change == "type" else "served_at"):
+    with pytest.raises(ValueError, match="delegation" if change == "type" else "servedAt"):
         lexicons.markdown(_site().ROOT)
 
 

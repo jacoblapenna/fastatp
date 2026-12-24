@@ -340,7 +340,7 @@ fn a_delegation_in_another_name_or_past_its_time_vouches_for_nobody() {
         let Value::Map(mut fields) = Delegation::new(ROOT, pen.did_key()).to_value() else {
             unreachable!("a record is a map");
         };
-        fields.push(("expires_at".into(), Value::Integer(4_102_444_800)));
+        fields.push(("expiresAt".into(), Value::Integer(4_102_444_800)));
         let malformed = Value::Map(fields);
         assert!(Delegation::from_value(&malformed).is_none());
         handle

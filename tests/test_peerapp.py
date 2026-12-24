@@ -905,9 +905,9 @@ def test_a_delegation_with_a_null_or_wrong_typed_field_is_not_one() -> None:
         "issuer": "did:web:hub.example",
     }
     assert Delegation.from_json_dict(record).served_at is None
-    kept = Delegation.from_json_dict(record | {"served_at": "http://100.64.0.5:8000"})
+    kept = Delegation.from_json_dict(record | {"servedAt": "http://100.64.0.5:8000"})
     assert kept.served_at == "http://100.64.0.5:8000"
-    for field in ("served_at", "note", "scope", "expires_at"):
+    for field in ("servedAt", "note", "scope", "expiresAt"):
         for wrong in (None, 5):
             with pytest.raises(LexiconValidationError):
                 Delegation.from_json_dict(record | {field: wrong})

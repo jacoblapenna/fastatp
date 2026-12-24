@@ -97,7 +97,7 @@ def test_attestation_exports_valid_lexicon_doc():
     assert doc["lexicon"] == 1
     assert doc["id"] == "com.fastatp.auth.attestation"
     props = doc["defs"]["main"]["record"]["properties"]
-    assert set(props) >= {"context_id", "ephemeral_did", "wg_public_key", "endpoint", "expires_at"}
+    assert set(props) >= {"contextId", "ephemeralDid", "wgPublicKey", "endpoint", "expiresAt"}
 
 
 async def test_attestation_signed_and_verified_via_commit():

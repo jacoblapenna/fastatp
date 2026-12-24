@@ -131,7 +131,7 @@ fn capability(subject: &str, actions: &[&str], expires_at: Option<&str>) -> Valu
         ),
     ];
     if let Some(expires_at) = expires_at {
-        fields.push(("expires_at", Value::from(expires_at)));
+        fields.push(("expiresAt", Value::from(expires_at)));
     }
     Value::map(fields)
 }
@@ -756,8 +756,8 @@ fn a_tunnel_stream_ends_when_the_capability_naming_its_address_runs_out() {
             ("$type", Value::from(CAPABILITY_COLLECTION)),
             ("subject", Value::from(alice)),
             ("actions", Value::Array(vec![Value::from("subscribe")])),
-            ("expires_at", Value::from(iso_in(Duration::from_secs(3)))),
-            ("wg_public_key", Value::from(key)),
+            ("expiresAt", Value::from(iso_in(Duration::from_secs(3)))),
+            ("wgPublicKey", Value::from(key)),
         ]);
         naming
             .put_record(CAPABILITY_COLLECTION, "3kbbbbbbbbb22", binding)
@@ -851,7 +851,7 @@ fn a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out() {
             ("$type", Value::from(CAPABILITY_COLLECTION)),
             ("subject", Value::from(alice)),
             ("actions", Value::Array(vec![Value::from("subscribe")])),
-            ("wg_public_key", Value::from(key)),
+            ("wgPublicKey", Value::from(key)),
         ]);
         naming
             .put_record(CAPABILITY_COLLECTION, "3kbbbbbbbbb22", binding)

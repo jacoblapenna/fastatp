@@ -28,23 +28,23 @@ from datetime import datetime
 
 from fastatp import _core
 from fastatp.authz.capability import AUTH_NAMESPACE, micros, newest_live
+from fastatp.authz.record import AuthRecord
 from fastatp.exceptions import FastATPError
 from fastatp.lex.types import Datetime, Did
-from fastatp.lexicon import Lexicon
 
 
-class Delegation(Lexicon):
+class Delegation(AuthRecord):
     """ "I vouch for this pen": ``issuer`` delegates to ``subject``.
 
     ``subject`` is the delegated pen or sub-DID — typically a ``did:key``
     (the pen's Multikey rides inside the DID). ``issuer`` must equal the DID
     of the repo the record lives in; the chain walk ignores records whose
     issuer disagrees with their shelf (a repo cannot vouch in someone else's
-    name). ``scope`` is reserved (unused in v1). ``expires_at`` is
+    name). ``scope`` is reserved (unused in v1). An expiry is
     belt-and-suspenders: an expired-but-present record is treated as absent —
     deletion, not expiry, is the revocation mechanism.
 
-    ``served_at`` says where the subject's repo is served, as an origin
+    The record can also say where the subject's repo is served, as an origin
     (``https://host``, ``http://host:port``): ``PeerApp.follow_delegates``
     follows the subject there. It is where to connect and nothing more: it
     vouches for nothing, and anyone who can read the issuer's repo can read

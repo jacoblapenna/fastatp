@@ -103,7 +103,7 @@ def _latest_engagement(server, context_id: str, ephemeral_did: str):
     """Find + prove the service-signed engagement attestation just emitted."""
     for rkey, _cid in server.repo.list_records(Attestation.nsid):
         data = server.repo.get_record(Attestation.nsid, rkey)
-        if data and data["context_id"] == context_id and data["ephemeral_did"] == ephemeral_did:
+        if data and data["contextId"] == context_id and data["ephemeralDid"] == ephemeral_did:
             return server.repo.prove(Attestation.nsid, rkey)
     raise LookupError("engagement attestation not found")
 

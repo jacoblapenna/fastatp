@@ -35,7 +35,8 @@ applications: a record type for your app is one you
 Each is an ordinary signed record in a peer's repo. The fields and the JSON
 below are generated from the code when this site is built. The lexicons are
 not yet published where atproto looks them up, so this page is where to read
-them.
+them. The library spells the same fields as Python and Rust do: `expiresAt` in
+a record is `expires_at` in code.
 """
 
 # For each type, in the order the page tells them: what it is for, then what
@@ -52,9 +53,9 @@ WORDS: dict[str, tuple[str, dict[str, str]]] = {
                 "What it may do. FastATP checks for `subscribe`; an app may write and check "
                 "others, such as `send`."
             ),
-            "expires_at": "When it stops counting. Without it, when it is deleted.",
+            "expiresAt": "When it stops counting. Without it, when it is deleted.",
             "note": "Free text for people.",
-            "wg_public_key": (
+            "wgPublicKey": (
                 "For a grant over a tunnel, the WireGuard key `subject` connects with; without "
                 "it, nobody is admitted that way. A grant for a browser leaves it out."
             ),
@@ -65,9 +66,9 @@ WORDS: dict[str, tuple[str, dict[str, str]]] = {
         "read. It enforces nothing: the capability's absence does that.",
         {
             "subject": "The DID whose capability ended.",
-            "capability_rkey": "The record key the capability had.",
-            "capability_cid": "The CID of the capability, which says exactly which one it was.",
-            "revoked_at": "When it ended.",
+            "capabilityRkey": "The record key the capability had.",
+            "capabilityCid": "The CID of the capability, which says exactly which one it was.",
+            "revokedAt": "When it ended.",
             "reason": "Free text. FastATP writes `revoked`, `expired` or `superseded`.",
         },
     ),
@@ -78,10 +79,10 @@ WORDS: dict[str, tuple[str, dict[str, str]]] = {
         {
             "subject": "The DID vouched for, most often a device's `did:key`.",
             "issuer": "The DID vouching. It must be the one whose repo holds the record.",
-            "expires_at": "When it stops counting. Without it, when it is deleted.",
+            "expiresAt": "When it stops counting. Without it, when it is deleted.",
             "scope": "Reserved. Nothing reads it yet.",
             "note": "Free text for people.",
-            "served_at": (
+            "servedAt": (
                 "Where the subject's repo is served, as an origin such as "
                 "`https://host`. It says where to connect and vouches for nothing."
             ),
@@ -92,11 +93,11 @@ WORDS: dict[str, tuple[str, dict[str, str]]] = {
         "peer publishes one so that another can open a WireGuard tunnel to a repo and "
         "know who it belongs to.",
         {
-            "context_id": "What the channel is for, such as the request it answers.",
-            "ephemeral_did": "The DID the channel uses, made for this purpose.",
-            "wg_public_key": "The channel's WireGuard key. It must match the one in `endpoint`.",
+            "contextId": "What the channel is for, such as the request it answers.",
+            "ephemeralDid": "The DID the channel uses, made for this purpose.",
+            "wgPublicKey": "The channel's WireGuard key. It must match the one in `endpoint`.",
             "endpoint": "The address, as a `wg://` URI that carries the key.",
-            "expires_at": "When the channel ends.",
+            "expiresAt": "When the channel ends.",
         },
     ),
 }
