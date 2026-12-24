@@ -31,6 +31,17 @@ To upgrade safely within one minor line, pin with `~=`, for example
   do not see each other's records or answer each other's routes. Code that
   uses the exported constants and record types needs no edit; code that
   writes the names out does.
+- The fields of FastATP's own records are spelled as atproto's lexicon style
+  asks: `expiresAt`, `wgPublicKey`, `servedAt`, `capabilityRkey`,
+  `capabilityCid`, `revokedAt`, `contextId` and `ephemeralDid`, where they
+  had underscores. Only the records change: in Python and Rust the
+  attributes and arguments are as they were (`expires_at`). Code that reads
+  or writes these records as plain JSON, such as a browser's, has to follow.
+  **A record with an old spelling is refused, not read without the field**,
+  so a grant that ends is never taken for one that does not.
+- Rust: a capability or a revocation with an optional field that is not
+  text is refused, as in Python. A capability whose expiry was a number was
+  read as one that never expires.
 - A capability no longer has `collections`, and neither does a grant
   (`WireGuardReconciler.grant(collections=...)`, Rust `authz::Grant` and
   `authz::Capability`). **The limit was never applied:** a peer granted some

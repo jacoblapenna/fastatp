@@ -212,10 +212,27 @@ fn record(collection: &str, fields: Vec<(&str, Option<Value>)>) -> Value {
 /// A record that says it is of another type is not this one, whatever
 /// collection it sits in. One that does not say is taken for what its
 /// collection holds.
-fn is_a(value: &Value, collection: &str) -> bool {
-    match value.get("$type") {
+///
+/// Nor is one that has a field in `old`: the names up to 0.5, such as
+/// `expires_at` where the lexicon has `expiresAt`. Passed over, that one
+/// would turn a grant that ends into one that never does. Python refuses
+/// the same ones.
+fn is_a(value: &Value, collection: &str, old: &[&str]) -> bool {
+    let named = match value.get("$type") {
         None => true,
         Some(named) => named.as_str() == Some(collection),
+    };
+    named && old.iter().all(|field| value.get(field).is_none())
+}
+
+/// An optional field: `Some(None)` when it is not there, and `None` when it
+/// is there and is not text (a null included). Such a record is not the
+/// lexicon's, so it is not read at all: an expiry that cannot be read is
+/// never "no expiry". Both languages read a record alike.
+fn optional(record: &Value, field: &str) -> Option<Option<String>> {
+    match record.get(field) {
+        None => Some(None),
+        Some(found) => found.as_str().map(|text| Some(text.to_owned())),
     }
 }
 
@@ -259,10 +276,10 @@ impl Capability {
             vec![
                 ("subject", Some(Value::from(self.subject.as_str()))),
                 ("actions", Some(strings(&self.actions))),
-                ("expires_at", self.expires_at.as_deref().map(Value::from)),
+                ("expiresAt", self.expires_at.as_deref().map(Value::from)),
                 ("note", self.note.as_deref().map(Value::from)),
                 (
-                    "wg_public_key",
+                    "wgPublicKey",
                     self.wg_public_key.as_deref().map(Value::from),
                 ),
             ],
@@ -273,15 +290,16 @@ impl Capability {
     /// that limits itself to some `collections`, as one could up to 0.5, is
     /// not one: nothing would hold its subject to them.
     pub fn from_value(value: &Value) -> Option<Self> {
-        if !is_a(value, CAPABILITY_COLLECTION) || value.get("collections").is_some() {
+        let old = ["expires_at", "wg_public_key", "collections"];
+        if !is_a(value, CAPABILITY_COLLECTION, &old) {
             return None;
         }
         Some(Capability {
             subject: text(value, "subject")?,
             actions: texts(value, "actions")?,
-            expires_at: text(value, "expires_at"),
-            note: text(value, "note"),
-            wg_public_key: text(value, "wg_public_key"),
+            expires_at: optional(value, "expiresAt")?,
+            note: optional(value, "note")?,
+            wg_public_key: optional(value, "wgPublicKey")?,
         })
     }
 
@@ -324,14 +342,14 @@ impl Revocation {
             vec![
                 ("subject", Some(Value::from(self.subject.as_str()))),
                 (
-                    "capability_rkey",
+                    "capabilityRkey",
                     Some(Value::from(self.capability_rkey.as_str())),
                 ),
                 (
-                    "capability_cid",
+                    "capabilityCid",
                     Some(Value::from(self.capability_cid.as_str())),
                 ),
-                ("revoked_at", Some(Value::from(self.revoked_at.as_str()))),
+                ("revokedAt", Some(Value::from(self.revoked_at.as_str()))),
                 ("reason", self.reason.as_deref().map(Value::from)),
             ],
         )
@@ -339,15 +357,16 @@ impl Revocation {
 
     /// The revocation a record is, or `None` when it is not one.
     pub fn from_value(value: &Value) -> Option<Self> {
-        if !is_a(value, REVOCATION_COLLECTION) {
+        let old = ["capability_rkey", "capability_cid", "revoked_at"];
+        if !is_a(value, REVOCATION_COLLECTION, &old) {
             return None;
         }
         Some(Revocation {
             subject: text(value, "subject")?,
-            capability_rkey: text(value, "capability_rkey")?,
-            capability_cid: text(value, "capability_cid")?,
-            revoked_at: text(value, "revoked_at")?,
-            reason: text(value, "reason"),
+            capability_rkey: text(value, "capabilityRkey")?,
+            capability_cid: text(value, "capabilityCid")?,
+            revoked_at: text(value, "revokedAt")?,
+            reason: optional(value, "reason")?,
         })
     }
 }
@@ -431,34 +450,26 @@ impl Delegation {
             vec![
                 ("subject", Some(Value::from(self.subject.as_str()))),
                 ("issuer", Some(Value::from(self.issuer.as_str()))),
-                ("expires_at", self.expires_at.as_deref().map(Value::from)),
+                ("expiresAt", self.expires_at.as_deref().map(Value::from)),
                 ("scope", self.scope.as_deref().map(Value::from)),
                 ("note", self.note.as_deref().map(Value::from)),
-                ("served_at", self.served_at.as_deref().map(Value::from)),
+                ("servedAt", self.served_at.as_deref().map(Value::from)),
             ],
         )
     }
 
     /// The delegation a record is, or `None` when it is not one.
     pub fn from_value(value: &Value) -> Option<Self> {
-        if !is_a(value, DELEGATION_COLLECTION) {
+        if !is_a(value, DELEGATION_COLLECTION, &["expires_at", "served_at"]) {
             return None;
         }
-        // an optional field that is there and is not text (a null
-        // included) is not the lexicon's, so the record is not a
-        // delegation and speaks for nobody: an expiry that cannot be read
-        // is never "no expiry". Both languages read a record alike.
-        let optional = |field: &str| match value.get(field) {
-            None => Some(None),
-            Some(found) => found.as_str().map(|text| Some(text.to_owned())),
-        };
         Some(Delegation {
             subject: text(value, "subject")?,
             issuer: text(value, "issuer")?,
-            expires_at: optional("expires_at")?,
-            scope: optional("scope")?,
-            note: optional("note")?,
-            served_at: optional("served_at")?,
+            expires_at: optional(value, "expiresAt")?,
+            scope: optional(value, "scope")?,
+            note: optional(value, "note")?,
+            served_at: optional(value, "servedAt")?,
         })
     }
 }
@@ -737,26 +748,27 @@ impl Attestation {
         record(
             ATTESTATION_COLLECTION,
             vec![
-                ("context_id", field(&self.context_id)),
-                ("ephemeral_did", field(&self.ephemeral_did)),
-                ("wg_public_key", field(&self.wg_public_key)),
+                ("contextId", field(&self.context_id)),
+                ("ephemeralDid", field(&self.ephemeral_did)),
+                ("wgPublicKey", field(&self.wg_public_key)),
                 ("endpoint", field(&self.endpoint)),
-                ("expires_at", field(&self.expires_at)),
+                ("expiresAt", field(&self.expires_at)),
             ],
         )
     }
 
     /// The attestation a record is, or `None` when it is not one.
     pub fn from_value(value: &Value) -> Option<Self> {
-        if !is_a(value, ATTESTATION_COLLECTION) {
+        let old = ["context_id", "ephemeral_did", "wg_public_key", "expires_at"];
+        if !is_a(value, ATTESTATION_COLLECTION, &old) {
             return None;
         }
         Some(Attestation {
-            context_id: text(value, "context_id")?,
-            ephemeral_did: text(value, "ephemeral_did")?,
-            wg_public_key: text(value, "wg_public_key")?,
+            context_id: text(value, "contextId")?,
+            ephemeral_did: text(value, "ephemeralDid")?,
+            wg_public_key: text(value, "wgPublicKey")?,
             endpoint: text(value, "endpoint")?,
-            expires_at: text(value, "expires_at")?,
+            expires_at: text(value, "expiresAt")?,
         })
     }
 

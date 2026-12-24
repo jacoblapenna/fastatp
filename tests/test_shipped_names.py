@@ -8,8 +8,11 @@ controls that domain. The names began as ``dev.fastatp.*``, which is
 import re
 from pathlib import Path
 
+import pytest
+
 from fastatp.authz import Capability, Delegation, Revocation
 from fastatp.authz.attestation import Attestation
+from fastatp.exceptions import LexiconValidationError
 from fastatp.peerapp import PUSH_INTAKE_PATH
 from fastatp.server.browser_gate import CHALLENGE_PATH
 from fastatp.server.did_server import SHELF_INTAKE_PATH
@@ -52,3 +55,31 @@ def test_the_scan_reads_the_whole_authority():
     assert NAME.search('"dev.fastatp.auth.x"')[1] == "dev"
     assert NAME.search('"/xrpc/org.com.fastatp.auth.x"')[1] == "org.com"
     assert NAME.search("from fastatp.authz import x") is None
+
+
+def test_every_field_is_spelled_as_atproto_spells_one():
+    """In the record, that is. The lexicon's own words may not name a field
+    by the name it has in Python either: they are published with it."""
+    for record in (Capability, Delegation, Attestation, Revocation):
+        main = record.to_lexicon_json()["defs"]["main"]
+        for name in main["record"]["properties"]:
+            assert re.fullmatch(r"[a-z][a-zA-Z0-9]*", name), f"{record.nsid}: {name}"
+        for field in record.model_fields:
+            assert "_" not in field or field not in main["description"], f"{record.nsid}: {field}"
+
+
+@pytest.mark.parametrize(
+    ("record", "fields"),
+    [
+        (Capability, {"subject": "did:web:bob.example", "actions": ["subscribe"]}),
+        (Delegation, {"subject": "did:web:bob.example", "issuer": "did:web:hub.example"}),
+    ],
+)
+def test_a_record_with_a_field_spelled_the_old_way_is_refused(record, fields):
+    """Read without it, a grant that ends would be one that never does. Rust
+    refuses the same ones (``a_field_spelled_the_old_way_is_refused``)."""
+    ends = "2030-01-01T00:00:00Z"
+    assert record.from_json_dict({**fields, "expiresAt": ends}).expires_at == ends
+    with pytest.raises(LexiconValidationError, match="expiresAt"):
+        record.from_json_dict({**fields, "expires_at": ends})
+    assert record(**fields, expires_at=ends).to_json_dict()["expiresAt"] == ends

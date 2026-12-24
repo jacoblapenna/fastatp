@@ -135,11 +135,15 @@ impl Envelope {
         self.record.get("$type").and_then(Value::as_str)
     }
 
-    /// The record's `context_id`, when it has one: what ties a reply to
+    /// The record's `context_id` (or `contextId`, as an attestation and any
+    /// lexicon in atproto's style spells it), when it has one: what ties a reply to
     /// the request it answers. The app assumes nothing else of a record's
     /// shape.
     pub fn context_id(&self) -> Option<&str> {
-        self.record.get("context_id").and_then(Value::as_str)
+        let named = self.record.get("context_id");
+        named
+            .or_else(|| self.record.get("contextId"))
+            .and_then(Value::as_str)
     }
 }
 

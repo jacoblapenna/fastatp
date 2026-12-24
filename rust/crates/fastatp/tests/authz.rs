@@ -1074,6 +1074,42 @@ fn where_two_chains_reach_a_pen_the_walk_takes_the_one_vouched_for_first() {
     });
 }
 
+// Python refuses the same ones
+// (`test_a_record_with_a_field_spelled_the_old_way_is_refused`)
+#[test]
+fn a_field_spelled_the_old_way_is_refused() {
+    let with = |record: Value, field: &str, value: Value| {
+        let Value::Map(mut fields) = record else {
+            unreachable!("a record is a map");
+        };
+        fields.push((field.into(), value));
+        Value::Map(fields)
+    };
+    let ends = || Value::from("2030-01-01T00:00:00Z");
+    let grant = || {
+        Value::map(vec![
+            ("subject", Value::from(BOB_WEB)),
+            ("actions", Value::Array(vec![Value::from("subscribe")])),
+        ])
+    };
+    let read = Capability::from_value(&with(grant(), "expiresAt", ends())).unwrap();
+    assert!(read.expires_at.is_some());
+    assert_eq!(read.to_value().get("expiresAt"), Some(&ends()));
+    for old in ["expires_at", "wg_public_key", "collections"] {
+        assert_eq!(Capability::from_value(&with(grant(), old, ends())), None);
+    }
+    // nor is an expiry that is not text "no expiry"
+    let odd = with(grant(), "expiresAt", Value::Integer(5));
+    assert_eq!(Capability::from_value(&odd), None);
+
+    let vouch = || Delegation::new("did:web:hub.example", BOB_WEB).to_value();
+    let read = Delegation::from_value(&with(vouch(), "expiresAt", ends())).unwrap();
+    assert!(read.expires_at.is_some());
+    for old in ["expires_at", "served_at"] {
+        assert_eq!(Delegation::from_value(&with(vouch(), old, ends())), None);
+    }
+}
+
 // Python reads the record the same way
 // (`test_a_delegation_with_a_null_or_wrong_typed_field_is_not_one`)
 #[test]
@@ -1090,11 +1126,11 @@ fn a_delegation_with_a_null_or_wrong_typed_field_is_not_one() {
     let plain = Delegation::from_value(&record(None)).unwrap();
     assert_eq!(plain.served_at, None);
     let at = Value::from("http://100.64.0.5:8000");
-    let kept = Delegation::from_value(&record(Some(("served_at", at)))).unwrap();
+    let kept = Delegation::from_value(&record(Some(("servedAt", at)))).unwrap();
     assert_eq!(kept.served_at.as_deref(), Some("http://100.64.0.5:8000"));
     // and it goes back out as it came in
     assert_eq!(Delegation::from_value(&kept.to_value()), Some(kept));
-    for field in ["served_at", "note", "scope", "expires_at"] {
+    for field in ["servedAt", "note", "scope", "expiresAt"] {
         for wrong in [Value::Null, Value::Integer(5)] {
             let read = Delegation::from_value(&record(Some((field, wrong))));
             assert_eq!(read, None, "{field}");

@@ -26,8 +26,8 @@ See `signup.example.js` for the composition. Note what it imports:
   substrate only ever sees the resulting signed record.
 - The delegation record fields are the shipped lexicon's
   (`fastatp/authz/delegation.py`): `issuer` (their DID), `subject` (your
-  app pen's `did:key`), optional `expires_at`, `note` (a line for people)
-  and `served_at` (where the app pen's repo is served), reserved `scope`.
+  app pen's `did:key`), optional `expiresAt`, `note` (a line for people)
+  and `servedAt` (where the app pen's repo is served), reserved `scope`.
 - The backend that verifies the proof needs a resolver that reads the
   wider atproto network. A bare `Peer()` is strict (ADR 0014): it refuses
   every `did:plc` and every `did:web` FastATP did not mint, which is every
