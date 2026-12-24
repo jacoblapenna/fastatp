@@ -47,8 +47,9 @@ uv run python website/build.py --serve   # and serves it on :8000
   seconds". No script in the repo draws it: it was made in a motion tool,
   exported by hand and compressed with `ffmpeg` (H.264, no audio track).
   `many-shapes.png` is its still, shown first and when motion is reduced,
-  and `many-shapes-play.png` is the same still with a play button. To change
-  it, export it again and replace all three.
+  and `many-shapes-play.png` is the same still with a play button, for the
+  main README, which cannot play a video, to link here with. To change the
+  film, export it again and replace all three.
 - The page's second video, under "Under the hood", is drawn by `video/crud_flipped.py`, which
   writes `video/crud-flipped.svg`: one SVG that animates itself, so the
   README shows it as an image. `video/render.py` draws the same picture
