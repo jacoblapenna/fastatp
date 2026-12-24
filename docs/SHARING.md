@@ -7,6 +7,9 @@ should see the other's.
 The answer in FastATP is a repo for each reader. A grant is for a whole repo:
 it says "this DID may read this", and there is no smaller grant. So you
 choose what a reader sees by choosing what goes in the repo you let it into.
+Each reader has a yes of its own, a record in the repo it reads. Delete one
+yes and that reader is out, and the others stand.
+
 Repos are cheap. Each is a key, a DID and a small database, and one server
 hosts as many as you give it.
 
