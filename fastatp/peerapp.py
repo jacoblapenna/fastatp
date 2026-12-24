@@ -145,6 +145,12 @@ class Envelope:
     record: Lexicon
     collection: str
     rkey: str
+    #: The rev of the commit this app saw the record in: a pushed proof's own,
+    #: or the followed repo's when the record arrived, which for one caught up
+    #: on is later than the commit that wrote it. Revs sort as text, so it
+    #: orders this record against a proof that the same path holds none
+    #: (``VerifiedAbsence.rev``).
+    rev: str
 
     @property
     def context_id(self) -> str | None:
@@ -1591,6 +1597,7 @@ class PeerApp:
                 record=record,
                 collection=collection,
                 rkey=rkey,
+                rev=verified.rev,
             ),
         )
         if not queued:
@@ -2304,10 +2311,12 @@ class PeerApp:
         if t == "#commit":
             records = await mirror.apply_commit(body)
             out = []
+            rev = mirror.rev  # the commit just applied: signed, not the frame's word
             for r in records:
+                assert rev is not None  # a mirror that applied a commit holds it
                 if r["action"] == "delete":
                     continue
-                out.append(self._envelope(mirror.did, r["cid"], r["path"], r["record"], now))
+                out.append(self._envelope(mirror.did, r["cid"], r["path"], r["record"], now, rev))
             return [e for e in out if e is not None]
         if t == "#sync":
             before = set(mirror.entries.items())
@@ -2341,16 +2350,19 @@ class PeerApp:
         ``before``, or held as another version: only those are news."""
         now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         out = []
+        rev = mirror.rev
+        if rev is None:
+            return []  # a mirror with no commit yet holds no records
         for path, cid in sorted(mirror.entries.items()):
             if (path, cid) in before:
                 continue
             record_json = mirror.get_record(*path.split("/", 1))
             if record_json is not None:
-                out.append(self._envelope(mirror.did, cid, path, record_json, now))
+                out.append(self._envelope(mirror.did, cid, path, record_json, now, rev))
         return [e for e in out if e is not None]
 
     def _envelope(
-        self, issuer: str, cid: CID, path: str, record_json: dict[str, Any], now: str
+        self, issuer: str, cid: CID, path: str, record_json: dict[str, Any], now: str, rev: str
     ) -> Envelope | None:
         try:
             record = parse_record(record_json)
@@ -2364,6 +2376,7 @@ class PeerApp:
             record=record,
             collection=collection,
             rkey=rkey,
+            rev=rev,
         )
 
     # --- handler execution (decoupled from ingestion) --------------------------

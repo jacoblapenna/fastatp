@@ -395,6 +395,7 @@ async def test_verify_detailed_returns_metadata(keypair, db_resolver):
     assert vr.issuer_did == DID
     assert vr.record_cid == repo.list_records(COLL)[0][1]
     assert vr.path == f"{COLL}/seq-5"
+    assert vr.rev == repo.rev
     # verify() still returns just the record (unchanged contract)
     record = await Peer(resolver=db_resolver).verify(proof)
     assert isinstance(record, Ping) and record.seq == 5

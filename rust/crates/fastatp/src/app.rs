@@ -120,6 +120,13 @@ pub struct Envelope {
     pub collection: String,
     /// Its key in that collection.
     pub rkey: String,
+    /// The rev of the commit this app saw the record in: a pushed proof's
+    /// own, or the followed repo's when the record arrived, which for one
+    /// caught up on is later than the commit that wrote it. Revs sort as
+    /// text, so it orders this record against a proof that the same path
+    /// holds none
+    /// ([`VerifiedAbsence::rev`](crate::proof::VerifiedAbsence)).
+    pub rev: String,
 }
 
 impl Envelope {
@@ -2828,6 +2835,7 @@ impl PeerApp {
             record: verified.record,
             collection: verified.collection,
             rkey: verified.rkey,
+            rev: verified.rev,
         };
         let queue = {
             let mut followed = lock(&self.inner.followed);
@@ -3322,7 +3330,11 @@ impl Following {
         // before the records go to their handlers, whichever way they
         // came (an event, a #sync, a checkpoint after a refusal), so a
         // handler that saves the status saves the one its record came with
-        self.status.set(self.mirror.read().await.status());
+        let status = self.mirror.read().await.status();
+        self.status.set(status.clone());
+        let Some(FollowStatus { rev, .. }) = status else {
+            return; // a mirror with no commit yet holds no records
+        };
         let received_at = now_iso();
         for (path, record_cid, record) in found {
             let Some((collection, rkey)) = path.split_once('/') else {
@@ -3335,6 +3347,7 @@ impl Following {
                 record,
                 collection: collection.to_owned(),
                 rkey: rkey.to_owned(),
+                rev: rev.clone(),
             };
             // a call waiting for this record has it now: before the
             // queue, so a full one cannot cost a call its reply

@@ -35,9 +35,20 @@ To upgrade safely within one minor line, pin with `~=`, for example
   Build one with `Delegation::new(issuer, subject)` and the builder
   methods `expires_at`, `note` and `served_at`; the fields stay public to
   read and to set. Python is unchanged: its new field has a default.
+- Python: `Envelope` and `fastatp.peer.VerifiedRecord` have a new required
+  field, `rev`. Only code that builds one itself, such as a test that calls
+  a handler, has to give it. A handler that is handed one is unaffected.
 
 ### Added
 
+- A handler can tell which of two proofs about one path is newer:
+  `Envelope.rev`, in Python and Rust, is the rev of the commit the record
+  was seen in, and Python's `VerifiedRecord` has `rev` as Rust's does. With
+  it, an app can let a device that only pushes proofs take a record back;
+  "A device that serves nothing takes something back" in docs/PEERAPP.md
+  shows how. Rust's `proof::verify_absent_detailed` also answers the
+  algorithm of the key an absence was signed under, as Python's
+  `verify_absent` already did.
 - A short tutorial to open with, `tutorials/SIGNED_NOTE.md`: alice signs a
   note, and bob checks it, refuses it with one byte changed, and checks its
   saved copy with alice switched off, in a few minutes. It ends with a

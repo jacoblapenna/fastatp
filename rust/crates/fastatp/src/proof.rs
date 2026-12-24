@@ -182,8 +182,23 @@ pub async fn verify_absent<R: Resolver + ?Sized>(
     resolver: &R,
     expect: Expect<'_>,
 ) -> Result<VerifiedAbsence, VerifyError> {
-    let (opened, _) = signed(proof, resolver, expect).await?;
-    Ok(opened.absent(path)?)
+    Ok(verify_absent_detailed(proof, path, resolver, expect)
+        .await?
+        .0)
+}
+
+/// As [`verify_absent`], and also the algorithm of the key the commit's
+/// signature verified under, as [`verify_detailed`] answers it for a
+/// record: a caller that turns away a deprecated key's records can turn
+/// away its deletions too.
+pub async fn verify_absent_detailed<R: Resolver + ?Sized>(
+    proof: &[u8],
+    path: &str,
+    resolver: &R,
+    expect: Expect<'_>,
+) -> Result<(VerifiedAbsence, Algorithm), VerifyError> {
+    let (opened, algorithm) = signed(proof, resolver, expect).await?;
+    Ok((opened.absent(path)?, algorithm))
 }
 
 /// Open a proof and verify its commit's signature under a signing key of
