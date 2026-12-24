@@ -46,11 +46,36 @@ LONGEST_PROOF = 1 << 20  # bytes; a post's is a few thousand
 class Refused(Exception):
     """The proof is sound, and the answer is no."""
 
+    def __init__(self, why: str, status: int = 403) -> None:
+        super().__init__(why)
+        self.status = status
+
+
+def answering(act):
+    """A route that hands ``act`` the proof it was sent, and answers what came of it."""
+
+    async def route(request: Request) -> Response:
+        proof = b""
+        async for chunk in request.stream():
+            proof += chunk
+            if len(proof) > LONGEST_PROOF:
+                return PlainTextResponse("too long for a proof", 413)
+        try:
+            return PlainTextResponse(await act(proof, request))
+        except Refused as why:
+            print(f"refused: {why}", flush=True)
+            return PlainTextResponse(str(why), why.status)
+        except (FastATPError, ValueError) as why:
+            return PlainTextResponse(f"not a sound proof: {why}", 400)
+
+    return route
+
 
 class Intake:
-    def __init__(self, server: PeerServer, state: Path) -> None:
+    def __init__(self, server: PeerServer, state: Path, hub: str | None = None) -> None:
         self.server = server
         self.me = server.repo.did
+        self.hub = hub  # vouches for devices, and may ask for nothing itself
         self.trust = PeerApp(server)  # answers who speaks for this peer
         self.checker = Peer()  # it only checks: it has no key
         self.lock = asyncio.Lock()  # one post at a time
@@ -61,8 +86,8 @@ class Intake:
         )
         self.app = Starlette(
             routes=[
-                Route(WRITE_PATH, self._answer(self.write), methods=["POST"]),
-                Route(TAKE_BACK_PATH, self._answer(self.take_back), methods=["POST"]),
+                Route(WRITE_PATH, answering(self.write), methods=["POST"]),
+                Route(TAKE_BACK_PATH, answering(self.take_back), methods=["POST"]),
             ]
         )
 
@@ -130,9 +155,10 @@ class Intake:
         return "deleted"
 
     async def _only_a_device(self, did: str) -> None:
-        # asked of the public repo each time: delete the delegation, and the
-        # device's next proof is refused
-        if did == self.me or not await self.trust.speaks_for(did, self.me):
+        # asked of the repos each time: delete the delegation, and the device's
+        # next proof is refused. With a hub, the public repo vouches for it and
+        # its repo, which this peer follows, vouches for the device
+        if did in (self.me, self.hub) or not await self.trust.speaks_for(did, self.me):
             raise Refused(f"{did} is not a device of this peer")
 
     def _known(self, rkey: str) -> tuple[str, str, int] | None:
@@ -143,21 +169,3 @@ class Intake:
     def _note(self, change: str, *values: str) -> None:
         with self.ledger:  # one transaction, on disk when this returns
             self.ledger.execute(change, values)
-
-    @staticmethod
-    def _answer(act):
-        async def route(request: Request) -> Response:
-            proof = b""
-            async for chunk in request.stream():
-                proof += chunk
-                if len(proof) > LONGEST_PROOF:
-                    return PlainTextResponse("too long for a proof", 413)
-            try:
-                return PlainTextResponse(await act(proof, request))
-            except Refused as why:
-                print(f"refused: {why}", flush=True)
-                return PlainTextResponse(str(why), 403)
-            except (FastATPError, ValueError) as why:
-                return PlainTextResponse(f"not a sound proof: {why}", 400)
-
-        return route

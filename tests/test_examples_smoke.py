@@ -122,7 +122,7 @@ def _peer_running(state, cwd, *args):
     urls = [f"http://127.0.0.1:{port}", f"http://127.0.0.1:{intake}"]
     try:
         deadline = time.monotonic() + 30
-        for url in urls if "--device" in args else urls[:1]:
+        for url in urls if {"--device", "--hub"} & set(args) else urls[:1]:
             while True:
                 try:
                     httpx.get(url, timeout=2)  # any answer means it is up
@@ -231,6 +231,40 @@ def test_operator_runbook(tmp_path):
     )
     assert (restored / "signing.key").read_bytes() != key_before, "signing pen did not change"
     post_from_the_laptop(restored, "after rotation")
+
+
+def test_a_post_through_the_hub(tmp_path):
+    """The guide's private hub, as real processes: the peer is given the hub's
+    DID and no device's, and the laptop pushes to the hub."""
+    state = tmp_path / "state"
+    mint = ("bluesky_peer/bootstrap_identity.py", "--domain", DOMAIN, "--state", state)
+    _ok(_run_example(*mint, cwd=tmp_path), "bootstrap_identity")
+    did = {}
+    for name in ("hub", "laptop"):
+        init = ("bluesky_peer/device.py", "--state", tmp_path / name, "init")
+        did[name] = _ok(_run_example(*init, cwd=tmp_path), f"{name} init").split()[-1]
+    port = free_port()
+    hub_at = f"http://127.0.0.1:{port}"
+    # the peer first: it finds the hub when the hub is there
+    with _peer_running(state, tmp_path, "--hub", did["hub"], "--hub-at", hub_at) as (_, url, to):
+        hub = subprocess.Popen(
+            [
+                *(sys.executable, str(EXAMPLES / "bluesky_peer/hub.py")),
+                *("--state", str(tmp_path / "hub"), "--device", f"laptop={did['laptop']}"),
+                *("--port", str(port), "--peer", to),
+            ],
+            cwd=tmp_path,
+        )
+        try:
+            post = ("bluesky_peer/device.py", "--state", tmp_path / "laptop", "--peer", hub_at)
+            deadline = time.monotonic() + 30
+            while (said := _run_example(*post, "post", "hi", cwd=tmp_path)).returncode:
+                assert time.monotonic() < deadline, said.stderr
+                time.sleep(0.2)
+            assert _published(url, "app.bsky.feed.post", said.stdout.split()[-1], "hi")
+        finally:
+            hub.terminate()
+            hub.wait(timeout=10)
 
 
 def _stored_head(state, did: str) -> str:

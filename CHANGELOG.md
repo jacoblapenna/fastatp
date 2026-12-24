@@ -448,6 +448,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
   publishes. It also replies, takes a post back, marks links, and publishes
   the profile while it runs. `post.py`, which needed the peer stopped, is
   gone.
+  An optional private hub (`hub.py`) keeps the devices out of the public repo.
 
 ### Fixed
 

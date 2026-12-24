@@ -5,7 +5,7 @@ in a repo on a machine you own. You never sign up, because there is nothing to
 sign up to: no password, no session, no token. Bluesky reads your repo the way
 it reads anyone's.
 
-I host my account based on this design:
+I host my own account on a sturdier version of this small example:
 [@jacoblapenna.here](https://bsky.app/profile/jacoblapenna.here).
 
 You post from your laptop. The laptop is a peer too, with a key and a small
@@ -23,22 +23,29 @@ and not in FastATP. FastATP names no relay for you either: you choose one.
 
 ## What you need
 
-- A domain, such as `alice.example.com`. It becomes your name.
+- A domain, such as `alice.example.com`. It becomes your name. If yours has a
+  website on it already, use a name under it that has none.
 - **BOX**: a machine that stays on. A Raspberry Pi is enough.
 - **LAPTOP**: where you write. It must be able to reach the box.
 - A tunnel or another way to serve `https` from the box.
 
-On both machines, get this folder, install FastATP from the same copy, and
-work here:
+On both machines, in your home folder, get the code and install FastATP from
+it. That compiles it, so it needs [Rust](https://rustup.rs) and a C compiler (on
+Debian, Ubuntu or a Raspberry Pi:
+`sudo apt install build-essential git python3-venv`). Version 0.5.2, the one on
+PyPI, lacks parts this example uses.
 
 ```bash
 git clone https://github.com/jacoblapenna/fastatp
-cd fastatp/examples/bluesky_peer
-pip install ../..
+cd fastatp
+python3 -m venv .venv
+. .venv/bin/activate
+pip install .
+cd examples/bluesky_peer
 ```
 
-That compiles it, so it needs [Rust](https://rustup.rs). From version 0.6.0 on,
-`pip install fastatp` does instead; 0.5.2 lacks parts this example uses.
+Every command below runs in that last folder. In a new terminal, go there and
+run `. ../../.venv/bin/activate` first.
 
 ## Set it up, in this order
 
@@ -66,18 +73,26 @@ where the machine has one: see [HOSTED-PEERS.md](../../docs/HOSTED-PEERS.md).
 python peer.py --domain alice.example.com --state ./state --profile profile.json
 ```
 
-There is no `profile.json` yet: that is step 6. The peer serves your repo, and the few small files that say who you are, on
-`127.0.0.1:8100`. Leave it running. For good, make it a service that starts
-when the box does.
+There is no `profile.json` yet: that is step 6. The peer serves your repo, and
+the few small files that say who you are, on `127.0.0.1:8100`. Leave it running
+in this terminal for now. Step 9 makes it start with the box.
 
 ### 3. Let the world reach it
 
-Point your tunnel's `https://alice.example.com` at `http://127.0.0.1:8100`.
-Write the address like that and not as `localhost`, which can mean `::1`, where
-nothing is listening.
+Point `https://alice.example.com` at `http://127.0.0.1:8100` on the box. Write
+the address like that and not as `localhost`, which can mean `::1`, where nothing
+is listening.
+
+A tunnel does this without opening a port on your router: the box dials out, and
+your home address is not shown. With Cloudflare, once it runs your domain's DNS:
+
+1. In the dashboard, create a tunnel of the `cloudflared` kind.
+2. Run the commands it shows on the box. The token in them is a secret.
+3. Give the tunnel one route, a published application: your domain, no path, and
+   the service `http://127.0.0.1:8100`. It makes the DNS record itself.
 
 What reads your repo is programs, not browsers, so turn off whatever turns
-programs away. On Cloudflare:
+programs away:
 
 - Bot Fight Mode and Browser Integrity Check: off.
 - WebSockets: on. The relay listens over one.
@@ -153,8 +168,13 @@ nothing here to log in to.
 python device.py --state ./laptop init       # LAPTOP
 ```
 
-It prints the laptop's DID, which is not a secret. Stop
-the peer on the box, and start it again with one more argument:
+It prints the laptop's DID, which is not a secret.
+
+**The next command names the laptop in your public repo, where anyone can read
+it.** If you mind, do [this instead](#keep-your-devices-out-of-the-public-repo),
+and do it now: what was public once may have been copied.
+
+Stop the peer on the box (Ctrl-C), and start it again with one more argument:
 
 ```bash
 python peer.py --domain alice.example.com --state ./state --profile profile.json \
@@ -167,7 +187,8 @@ deleted, and the device is refused from then on.
 
 The peer now listens on `127.0.0.1:8101` too, for what your devices sign. **Never
 point the tunnel at that port.** Nothing unsigned gets past it, but strangers
-have no business there. Reach it over something private. With `ssh`:
+have no business there. Reach it over something private. With `ssh`, where `BOX`
+is what you type to log in to it:
 
 ```bash
 ssh -N -L 8101:127.0.0.1:8101 BOX            # LAPTOP, leave it running
@@ -188,15 +209,82 @@ translate it for people who can read it.
 A reply first reads the post it answers from its author's own host, and checks
 it against the author's key.
 
-### 9. Back it up (BOX)
+### 9. Make it start with the box (BOX)
 
-Stop the peer, copy, start it again:
-[`hygiene/backup.py`](../hygiene/README.md) does the copy.
+Stop the peer, and write this as `~/.config/systemd/user/bluesky-peer.service`,
+with the arguments you started the peer with:
+
+```ini
+[Unit]
+Description=my Bluesky peer
+
+[Service]
+WorkingDirectory=%h/fastatp/examples/bluesky_peer
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/fastatp/.venv/bin/python peer.py --domain alice.example.com --state ./state --profile profile.json --device laptop=did:key:zQ3...
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+loginctl enable-linger                       # run it when nobody is logged in
+systemctl --user daemon-reload
+systemctl --user enable --now bluesky-peer
+journalctl --user -u bluesky-peer -n 20      # what it says
+```
+
+From now on, `systemctl --user reload bluesky-peer` publishes the profile.
+
+### 10. Back it up (BOX)
+
+```bash
+systemctl --user stop bluesky-peer
+python ../hygiene/backup.py --state ./state --dest ~/bluesky-backup-1
+systemctl --user start bluesky-peer
+```
+
+Then copy that folder to another machine. It holds no key. A new box starts from
+the copy and your rotation key: [hygiene/README.md](../hygiene/README.md).
 
 **Never put an old copy back while the newer one still exists.** The relay is
 ahead of the old copy, and it drops a host whose posts go backwards. And never
 run two copies: two writers on one identity split its history. Restoring is for
 when the box is gone.
+
+## Keep your devices out of the public repo
+
+Put a private peer between them and the account: a hub, on the same box. The
+public repo then names only the hub, at an address like `http://127.0.0.1:8101`,
+which leads a stranger nowhere. The hub's own repo names your devices, and only
+your own machines can read it. Adding or removing a device no longer shows.
+
+In place of step 7's command on the box, make the hub's key and start the hub:
+
+```bash
+python device.py --state ./hub init          # BOX: prints the hub's DID
+python hub.py --state ./hub --device laptop=did:key:THE-LAPTOP
+```
+
+Stop the peer, and start it in another terminal with the hub's DID and no device:
+
+```bash
+python peer.py --domain alice.example.com --state ./state --profile profile.json \
+    --hub did:key:THE-HUB --intake-port 8102
+```
+
+The hub now has port 8101, so the laptop does what it did before, `ssh` and all.
+The peer listens for the hub on 8102. **Neither port goes behind the tunnel.**
+
+The hub ([hub.py](hub.py)) checks who signed a post and passes the same bytes on.
+It cannot post: the peer checks the device's own signature again, and that the
+public repo vouches for the hub and the hub for the device. For step 9, give it a
+service like the peer's. It needs no backup: if it is lost, make another.
+
+What anyone can still see is that you have a hub.
 
 ## What the peer does with a post
 
@@ -204,7 +292,8 @@ when the box is gone.
 answer is yes:
 
 1. Is the proof sound, and whose key signed it?
-2. Does the public repo delegate to that key, right now?
+2. Does the public repo delegate to that key, right now, itself or through your
+   hub?
 3. Is it a plain post: text, its links, and what it answers? A link that goes
    somewhere other than it says is refused.
 4. Is it new? A proof is sound for ever, so a deleted post could be pushed
@@ -218,11 +307,9 @@ what it wrote for that device.
 
 ## Before you rely on it
 
-- **Your devices are public here.** The delegations are in the public repo, so
-  anyone can see that a laptop posts for you, and when it was added. To hide
-  them, put a private peer between: the public repo names only that hub, and
-  the hub's private repo names the devices.
-  [`hub_and_spoke`](../hub_and_spoke/README.md) is that shape.
+- **Without a hub, your devices are public.** Anyone can see that a laptop posts
+  for you, and when it was added.
+  [Run a hub](#keep-your-devices-out-of-the-public-repo) if you mind.
 - **It does not hear anything.** Replies and mentions are what strangers write.
   Read those with another peer that has its own key and cannot post, so that
   nothing in a stranger's post is ever handled beside the account's key.
@@ -263,8 +350,8 @@ publish the files again after any change of key.
 ## Changing the key
 
 Stop the peer and run `python ../hygiene/rotate.py --state ./state`, or
-`recover.py` if the signing key is lost. Both ask for the rotation key and give
-you the next. With a static host, add `--pds` and `--out` as above, and publish
+`recover.py` if the signing key is lost. Both ask for the rotation key (they call
+it the rotation pen) and give you the next. With a static host, add `--pds` and `--out` as above, and publish
 the files **before** you start the peer: until they are up, nobody can check
 what the new key signs. [hygiene/README.md](../hygiene/README.md) has the rest.
 

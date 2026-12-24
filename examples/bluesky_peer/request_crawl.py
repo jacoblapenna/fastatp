@@ -8,8 +8,7 @@ The request is an unauthenticated POST of ``{"hostname": ...}``; the relay
 then crawls your peer's public repo(s) over the same unauthenticated sync
 surface. No account, no token, no secret exists in this exchange.
 
-Mind the operational envelope (see README): early-access federation
-rate-limits self-hosted hosts (~10 crawled accounts, ~1500 evt/hr). Never
+Mind the limits (see README): a relay limits each new host. Never
 point agent swarms at a public relay — internal repos stay gated and
 unannounced.
 
