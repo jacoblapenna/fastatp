@@ -35,6 +35,7 @@ const EVE_KEY: &str = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=";
 #[derive(Lexicon)]
 #[lexicon(nsid = "com.example.meet.offer")]
 struct Offer {
+    #[lexicon(items(format = "did"))]
     between: Vec<String>,
 }
 
@@ -42,7 +43,9 @@ struct Offer {
 #[derive(Lexicon)]
 #[lexicon(nsid = "com.example.meet.yes")]
 struct Yes {
+    #[lexicon(format = "did")]
     to: String,
+    #[lexicon(format = "did")]
     room: String,
     wg_key: String,
     endpoint: Option<String>, // host:port, from a side that can be reached
@@ -52,7 +55,9 @@ struct Yes {
 #[derive(Lexicon)]
 #[lexicon(nsid = "com.example.meet.introduction")]
 struct Introduction {
+    #[lexicon(format = "did")]
     to: String,
+    #[lexicon(format = "did")]
     who: String,
     yes: Bytes,
 }
@@ -119,10 +124,11 @@ impl OnePeer {
             async move { peer.offered(mail).await }
         });
         let peer = self.clone();
-        self.me.on(Introduction::NSID, move |mail: Envelope| {
-            let peer = peer.clone();
-            async move { peer.introduced(mail).await }
-        });
+        self.me
+            .on_ordered(Introduction::NSID, move |mail: Envelope| {
+                let peer = peer.clone();
+                async move { peer.introduced(mail).await }
+            });
     }
 
     async fn offered(&self, mail: Envelope) -> Fallible<()> {
@@ -139,7 +145,7 @@ impl OnePeer {
         }
         // a private repo for this one reader; nobody is let in yet
         let its_own = Identity::builder()
-            .state_dir(self.state.join(other.replace(':', "-")))
+            .state_dir(self.state.join(other.replace(':', "+")))
             .bootstrap()
             .await?;
         let pen = Some(its_own.signer().clone());
@@ -168,9 +174,12 @@ impl OnePeer {
         // the yes must be signed by the one it is said to come from
         let expect = Expect::any().signer(&word.who);
         let signed = proof::verify(&word.yes.0, &KeyResolver, expect).await?;
+        if signed.collection != Yes::NSID {
+            return Ok(()); // signed, but not as a yes
+        }
         let yes = Yes::from_value(&signed.record)?;
         if yes.to != self.me.did() {
-            return Ok(());
+            return Ok(()); // a yes to somebody else
         }
         Reconciler::new(room, self.interface.clone(), KeyResolver)
             .grant(&word.who, Grant::by_key(&yes.wg_key))
@@ -241,18 +250,26 @@ async fn two_people_meet_through_an_app_and_go_on_without_it() -> Fallible<()> {
     ]);
 
     let eves_did = eve.did();
+    let asked: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let mut people = Vec::new();
     for (me, key, endpoint) in [
         (&alice, ALICE_KEY, Some("203.0.113.7:51820".to_owned())),
         (&bob, BOB_KEY, None),
     ] {
         let (eve, inside) = (eves_did.clone(), inside.clone());
+        let (asker, questions) = (me.did(), asked.clone());
         let peer = OnePeer {
             me: me.clone(),
             introducer: app.did(),
             interface: Arc::new(MemoryWireGuard::with_public_key(key)?),
-            state: folder.path().join(me.did().replace(':', "-")),
-            ask: Arc::new(move |other| other != eve),
+            state: folder.path().join(me.did().replace(':', "+")),
+            ask: Arc::new(move |other| {
+                questions
+                    .lock()
+                    .unwrap()
+                    .push((asker.clone(), other.to_owned()));
+                other != eve
+            }),
             address_of: Arc::new(move |key| inside[key].clone()),
             endpoint,
             rooms: Arc::default(),
@@ -315,8 +332,16 @@ async fn two_people_meet_through_an_app_and_go_on_without_it() -> Fallible<()> {
     };
     app.emit(Introduction::NSID, "forged", word.to_value()?)
         .await?;
-    holds(&bob, &app.did(), &format!("{}/forged", Introduction::NSID)).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // introductions are handled in order, so once bob is asked about an offer
+    // made after the forged one, the forged one is dealt with
+    let between = vec![bob.did(), eves_did.clone()];
+    let offer = Offer { between }.to_value()?;
+    app.emit(Offer::NSID, "bob-eve", offer).await?;
+    let about_eve = (bob.did(), eves_did.clone());
+    common::until("the question about eve", || {
+        asked.lock().unwrap().contains(&about_eve)
+    })
+    .await;
     let admitted: Vec<_> = as_bob.interface.peers()?.into_keys().collect();
     assert_eq!(admitted, [ALICE_KEY]);
 

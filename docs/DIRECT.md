@@ -102,7 +102,10 @@ def introduces(app: PeerApp) -> None:
     @app.on(Yes)
     async def heard(yes: Yes, mail: Envelope) -> None:
         one, other = mail.issuer_did, yes.to
-        said[one, other] = app.mirror(one).prove(mail.collection, mail.rkey)
+        copy = app.mirror(one)
+        if copy is None:
+            return  # no longer followed
+        said[one, other] = copy.prove(mail.collection, mail.rkey)
         if (other, one) not in said:
             return  # one yes is not a meeting
         for to, who in ((one, other), (other, one)):
@@ -126,25 +129,28 @@ def meets_people(
     async def offered(offer: Offer, mail: Envelope) -> None:
         if mail.issuer_did != introducer or me.did not in offer.between:
             return
-        other = next(did for did in offer.between if did != me.did)
-        if not await ask(other):
+        other = next((did for did in offer.between if did != me.did), None)
+        if other is None or not await ask(other):
             return
         # a private repo for this one reader; nobody is let in yet
-        room = await Identity.bootstrap(state_dir=state / other.replace(":", "-"))
+        room = await Identity.bootstrap(state_dir=state / other.replace(":", "+"))
         room.repo.allow_only(["com.example.chat.*"])
         rooms[other] = await me.server.register(room.repo, public=False)
         key = interface.public_key()
         yes = Yes(to=other, room=room.did, wg_key=key, endpoint=endpoint)
         await me.emit(Yes.nsid, mail.rkey, yes)
 
-    @me.on(Introduction)
+    @me.on(Introduction, ordered=True)
     async def introduced(word: Introduction, mail: Envelope) -> None:
         if mail.issuer_did != introducer or word.to != me.did or word.who not in rooms:
             return  # not for me, or somebody I never said yes to
         # the yes must be signed by the one it is said to come from
-        yes = await me.server.peer.verify(word.yes.data, expected_signer=word.who)
-        if not isinstance(yes, Yes) or yes.to != me.did:
-            return
+        signed = await me.server.peer.verify_detailed(word.yes.data, expected_signer=word.who)
+        yes = signed.record
+        if not signed.path.startswith(f"{Yes.nsid}/") or not isinstance(yes, Yes):
+            return  # signed, but not as a yes
+        if yes.to != me.did:
+            return  # a yes to somebody else
         reconciler = WireGuardReconciler(rooms[word.who], interface, default_resolver)
         await reconciler.grant(word.who, wg_public_key=yes.wg_key)
         if yes.endpoint is not None:
@@ -161,6 +167,7 @@ def meets_people(
 #[derive(Lexicon)]
 #[lexicon(nsid = "com.example.meet.offer")]
 struct Offer {
+    #[lexicon(items(format = "did"))]
     between: Vec<String>,
 }
 
@@ -168,7 +175,9 @@ struct Offer {
 #[derive(Lexicon)]
 #[lexicon(nsid = "com.example.meet.yes")]
 struct Yes {
+    #[lexicon(format = "did")]
     to: String,
+    #[lexicon(format = "did")]
     room: String,
     wg_key: String,
     endpoint: Option<String>, // host:port, from a side that can be reached
@@ -178,7 +187,9 @@ struct Yes {
 #[derive(Lexicon)]
 #[lexicon(nsid = "com.example.meet.introduction")]
 struct Introduction {
+    #[lexicon(format = "did")]
     to: String,
+    #[lexicon(format = "did")]
     who: String,
     yes: Bytes,
 }
@@ -245,10 +256,11 @@ impl OnePeer {
             async move { peer.offered(mail).await }
         });
         let peer = self.clone();
-        self.me.on(Introduction::NSID, move |mail: Envelope| {
-            let peer = peer.clone();
-            async move { peer.introduced(mail).await }
-        });
+        self.me
+            .on_ordered(Introduction::NSID, move |mail: Envelope| {
+                let peer = peer.clone();
+                async move { peer.introduced(mail).await }
+            });
     }
 
     async fn offered(&self, mail: Envelope) -> Fallible<()> {
@@ -265,7 +277,7 @@ impl OnePeer {
         }
         // a private repo for this one reader; nobody is let in yet
         let its_own = Identity::builder()
-            .state_dir(self.state.join(other.replace(':', "-")))
+            .state_dir(self.state.join(other.replace(':', "+")))
             .bootstrap()
             .await?;
         let pen = Some(its_own.signer().clone());
@@ -294,9 +306,12 @@ impl OnePeer {
         // the yes must be signed by the one it is said to come from
         let expect = Expect::any().signer(&word.who);
         let signed = proof::verify(&word.yes.0, &KeyResolver, expect).await?;
+        if signed.collection != Yes::NSID {
+            return Ok(()); // signed, but not as a yes
+        }
         let yes = Yes::from_value(&signed.record)?;
         if yes.to != self.me.did() {
-            return Ok(());
+            return Ok(()); // a yes to somebody else
         }
         Reconciler::new(room, self.interface.clone(), KeyResolver)
             .grant(&word.who, Grant::by_key(&yes.wg_key))

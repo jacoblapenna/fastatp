@@ -67,7 +67,10 @@ def introduces(app: PeerApp) -> None:
     @app.on(Yes)
     async def heard(yes: Yes, mail: Envelope) -> None:
         one, other = mail.issuer_did, yes.to
-        said[one, other] = app.mirror(one).prove(mail.collection, mail.rkey)
+        copy = app.mirror(one)
+        if copy is None:
+            return  # no longer followed
+        said[one, other] = copy.prove(mail.collection, mail.rkey)
         if (other, one) not in said:
             return  # one yes is not a meeting
         for to, who in ((one, other), (other, one)):
@@ -91,25 +94,28 @@ def meets_people(
     async def offered(offer: Offer, mail: Envelope) -> None:
         if mail.issuer_did != introducer or me.did not in offer.between:
             return
-        other = next(did for did in offer.between if did != me.did)
-        if not await ask(other):
+        other = next((did for did in offer.between if did != me.did), None)
+        if other is None or not await ask(other):
             return
         # a private repo for this one reader; nobody is let in yet
-        room = await Identity.bootstrap(state_dir=state / other.replace(":", "-"))
+        room = await Identity.bootstrap(state_dir=state / other.replace(":", "+"))
         room.repo.allow_only(["com.example.chat.*"])
         rooms[other] = await me.server.register(room.repo, public=False)
         key = interface.public_key()
         yes = Yes(to=other, room=room.did, wg_key=key, endpoint=endpoint)
         await me.emit(Yes.nsid, mail.rkey, yes)
 
-    @me.on(Introduction)
+    @me.on(Introduction, ordered=True)
     async def introduced(word: Introduction, mail: Envelope) -> None:
         if mail.issuer_did != introducer or word.to != me.did or word.who not in rooms:
             return  # not for me, or somebody I never said yes to
         # the yes must be signed by the one it is said to come from
-        yes = await me.server.peer.verify(word.yes.data, expected_signer=word.who)
-        if not isinstance(yes, Yes) or yes.to != me.did:
-            return
+        signed = await me.server.peer.verify_detailed(word.yes.data, expected_signer=word.who)
+        yes = signed.record
+        if not signed.path.startswith(f"{Yes.nsid}/") or not isinstance(yes, Yes):
+            return  # signed, but not as a yes
+        if yes.to != me.did:
+            return  # a yes to somebody else
         reconciler = WireGuardReconciler(rooms[word.who], interface, default_resolver)
         await reconciler.grant(word.who, wg_public_key=yes.wg_key)
         if yes.endpoint is not None:
@@ -194,7 +200,7 @@ async def main(state: Path) -> None:
                     me,
                     app.did,
                     wires[me.did],
-                    state / me.did.replace(":", "-"),
+                    state / me.did.replace(":", "+"),
                     says_yes,
                     inside.__getitem__,
                     "203.0.113.7:51820" if me is alice else None,
@@ -221,9 +227,10 @@ async def main(state: Path) -> None:
             proof = eve.server.repo.prove(Yes.nsid, "forged")
             word = Introduction(to=bob.did, who=alice.did, yes=proof)
             await app.emit(Introduction.nsid, "forged", word)
-            held = f"{Introduction.nsid}/forged"
-            await until(lambda: held in bob.mirror(app.did).entries)
-            await asyncio.sleep(0.2)
+            # introductions are handled in order, so once bob is asked about
+            # an offer made after the forged one, the forged one is dealt with
+            await app.emit(Offer.nsid, "bob-eve", Offer(between=[bob.did, eve.did]))
+            await until(lambda: (bob.did, eve.did) in asked)
             assert set(wires[bob.did].peers()) == {wires[alice.did].public_key()}
 
             for me in (alice, bob):
