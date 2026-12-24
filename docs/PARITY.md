@@ -436,6 +436,8 @@ Python to Rust.
 | `PeerApp.follow` | `app::PeerApp::follow` | Given neither `source` nor `firehose_url`, Python follows the producer from its DID alone, at its document's `#atproto_pds`; Rust names that `app::PeerApp::follow_resolved`, and answers `AppError::NoDocument` or `AppError::NoRepoHost` where Python raises the resolver's `DIDError` or `ValueError`. |
 | `PeerApp.follow(source=)` | `app::PeerApp::follow` |  |
 | `PeerApp.follow(firehose_url=)` | `app::PeerApp::follow_url` |  |
+| `PeerApp.follow(served_at=)` | `source::WebSocketSource::at` |  |
+| `PeerApp.follow(keep_trying=)` | `source::WebSocketSource::keep_trying` |  |
 | `PeerApp.follow(start_cursor=)` | `source::WebSocketSource::start_cursor` | With no cursor and no saved copy, on a source that starts at the live tail, both fetch the repo before reading the stream: Python `FrameSource.starts_live`, Rust `source::FrameSource::starts_live`. |
 | `PeerApp.follow(newer_than=)` | `app::PeerApp::follow_newer_than` |  |
 | `PeerApp.follow(saved_copy=)` | `app::PeerApp::follow_saved_copy` | Python takes the status saved with the copy as `newer_than` and raises `RepoError` for a copy refused or not at it, and the resolver's `DIDError` when it cannot be checked yet; Rust takes it as `at` and answers `AppError::CopyRefused`, `AppError::CopyNotAt` or `AppError::CopyUnchecked`. |

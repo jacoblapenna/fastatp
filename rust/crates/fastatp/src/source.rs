@@ -447,6 +447,9 @@ mod websocket {
         client: Option<crate::http_client::Client>,
         dial: Option<Dial>,
         connect_timeout: Duration,
+        keep_trying: bool,
+        /// Connected at least once.
+        reached: bool,
         health: HealthWatch,
         socket: Option<Socket>,
         closed: bool,
@@ -493,12 +496,54 @@ mod websocket {
                 client: None,
                 dial: None,
                 connect_timeout: Duration::from_secs(10),
+                keep_trying: false,
+                reached: false,
                 health: HealthWatch::new(),
                 socket: None,
                 closed: false,
                 attempt: 0,
                 heard: Instant::now(),
             }
+        }
+
+        /// A source for the firehose of `did`'s repo at `origin`, where it is
+        /// served, such as `http://100.64.0.5:8000`: an address you know, as
+        /// a private repo's reader does, for a producer no document says
+        /// where to find. It is your own word, so plain `http` is taken
+        /// there on any host. Anything but an origin is an error.
+        ///
+        /// ```no_run
+        /// # use fastatp::app::PeerApp;
+        /// use fastatp::source::WebSocketSource;
+        ///
+        /// # async fn read(app: PeerApp, alice: &str) -> Result<(), Box<dyn std::error::Error>> {
+        /// let served_at = "http://100.64.0.5:8000";
+        /// app.follow(alice, WebSocketSource::at(served_at, alice)?.keep_trying())
+        ///     .await?;
+        /// # Ok(())
+        /// # }
+        /// ```
+        pub fn at(origin: &str, did: &str) -> Result<Self, SourceError> {
+            fastatp_core::resolve::firehose_at(origin, did, true)
+                .map(WebSocketSource::new)
+                .ok_or_else(|| SourceError::Connect {
+                    url: origin.to_owned(),
+                    reason: "not an origin (https://host or http://host:port)".to_owned(),
+                })
+        }
+
+        /// Wait for a producer that is not there yet, so two machines can
+        /// start in any order: a first connection that fails is logged and
+        /// tried again as a lost one is, after a second and then after waits
+        /// that double up to [`max_backoff`](Self::max_backoff), where
+        /// [`open`](FrameSource::open) would fail. The follow is on the
+        /// books meanwhile, its health reads
+        /// [`Health::Lost`](super::Health::Lost) with the reason, and it
+        /// fetches the repo once it is connected, so nothing written before
+        /// then is missed. Unfollowing ends the tries.
+        pub fn keep_trying(mut self) -> Self {
+            self.keep_trying = true;
+            self
         }
 
         /// Start after the event with this seq, as a follower that kept
@@ -633,6 +678,7 @@ mod websocket {
                     .await
                     .map_err(|error| failed(error.to_string()))?;
             self.socket = Some(socket);
+            self.reached = true;
             self.heard = Instant::now();
             Ok(())
         }
@@ -642,6 +688,15 @@ mod websocket {
             let wait = backoff(self.attempt, self.max_backoff);
             self.attempt = self.attempt.saturating_add(1);
             wait
+        }
+
+        /// One more try at a connection, after its wait.
+        async fn try_again(&mut self) {
+            let wait = self.backoff();
+            tokio::time::sleep(wait).await;
+            if let Err(error) = self.connect().await {
+                log::warn!("{error}; backing off");
+            }
         }
 
         /// One read off the open socket: a frame, the end of the stream,
@@ -759,7 +814,13 @@ mod websocket {
             Box::pin(async move {
                 self.closed = false;
                 self.attempt = 0;
-                self.connect().await
+                match self.connect().await {
+                    Err(error) if self.keep_trying => {
+                        log::warn!("{error}; trying again until it is there");
+                        Ok(())
+                    }
+                    other => other,
+                }
             })
         }
 
@@ -770,11 +831,7 @@ mod websocket {
                         return Ok(None);
                     }
                     if self.socket.is_none() {
-                        let wait = self.backoff();
-                        tokio::time::sleep(wait).await;
-                        if let Err(error) = self.connect().await {
-                            log::warn!("{error}; backing off");
-                        }
+                        self.try_again().await;
                         continue;
                     }
                     match self.read().await {
@@ -843,6 +900,11 @@ mod websocket {
             did: &'a str,
         ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
             Box::pin(async move {
+                // connected first, so that nothing written after the fetch
+                // is missed
+                while self.keep_trying && !self.reached && !self.closed {
+                    self.try_again().await;
+                }
                 let Some(url) = checkpoint_url(&self.url, did) else {
                     return Ok(None);
                 };

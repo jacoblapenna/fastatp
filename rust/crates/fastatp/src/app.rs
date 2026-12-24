@@ -2145,7 +2145,9 @@ impl PeerApp {
     /// Follow `producer_did`, reading its firehose from `source`.
     ///
     /// When this answers, the subscription is open: a record the
-    /// producer writes afterwards is not missed. Following a producer
+    /// producer writes afterwards is not missed. A producer that is not
+    /// there is an error, unless the source waits for it
+    /// ([`WebSocketSource::keep_trying`]). Following a producer
     /// that is already followed does nothing, and `source` is dropped
     /// unopened.
     pub async fn follow(
@@ -3265,7 +3267,15 @@ impl Following {
         let mut ended: Option<(Ended, Option<SourceError>)> = None;
         let mut carry_on = true;
         if self.overlap {
-            match self.recover().await {
+            // a source may wait a long time for a producer that is not there
+            // yet, and an unfollow does not wait with it
+            let stop = self.stop.clone();
+            let first = tokio::select! {
+                biased;
+                () = stop.notified() => None,
+                learned = self.recover() => learned,
+            };
+            match first {
                 Some(learned) => {
                     // a copy that was not adopted (refused as older than
                     // the floor, or not fetched) holds nothing to overlap
