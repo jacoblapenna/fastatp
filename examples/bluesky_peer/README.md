@@ -10,14 +10,16 @@ I host my own account on a sturdier version of this small example:
 This is enough to get a post up and no more, in
 [one Rust file](../../rust/crates/fastatp/examples/bluesky_peer.rs).
 
-![your laptop signs a post with its own key and sends it over a private link to the private hub on your always-on box; the hub, which has a key of its own, checks that the laptop is one of your devices and passes the post on to the public peer on the same box, which signs it with the account's key and publishes it; a relay reads it through an https tunnel and bsky.app shows it](how-a-post-travels.svg)
+![your laptop, a private peer on a machine of its own, signs a post with its own key and sends it over a private link to the hub on your always-on box; the hub, another private peer with a key of its own, checks that the laptop is one of your devices and passes the post on to the public peer on the same box, which signs it with the account's key and publishes it; a relay reads it through an https tunnel and bsky.app shows it](how-a-post-travels.svg)
 
-Three programs, each with its own key and its own small repo:
+Three peers, each with its own key and its own small repo:
 
-- **The public peer** is your account. Its repo is the one Bluesky reads.
-- **The hub** runs beside it and is private. Its repo names your devices, signed
-  with the hub's own key. That key cannot post.
-- **A device** is where you write, such as your laptop.
+- **The public peer**, on the box, is your account. Its repo is the one Bluesky
+  reads.
+- **The hub**, on the box too, is a private peer. Its repo names your devices,
+  signed with the hub's own key. That key cannot post.
+- **A device**, such as your laptop, is a private peer as well, on a machine of its
+  own. It is where you write. Its key is made there and never leaves it.
 
 The laptop signs a post and sends the hub the proof. The hub passes it on if the
 laptop is one of your devices. The public peer checks it again and writes the same
@@ -226,12 +228,12 @@ name.
   sound for ever, so the public peer must remember what it took back, or the same
   proof would put it up again.
 - **It does not hear anything.** To follow what interests you, and what people do
-  with your posts, add a third private repo beside the hub. Ask an index, such as
-  [Constellation](https://constellation.microcosm.blue), who replied to, quoted,
-  mentioned or followed you. The index only says where to look: read each record
-  from its author's own host, check it, and keep it in that repo, which your devices
-  follow. Strangers wrote what is in there, so give it a program and a key of its
-  own, and delegate nothing to that key.
+  with your posts, add one more private peer on the box, beside the hub. Ask an
+  index, such as [Constellation](https://constellation.microcosm.blue), who replied
+  to, quoted, mentioned or followed you. The index only says where to look: read each
+  record from its author's own host, check it, and keep it in that peer's repo, which
+  your devices follow. Strangers wrote what is in there, so delegate nothing to that
+  peer's key.
 - **It is one account.** Bluesky reads a `did:web` only at the top of a domain. A
   relay limits each new host and may block one that grows fast, so never point a
   swarm of agents at a public relay.

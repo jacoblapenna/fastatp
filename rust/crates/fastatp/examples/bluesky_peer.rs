@@ -12,7 +12,8 @@
 //!   the one Bluesky reads;
 //! - the **hub** (`hub`) runs beside it on the same machine and is private.
 //!   Its repo names your devices, so that the public one does not;
-//! - a **device** (`post`), your laptop, writes a post in its own repo.
+//! - a **device** (`post`), your laptop, is a private peer too, on a machine
+//!   of its own. It writes a post in its own repo.
 //!
 //! A post goes device, hub, public peer. What travels is a proof: the
 //! record, with the device's signature. The hub checks it and passes the same
