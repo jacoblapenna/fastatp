@@ -461,6 +461,22 @@ def test_the_landing_page_video_is_the_picture_its_script_draws(built: tuple[Pat
     assert "/website/video/crud-flipped.svg" in (out / "readme" / "index.html").read_text()
 
 
+def test_the_landing_page_opens_on_its_film_and_only_that_one_plays_itself(
+    built: tuple[Path, list],
+) -> None:
+    """The film plays muted, small enough to load on a phone, with a still
+    for a reader who asked for less motion; the second video waits for a press."""
+    out, _ = built
+    home = (out / "index.html").read_text()
+    film, crud = re.findall(r"<video.*?</video>", home, re.S)
+    assert "many-shapes.mp4" in film and "crud-flipped.mp4" in crud
+    assert " autoplay" in film and " muted" in film and " autoplay" not in crud
+    assert all("prefers-reduced-motion: no-preference" in v for v in (film, crud))
+    assert re.search(r'<img class="still" src="[^"]*many-shapes\.png"[^>]* alt="[^"]{40,}"', home)
+    size = (out / "website" / "video" / "many-shapes.mp4").stat().st_size
+    assert 0 < size < 5_000_000
+
+
 NOTED = """# Notes
 
 A first claim.[^first] Then `code [^not-a-note]` stays code.

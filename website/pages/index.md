@@ -1,16 +1,99 @@
-<h1>
-  <picture>
-    <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup-light.svg">
-    <img src="../../brand/lockup-dark.svg" alt="FastATP" width="420">
-  </picture>
-</h1>
+<h1 class="slogan">Secrets were made to be kept.</h1>
 
-FastATP is a framework for building apps and data pipelines on symmetric
-atproto peers. A composable personal data server, run as a Rust or Python
-library, that owns its private key and never shares it.
+FastATP is a Python and Rust library that lets a program, a device or a
+person keep their own signed records and share them without ever sharing a
+password. It makes atproto peers for apps, agents, sensors, fleets, and
+stubborn humans.
+
+[See it run](#see-it-run) · [Install](#install) ·
+[Hand it to your agent](#hand-it-to-your-agent)
+
+## FastATP in 90 seconds
+
+<figure class="film square">
+  <video poster="../video/many-shapes.png" width="1080" height="1080" autoplay muted loop playsinline controls aria-label="A cartoon goose is told to turn off a switch and can't tell who sent the message. FastATP gives each sender its own signing key, and the same signed peers rearrange into home devices, a mesh, a host for people, an agent taking bids and a river gauge."><source src="../video/many-shapes.mp4" type="video/mp4" media="(prefers-reduced-motion: no-preference)"></video>
+  <img class="still" src="../video/many-shapes.png" width="1080" height="1080" alt="A cartoon goose is told to turn off a switch and can't tell who sent the message. FastATP gives each sender its own signing key, and the same signed peers rearrange into home devices, a mesh, a host for people, an agent taking bids and a river gauge.">
+  <figcaption>Who said that? A goose finds out. No sound needed.</figcaption>
+</figure>
+
+## One library, many shapes
+
+A **peer** holds its own key, writes to its own repo, and checks what it
+reads from everyone else. Everything else is how you arrange them:
+
+- **Your own devices.** One signed record lets a device in. Delete it and
+  the device is out.
+  [The hub example](../../examples/hub_and_spoke/README.md)
+- **Machines that follow each other.** Each follows the next from its
+  identity alone, with no central server.
+  [The fleet example](../../examples/device_fleet/README.md)
+- **People with just a browser.** A host keeps the records, and the keys
+  stay with the people.
+  [The hosting example](../../examples/hosted_peer/README.md)
+- **An agent that needs a ride.** It writes one signed request, and every
+  bid comes back signed.
+  [The ride-hailing tutorial](../../tutorials/HOOT.md)
+- **A gauge for everyone.** It speaks atproto, so other atproto software
+  can read it.
+  [The sensor example](../../examples/sensorthings_interop/README.md)
+
+## In plain words
+
+Most software proves who you are with a secret: you send a password or a
+token, and hope everyone who handles it is careful. FastATP never sends one.
+A peer signs what it writes with a key it keeps, and anyone it shares with
+can check the signature.
+
+It builds on [atproto](https://atproto.com), the open protocol under
+Bluesky, and uses it for more than social posts. FastATP is not affiliated
+with Bluesky, and it is not FastAPI.
+
+It is also young. [Where it stands](status.md) says what has been checked
+and what has not, and the README says when
+[MCP or A2A is the better choice](../../README.md#when-mcp-or-a2a-is-the-better-choice).
+
+## See it run
+
+Watch FastATP peers run on your own machine, in Docker, played step by step
+in your browser by a demo engine that is itself built on FastATP.
+
+```bash
+git clone https://github.com/jacoblapenna/fastatp
+cd fastatp/tutorials/lab
+./lab.sh conductor
+```
+
+[All the tutorials](tutorials.md), in order.
+
+## Install
+
+FastATP is one core, written in Rust, with a Rust crate and a Python
+package in front of it.
+
+```bash
+pip install fastatp    # Python
+cargo add fastatp      # Rust
+```
+
+[Sign a record and verify it elsewhere](../../README.md#five-minute-prove--verify),
+then [build an app](../../docs/BUILDING.md).
+
+## Hand it to your agent
+
+Most people will meet this library through a coding agent, so the site is
+built for one. Give yours either of these:
+
+- <https://fastatp.com/llms.txt>: every page on this site, each with a
+  markdown copy. <https://fastatp.com/llms-full.txt> is the core of it in
+  one file.
+- [The page for coding agents](../../tutorials/AGENTS.md): how an agent
+  runs a tutorial by itself, in about five minutes, and answers from what
+  the machines did.
+
+## Under the hood
 
 <figure class="film">
-  <video poster="../video/crud-flipped.png" width="1280" height="720" autoplay muted loop playsinline controls aria-label="Two ways to share data, side by side. Traditional CRUD: a user sends a secret to a server to log in, gets a token back, and sends that token with every create, read, update and delete. FastATP symmetric peers: each peer keeps create, update and delete inside, signs every change with a key that never leaves it, and lets only signed records cross, both ways, which the other peer checks."><source src="../video/crud-flipped.mp4" type="video/mp4" media="(prefers-reduced-motion: no-preference)"></video>
+  <video poster="../video/crud-flipped.png" width="1280" height="720" muted loop playsinline controls aria-label="Two ways to share data, side by side. Traditional CRUD: a user sends a secret to a server to log in, gets a token back, and sends that token with every create, read, update and delete. FastATP symmetric peers: each peer keeps create, update and delete inside, signs every change with a key that never leaves it, and lets only signed records cross, both ways, which the other peer checks."><source src="../video/crud-flipped.mp4" type="video/mp4" media="(prefers-reduced-motion: no-preference)"></video>
   <img class="still" src="../video/crud-flipped.png" width="1280" height="720" alt="Two ways to share data, side by side. Traditional CRUD: a user sends a secret to a server to log in, gets a token back, and sends that token with every create, read, update and delete. FastATP symmetric peers: each peer keeps create, update and delete inside, signs every change with a key that never leaves it, and lets only signed records cross, both ways, which the other peer checks.">
   <figcaption>Traditional CRUD sends a secret with every request. FastATP peers keep create, update and delete local, and only signed records cross. <a href="../essays/local-cud-not-remote-crud.md">Read the essay that walks through it.</a></figcaption>
 </figure>
@@ -51,46 +134,6 @@ the community is what decides whether it is the future.
 
 ---
 
-To see it run, [start with the tutorials](#start-with-the-tutorials), or
-[hand it to your agent](#hand-it-to-your-agent). To read first, [dive
-in](#dive-in).
-
-## Start with the tutorials
-
-Watch FastATP peers run on your own machine, in Docker, played step by step
-in your browser by a demo engine that is itself built on FastATP.
-
-```bash
-git clone https://github.com/jacoblapenna/fastatp
-cd fastatp/tutorials/lab
-./lab.sh conductor
-```
-
-[All the tutorials](tutorials.md), in order.
-
-## Hand it to your agent
-
-Most people will meet this library through a coding agent, so the site is
-built for one. Give yours either of these:
-
-- <https://fastatp.com/llms.txt>: every page on this site, each with a
-  markdown copy. <https://fastatp.com/llms-full.txt> is the core of it in
-  one file.
-- [The page for coding agents](../../tutorials/AGENTS.md): how an agent
-  runs a tutorial by itself, in about five minutes, and answers from what
-  the machines did.
-
-## Install
-
-FastATP is one core, written in Rust, with a Rust crate and a Python
-package in front of it. The two carry the same version and put the same
-bytes on the wire.
-
-```bash
-cargo add fastatp      # Rust
-pip install fastatp    # Python
-```
-
 ## Dive in
 
 - [Where it stands](status.md): what has been checked and by what, what
@@ -107,14 +150,8 @@ pip install fastatp    # Python
   Rust](https://fastatp.com/api/rust/fastatp/).
 - [The GitHub repo](https://github.com/jacoblapenna/fastatp): the code,
   the issues, and the changelog.
-
-## Writing
-
-[Read the essays](essays.md). The first is on why authenticity gains value
-as software gets cheap.
-
-## Resources
-
+- [The essays](essays.md): the first is on why authenticity gains value as
+  software gets cheap.
 - [The resources](../resources/README.md): an interactive explainer of how
   a repo's tree keeps its records in order.
 - [The docs](../docs/README.md): the design notes on PeerApp (the framework
