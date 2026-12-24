@@ -11,6 +11,7 @@ import importlib
 import inspect
 import json
 import pkgutil
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,9 @@ applications: a record type for your app is one you
 [write yourself](../docs/FEATURES.md#lexicon-layer), under a domain you hold.
 
 Each is an ordinary signed record in a peer's repo. The fields and the JSON
-below are generated from the code when this site is built.
+below are generated from the code when this site is built. The lexicons are
+not yet published where atproto looks them up, so this page is where to read
+them.
 """
 
 # For each type, in the order the page tells them: what it is for, then what
@@ -41,7 +44,8 @@ WORDS: dict[str, tuple[str, dict[str, str]]] = {
     "com.fastatp.auth.capability": (
         "A grant: the peer whose repo it is in lets `subject` do what `actions` lists. "
         "It counts while the record is there and has not expired. Deleting it takes the "
-        "grant back.",
+        "grant back. It is for a gated repo: a public one lets anyone read, and asks for "
+        "no grant.",
         {
             "subject": "The DID that is let in.",
             "actions": (
@@ -55,8 +59,8 @@ WORDS: dict[str, tuple[str, dict[str, str]]] = {
             "expires_at": "When it stops counting. Without it, when it is deleted.",
             "note": "Free text for people.",
             "wg_public_key": (
-                "The WireGuard key `subject` connects with. Without it, the record admits "
-                "nobody over a tunnel."
+                "For a grant over a tunnel, the WireGuard key `subject` connects with; without "
+                "it, nobody is admitted that way. A grant for a browser leaves it out."
             ),
         },
     ),
@@ -103,7 +107,8 @@ WORDS: dict[str, tuple[str, dict[str, str]]] = {
 
 
 def shipped() -> dict[str, type[Lexicon]]:
-    """Every record type FastATP defines, by NSID."""
+    """Every record type FastATP defines, by NSID. A class read from a schema
+    at run time also says it is from `fastatp`, but no module holds it."""
     for module in pkgutil.iter_modules(fastatp.authz.__path__, "fastatp.authz."):
         importlib.import_module(module.name)
 
@@ -115,7 +120,8 @@ def shipped() -> dict[str, type[Lexicon]]:
     return {
         cls.nsid: cls
         for cls in below(Lexicon)
-        if cls.__module__.startswith("fastatp.") and "nsid" in vars(cls)
+        if cls.__module__.startswith("fastatp.")
+        and getattr(sys.modules[cls.__module__], cls.__name__, None) is cls
     }
 
 
@@ -130,6 +136,9 @@ def section(cls: type[Lexicon], root: Path) -> list[str]:
     doc = cls.to_lexicon_json()
     record = doc["defs"]["main"]["record"]
     about, meanings = WORDS[cls.nsid]
+    blank = [name for name, words in {"what it is for": about, **meanings}.items() if not words]
+    if blank:
+        raise ValueError(f"website/site_lexicons.py: {cls.nsid} has no words for {blank}")
     if set(meanings) != set(record["properties"]):
         odd = sorted(set(meanings) ^ set(record["properties"]))
         raise ValueError(f"website/site_lexicons.py: {cls.nsid} differs on {odd}")
@@ -137,7 +146,7 @@ def section(cls: type[Lexicon], root: Path) -> list[str]:
     line = inspect.getsourcelines(cls)[1]
     lines = [f"## `{cls.nsid}`", "", about, ""]
     for name, schema in record["properties"].items():
-        needed = "required" if name in record["required"] else "optional"
+        needed = "required" if name in record.get("required", []) else "optional"
         lines.append(f"- `{name}`, {kind(schema)}, {needed}: {meanings[name]}")
     lines += ["", f"`{cls.__name__}` in [`{file}`](../{file}#L{line}). Its lexicon:", ""]
     lines += ["```json", json.dumps(doc, indent=2, ensure_ascii=False), "```", ""]

@@ -153,7 +153,18 @@ def test_the_record_types_fastatp_ships_have_a_page(built: tuple[Path, list]) ->
     assert f"{site.SITE}/docs/lexicons.md" in (out / "llms.txt").read_text()
 
 
-@pytest.mark.parametrize("change", ["type", "field"])
+def test_a_type_read_from_a_schema_is_not_one_fastatp_ships() -> None:
+    from fastatp.lex.schema import from_lexicon_json
+
+    shipped = _site().site_lexicons.shipped
+    before = shipped()
+    record = {"type": "object", "properties": {"text": {"type": "string"}}}
+    main = {"type": "record", "key": "tid", "record": record}
+    made = from_lexicon_json({"lexicon": 1, "id": "com.example.site.read", "defs": {"main": main}})
+    assert made is not None and shipped() == before
+
+
+@pytest.mark.parametrize("change", ["type", "field", "blank"])
 def test_a_record_type_nobody_described_stops_the_build(
     change: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -163,6 +174,8 @@ def test_a_record_type_nobody_described_stops_the_build(
     if change == "field":
         fields = {k: v for k, v in fields.items() if k != "served_at"}
         words["com.fastatp.auth.delegation"] = (about, fields)
+    elif change == "blank":
+        words["com.fastatp.auth.delegation"] = (about, {**fields, "served_at": ""})
     monkeypatch.setattr(lexicons, "WORDS", words)
     with pytest.raises(ValueError, match="delegation" if change == "type" else "served_at"):
         lexicons.markdown(_site().ROOT)
