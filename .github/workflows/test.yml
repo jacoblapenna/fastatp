@@ -32,6 +32,9 @@ env:
   # build exactly what rust/Cargo.lock says (the setting is not in
   # pyproject.toml because an sdist must be free to prune that lock)
   MATURIN_PEP517_ARGS: --locked
+  # a stuck test ends the run (after faulthandler_timeout, in pyproject.toml),
+  # and -v has already printed its name: an async test's stack would not say
+  PYTEST_ADDOPTS: -v -o faulthandler_exit_on_timeout=true
 
 concurrency:
   # named here, not from github.workflow: release.yml runs this workflow
@@ -41,16 +44,16 @@ concurrency:
 
 jobs:
   changes:
-    # What a pull request touched, for the jobs that need not run on every
-    # one. Everything that checks behaviour (the Python suite, the browser
-    # peer, the oracles, WireGuard, every guide) runs on every pull request.
-    # What only checks that the package builds and installs (the wheels, ARM,
-    # plain pip) runs on main, on every tag (an rc tag is where a release
-    # first has to build) and on a pull request that changes how it builds.
-    # The rust job runs when something it reads changed. Off a pull request
-    # (a push to main, a release tag), both flags are true and everything runs.
+    # Which jobs this run needs. Everything that checks behaviour (the Python
+    # suite, the browser peer, the oracles, WireGuard, every guide) always
+    # runs. What only checks that the package builds and installs (the wheels,
+    # ARM, plain pip) runs on a release tag and nowhere else: an rc tag is
+    # where a release first has to build, and nobody uses a wheel before one.
+    # On a pull request the rust job runs when something it reads changed; on
+    # main and on a tag it always does.
     name: what changed
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     outputs:
       build: ${{ steps.diff.outputs.build }}
       rust: ${{ steps.diff.outputs.rust }}
@@ -64,22 +67,25 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          # release.yml calls this workflow on its tag, so the ref is the tag's
+          case "$GITHUB_REF" in
+            refs/tags/*) echo "build=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "build=false" >> "$GITHUB_OUTPUT" ;;
+          esac
           if [ "$EVENT" != pull_request ]; then
-            echo "build=true" >> "$GITHUB_OUTPUT"; echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0
+            echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           git diff --name-only "$BASE"...HEAD > "$RUNNER_TEMP/changed"
           cat "$RUNNER_TEMP/changed"
-          # how the package builds: manifests, locks, toolchain, build scripts, workflows
-          build='^(pyproject\.toml|uv\.lock|rust-toolchain\.toml|(.*/)?Cargo\.(toml|lock)|rust/\.cargo/|scripts/(build-|test-wheel|smoke-wheel|test-arm-wheels|install-wasm-tools|wasm-tools\.env|ci-arm32-emulator|set_version)|\.github/workflows/(test|release)\.yml$)'
           # what the rust job reads: the workspace, its toolchain, the shared vectors
           rust='^(rust/|rust-toolchain\.toml$|tests/(vectors|lexicon_cases)/|\.github/workflows/test\.yml$)'
-          grep -qE "$build" "$RUNNER_TEMP/changed" && echo "build=true" >> "$GITHUB_OUTPUT" || echo "build=false" >> "$GITHUB_OUTPUT"
           grep -qE "$rust" "$RUNNER_TEMP/changed" && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   python:
     name: python ${{ matrix.python }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -132,6 +138,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.build == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -158,13 +165,13 @@ jobs:
     # (scripts/build-wheel.sh), then tested as installed: the suite runs from
     # a copy of the repository with no fastatp/ folder, so it can only import
     # the wheel. One abi3 wheel must serve every supported Python, so it runs
-    # on the oldest and the newest. It builds this one platform, on main,
-    # on tags and when `changes` says the build changed; a release builds
-    # them all (release.yml).
+    # on the oldest and the newest. It builds this one platform, on a release
+    # tag only; release.yml builds them all.
     name: wheel (manylinux x86_64, tested as installed)
     needs: changes
     if: ${{ needs.changes.outputs.build == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -204,6 +211,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.build == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -243,6 +251,7 @@ jobs:
     name: wheels (ARM Linux, run on ARM)
     needs: arm-wheels-build
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -270,10 +279,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' }}
     runs-on: ubuntu-24.04
-    env:
-      # incremental files only help a second build in the same folder, and
-      # would bloat the cache below
-      CARGO_INCREMENTAL: "0"
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: rust
@@ -283,16 +289,6 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install --no-self-update && rustc --version
-      - name: Keep compiled dependencies between runs
-        # The dependencies change only with this key, so a hit has them all.
-        # Our own crates are compiled again every run: the checkout's files
-        # are newer than anything in the cache.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'rust/Cargo.lock', 'rust/**/Cargo.toml', 'rust/.cargo/config.toml') }}
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
@@ -323,6 +319,7 @@ jobs:
     # Python<->Rust cross-implementation check
     name: browser peer bundle
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -368,6 +365,7 @@ jobs:
     # unmodified atproto-sensorthings package flattens an exported repo CAR.
     name: interop oracles
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -411,6 +409,7 @@ jobs:
     # requires it by that name.
     name: wireguard enforcement (rootless netns)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -474,7 +473,7 @@ jobs:
         # -p no:cacheprovider keeps root from writing into the checkout.
         run: |
           sudo -n true
-          sudo -n env "PATH=$PATH" .venv/bin/python -m pytest -p no:cacheprovider -v -rs \
+          sudo -n env "PATH=$PATH" "PYTEST_ADDOPTS=$PYTEST_ADDOPTS" .venv/bin/python -m pytest -p no:cacheprovider -v -rs \
             --junitxml="$RUNNER_TEMP/junit/wireguard-root.xml" \
             tests/test_wireguard_netns.py
       - name: Upload the test report (read by the all-tests-ran job)
@@ -642,6 +641,7 @@ jobs:
     # run even when a test job failed, so the report names what never ran
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

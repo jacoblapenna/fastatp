@@ -43,5 +43,5 @@ assert "site-packages" in pathlib.Path(fastatp.__file__).parts, fastatp.__file__
 print("  fastatp", fastatp.__version__, "from", pathlib.Path(fastatp._core.__file__).name)
 PY
     )
-    (cd "$WORK/repo" && "$env/bin/python" -m pytest -q -p no:cacheprovider --ignore tests/test_website.py)
+    (cd "$WORK/repo" && "$env/bin/python" -m pytest -p no:cacheprovider --ignore tests/test_website.py)
 done
