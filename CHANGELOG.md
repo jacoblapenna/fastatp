@@ -443,12 +443,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   source that keeps no health. A follow that
   ends, however it ends, reads closed, so a wait on it is woken. The Rust
   wait runs on any async runtime and adds no dependency.
-- The `bluesky_peer` example posts from a device: a peer of its own that
-  signs the post and pushes a proof, which the running peer checks and
-  publishes. It also replies, takes a post back, marks links, and publishes
-  the profile while it runs. `post.py`, which needed the peer stopped, is
-  gone.
-  `--private-devices` names them in a private repo on the same peer.
+- A Rust example, `bluesky_peer`, hosts a Bluesky account on a machine of
+  your own: a public peer, a private hub that names your devices, and a
+  device that posts. Its guide is `examples/bluesky_peer/README.md`.
 
 ### Fixed
 

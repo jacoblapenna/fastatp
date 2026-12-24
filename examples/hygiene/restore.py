@@ -31,14 +31,7 @@ from pathlib import Path
 from fastatp.exceptions import FastATPError
 from fastatp.identity import Identity
 
-PLAIN_FILES = (
-    "identity.json",
-    "chain.json",
-    "repo_head",
-    "blocks.sqlite",
-    "blobs.sqlite",
-    "devices.sqlite",
-)
+PLAIN_FILES = ("identity.json", "chain.json", "repo_head", "blocks.sqlite", "blobs.sqlite")
 
 
 async def main() -> None:
@@ -69,10 +62,6 @@ async def main() -> None:
         if (backup / name).exists():
             shutil.copy2(backup / name, state / name)
             print(f"restored {name}")
-        elif name == "devices.sqlite" and (state / name).exists():
-            # it tells of the posts of the repo that was here, not of this one
-            (state / name).unlink()
-            print(f"removed {name}: the backup has none")
     # stale WAL/SHM sidecars from a previous occupant would shadow the
     # restored databases; the snapshot is self-contained, so drop them
     for stale in (*state.glob("*.sqlite-wal"), *state.glob("*.sqlite-shm")):

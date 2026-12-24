@@ -8,7 +8,7 @@ The request is an unauthenticated POST of ``{"hostname": ...}``; the relay
 then crawls your peer's public repo(s) over the same unauthenticated sync
 surface. No account, no token, no secret exists in this exchange.
 
-Mind the limits (see README): a relay limits each new host. Never
+A relay limits each new host, and may block one that grows fast. Never
 point agent swarms at a public relay — internal repos stay gated and
 unannounced.
 

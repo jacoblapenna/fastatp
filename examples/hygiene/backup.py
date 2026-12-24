@@ -6,7 +6,8 @@ backup API, which folds the WAL into one consistent file per database. That
 fixes per-file corruption — and the repo's head and seq live in the same
 file as its blocks (``blocks.sqlite``), so one consistent copy of that file is
 the whole repo. The store garbage-collects on every commit, so the snapshot
-is only coherent when nothing is writing. **Stop the peer first.**
+is only coherent when nothing is writing. **Stop the peer first** — the same
+single-writer discipline as ``post.py``.
 
 No pen is ever copied: not ``signing.key``, and not ``rotation.key``, which
 should not exist on the box at all. A pen is never restored; a lost one is
@@ -35,8 +36,7 @@ import sys
 from pathlib import Path
 
 PLAIN_FILES = ("identity.json", "chain.json", "repo_head")  # repo_head: pre-0.3 dirs only
-# devices.sqlite: which device each post was written for (bluesky_peer)
-SQLITE_FILES = ("blocks.sqlite", "blobs.sqlite", "devices.sqlite")
+SQLITE_FILES = ("blocks.sqlite", "blobs.sqlite")
 
 
 def snapshot_sqlite(src: Path, dst: Path) -> None:

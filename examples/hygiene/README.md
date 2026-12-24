@@ -43,7 +43,6 @@ dead, and the chain refuses it.
 | `chain.json` | no | the rotation-signed DID-document chain | only on rotation |
 | `blocks.sqlite` | no | records + MST + commits, and the repo's head (SQLite, WAL) | every commit |
 | `blobs.sqlite` | no | blob bytes (SQLite, WAL) | every blob |
-| `devices.sqlite` | no | which device each post was written for (`bluesky_peer`, SQLite) | every post |
 
 Two files people forget, and why they matter:
 
@@ -72,8 +71,7 @@ nothing the rotation pen does not already give you.
 
 **Ordinary backups (rsync/NAS/whatever — the hot set):**
 
-- `identity.json`, `chain.json`, `blocks.sqlite`, `blobs.sqlite` and
-  `devices.sqlite`,
+- `identity.json`, `chain.json`, `blocks.sqlite` and `blobs.sqlite`,
   snapshotted **together** (`backup.py` below). None of them is a key.
 
 **The two assets beyond the state directory's own files:** the **domain registration** (for `did:web` the
@@ -93,8 +91,8 @@ Both stores open with `PRAGMA journal_mode=WAL`: recent writes live in
 `backup.py` uses SQLite's online backup API, which folds the WAL in and emits
 one consistent file per database. That fixes per-file torn copies — but
 a consistent snapshot (the store garbage-collects blocks unreachable from
-the current root on every commit) still requires that **nothing is writing during the snapshot**. So stop
-the peer, snapshot, restart.
+the current root on every commit) still requires that **nothing is writing during the snapshot**. Same
+single-writer discipline as `post.py`: stop the peer, snapshot, restart.
 
 ## Rotating, and the two recovery paths
 
