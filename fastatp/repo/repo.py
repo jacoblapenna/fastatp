@@ -437,7 +437,9 @@ class Repo:
         It raises, and sets nothing, when the repo already holds a type
         that is not listed, and :meth:`import_car` refuses a CAR that does.
         Called again it narrows further: a type has to be on every list. To
-        widen it, open the repo again with a longer one.
+        widen it, open the repo again with a longer one. Give it before you
+        write: while a write or an import is under way it raises, because
+        that one was checked without it.
 
         The list is this program's check on itself. It is not in the repo,
         nobody else can see it, and it does not stop another program that
@@ -445,6 +447,11 @@ class Repo:
         if isinstance(collections, str):
             raise TypeError(f"allow_only() takes a list of record types, not {collections!r}")
         allowed = self._allowed.narrowed(list(collections))
+        if self._write_lock.locked():
+            raise RepoError(
+                "a write to this repo is under way, and was checked without this list: "
+                "call allow_only() before writing"
+            )
         self._check_allowed(self._entries, allowed)
         self._allowed = allowed
 
@@ -931,6 +938,7 @@ class Repo:
         if newer_than is not None and commit.rev <= newer_than:
             raise StaleCheckpoint(f"checkpoint rev {commit.rev} is not newer than {newer_than}")
         async with self._write_lock:
+            self._check_allowed(entries, self._allowed)  # a list given while it waited
             # the head may have moved while this import waited for the lock: a
             # checkpoint that was newer than the head the caller saw must still
             # be newer than the head there is now, or it would roll it back
