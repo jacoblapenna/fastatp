@@ -13,6 +13,9 @@ authors.workspace = true
 [dev-dependencies]
 fastatp = { path = "../fastatp" }
 tokio = { version = "1", features = ["rt", "macros", "time"] }
+# puts a reader's tunnel address on its requests in `one_repo_per_reader`: the
+# version the `fastatp` crate builds
+axum = { version = "0.8", default-features = false }
 # a state directory that goes away with the test
 tempfile = "3"
 # stands in for a Postgres database in `own_storage`: the SQL shown is run.

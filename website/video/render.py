@@ -1,4 +1,4 @@
-"""Make the landing page's video from the animated SVG.
+"""Make the local CUD essay's video from the animated SVG.
 
     python website/video/render.py           writes crud-flipped.mp4 and crud-flipped.png
     python website/video/render.py --still 51 OUT.png     one frame, at that second
@@ -19,12 +19,14 @@ to git history, so render when a frame has changed, not for the fun of it.
 
 import asyncio
 import base64
+import contextlib
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import urllib.request
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -82,26 +84,30 @@ class Tab:
         return base64.b64decode(shot["data"])
 
 
-async def render(still: tuple[float, Path] | None, slides: bool = False) -> int:
-    chrome = next(
-        (c for c in ("google-chrome", "chromium", "chromium-browser") if shutil.which(c)), None
-    )
-    if chrome is None or (still is None and not slides and not shutil.which("ffmpeg")):
-        print("needs a Chrome or Chromium, and ffmpeg, on the path; nothing rendered")
-        return 1
+def chrome() -> str | None:
+    names = ("google-chrome", "chromium", "chromium-browser")
+    return next((name for name in names if shutil.which(name)), None)
+
+
+@contextlib.asynccontextmanager
+async def tab(html: str, width: int, height: int) -> AsyncIterator[Tab]:
+    """`html` open in a headless Chrome of its own, which closes afterwards."""
+    program = chrome()
+    if program is None:
+        raise RuntimeError("needs a Chrome or Chromium on the path")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
         page = Path(profile) / "frame.html"
-        page.write_text(f"<!doctype html><meta charset='utf-8'>{HOLD}{crud_flipped.build()}")
+        page.write_text(html)
         browser = subprocess.Popen(
             [
-                chrome,
+                program,
                 "--headless=new",
                 "--disable-gpu",
                 "--no-sandbox",
                 "--hide-scrollbars",
                 "--remote-debugging-port=0",
                 f"--user-data-dir={profile}",
-                f"--window-size={WIDTH},{HEIGHT}",
+                f"--window-size={width},{height}",
                 "about:blank",
             ],
             stdout=subprocess.DEVNULL,
@@ -114,73 +120,88 @@ async def render(still: tuple[float, Path] | None, slides: bool = False) -> int:
                     break
                 await asyncio.sleep(0.1)
             else:
-                print("Chrome did not start within a minute; nothing rendered")
-                return 1
+                raise SystemExit("Chrome did not start within a minute; nothing rendered")
             port = port_file.read_text().split()[0]
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=10) as response:
                 target = next(t for t in json.load(response) if t["type"] == "page")
             async with websockets.connect(target["webSocketDebuggerUrl"], max_size=None) as socket:
-                tab = Tab(socket)
-                await tab.call(
+                opened = Tab(socket)
+                await opened.call(
                     "Emulation.setDeviceMetricsOverride",
-                    width=WIDTH,
-                    height=HEIGHT,
+                    width=width,
+                    height=height,
                     deviceScaleFactor=1,
                     mobile=False,
                 )
-                await tab.call("Page.enable")
-                await tab.call("Page.navigate", url=page.as_uri())
+                await opened.call("Page.enable")
+                await opened.call("Page.navigate", url=page.as_uri())
                 await asyncio.sleep(1)
-                if still is not None:
-                    still[1].write_bytes(await tab.frame(still[0]))
-                    print(still[1])
-                    return 0
-                if slides:
-                    (HERE / "slides").mkdir(exist_ok=True)
-                    for name, second, side in SLIDES:
-                        out = HERE / "slides" / f"{name}.png"
-                        out.write_bytes(await tab.frame(second, side))
-                        print(out)
-                    return 0
-                poster = await tab.frame(POSTER)
-                video = HERE / "crud-flipped.mp4"
-                draft = video.with_suffix(
-                    ".part.mp4"
-                )  # the old video stays until this one is whole
-                encoder = subprocess.Popen(
-                    [
-                        "ffmpeg", "-y", "-loglevel", "error",
-                        "-f", "image2pipe", "-framerate", str(FPS), "-c:v", "png", "-i", "-",
-                        "-c:v", "libx264", "-preset", "slow", "-crf", "24",
-                        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                        str(draft),
-                    ],
-                    stdin=subprocess.PIPE,
-                )  # fmt: skip
-                assert encoder.stdin is not None
-                frames = int(crud_flipped.LENGTH * FPS)
-                try:
-                    for n in range(frames):
-                        encoder.stdin.write(await tab.frame(n / FPS))
-                        if n % 150 == 0:
-                            print(f"frame {n} of {frames}", flush=True)
-                    encoder.stdin.close()
-                except BaseException:  # a frame or the pipe failed, or the run was interrupted
-                    encoder.kill()
-                    encoder.wait()
-                    draft.unlink(missing_ok=True)
-                    raise
-                if encoder.wait() != 0:
-                    draft.unlink(missing_ok=True)
-                    print("ffmpeg failed; the video and its still are as they were")
-                    return 1
-                draft.replace(video)
-                (HERE / "crud-flipped.png").write_bytes(poster)
-                print(video, f"{video.stat().st_size / 1e6:.1f} MB")
-                return 0
+                yield opened
         finally:
             browser.terminate()
             browser.wait()
+
+
+async def encode(frames: AsyncIterator[bytes], video: Path, codec: str, crf: int) -> None:
+    """The `codec` pictures in `frames` as one MP4. The old video stays until
+    the new one is whole."""
+    draft = video.with_suffix(".part.mp4")
+    encoder = subprocess.Popen(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "image2pipe", "-framerate", str(FPS), "-c:v", codec, "-i", "-",
+            "-c:v", "libx264", "-preset", "slow", "-crf", str(crf),
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            str(draft),
+        ],
+        stdin=subprocess.PIPE,
+    )  # fmt: skip
+    assert encoder.stdin is not None
+    try:
+        async for frame in frames:
+            encoder.stdin.write(frame)
+        encoder.stdin.close()
+    except BaseException:  # a frame or the pipe failed, or the run was interrupted
+        encoder.kill()
+        encoder.wait()
+        draft.unlink(missing_ok=True)
+        raise
+    if encoder.wait() != 0:
+        draft.unlink(missing_ok=True)
+        raise SystemExit("ffmpeg failed; the video and its still are as they were")
+    draft.replace(video)
+    print(video, f"{video.stat().st_size / 1e6:.1f} MB")
+
+
+async def render(still: tuple[float, Path] | None, slides: bool = False) -> int:
+    if chrome() is None or (still is None and not slides and not shutil.which("ffmpeg")):
+        print("needs a Chrome or Chromium, and ffmpeg, on the path; nothing rendered")
+        return 1
+    html = f"<!doctype html><meta charset='utf-8'>{HOLD}{crud_flipped.build()}"
+    async with tab(html, WIDTH, HEIGHT) as page:
+        if still is not None:
+            still[1].write_bytes(await page.frame(still[0]))
+            print(still[1])
+            return 0
+        if slides:
+            (HERE / "slides").mkdir(exist_ok=True)
+            for name, second, side in SLIDES:
+                out = HERE / "slides" / f"{name}.png"
+                out.write_bytes(await page.frame(second, side))
+                print(out)
+            return 0
+        poster = await page.frame(POSTER)
+        count = int(crud_flipped.LENGTH * FPS)
+
+        async def frames() -> AsyncIterator[bytes]:
+            for n in range(count):
+                yield await page.frame(n / FPS)
+                if n % 150 == 0:
+                    print(f"frame {n} of {count}", flush=True)
+
+        await encode(frames(), HERE / "crud-flipped.mp4", "png", 24)
+        (HERE / "crud-flipped.png").write_bytes(poster)
+    return 0
 
 
 def main(argv: list[str]) -> int:

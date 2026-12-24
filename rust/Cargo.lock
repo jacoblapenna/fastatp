@@ -602,6 +602,7 @@ dependencies = [
 name = "fastatp-docs"
 version = "0.6.0-dev.0"
 dependencies = [
+ "axum",
  "fastatp",
  "rusqlite",
  "tempfile",
