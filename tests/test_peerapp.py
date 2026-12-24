@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 import uvicorn
+from websockets.exceptions import InvalidURI
 
 from fastatp import (
     DIDServer,
@@ -1485,7 +1486,11 @@ async def test_unfollowing_ends_the_wait_for_a_producer() -> None:
     did = crypto.encode_did_key(crypto.generate_keypair().public_key())
     app = await _solo_app()
     try:
-        await app.follow(did, served_at=f"http://127.0.0.1:{port}", keep_trying=True)
+        source = WebSocketFrameSource(f"ws://127.0.0.1:{port}", keep_trying=True)
+        await app.follow(did, source=source)
+        async with asyncio.timeout(5):
+            while source._attempt == 0:  # until it is waiting to try again
+                await asyncio.sleep(0)
         async with asyncio.timeout(0.5):  # less than the wait before a try
             await app.unfollow(did)
         assert app.follow_health(did) is None
@@ -1498,13 +1503,20 @@ async def test_an_address_that_cannot_be_used_is_refused() -> None:
     did = crypto.encode_did_key(crypto.generate_keypair().public_key())
     app = await _solo_app()
     try:
-        for bad in ("alice.example", "http://alice.example/a/path", ""):
+        for bad in ("alice.example", "http://alice.example/a/path", "http://a.example:99999", ""):
             with pytest.raises(ValueError, match="not an origin"):
                 await app.follow(did, served_at=bad, keep_trying=True)
         with pytest.raises(ValueError, match="one of"):
             await app.follow(did, served_at="http://a.example", firehose_url="ws://a.example")
         source = WebSocketFrameSource("ws://a.example")
+        with pytest.raises(ValueError, match="one of"):
+            await app.follow(did, source=source, firehose_url="ws://a.example")
         with pytest.raises(ValueError, match="keeps trying"):
             await app.follow(did, source=source, keep_trying=True)
+        # no wait makes a malformed address a good one
+        for bad in ("nonsense", "http://a.example/x", "ws://a.example:99999/x"):
+            with pytest.raises((InvalidURI, ValueError)):
+                await app.follow(did, firehose_url=bad, keep_trying=True)
+        assert app.follow_health(did) is None
     finally:
         await app.aclose()

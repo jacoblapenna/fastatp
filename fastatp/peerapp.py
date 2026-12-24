@@ -342,7 +342,8 @@ class WebSocketFrameSource(FrameSource):
 
     With ``keep_trying`` a producer that is not there yet is waited for: a
     first connection that fails is logged and tried again as a lost one is,
-    where ``open`` would raise. The follow is on the books meanwhile, its
+    where ``open`` would raise. An address that is malformed raises either
+    way. The follow is on the books meanwhile, its
     :attr:`health` reads ``"lost"`` with the reason, and it fetches the repo
     once it is connected, so nothing written before then is missed.
     """
@@ -457,8 +458,11 @@ class WebSocketFrameSource(FrameSource):
         self._ws = await websockets.connect(url, sock=sock, max_size=self.max_size)
 
     async def open(self) -> None:
+        from websockets.uri import parse_uri
+
         self._closed = False
         self._attempt = 0
+        parse_uri(self.url)  # no wait makes a malformed address a good one
         try:
             await self._connect()
         except Exception as e:
@@ -1758,9 +1762,9 @@ class PeerApp:
         False when one was already running, or when another follow of the
         same producer got there while this one opened. A close that got
         there raises."""
+        if sum(given is not None for given in (served_at, firehose_url, source)) > 1:
+            raise ValueError("give one of served_at=, firehose_url= and source=")
         if served_at is not None:
-            if source is not None or firehose_url is not None:
-                raise ValueError("give one of served_at=, firehose_url= and source=")
             firehose_url = _core.resolve_firehose_at(served_at, producer_did)
             if firehose_url is None:
                 raise ValueError(
