@@ -1,10 +1,14 @@
 """Repo semantics: signed commits, CAR round-trip, present-state GC,
 and steady-state size under sustained FIFO churn."""
 
+import asyncio
+
 import pytest
 
 from fastatp import crypto, dagcbor
-from fastatp.exceptions import RepoError, StaleCheckpoint
+from fastatp.authz.capability import Capability
+from fastatp.exceptions import RecordTypeNotAllowed, RepoError, StaleCheckpoint
+from fastatp.identity import Identity
 from fastatp.lex.types import Datetime
 from fastatp.lexicon import Lexicon
 from fastatp.repo.car import encode_car
@@ -405,3 +409,104 @@ async def test_import_car_newer_than_refuses_a_replayed_or_older_checkpoint():
     assert (host.commit_cid, host.rev) == before
     assert host.get_record("com.example.note", "n-2") is not None
     assert issubclass(StaleCheckpoint, RepoError)
+
+
+PLAIN = {"$type": "com.things.note", "text": "hi"}
+
+
+async def test_a_limited_repo_takes_only_its_record_types(repo):
+    r = repo
+    r.allow_only(["com.things.*"])
+    await r.put_record("com.things.note", "a", PLAIN)
+    head = r.commit_cid
+    with pytest.raises(RecordTypeNotAllowed, match=r"com\.other\.note") as refused:
+        await r.apply_writes(
+            [
+                WriteOp("create", "com.things.note", "b", PLAIN),
+                WriteOp("create", "com.other.note", "b", PLAIN),
+            ]
+        )
+    assert refused.value.collection == "com.other.note"
+    # nothing of the batch was committed
+    assert r.commit_cid == head and r.get_record("com.things.note", "b") is None
+    # it can still be shared, and stop being shared
+    did = "did:web:bob.example"
+    await r.put_record(Capability.nsid, "g", Capability(subject=did))
+    with pytest.raises(RecordTypeNotAllowed):
+        await r.put_record("com.fastatp.auth.delegation", "d", PLAIN)
+
+
+async def test_a_list_is_refused_when_the_repo_already_holds_something_else(repo):
+    r = repo
+    await r.put_record("com.things.note", "a", PLAIN)
+    await r.put_record("com.old.note", "a", PLAIN)
+    with pytest.raises(RecordTypeNotAllowed, match=r"com\.old\.note"):
+        r.allow_only(["com.things.*"])
+    await r.put_record("com.old.note", "b", PLAIN)  # nothing was set
+    r.allow_only(["com.things.*", "com.old.note"])
+    # called again it narrows, so what the second list leaves out has to go first
+    with pytest.raises(RecordTypeNotAllowed):
+        r.allow_only(["com.things.note", "com.new.note"])
+    for rkey in ("a", "b"):
+        await r.delete_record("com.old.note", rkey)
+    r.allow_only(["com.things.note", "com.new.note"])
+    for collection in ("com.old.note", "com.new.note"):  # each is on one list only
+        with pytest.raises(RecordTypeNotAllowed):
+            await r.put_record(collection, "c", PLAIN)
+
+
+async def test_a_list_is_not_given_while_a_write_it_would_refuse_is_being_signed(repo):
+    r = repo
+    signing, signed = asyncio.Event(), asyncio.Event()
+
+    class Slow(crypto.SoftwareSigner):
+        async def sign(self, message: bytes) -> bytes:
+            signing.set()
+            await signed.wait()
+            return await super().sign(message)
+
+    r.signer = Slow(crypto.generate_keypair("k256"))
+    write = asyncio.create_task(r.put_record("com.other.note", "a", PLAIN))
+    await signing.wait()
+    with pytest.raises(RepoError, match="under way"):
+        r.allow_only(["com.things.*"])
+    signed.set()
+    await write
+    # and now it says what it finds there
+    with pytest.raises(RecordTypeNotAllowed):
+        r.allow_only(["com.things.*"])
+
+
+async def test_a_list_that_is_no_list_of_record_types_is_refused(repo):
+    r = repo
+    with pytest.raises(TypeError):
+        r.allow_only("com.things.note")
+    for bad in ("com.things", "com.th*.note", ""):
+        with pytest.raises(ValueError):
+            r.allow_only(["com.things.note", bad])
+    await r.put_record("com.other.note", "a", PLAIN)  # still open to anything
+
+
+async def test_a_limited_repo_refuses_a_car_with_something_else():
+    key = crypto.generate_keypair("k256")
+    did = crypto.encode_did_key(key.public_key())
+    source = await Repo.create(did, key)
+    await source.put_record("com.things.note", "a", PLAIN)
+    fits = source.export_car()
+    await source.put_record("com.other.note", "a", PLAIN)
+    limited = await Repo.create(did, key)
+    limited.allow_only(["com.things.*"])
+    await limited.import_car(fits)
+    head, blocks = limited.commit_cid, len(list(limited.store.cids()))
+    with pytest.raises(RecordTypeNotAllowed):
+        await limited.import_car(source.export_car())
+    assert (limited.commit_cid, len(list(limited.store.cids()))) == (head, blocks)
+
+
+async def test_an_identitys_server_is_held_to_its_repos_list():
+    me = await Identity.bootstrap()
+    me.repo.allow_only(["com.things.*"])
+    server = me.create_server()
+    await server.put_record("com.things.note", "a", PLAIN)
+    with pytest.raises(RecordTypeNotAllowed):
+        await server.put_record("com.other.note", "a", PLAIN)

@@ -209,6 +209,7 @@ Python to Rust.
 | `Repo(storage=)` | `repo::Repo::open` |  |
 | `Repo.add_blob` | `repo::Repo::add_blob` |  |
 | `Repo.advance_seq` | `repo::Repo::advance_seq` |  |
+| `Repo.allow_only` | `repo::Repo::allow_only` | What it refuses is `RecordTypeNotAllowed` in Python and `repo::RepoError::NotAllowed` in Rust. |
 | `Repo.apply_writes` | `repo::Repo::apply_writes` |  |
 | `Repo.blob_info` | `repo::Repo::blob_info` |  |
 | `Repo.blob_refs` | `repo::Repo::blob_refs` |  |

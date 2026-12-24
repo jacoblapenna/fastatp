@@ -7,6 +7,7 @@
 
 use pyo3::prelude::*;
 
+mod allowed;
 mod authz;
 mod car;
 mod cid;
@@ -169,6 +170,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         sync::sync_verify_commit_inversion,
         module
     )?)?;
+    module.add_class::<allowed::Allowed>()?;
     module.add_function(wrap_pyfunction!(sync::sync_check_ops, module)?)?;
     module.add_function(wrap_pyfunction!(sync::sync_check_record, module)?)?;
     module.add_function(wrap_pyfunction!(sync::sync_check_blocks, module)?)?;

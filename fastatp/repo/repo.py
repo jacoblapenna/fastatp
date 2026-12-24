@@ -53,7 +53,7 @@ walkable history chain. Retention is a per-collection application policy
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Union
@@ -66,6 +66,7 @@ from fastatp.exceptions import (
     DataModelError,
     FastATPError,
     HeadMoved,
+    RecordTypeNotAllowed,
     RepoError,
     StaleCheckpoint,
 )
@@ -211,6 +212,7 @@ class Repo:
         self._root: CID | None = None
         self._mst_nodes: set[CID] = set()
         self._on_commit = on_commit
+        self._allowed = _core.Allowed()  # everything, until allow_only()
         # one head, one writer at a time: a commit awaits its signer, and two
         # coroutines on this object must not build on the same snapshot
         self._write_lock = asyncio.Lock()
@@ -411,6 +413,54 @@ class Repo:
             raise RepoError(f"record block {cid} missing from store")
         return datamodel.to_json(dagcbor.decode(data))
 
+    # --- what goes in it ------------------------------------------------------
+
+    def allow_only(self, collections: Iterable[str]) -> None:
+        """Let only records of these types into this repo from now on.
+
+        A repo kept for one reader should not take a record meant for
+        another. Say what belongs in it, each time you open it, and a write
+        of anything else raises :class:`RecordTypeNotAllowed` with nothing
+        committed::
+
+            repo = await Repo.open(did, pen, storage=storage)
+            repo.allow_only(["com.example.shared.*", Invoice.nsid])
+
+        Each entry is a record type or a pattern of one. A ``*`` at the end
+        is everything below, so ``com.example.*`` takes
+        ``com.example.a.note`` too; a ``*`` anywhere else is exactly one
+        part. Capabilities and revocations are always let in, so a limited
+        repo can still be shared and unshared. Everything else is only what
+        you list: a delegation, or the lexicons and offers an app
+        publishes, need their types on it. Deleting is always allowed.
+
+        It raises, and sets nothing, when the repo already holds a type
+        that is not listed, and :meth:`import_car` refuses a CAR that does.
+        Called again it narrows further: a type has to be on every list. To
+        widen it, open the repo again with a longer one. Give it before you
+        write: while a write or an import is under way it raises, because
+        that one was checked without it.
+
+        The list is this program's check on itself. It is not in the repo,
+        nobody else can see it, and it does not stop another program that
+        holds the same key."""
+        if isinstance(collections, str):
+            raise TypeError(f"allow_only() takes a list of record types, not {collections!r}")
+        allowed = self._allowed.narrowed(list(collections))
+        if self._write_lock.locked():
+            raise RepoError(
+                "a write to this repo is under way, and was checked without this list: "
+                "call allow_only() before writing"
+            )
+        self._check_allowed(self._entries, allowed)
+        self._allowed = allowed
+
+    @staticmethod
+    def _check_allowed(entries: Iterable[str], allowed: _core.Allowed) -> None:
+        refused = allowed.refuses(sorted(entries))
+        if refused is not None:
+            raise RecordTypeNotAllowed(refused)
+
     # --- writes -------------------------------------------------------------
 
     async def put_record(
@@ -545,6 +595,8 @@ class Repo:
                 validate_mst_key(write.path)
             else:
                 validate_record_path(write.path)
+                if not self._allowed.takes(write.collection):
+                    raise RecordTypeNotAllowed(write.collection)
             if write.action in ("create", "update") and write.record is None:
                 raise RepoError(f"{write.action} requires a record")
             if write.action == "create":
@@ -882,9 +934,11 @@ class Repo:
         if commit.did != self.did:
             raise RepoError(f"CAR is for {commit.did}, not {self.did}")
         _check_rev(commit.rev)  # refused here, before any state changes
+        self._check_allowed(entries, self._allowed)
         if newer_than is not None and commit.rev <= newer_than:
             raise StaleCheckpoint(f"checkpoint rev {commit.rev} is not newer than {newer_than}")
         async with self._write_lock:
+            self._check_allowed(entries, self._allowed)  # a list given while it waited
             # the head may have moved while this import waited for the lock: a
             # checkpoint that was newer than the head the caller saw must still
             # be newer than the head there is now, or it would roll it back
