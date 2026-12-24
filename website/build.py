@@ -917,8 +917,10 @@ def is_essay(page: Page) -> bool:
     return page.url.startswith("/essays/") and page.url != "/essays/"
 
 
-def card_html(title: str, line: str) -> str:
+def card_html(title: str, line: str, lead: str = "") -> str:
+    """A card's page: its title, a sentence under it if there is one, and a last line."""
     lockup = (ROOT / "brand/lockup-dark.svg").read_text()
+    under = f'<p class="lead">{html.escape(lead)}</p>' if lead else ""
     w, h = CARD_SIZE
     return f"""<!doctype html><html data-theme="dark"><head><meta charset="utf-8"><style>
 {(BRAND_SRC / "tokens.css").read_text()}
@@ -926,12 +928,15 @@ html, body {{ margin: 0; width: {w}px; height: {h}px; overflow: hidden; }}
 body {{ background: var(--color-bg); color: var(--color-text); font-family: var(--font-sans);
   box-sizing: border-box; padding: 64px 80px; display: flex; flex-direction: column; }}
 .lockup svg {{ width: 300px; height: auto; display: block; }}
-h1 {{ font-size: 64px; line-height: 1.15; font-weight: 700; margin: auto 0;
+main {{ margin: auto 0; }}
+h1 {{ font-size: {80 if lead else 64}px; line-height: 1.15; font-weight: 700; margin: 0;
+  text-wrap: balance;
   display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }}
 p {{ font-size: 30px; margin: 0; color: var(--color-text-muted); }}
+.lead {{ font-size: 32px; line-height: 1.4; margin-top: 28px; color: var(--color-text); }}
 </style></head><body>
 <div class="lockup">{lockup}</div>
-<h1>{html.escape(title)}</h1>
+<main><h1>{html.escape(title)}</h1>{under}</main>
 <p>{html.escape(line)}</p>
 </body></html>"""
 
@@ -944,7 +949,7 @@ def cards(out: Path, pages: list[Page], required: bool) -> None:
             raise BuildError("no headless Chrome to draw the share cards: install Chrome")
         return
     essays = [p for p in pages if is_essay(p)]
-    wanted = {SITE_CARD: card_html(TAGLINE, "fastatp.com")}
+    wanted = {SITE_CARD: card_html(SLOGAN, "fastatp.com", LEAD)}
     for p in essays:
         p.card = f"/cards/{p.url.strip('/').split('/')[-1]}.png"
         wanted[p.card] = card_html(p.title, "An essay · fastatp.com")
@@ -982,7 +987,14 @@ def cards(out: Path, pages: list[Page], required: bool) -> None:
         p.card = p.card or SITE_CARD
 
 
+# What the page's title says, for a search engine: the words people look for.
 TAGLINE = "Signed AT Protocol (atproto) records for Rust and Python peers"
+# What a shared link says, for a person: the landing page's own opening.
+SLOGAN = "Secrets were made to be kept."
+LEAD = (
+    "A Python and Rust library that turns anything into an atproto peer. "
+    "Declarative privacy, with no login."
+)
 
 
 def page_title(page: Page) -> str:
@@ -1036,11 +1048,14 @@ def header(url: str) -> str:
 def share_meta(page: Page) -> str:
     """What a link to the page shows when it is shared: title, description, card."""
     esc = html.escape
+    title, description = page_title(page), page.description
+    if page.url == "/":
+        title, description = f"FastATP: {SLOGAN}", LEAD
     return (
         f'<meta property="og:type" content="{"article" if is_essay(page) else "website"}">\n'
         '<meta property="og:site_name" content="FastATP">\n'
-        f'<meta property="og:title" content="{esc(page_title(page))}">\n'
-        f'<meta property="og:description" content="{esc(page.description)}">\n'
+        f'<meta property="og:title" content="{esc(title)}">\n'
+        f'<meta property="og:description" content="{esc(description)}">\n'
         f'<meta property="og:url" content="{SITE}{page.url}">\n' + card_meta(page)
     )
 
@@ -1049,7 +1064,10 @@ def card_meta(page: Page) -> str:
     if not page.card:
         return '<meta name="twitter:card" content="summary">\n'
     w, h = CARD_SIZE
-    alt = html.escape(f"{page.title}, on fastatp.com", quote=True)
+    says = (
+        f"FastATP: {SLOGAN} {LEAD}" if page.card == SITE_CARD else f"{page.title}, on fastatp.com"
+    )
+    alt = html.escape(says, quote=True)
     return (
         f'<meta property="og:image" content="{SITE}{page.card}">\n'
         f'<meta property="og:image:width" content="{w}">\n'
