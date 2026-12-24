@@ -23,6 +23,9 @@ uv run python website/build.py --serve   # and serves it on :8000
   `header.css` is the header every page has, and `site.css` is the
   reading column. The light theme follows the reader's
   system, with no JavaScript.
+- Code is coloured when the site is built (`in_colour`, with Pygments), so
+  no page needs a script for it. `site.css` gives Pygments' class names the
+  brand's `code-` tokens. A language Pygments does not know stays plain.
 - The header has five tabs (`NAV` in `build.py`). Docs is a tab and a
   menu: the tab goes to `/docs/`, a page the build writes that lists
   every doc, and the pages in `DOCS` open under it on hover or keyboard

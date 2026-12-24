@@ -104,6 +104,12 @@ def contrast_failures() -> list[str]:
                 got = contrast(t[ink], t[ground])
                 if got < need:
                     found.append(f"{theme}: {ink} on {ground} is {got:.2f}, needs {need}")
+        for ink in (name for name in t if name.startswith("code-")):
+            if ink in ("code-bg", "code-border"):
+                continue
+            got = contrast(t[ink], t["code-bg"])
+            if got < 4.5:
+                found.append(f"{theme}: {ink} on code-bg is {got:.2f}, needs 4.5")
         on = contrast(t["on-primary"], t["primary"])
         if on < 4.5:
             found.append(f"{theme}: on-primary on primary is {on:.2f}, needs 4.5")

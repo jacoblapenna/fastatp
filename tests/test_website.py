@@ -1,5 +1,6 @@
 """fastatp.com builds from the repo's own markdown, and a link that leads nowhere stops it."""
 
+import html
 import importlib.util
 import json
 import re
@@ -684,3 +685,28 @@ def test_the_agents_page_is_linked_from_the_front_and_the_tutorials(
         assert 'href="/atproto-agents/"' in (out / page).read_text(), page
     agents = (out / "atproto-agents/index.html").read_text()
     assert "<title>Build atproto agents that sign their own records" in agents
+
+
+CODE = (
+    '```python\n\nif a < b and c:\n    say("<&>")  # hi\n\n```\n\n'
+    "```rust\nlet v: Vec<u8> = f(&'a');\n```\n\n"
+    "```rust,no_run\nfn main() {}\n```\n\n"
+    "```no-such-language\nif a < b\n```\n\n"
+    "```\nif a < b\n```\n"
+)
+
+
+def test_code_is_coloured_and_says_what_it_said(tmp_path: Path) -> None:
+    site = _site()
+    page = site.Page("/x/", "", "", CODE, src="website/pages/x.md")
+    site.render(page, {page.src: page.url}, tmp_path)
+    blocks = re.findall(r"<pre[^>]*><code[^>]*>(.*?)</code></pre>", page.body, re.S)
+    said = [html.unescape(re.sub(r"</?span[^>]*>", "", block)) for block in blocks]
+    # every character, blank lines at either end included
+    assert said == re.findall(r"```[^\n]*\n(.*?)```", CODE, re.S)
+    assert '<span class="k">if</span>' in blocks[0]
+    assert '<span class="k">fn</span>' in blocks[2]
+    assert ["<span" in block for block in blocks] == [True, True, True, False, False]
+    # the two languages, coloured, are still a pair of tabs
+    assert page.body.count('class="langs-pair"') == 1
+    assert '<pre class="rust"><code class="language-rust"><span' in page.body
