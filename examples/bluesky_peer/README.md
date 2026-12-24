@@ -17,9 +17,11 @@ Three peers, each with its own key and its own small repo:
 - **The public peer**, on the box, is your account. Its repo is the one Bluesky
   reads.
 - **The hub**, on the box too, is a private peer. Its repo names your devices,
-  signed with the hub's own key. That key cannot post.
+  signed with the hub's own key. The public peer
+  takes no post from that key.
 - **A device**, such as your laptop, is a private peer as well, on a machine of its
-  own. It is where you write. Its key is made there and never leaves it.
+  own. It is where you write. Its key is made there, and nothing
+  here ever sends it anywhere.
 
 It is called a hub because more devices can join it. You can post from your laptop,
 your smartphone, and whatever else you delegate to, all to the one account.
@@ -176,8 +178,8 @@ bluesky_peer post --state ~/bluesky/laptop "Hello from my own machine"
 When it says `posted`, the post is in your public repo.
 
 To add another device, run `init` on it, and start the hub again with one more
-`--device` beside the first, such as `--device desktop=did:key:THE-DESKTOP`. Leave a
-device out and it can no longer post. Neither shows in the public repo. This example
+`--device` beside the first, such as `--device desktop=did:key:THE-DESKTOP`. Name every
+device each time: one you leave out can no longer post. Neither shows in the public repo. This example
 is a command line and has no phone app: a phone needs an app that does what `post`
 does, with a key of its own.
 
@@ -215,13 +217,18 @@ systemctl --user enable --now bluesky-hub bluesky-public
 journalctl --user -u bluesky-public -n 20    # what it says
 ```
 
+To add or remove a device from now on, change the `--device`s in
+`bluesky-hub.service`, then run `systemctl --user daemon-reload` and
+`systemctl --user restart bluesky-hub`.
+
 ### 9. Back it up (BOX)
 
-Back up `~/bluesky/public`, unless you do not mind losing your old posts. With any
-backup, even today's, and the rotation key, you can always get the account back on
-a new box. [hygiene](../hygiene/README.md) has the scripts, which are Python and
+Back up `~/bluesky/public`, unless you do not mind losing your old posts. With a
+backup, even today's, and your rotation key, you can always get the account back on
+a new box. Changing the signing key uses up the rotation key and gives you the next
+one, so store that and make a new backup then. [hygiene](../hygiene/README.md) has the scripts, which are Python and
 read the same folder: a backup without the key in it, recovering, and changing the
-key.
+key. A plain copy of the folder has the signing key in it.
 
 **Never put an old copy back while the newer one still exists.** The relay is ahead
 of the old copy, and it drops a host whose posts go backwards. And never run two

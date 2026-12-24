@@ -21,8 +21,8 @@
 //! record, with the device's signature. The hub checks it and passes the same
 //! bytes on. The public peer checks it again, and that its own repo vouches
 //! for the hub and the hub's repo for the device. Then it writes the same
-//! record into the public repo, signed with the account's key, which never
-//! leaves that machine.
+//! record into the public repo, signed with the account's key, which is
+//! never sent anywhere.
 //!
 //! This is enough to get a post up and no more. It does not delete, reply,
 //! mark links, or hear what others say.
@@ -70,7 +70,16 @@ struct Post {
     created_at: String,
 }
 
-const PROFILE: &str = "app.bsky.actor.profile";
+/// The account's profile, under the key `self`.
+#[derive(Lexicon)]
+#[lexicon(nsid = "app.bsky.actor.profile")]
+struct Profile {
+    #[lexicon(rename = "displayName", max_length = 640, max_graphemes = 64)]
+    name: String,
+    #[lexicon(rename = "description", max_length = 2560, max_graphemes = 256)]
+    bio: String,
+}
+
 /// Who may message the account.
 const MESSAGES: &str = "chat.bsky.actor.declaration";
 
@@ -115,7 +124,7 @@ async fn serve(
     let domain = domain.to_owned();
     // all this repo is for: a record of another type is refused before it is signed
     me.repo_mut()
-        .allow_only([Post::NSID, PROFILE, MESSAGES, DELEGATION_COLLECTION])?;
+        .allow_only([Post::NSID, Profile::NSID, MESSAGES, DELEGATION_COLLECTION])?;
 
     // the files that say who this is: the handle, the key, and where the repo is
     let document = me
@@ -218,10 +227,15 @@ impl Asks {
 /// that says nobody may message the account: Bluesky's messages are read by
 /// logging in, and there is nothing here to log in to.
 async fn show_profile(app: &PeerApp, name: &str, bio: &str) -> Fallible<()> {
+    // one Bluesky would not take is refused here, before anything is written
+    let profile = Profile {
+        name: name.to_owned(),
+        bio: bio.to_owned(),
+    }
+    .to_value()?;
     let own = app.server().primary();
-    let held = own.repo().await.get_record(PROFILE, "self")?;
-    let says = |field| held.as_ref()?.get(field)?.as_str();
-    if says("displayName") == Some(name) && says("description") == Some(bio) {
+    let held = own.repo().await.get_record(Profile::NSID, "self")?;
+    if held.as_ref() == Some(&profile) {
         return Ok(());
     }
     let quiet = Value::map(vec![
@@ -229,12 +243,7 @@ async fn show_profile(app: &PeerApp, name: &str, bio: &str) -> Fallible<()> {
         ("allowIncoming", Value::from("none")),
     ]);
     app.emit(MESSAGES, "self", quiet).await?;
-    let profile = Value::map(vec![
-        ("$type", Value::from(PROFILE)),
-        ("displayName", Value::from(name)),
-        ("description", Value::from(bio)),
-    ]);
-    app.emit(PROFILE, "self", profile).await?;
+    app.emit(Profile::NSID, "self", profile).await?;
     println!("the profile is published");
     Ok(())
 }
@@ -675,7 +684,7 @@ mod tests {
             seen.record.get("text").unwrap().as_str(),
             Some("hello, world")
         );
-        let profile = read(PROFILE, "self".into()).await;
+        let profile = read(Profile::NSID, "self".into()).await;
         assert_eq!(
             profile.record.get("displayName").unwrap().as_str(),
             Some("Alice")
@@ -733,13 +742,13 @@ mod tests {
             ("text", Value::from("x".repeat(301).as_str())),
             ("createdAt", Value::from(now().as_str())),
         ]);
-        let profile = Value::map(vec![("$type", Value::from(PROFILE))]);
+        let profile = Value::map(vec![("$type", Value::from(Profile::NSID))]);
         for (who, collection, rkey, record) in [
             ("laptop", Post::NSID, generate_tid(), labelled),
             ("laptop", Post::NSID, generate_tid(), long),
             ("laptop", Post::NSID, generate_tid(), a_post(" ")),
             ("laptop", Post::NSID, "not-a-tid".into(), a_post("hi")),
-            ("laptop", PROFILE, "self".into(), profile),
+            ("laptop", Profile::NSID, "self".into(), profile),
             ("stranger", Post::NSID, generate_tid(), a_post("let me in")),
         ] {
             let proof = up.signed(who, collection, &rkey, record).await;
@@ -788,6 +797,21 @@ mod tests {
             .await
             .unwrap();
         assert!(laptop.repo().list_records(Post::NSID).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_profile_too_long_for_bluesky_changes_nothing() {
+        let up = Up::new().await;
+        for (name, bio) in [
+            ("x".repeat(65), String::new()),
+            ("A".into(), "x".repeat(257)),
+        ] {
+            assert!(show_profile(&up.public.app, &name, &bio).await.is_err());
+        }
+        let own = up.public.app.server().primary();
+        let held = own.repo().await.get_record(Profile::NSID, "self");
+        let name = held.unwrap().unwrap();
+        assert_eq!(name.get("displayName").unwrap().as_str(), Some("Alice"));
     }
 
     #[test]
