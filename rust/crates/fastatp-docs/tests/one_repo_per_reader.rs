@@ -1,5 +1,5 @@
 //! docs/SHARING.md: alice shows bob one thing and its doctor another, from a
-//! repo for each, and both come through a restart.
+//! repo for each, and alice's repo for bob comes through a restart.
 
 mod common;
 
@@ -20,7 +20,7 @@ use fastatp::lexicon::Lexicon;
 use fastatp::repo::Repo;
 use fastatp::resolver::KeyResolver;
 use fastatp::server::{Hosting, PeerServer, RepoHandle, Serving};
-use fastatp::source::WebSocketSource;
+use fastatp::source::{Health, WebSocketSource};
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -181,11 +181,22 @@ async fn each_reader_gets_its_own_repo_and_no_other() -> Fallible<()> {
     assert!(bob.speaks_for(garden.did(), &alice).await);
     assert!(!bob.speaks_for(health.did(), &alice).await);
     // neither reader gets the other's repo
-    let source = WebSocketSource::at(&for_bob.url(), health.did())?;
-    let _ = bob.follow(health.did(), source).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    if let Some(copy) = bob.mirror(health.did()).await {
-        assert!(copy.entries().is_empty());
+    for (reader, other, at) in [
+        (&bob, health.did(), &for_bob),
+        (&doctor, garden.did(), &for_doctor),
+    ] {
+        let source = WebSocketSource::at(&at.url(), other)?;
+        reader.follow(other, source).await?;
+        common::until("the refusal", || {
+            matches!(
+                reader.follow_health(other),
+                None | Some(Health::Lost { .. })
+            )
+        })
+        .await;
+        if let Some(copy) = reader.mirror(other).await {
+            assert!(copy.entries().is_empty());
+        }
     }
 
     // a record meant for the doctor does not land in bob's repo by mistake

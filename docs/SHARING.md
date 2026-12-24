@@ -202,12 +202,13 @@ A record that two audiences need is written to both repos.
 
 ## Asking, and speaking for someone
 
-A grant only lets someone read. Two other things people reach for a grant to
+A grant lets someone read a private repo, and that is all. A public repo needs
+none: anyone can read it. Two other things people reach for a grant to
 say have their own place:
 
 | You want to say | Write |
 | --- | --- |
-| Bob may read this | A grant, in the repo bob reads |
+| Bob may read this private repo | A grant, in that repo |
 | This device speaks for me | A delegation |
 | Bob may ask me to open the gate | A record type of your own, and a check in your handler |
 

@@ -1,5 +1,5 @@
 """docs/SHARING.md: alice shows bob one thing and its doctor another, from a
-repo for each, and both come through a restart."""
+repo for each, and alice's repo for bob comes through a restart."""
 
 import asyncio
 import contextlib
@@ -140,9 +140,13 @@ async def main(state: Path) -> None:
         assert await bob.speaks_for(garden.did, server.repo.did)
         assert not await bob.speaks_for(health.did, server.repo.did)
         # neither reader gets the other's repo
-        await bob.follow(health.did, served_at=for_bob)
-        await asyncio.sleep(0.2)
-        assert not bob.mirror(health.did) or not bob.mirror(health.did).entries
+        for reader, other, at in ((bob, health, for_bob), (doctor, garden, for_doctor)):
+            await reader.follow(other.did, served_at=at)
+            async with asyncio.timeout(10):  # until it was turned away
+                while (health := reader.follow_health(other.did)) and health.state != "lost":
+                    await asyncio.sleep(0.01)
+            copy = reader.mirror(other.did)
+            assert copy is None or not copy.entries
 
     # a record meant for the doctor does not land in bob's repo by mistake
     try:
@@ -159,15 +163,16 @@ async def main(state: Path) -> None:
     server = await start_alice()
     garden = await a_repo_for("bob", ["com.example.garden.*"])
     assert garden.did == before
-    bob = await a_reader_again(bob)
+    bob = holding_nothing(bob)
     async with through_the_tunnel_of(bob_key, server) as for_bob:
         await bob.follow(garden.did, served_at=for_bob)
         await holds(bob, garden.did, f"{Watering.nsid}/monday")
     await bob.aclose()
 
 
-async def a_reader_again(app: PeerApp) -> PeerApp:
-    """The same reader after a restart of its own: same DID, nothing held."""
+def holding_nothing(app: PeerApp) -> PeerApp:
+    """The same reader with no copy of any repo, so what it holds next it was
+    let in to read."""
     return PeerApp(PeerServer(app.server.peer, repo=app.server.repo))
 
 
