@@ -8,6 +8,7 @@
 <p align="center">
   <a href="https://github.com/jacoblapenna/fastatp/actions/workflows/test.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/jacoblapenna/fastatp/test.yml?branch=main&label=tests&labelColor=20242a" alt="tests on main"></a>
   <a href="https://pypi.org/project/fastatp/"><img src="https://img.shields.io/pypi/v/fastatp?label=pypi&labelColor=20242a&color=a84300" alt="the release on PyPI"></a>
+  <a href="https://crates.io/crates/fastatp"><img src="https://img.shields.io/crates/v/fastatp?label=crates.io&labelColor=20242a&color=a84300" alt="the release on crates.io"></a>
   <a href="https://github.com/jacoblapenna/fastatp/tags"><img src="https://img.shields.io/github/v/tag/jacoblapenna/fastatp?label=latest%20tag&labelColor=20242a&color=a84300" alt="the latest tag, release candidates included"></a>
   <a href="https://github.com/jacoblapenna/fastatp/blob/main/rust/Cargo.toml"><img src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjacoblapenna%2Ffastatp%2Fmain%2Frust%2FCargo.toml&query=%24.workspace.package.version&label=main&prefix=v&labelColor=20242a&color=a84300" alt="the version on main"></a>
   <a href="https://pypi.org/project/fastatp/"><img src="https://img.shields.io/pypi/pyversions/fastatp?label=python&labelColor=20242a&color=a84300" alt="supported Python versions"></a>
@@ -32,6 +33,12 @@ workloads. It is not affiliated with Bluesky. The name is FastATP, not
 FastAPI.
 
 ## One library, many shapes
+
+<!-- markdownlint-disable MD033 -->
+<p align="center">
+  <a href="https://fastatp.com/#fastatp-in-90-seconds"><img src="https://raw.githubusercontent.com/jacoblapenna/fastatp/main/website/video/many-shapes-play.png" alt="Watch FastATP in 90 seconds: a cartoon goose is told to turn off a switch and can't tell who sent the message, then FastATP gives each sender its own signing key, and the same signed peers rearrange into five shapes." width="420"></a>
+</p>
+<!-- markdownlint-enable MD033 -->
 
 | Shape | What happens | Try it |
 | --- | --- | --- |

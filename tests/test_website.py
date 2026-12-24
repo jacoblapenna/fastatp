@@ -470,10 +470,30 @@ def test_the_readme_opens_on_the_banner_in_words_a_newcomer_has() -> None:
     opening = re.sub(r"<[^>]+>|\(https?:[^)]*\)", "", readme.split("\n## ", 1)[0])
     for word in ("PDS", "DID", "MCP", "symmetric"):
         assert not re.search(rf"\b{word}\b", opening), word
+    # it links the film to where it plays
+    landing = (BUILD.parent / "pages" / "index.md").read_text()
+    assert "fastatp.com/#fastatp-in-90-seconds" in readme
+    assert "\n## FastATP in 90 seconds\n" in landing
     # three pages and outside links use its anchor
     assert "\n### When MCP or A2A is the better choice\n" in readme
     prose = re.sub(r"```.*?```|<[^>]+>|\(https?:[^)]*\)", "", readme, flags=re.S)
     assert len(prose.split()) < 1200
+
+
+def test_the_landing_page_opens_on_its_film_and_only_that_one_plays_itself(
+    built: tuple[Path, list],
+) -> None:
+    """The film plays muted, small enough to load on a phone, with a still
+    for a reader who asked for less motion; the second video waits for a press."""
+    out, _ = built
+    home = (out / "index.html").read_text()
+    film, crud = re.findall(r"<video.*?</video>", home, re.S)
+    assert "many-shapes.mp4" in film and "crud-flipped.mp4" in crud
+    assert " autoplay" in film and " muted" in film and " autoplay" not in crud
+    assert all("prefers-reduced-motion: no-preference" in v for v in (film, crud))
+    assert re.search(r'<img class="still" src="[^"]*many-shapes\.png"[^>]* alt="[^"]{40,}"', home)
+    size = (out / "website" / "video" / "many-shapes.mp4").stat().st_size
+    assert 0 < size < 5_000_000
 
 
 NOTED = """# Notes
