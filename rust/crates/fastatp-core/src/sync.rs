@@ -145,6 +145,18 @@ pub fn encode_error_frame(error: &str, message: Option<&str>) -> Result<Vec<u8>,
     Ok(frame)
 }
 
+/// Whether this is an error frame: the producer refusing, or giving up on,
+/// its reader. It reads the header alone, and says nothing of the body.
+pub fn is_error_frame(frame: &[u8]) -> bool {
+    // {"op": -1}, which DAG-CBOR has one spelling of
+    frame.starts_with(b"\xa1\x62op\x20")
+}
+
+/// The WebSocket close code after an error frame: policy, as atproto's own
+/// server closes. A normal closure (1000) would say the stream is done, and
+/// a reader that was only slow, or is let in later, would never be back.
+pub const REFUSED_CLOSE_CODE: u16 = 1008;
+
 /// What a `#commit` frame says about one commit.
 #[derive(Debug, Clone)]
 pub struct CommitFrame<'a> {
@@ -917,6 +929,9 @@ mod tests {
                 message: Some(Value::String("too far".to_owned())),
             })
         );
+        assert!(is_error_frame(&frame));
+        let info = encode_info_frame("OutdatedCursor", "old").unwrap();
+        assert!(!is_error_frame(&info) && !is_error_frame(b""));
         let bare = encode_error_frame("Boom", Some("")).unwrap();
         assert_eq!(
             decode_frame(&bare),

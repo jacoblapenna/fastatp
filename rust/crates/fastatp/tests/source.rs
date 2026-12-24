@@ -882,3 +882,82 @@ async fn a_driver_waits_for_a_followed_copy_to_change_with_no_timer() {
         app.close().await;
     }
 }
+
+// a refusal closes with 1008 (policy), as atproto's server does, and not with
+// a normal closure, which would say the producer is done: a reader let in a
+// moment later is still following
+#[tokio::test]
+async fn a_reader_refused_and_then_let_in_hears_the_repo() {
+    use axum::extract::ConnectInfo;
+    use axum::Extension;
+    use fastatp::app::PeerApp;
+    use fastatp::authz::{overlay_address, Grant, MemoryWireGuard, Reconciler};
+    use fastatp::server::Serving;
+    use std::net::{IpAddr, SocketAddr};
+
+    const WG_KEY: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+    let fresh = || async {
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        Repo::create(pen.did_key(), pen, Storage::memory())
+            .await
+            .unwrap()
+    };
+    let server = PeerServer::builder(fresh().await).tunnel_callers().build();
+    let private = server
+        .register(fresh().await, Hosting::gated())
+        .await
+        .unwrap();
+    let did = private.did().to_owned();
+    private
+        .put_record(NOTE, "early", note("hello"))
+        .await
+        .unwrap();
+    let from = SocketAddr::new(IpAddr::V6(overlay_address(WG_KEY).unwrap()), 0);
+    let router = server.clone().router().layer(Extension(ConnectInfo(from)));
+    let serving = Serving::start(router, "127.0.0.1:0").await.unwrap();
+
+    let reader = PeerApp::new(PeerServer::new(fresh().await), KeyResolver);
+    let source = WebSocketSource::at(&serving.url(), &did)
+        .unwrap()
+        .max_backoff(Duration::from_millis(50));
+    reader.follow(&did, source).await.unwrap();
+    let soon = Duration::from_secs(10);
+    tokio::time::timeout(soon, async {
+        loop {
+            match reader.follow_health(&did) {
+                Some(Health::Lost { reason, .. }) => {
+                    assert!(reason.contains("RepoNotFound"), "{reason}");
+                    break;
+                }
+                Some(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+                None => panic!("the follow ended"),
+            }
+        }
+    })
+    .await
+    .expect("the reader was refused");
+
+    Reconciler::new(
+        private.clone(),
+        MemoryWireGuard::with_public_key(WG_KEY).unwrap(),
+        KeyResolver,
+    )
+    .grant(&reader.did(), Grant::by_key(WG_KEY))
+    .await
+    .unwrap();
+    tokio::time::timeout(soon, async {
+        for n in 0.. {
+            let text = format!("you are in, {n}");
+            private.put_record(NOTE, "late", note(&text)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let copy = reader.mirror(&did).await.expect("it is still following");
+            if copy.get_record(NOTE, "early").unwrap().is_some() {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("let in, it heard the repo");
+    reader.close().await;
+    serving.stop().await;
+}

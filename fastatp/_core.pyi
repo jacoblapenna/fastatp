@@ -384,6 +384,12 @@ def frame_account_body(
 def frame_identity_body(did: str, seq: int, time: str, handle: str | None) -> dict[str, Any]:
     """An ``#identity`` frame body."""
 
+def frame_is_error(frame: bytes) -> bool:
+    """Whether a frame is the producer's error frame, by its header alone."""
+
+REFUSED_CLOSE_CODE: int
+"""The WebSocket close code after an error frame (1008, policy)."""
+
 def frame_outdated_cursor() -> bytes:
     """The ``#info`` frame sent before a checkpoint to a cursor older than
     what the host kept."""

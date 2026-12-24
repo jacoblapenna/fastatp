@@ -442,6 +442,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A reader that is refused, or dropped for reading too slowly, comes back.
+  The Python server closed such a stream with WebSocket code 1000, which
+  says the producer is done, so the follow ended for good, in either
+  language. Both servers now close with 1008 (policy) and the error's name,
+  as atproto's does, and a follower asks again after longer and longer waits
+  until it is let in or unfollows. Rust: a carrier of your own reads
+  `Subscription::refusal` to do the same.
 - Rust: `unfollow` and `close` no longer wait for the first fetch of a
   repo to finish, which could take a minute when the producer was slow.
 - `PeerApp.aclose()` returns when it is called while an app that follows

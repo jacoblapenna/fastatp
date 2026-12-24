@@ -1616,6 +1616,7 @@ async fn open_stream(
     Ok(Subscription {
         opening,
         last_sent,
+        refused: None,
         live: Some(Live {
             host,
             id,
@@ -1757,7 +1758,8 @@ impl Live {
 ///
 /// Send each frame [`next`](Subscription::next) gives as one binary
 /// WebSocket message (or over whatever carries your firehose). When it
-/// gives `None` the stream is over: close the connection. Dropping the
+/// gives `None` the stream is over: close the connection, with code 1008 if
+/// it ended on a [`refusal`](Subscription::refusal). Dropping the
 /// subscription unsubscribes.
 ///
 /// A subscriber that reads too slowly is dropped by the server, not held
@@ -1774,6 +1776,7 @@ pub struct Subscription {
     opening: VecDeque<Vec<u8>>,
     last_sent: i64,
     live: Option<Live>,
+    refused: Option<&'static str>,
 }
 
 impl fmt::Debug for Subscription {
@@ -1791,13 +1794,30 @@ impl Subscription {
             opening: VecDeque::new(),
             last_sent: 0,
             live: None,
+            refused: None,
         }
     }
 
     fn refused(refusal: &Refusal) -> Subscription {
         let mut subscription = Subscription::ended();
-        subscription.opening.extend(error_frame(refusal));
+        let frame = subscription.refuse(refusal);
+        subscription.opening.extend(frame);
         subscription
+    }
+
+    fn refuse(&mut self, refusal: &Refusal) -> Option<Vec<u8>> {
+        self.refused = Some(refusal.name());
+        sync::encode_error_frame(refusal.name(), Some(&refusal.to_string())).ok()
+    }
+
+    /// The error this stream ended on, once [`next`](Self::next) has given
+    /// `None`: `RepoNotFound` for a reader that is not let in,
+    /// `ConsumerTooSlow` for one that fell behind. Close the connection with
+    /// WebSocket code 1008 (policy) then, as atproto does: a normal closure
+    /// (1000) tells the reader the producer is done, and it does not come
+    /// back.
+    pub fn refusal(&self) -> Option<&'static str> {
+        self.refused
     }
 
     /// The next frame to send, or `None` when the stream is over.
@@ -1818,7 +1838,7 @@ impl Subscription {
                         let live = self.live.take()?;
                         let did = live.host.did.clone();
                         live.leave();
-                        return error_frame(&Refusal::RepoNotFound(Some(did)));
+                        return self.refuse(&Refusal::RepoNotFound(Some(did)));
                     }
                     self.last_sent = seq as i64;
                     return Some(frame.to_vec());
@@ -1827,7 +1847,7 @@ impl Subscription {
                 // the repo is no longer hosted
                 Err(_) => {
                     self.live = None;
-                    return error_frame(&Refusal::ConsumerTooSlow);
+                    return self.refuse(&Refusal::ConsumerTooSlow);
                 }
             }
         }
@@ -1845,10 +1865,6 @@ impl Drop for Subscription {
             live.leave();
         }
     }
-}
-
-fn error_frame(refusal: &Refusal) -> Option<Vec<u8>> {
-    sync::encode_error_frame(refusal.name(), Some(&refusal.to_string())).ok()
 }
 
 /// A hosted repo, held for reading.
@@ -2175,7 +2191,7 @@ impl PeerServer {
 /// Send a subscriber its frames until the stream ends or it goes away.
 #[cfg(feature = "axum")]
 async fn carry_firehose(mut subscription: Subscription, mut socket: axum::extract::ws::WebSocket) {
-    use axum::extract::ws::Message;
+    use axum::extract::ws::{CloseFrame, Message};
 
     loop {
         tokio::select! {
@@ -2194,7 +2210,11 @@ async fn carry_firehose(mut subscription: Subscription, mut socket: axum::extrac
             },
         }
     }
-    let _ = socket.send(Message::Close(None)).await;
+    let why = subscription.refusal().map(|name| CloseFrame {
+        code: sync::REFUSED_CLOSE_CODE,
+        reason: name.into(),
+    });
+    let _ = socket.send(Message::Close(why)).await;
 }
 
 #[cfg(test)]

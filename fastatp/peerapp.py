@@ -514,7 +514,11 @@ class WebSocketFrameSource(FrameSource):
                     # follow being let go would read on for ever
                     async with asyncio.timeout(self.recv_timeout):
                         message = await ws.recv()
-                    self._attempt = 0  # a delivered frame proves the link is live
+                    # a delivered frame proves the link is live. One that
+                    # refuses this reader does not: it asks again after
+                    # longer and longer waits
+                    if not (isinstance(message, bytes) and _core.frame_is_error(message)):
+                        self._attempt = 0
                     if isinstance(message, bytes):
                         yield message
             except ws_exc.ConnectionClosedOK as e:
