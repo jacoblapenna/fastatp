@@ -96,8 +96,9 @@ and it can run one itself.
    own repo. No connection is held open for the job.
 
 Access works the same way. The owner of a private repo publishes a signed
-record that lets a peer in, WireGuard enforces it, and deleting the record
-takes the access back.
+record that lets a peer in, and deleting the record takes the access back.
+A peer with a tunnel is held to it by WireGuard. A browser has no tunnel, so
+it signs its request to read instead.
 
 The [essay on local CUD](https://fastatp.com/essays/local-cud-not-remote-crud/)
 walks through the picture.
@@ -214,8 +215,9 @@ or see [everything in the box](https://github.com/jacoblapenna/fastatp/blob/main
   [Where it stands](https://fastatp.com/status/) lists what is tested and
   what is not.
 - **It never encrypts records.** Privacy comes from who can reach a repo.
-- **It is strict by default.** A peer refuses identities with no signed key
-  history, which includes nearly every Bluesky account. One setting
+- **It is strict by default.** A peer refuses an identity whose key could be
+  swapped with no signed history to show it, which includes nearly every
+  Bluesky account. A `did:key` is fine: its name is its key. One setting
   [opts out](https://github.com/jacoblapenna/fastatp/blob/main/docs/TOPOLOGIES.md#strict-by-default-which-identities-a-peer-talks-to).
 
 ### When MCP or A2A is the better choice
