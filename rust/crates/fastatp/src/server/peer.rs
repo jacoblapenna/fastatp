@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fastatp_core::authz::{self, Grant};
 use fastatp_core::challenge::Speaker;
 use fastatp_core::cid::Cid;
 use fastatp_core::crypto::decode_ecdsa_did_key;
@@ -20,7 +19,7 @@ use thiserror::Error;
 
 use super::gate::BrowserGate;
 use super::{Method, Request, Response};
-use crate::authz::DELEGATION_COLLECTION;
+use crate::authz::{live_capabilities, DELEGATION_COLLECTION};
 use crate::json;
 use crate::policy::{RefusedRead, RefusedReadHandler};
 use crate::repo::{CommitEvent, Repo, RepoError, WriteOp};
@@ -1721,49 +1720,8 @@ async fn admits(caller: Option<&ResolvedCaller>, host: &Host) -> (Verdict, bool)
 /// absence is revocation, so this is read from the repo each time it is
 /// asked. A record that is not a capability grants nobody.
 fn granted_actions(repo: &Repo, did: &str) -> Option<(Vec<String>, bool)> {
-    let records: Vec<(String, Value)> = repo
-        .list_records(CAPABILITY_COLLECTION)
-        .into_iter()
-        .filter_map(|(rkey, _)| {
-            let record = repo.get_record(CAPABILITY_COLLECTION, &rkey).ok()??;
-            // a record that says it is something else is not a capability,
-            // whatever collection it sits in
-            let typed = match record.get("$type") {
-                None => true,
-                Some(named) => named.as_str() == Some(CAPABILITY_COLLECTION),
-            };
-            let well_formed = typed
-                && record.get("subject").and_then(Value::as_str).is_some()
-                && record.get("actions").and_then(Value::as_array).is_some();
-            well_formed.then_some((rkey, record))
-        })
-        .collect();
-    let grants: Vec<Grant<'_>> = records
-        .iter()
-        .map(|(rkey, record)| Grant {
-            rkey,
-            subject: record
-                .get("subject")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            issuer: None,
-            expires_at: record.get("expires_at").and_then(Value::as_str),
-        })
-        .collect();
-    let live = authz::newest_live(&grants, now_micros(), None);
-    let (_, record) = live
-        .into_iter()
-        .map(|at| &records[at])
-        .find(|(_, record)| record.get("subject").and_then(Value::as_str) == Some(did))?;
-    let actions = record.get("actions").and_then(Value::as_array)?;
-    let expires = record.get("expires_at").and_then(Value::as_str).is_some();
-    Some((
-        actions
-            .iter()
-            .filter_map(|action| action.as_str().map(str::to_owned))
-            .collect(),
-        expires,
-    ))
+    let (_, held) = live_capabilities(repo, now_micros()).remove(did)?;
+    Some((held.actions, held.expires_at.is_some()))
 }
 
 struct Live {

@@ -16,10 +16,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from pydantic import model_validator
 
 from fastatp import _core
 from fastatp.exceptions import FastATPError
-from fastatp.lex.types import Cid, Datetime, Did, Nsid, RecordKey
+from fastatp.lex.types import Cid, Datetime, Did, RecordKey
 from fastatp.lexicon import Lexicon
 
 AUTH_NAMESPACE = "com.fastatp.auth"
@@ -32,13 +35,15 @@ ACTION_SEND = "send"
 
 
 class Capability(Lexicon):
-    """A signed grant: ``subject`` may perform ``actions`` against this peer."""
+    """A signed grant: ``subject`` may perform ``actions`` against this peer.
+
+    A grant is for the whole repo. A peer that shows different things to
+    different peers hosts a repo for each audience."""
 
     nsid = f"{AUTH_NAMESPACE}.capability"
 
     subject: Did
     actions: list[str]  # knownValues: subscribe, send (advisory, per Lexicon)
-    collections: list[Nsid] | None = None  # None = the whole firehose
     expires_at: Datetime | None = None
     note: str | None = None
     # the grantee's WireGuard key. The doorman derives the grantee's overlay
@@ -52,6 +57,19 @@ class Capability(Lexicon):
     # grant) can omit it; a tunnel record without it (written by 0.2 for a
     # did:web grantee) still parses, and admits nobody until granted again.
     wg_public_key: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _names_no_limit(cls, data: Any) -> Any:
+        # Up to 0.5 a grant could name the collections it was for, and nothing
+        # held a reader to them. A record type keeps fields it does not know,
+        # so without this a limit nobody applies could still be written.
+        if isinstance(data, dict) and "collections" in data:
+            raise ValueError(
+                "a capability cannot be limited to some collections: it admits its "
+                "subject to the whole repo. Host a repo for each audience instead."
+            )
+        return data
 
     def is_expired(self, now: datetime | None = None) -> bool:
         if self.expires_at is None:

@@ -520,7 +520,6 @@ Python to Rust.
 | `authz.AUTH_NAMESPACE` | none | Rust names each collection under it: `CAPABILITY_COLLECTION`, `REVOCATION_COLLECTION`, `DELEGATION_COLLECTION`, `ATTESTATION_COLLECTION`. |
 | `authz.Capability` | `authz::Capability` |  |
 | `authz.Capability.actions` | `authz::Capability::actions` |  |
-| `authz.Capability.collections` | `authz::Capability::collections` |  |
 | `authz.Capability.expires_at` | `authz::Capability::expires_at` |  |
 | `authz.Capability.is_expired` | `authz::Capability::is_expired` |  |
 | `authz.Capability.is_expired(now=)` | `authz::Capability::is_expired` | Rust always takes the time, in microseconds since the Unix epoch. |
@@ -589,7 +588,6 @@ Python to Rust.
 | `authz.WireGuardReconciler(pinned_pubkeys=)` | `authz::Reconciler::pinned` |  |
 | `authz.WireGuardReconciler.grant` | `authz::Reconciler::grant` |  |
 | `authz.WireGuardReconciler.grant(actions=)` | `authz::Grant::actions` |  |
-| `authz.WireGuardReconciler.grant(collections=)` | `authz::Grant::collections` |  |
 | `authz.WireGuardReconciler.grant(expires_at=)` | `authz::Grant::expires_at` |  |
 | `authz.WireGuardReconciler.grant(note=)` | `authz::Grant::note` |  |
 | `authz.WireGuardReconciler.grant(wg_public_key=)` | `authz::Grant::by_key`, `authz::Grant::wg_public_key` |  |

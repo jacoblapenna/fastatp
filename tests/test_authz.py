@@ -72,6 +72,27 @@ def test_capability_lexicons_export_valid_docs():
         LexiconDoc.from_json_dict(cls.to_lexicon_json())
 
 
+def test_a_grant_that_names_a_limit_nobody_applies_is_refused():
+    fields = {"subject": ALICE, "actions": ["subscribe"]}
+    with pytest.raises(ValueError, match="whole repo"):
+        Capability(**fields, collections=["com.example.public"])
+
+    class Held:
+        def __init__(self, record: dict) -> None:
+            self.record = record
+
+        def list_records(self, collection: str) -> list:
+            return [("3mz23jmkvekiw", None)]
+
+        def get_record(self, collection: str, rkey: str) -> dict:
+            return self.record
+
+    record = {"$type": Capability.nsid, **fields}
+    assert set(live_capabilities(Held(record))) == {ALICE}
+    limited = {**record, "collections": ["com.example.public"]}
+    assert live_capabilities(Held(limited)) == {}
+
+
 def test_capability_expiry_semantics():
     past = "2020-01-01T00:00:00Z"
     future = "2999-01-01T00:00:00Z"
@@ -190,6 +211,26 @@ async def test_reconcile_respects_pinned_pubkeys():
     report = await reconciler.reconcile()
     assert report.removed == []
     assert operator_key in interface.peers()
+
+
+async def test_a_record_that_is_no_capability_does_not_stop_reconcile(grantor):
+    """It admits nobody, its key comes off the interface, and the expired
+    grant beside it still ends."""
+    server, interface, reconciler = grantor
+    await reconciler.grant(ALICE, expires_at="2030-01-01T00:00:00Z")
+    limited = {
+        "$type": Capability.nsid,
+        "subject": BOB,
+        "actions": ["subscribe"],
+        "wg_public_key": BOB_KEY,
+        "collections": ["com.example.public"],
+    }
+    # first in the repo's order, so the sweep meets it before alice's
+    await server.put_record(Capability.nsid, "2222222222222", limited)
+    interface.add_peer(BOB_KEY, "10.0.0.9/32")
+    report = await reconciler.reconcile(now=datetime(2031, 1, 1, tzinfo=UTC))
+    assert report.expired == [ALICE]
+    assert interface.peers() == {}
 
 
 async def test_expiry_is_a_lifecycle_revocation(grantor):

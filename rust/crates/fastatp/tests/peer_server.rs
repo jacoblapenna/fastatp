@@ -787,6 +787,40 @@ fn a_tunnel_stream_ends_when_the_capability_naming_its_address_runs_out() {
 }
 
 #[test]
+fn a_capability_that_names_a_limit_nobody_applies_admits_nobody() {
+    run(async {
+        let (primary, _pen, _storage) = repo().await;
+        let door = Door::default();
+        let server = PeerServer::builder(primary)
+            .caller_resolver(door.clone())
+            .build();
+        let (gated, _pen, _storage) = repo().await;
+        let did = gated.did().to_owned();
+        let gated = server.register(gated, Hosting::gated()).await.unwrap();
+        let alice = "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme";
+        door.is(Some(ResolvedCaller::unscoped(alice)));
+
+        let mut limited = capability(alice, &["subscribe"], None);
+        if let Value::Map(fields) = &mut limited {
+            let only = Value::Array(vec![Value::from(NOTE)]);
+            fields.push(("collections".into(), only));
+        }
+        let read = || server.handle(Request::get(GET_REPO_PATH).with_query("did", &did));
+        gated
+            .put_record(CAPABILITY_COLLECTION, "3kaaaaaaaaa22", limited)
+            .await
+            .unwrap();
+        assert_eq!(read().await.status, 404);
+        let whole = capability(alice, &["subscribe"], None);
+        gated
+            .put_record(CAPABILITY_COLLECTION, "3kbbbbbbbbb22", whole)
+            .await
+            .unwrap();
+        assert_eq!(read().await.status, 200);
+    });
+}
+
+#[test]
 fn a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out() {
     run(async {
         let (primary, _pen, _storage) = repo().await;

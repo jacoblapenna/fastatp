@@ -358,7 +358,6 @@ fn a_record_that_names_no_key_is_reported_and_nothing_is_cut() {
         let keyless = Capability {
             subject: BOB_WEB.to_owned(),
             actions: vec![ACTION_SUBSCRIBE.to_owned()],
-            collections: None,
             expires_at: None,
             note: None,
             wg_public_key: None,
@@ -396,7 +395,6 @@ fn revoking_a_keyless_record_asks_no_document_which_key_to_cut() {
         let keyless = Capability {
             subject: BOB_WEB.to_owned(),
             actions: vec![ACTION_SUBSCRIBE.to_owned()],
-            collections: None,
             expires_at: None,
             note: None,
             wg_public_key: None,
@@ -428,7 +426,6 @@ fn a_keyed_revoke_removes_no_peer_while_a_keyless_record_is_live() {
         let keyless = Capability {
             subject: BOB_WEB.to_owned(),
             actions: vec![ACTION_SUBSCRIBE.to_owned()],
-            collections: None,
             expires_at: None,
             note: None,
             wg_public_key: None,
@@ -580,7 +577,6 @@ fn another_repo_keeps_a_superseded_key_and_its_keyless_record_holds_nothing() {
         let keyless = Capability {
             subject: BOB_WEB.to_owned(),
             actions: vec![ACTION_SUBSCRIBE.to_owned()],
-            collections: None,
             expires_at: None,
             note: None,
             wg_public_key: None,

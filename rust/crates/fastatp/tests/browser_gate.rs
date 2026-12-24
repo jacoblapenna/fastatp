@@ -41,7 +41,6 @@ fn capability(subject: &str) -> Value {
     Capability {
         subject: subject.to_owned(),
         actions: vec![ACTION_SUBSCRIBE.to_owned()],
-        collections: None,
         expires_at: None,
         note: None,
         wg_public_key: None,
