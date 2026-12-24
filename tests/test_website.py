@@ -131,6 +131,61 @@ def test_every_public_name_has_a_reference_page(built: tuple[Path, list]) -> Non
         assert page.origin and (site.ROOT / page.origin.partition("#")[0]).is_file(), name
 
 
+def test_the_record_types_fastatp_ships_have_a_page(built: tuple[Path, list]) -> None:
+    """Every `com.fastatp.*` type the package defines is on it, as the code exports it."""
+    out, _ = built
+    site = _site()
+    types = site.site_lexicons.shipped()
+    # counted in the source too, so a type the page's own search misses is caught
+    source = "".join(p.read_text() for p in (site.ROOT / "fastatp").rglob("*.py"))
+    named = re.findall(r'^    nsid = f"\{AUTH_NAMESPACE\}\.(\w+)"$', source, re.M)
+    assert set(types) == {f"com.fastatp.auth.{name}" for name in named}
+    assert len(re.findall(r'^    nsid = f?"', source, re.M)) == len(types)
+
+    copy = (out / "docs/lexicons.md").read_text()
+    shown = [json.loads(block) for block in re.findall(r"```json\n(.*?)```", copy, re.S)]
+    assert {doc["id"]: doc for doc in shown} == {
+        nsid: cls.to_lexicon_json() for nsid, cls in types.items()
+    }
+    for page in ("docs/index.html", "api/index.html"):
+        assert 'href="/docs/lexicons/"' in (out / page).read_text(), page
+    assert f"{site.SITE}/docs/lexicons/" in (out / "sitemap.xml").read_text()
+    assert f"{site.SITE}/docs/lexicons.md" in (out / "llms.txt").read_text()
+
+
+def test_a_type_read_from_a_schema_is_not_one_fastatp_ships(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastatp import lexicon
+    from fastatp.lex.schema import from_lexicon_json
+
+    # the type made here is for this test only
+    monkeypatch.setattr(lexicon, "_REGISTRY", dict(lexicon._REGISTRY))
+    shipped = _site().site_lexicons.shipped
+    before = shipped()
+    record = {"type": "object", "properties": {"text": {"type": "string"}}}
+    main = {"type": "record", "key": "tid", "record": record}
+    made = from_lexicon_json({"lexicon": 1, "id": "com.example.site.read", "defs": {"main": main}})
+    assert made is not None and shipped() == before
+
+
+@pytest.mark.parametrize("change", ["type", "field", "blank"])
+def test_a_record_type_nobody_described_stops_the_build(
+    change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lexicons = _site().site_lexicons
+    words = dict(lexicons.WORDS)
+    about, fields = words.pop("com.fastatp.auth.delegation")
+    if change == "field":
+        fields = {k: v for k, v in fields.items() if k != "served_at"}
+        words["com.fastatp.auth.delegation"] = (about, fields)
+    elif change == "blank":
+        words["com.fastatp.auth.delegation"] = (about, {**fields, "served_at": ""})
+    monkeypatch.setattr(lexicons, "WORDS", words)
+    with pytest.raises(ValueError, match="delegation" if change == "type" else "served_at"):
+        lexicons.markdown(_site().ROOT)
+
+
 def test_a_docstring_is_text_and_links_to_the_names_it_mentions(built: tuple[Path, list]) -> None:
     out, _ = built
     peer = (out / "api/peer/index.html").read_text()

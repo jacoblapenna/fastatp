@@ -24,10 +24,12 @@ The line, stated as a rule the framework must not cross:
   namespace (`com.acme.*`), authored with FastATP's existing Lexicon palette.
   If the package ever declares that a request record has an `input` field, it
   has guessed the developer's domain. Don't.
-- The one shipped app-ish namespace, `com.fastatp.auth.*` (Capability /
-  Revocation), is the exception because it is **infrastructure** — the authz
-  plane itself. The workload pattern is a *use case*, not
-  infrastructure, so it is not shipped.
+- The one shipped app-ish namespace, `com.fastatp.auth.*` (Capability,
+  Revocation, Delegation and Attestation), is the exception because it is
+  **infrastructure** — the authz plane itself; its record types, field by
+  field, are at [fastatp.com/docs/lexicons](https://fastatp.com/docs/lexicons/).
+  The workload pattern is a *use case*, not infrastructure, so it is not
+  shipped.
 
 What ships is **`PeerApp`**: a FastAPI-shaped framework that dispatches *any*
 user-defined `Lexicon` to a handler, and gives handlers ergonomic access to the
