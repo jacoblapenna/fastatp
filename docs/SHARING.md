@@ -180,6 +180,10 @@ A link in a public repo also tells everyone that the repo exists. They still
 cannot read it, but "alice shares a repo with a doctor" can be a secret on
 its own. That is why the health repo has no link here.
 
+If the two of you cannot reach each other yet, because one is a stranger or
+both are behind a home router, [Two peers, introduced by an app, then
+talking directly](DIRECT.md) is the page for that.
+
 ## `did:key` or `did:web`
 
 The repos above are `did:key`s, which is the simple choice for a private
