@@ -1433,6 +1433,28 @@ mod calling {
         assert_eq!((status, reason.as_str()), (409, "\u{1b}[2Jgone\u{fffd}"));
         assert!(!message.contains('\u{1b}'), "{message:?}");
 
+        // what arrived before the answer broke off is kept: this host
+        // promises 100 bytes, sends 12 and hangs up
+        let broken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", broken.local_addr().unwrap());
+        let host = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = broken.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\nproof") {
+                assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+            }
+            let answer = b"HTTP/1.1 403 Forbidden\r\ncontent-length: 100\r\n\r\nnot a device";
+            socket.write_all(answer).await.unwrap();
+        });
+        match push_proof(&url, b"proof").await {
+            Err(AppError::PushRefused { status, reason }) => {
+                assert_eq!((status, reason.as_str()), (403, "not a device"));
+            }
+            other => panic!("not a refusal: {other:?}"),
+        }
+        host.await.unwrap();
+
         // a host that is not there refused nothing
         serving.abort();
         let _ = serving.await;
