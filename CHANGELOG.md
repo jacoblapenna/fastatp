@@ -17,6 +17,20 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Breaking
 
+- FastATP's own record types and routes are named `com.fastatp.*`, where
+  they were `dev.fastatp.*`. An NSID belongs to whoever controls its
+  domain, and the project holds `fastatp.com`, not `fastatp.dev`. The
+  records are `auth.capability`, `auth.delegation`, `auth.attestation` and
+  `auth.revocation`; the routes are `auth.getChallenge`, `shelf.putChain`
+  and `repo.pushProof`. **A record written under an old name is no longer
+  read:** a peer admitted by an old capability is not admitted, and
+  `speaks_for` answers no for an old delegation, with no error to say why.
+  After upgrading, admit each peer again and write each delegation and
+  attestation again. The old records can be deleted by their old
+  collection name. Upgrade both ends together: a 0.5 peer and a 0.6 peer
+  do not see each other's records or answer each other's routes. Code that
+  uses the exported constants and record types needs no edit; code that
+  writes the names out does.
 - Peers check continuity chains strictly by default (ADR 0014). A Python
   `Peer` or `PeerApp` with no resolver named resolves through the new
   `default_resolver`, a strict `ContinuityResolver`, where it used the

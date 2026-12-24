@@ -18,13 +18,13 @@ The line, stated as a rule the framework must not cross:
   schemas.** This is the same rule that forbids shipping `app.bsky.*`
   ("a language example only") and that defines the library's scope as "any
   conforming lexicon, not any Pydantic model" (AGENTS.md).
-- Therefore **there is no `dev.fastatp.market.*` namespace, no shipped
+- Therefore **there is no `com.fastatp.market.*` namespace, no shipped
   `WorkOrder`/`Status`/`Result`.** Those are application semantics — every
   workload's request/response shape differs — and belong in the *developer's*
   namespace (`com.acme.*`), authored with FastATP's existing Lexicon palette.
   If the package ever declares that a request record has an `input` field, it
   has guessed the developer's domain. Don't.
-- The one shipped app-ish namespace, `dev.fastatp.auth.*` (Capability /
+- The one shipped app-ish namespace, `com.fastatp.auth.*` (Capability /
   Revocation), is the exception because it is **infrastructure** — the authz
   plane itself. The workload pattern is a *use case*, not
   infrastructure, so it is not shipped.

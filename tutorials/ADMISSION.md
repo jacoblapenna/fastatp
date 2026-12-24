@@ -260,7 +260,7 @@ Bob reads the private repo through the tunnel:
 ```text
 checkpoint: rev 3mz23jmnnjwkm, 2 records, verified; stream at seq 4
    com.example.tutorial.note/3mz23jmnmz6iw: Note(text='bob, this one is just for you', created_at='2026-10-29T20:17:41.477366Z')
-   dev.fastatp.auth.capability/3mz23jmkvekiw: Capability(subject='did:web:bob.lan', actions=['subscribe'], ..., wg_public_key='X3BOLJ7v...')
+   com.fastatp.auth.capability/3mz23jmkvekiw: Capability(subject='did:web:bob.lan', actions=['subscribe'], ..., wg_public_key='X3BOLJ7v...')
 tailing did:key:zQ3shrSrkz... after seq 4, via fd5a:7a7f:9c3e:0:5c0e:7a19:2bd4:8f31
 ```
 
@@ -328,7 +328,7 @@ Bob's follow from earlier is still running in its terminal. <!-- @demo terminal 
 ```
 
 ```json
-{"evicted":"did:web:bob.lan","deleted":"dev.fastatp.auth.capability/3mz23jmkvekiw"}
+{"evicted":"did:web:bob.lan","deleted":"com.fastatp.auth.capability/3mz23jmkvekiw"}
 ```
 
 Watch bob's terminal: nothing arrives. Alice wrote the second note and sent

@@ -112,7 +112,7 @@ class ResolvedCaller:
 
 
 #: The collections whose records decide who is admitted, or who a caller is.
-_ADMISSION_COLLECTIONS = ("dev.fastatp.auth.capability", "dev.fastatp.auth.delegation")
+_ADMISSION_COLLECTIONS = ("com.fastatp.auth.capability", "com.fastatp.auth.delegation")
 
 
 class _Grants:

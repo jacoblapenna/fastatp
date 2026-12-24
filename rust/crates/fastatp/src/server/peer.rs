@@ -27,7 +27,7 @@ use crate::repo::{CommitEvent, Repo, RepoError, WriteOp};
 use crate::BoxFuture;
 
 /// The collection a repo keeps its capability records in.
-pub const CAPABILITY_COLLECTION: &str = "dev.fastatp.auth.capability";
+pub const CAPABILITY_COLLECTION: &str = "com.fastatp.auth.capability";
 /// The action a capability must grant for its subject to read the repo.
 pub const ACTION_SUBSCRIBE: &str = "subscribe";
 

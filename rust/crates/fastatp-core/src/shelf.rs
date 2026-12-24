@@ -18,7 +18,7 @@ use crate::handle;
 /// Where the root DID's document is served.
 pub const ROOT_DOCUMENT_PATH: &str = "/.well-known/did.json";
 /// Where a shelf takes a chain in.
-pub const SHELF_INTAKE_PATH: &str = "/xrpc/dev.fastatp.shelf.putChain";
+pub const SHELF_INTAKE_PATH: &str = "/xrpc/com.fastatp.shelf.putChain";
 /// How long a served document or chain may be cached.
 pub const CACHE_CONTROL: &str = "max-age=60";
 /// The largest chain body a shelf reads. A chain is a few kilobytes.

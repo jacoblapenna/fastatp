@@ -47,7 +47,7 @@ def _iso(dt: datetime) -> str:
 def test_delegation_exports_a_valid_lexicon_doc():
     doc = Delegation.to_lexicon_json()
     assert doc["lexicon"] == 1
-    assert doc["id"] == "dev.fastatp.auth.delegation"
+    assert doc["id"] == "com.fastatp.auth.delegation"
 
 
 # --- presence walk ------------------------------------------------------------

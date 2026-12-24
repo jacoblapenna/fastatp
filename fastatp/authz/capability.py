@@ -22,7 +22,7 @@ from fastatp.exceptions import FastATPError
 from fastatp.lex.types import Cid, Datetime, Did, Nsid, RecordKey
 from fastatp.lexicon import Lexicon
 
-AUTH_NAMESPACE = "dev.fastatp.auth"
+AUTH_NAMESPACE = "com.fastatp.auth"
 """Namespace for the shipped capability lexicons.
 Organizations may define their own conforming ``*.auth.capability`` lexicons;
 these are FastATP's canonical ones."""

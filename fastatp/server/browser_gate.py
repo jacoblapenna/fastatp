@@ -11,7 +11,7 @@ be replayed — signature admission, not session issuance.
 Flow (query params because browser WebSockets cannot set headers; nothing in
 them is secret — the nonce is single-use and the signature is not replayable):
 
-1. ``GET /xrpc/dev.fastatp.auth.getChallenge`` → ``{"nonce": ...}``.
+1. ``GET /xrpc/com.fastatp.auth.getChallenge`` → ``{"nonce": ...}``.
 2. The pen signs the challenge message naming the repo it wants (the
    bundle's ``sign_challenge(key_pair, nonce, repo_did)``; see
    :func:`challenge_message`). The knock takes only the pen and the DID of
@@ -49,7 +49,7 @@ from fastatp import _core, crypto, hooks
 from fastatp.authz.delegation import RepoSource, walk_delegation_chain
 from fastatp.server.peer_server import CallerResolver, PeerServer, ResolvedCaller
 
-CHALLENGE_PATH = "/xrpc/dev.fastatp.auth.getChallenge"
+CHALLENGE_PATH = "/xrpc/com.fastatp.auth.getChallenge"
 
 # The one knock. First line of every challenge message; bump the suffix,
 # never reuse it. The message itself is built by the core

@@ -45,7 +45,7 @@ export async function signUp(fastatp, base) {
   // The rotation secret is the paper backup that can replace a lost pen. It
   // is handed back once, for the page to show once; nothing keeps or sends it.
   me.paper = born.rotation_secret;
-  await post(base, 'xrpc/dev.fastatp.shelf.putChain', born.chain_json, 'application/json');
+  await post(base, 'xrpc/com.fastatp.shelf.putChain', born.chain_json, 'application/json');
   await post(base, `push-car?did=${encodeURIComponent(me.did)}`, born.genesis_car, CAR);
   return me;
 }
@@ -71,7 +71,7 @@ export async function write(me, record, rkey = tid()) {
 // request and nothing else. `iss` is the account the pen speaks for, when the
 // pen is a second device's rather than the account's own.
 export async function knock(fastatp, base, { did, pen, key, iss }) {
-  const { nonce } = await (await fetch(new URL('xrpc/dev.fastatp.auth.getChallenge', base))).json();
+  const { nonce } = await (await fetch(new URL('xrpc/com.fastatp.auth.getChallenge', base))).json();
   const sig = await fastatp.sign_challenge(key, nonce, did);
   const params = new URLSearchParams({ did, pen, nonce, sig });
   if (iss) params.set('iss', iss);
@@ -94,7 +94,7 @@ export async function logIn(fastatp, base, saved) {
 // speaks for me". Its key never came here; only its public name did.
 export async function addDevice(me, penDid) {
   const rkey = tid();
-  const record = { $type: 'dev.fastatp.auth.delegation', issuer: me.did, subject: penDid };
+  const record = { $type: 'com.fastatp.auth.delegation', issuer: me.did, subject: penDid };
   // kept before the push: if the push fails, the record is still in this
   // repo and goes with the next one, so its Remove button must exist
   me.devices[penDid] = rkey;
@@ -105,7 +105,7 @@ export async function addDevice(me, penDid) {
 export async function removeDevice(me, penDid) {
   const rkey = me.devices[penDid];
   if (!rkey) return;
-  await me.peer.delete_record('dev.fastatp.auth.delegation', rkey);
+  await me.peer.delete_record('com.fastatp.auth.delegation', rkey);
   await post(me.base, `push-car?did=${encodeURIComponent(me.did)}`, me.peer.export_car(), CAR);
   delete me.devices[penDid];
 }

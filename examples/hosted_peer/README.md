@@ -63,7 +63,7 @@ cat /tmp/hosted-demo/report.json
    repo's first push is the sign-up). Shelf rental, not account
    creation: at no instant does the builder hold a secret or sign anything.
 3. **Writes happen client-side**, signed by the pen: a content record and a
-   **delegation** for each enrolled device (`dev.fastatp.auth.delegation`).
+   **delegation** for each enrolled device (`com.fastatp.auth.delegation`).
    The pen-signed CAR is pushed; the intake verifies it and moves the
    hosted repo forward. Then
    device 1 **reads its own repo back as its owner**: one knock
