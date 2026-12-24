@@ -486,6 +486,21 @@ class SyncEvent:
         each op in order, ``(path, action, cid, record)`` for each record
         created or updated, and their blocks."""
 
+@final
+class Allowed:
+    """Which record types an app lets into a repo. New, it lets in all."""
+
+    def __new__(cls) -> Allowed: ...
+    def narrowed(self, patterns: Sequence[str]) -> Allowed:
+        """These lists and one more. ``ValueError`` names an entry that is
+        not an NSID or a pattern of one."""
+
+    def takes(self, collection: str) -> bool:
+        """May a record of this type be written?"""
+
+    def refuses(self, paths: Sequence[str]) -> str | None:
+        """The first type among a repo's sorted paths that is not taken."""
+
 def sync_check_ops(count: int) -> None: ...
 def sync_check_record(at: str, size: int) -> None: ...
 def sync_check_blocks(size: int) -> None: ...

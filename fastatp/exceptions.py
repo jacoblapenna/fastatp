@@ -168,6 +168,20 @@ class CommitTooLarge(RepoError):
     not send, a peer does not accept."""
 
 
+class RecordTypeNotAllowed(RepoError):
+    """A record of a type the app did not let into this repo
+    (:meth:`~fastatp.repo.repo.Repo.allow_only`), written, imported, or
+    already there when the list was given. Nothing was changed.
+    ``collection`` is the type."""
+
+    def __init__(self, collection: str) -> None:
+        super().__init__(
+            f"this repo does not take {collection} records: the app limited it with "
+            "allow_only(). Put the type on its list, or write the record to another repo"
+        )
+        self.collection = collection
+
+
 class StaleEvent(RepoError):
     """A ``#sync`` or ``#commit`` from before the state a follower holds:
     an old event sent again. Its signature is as good as the day it was

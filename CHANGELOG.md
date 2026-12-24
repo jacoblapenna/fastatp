@@ -87,6 +87,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- `Repo.allow_only([...])` (Rust `Repo::allow_only`): say which record types
+  may go in a repo, and a write or an import of any other raises
+  `RecordTypeNotAllowed` (Rust `RepoError::NotAllowed`) with nothing
+  committed. For a repo kept for one reader, which should not take a record
+  meant for another. `com.example.*` is everything below, a `*` in the
+  middle is one part, and capabilities and revocations are always let in.
+  Without a list a repo takes anything, as before.
 - Rust: a refused push says why. `AppError::PushRefused` has the host's
   `status` and its `reason` (up to 4 KiB of the answer's body), so a
   device can show a person what the host said, and tell a 503, which may

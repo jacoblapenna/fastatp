@@ -904,3 +904,79 @@ fn a_host_keeps_a_repo_from_the_checkpoint_its_owner_pushed() {
         assert_eq!(shared.blocks.get(&theirs).unwrap(), Some(held));
     });
 }
+
+#[test]
+fn a_limited_repo_takes_only_its_record_types() {
+    run(async {
+        let (mut repo, pen, storage) = fresh().await;
+        let other = "com.other.note";
+        let refused = |result: Result<(), RepoError>| {
+            assert!(
+                matches!(&result, Err(RepoError::NotAllowed(what)) if what == other),
+                "{result:?}"
+            );
+        };
+        repo.allow_only(["com.example.*"]).unwrap();
+        repo.put_record(NOTE, "a", note("in")).await.unwrap();
+        let head = repo.commit_cid().clone();
+        let batch = vec![
+            WriteOp::create(NOTE, "b", note("in")),
+            WriteOp::create(other, "b", note("out")),
+        ];
+        refused(repo.apply_writes(batch).await.map(|_| ()));
+        assert_eq!(repo.commit_cid(), &head);
+        // it can still be shared
+        let grant = Value::map(vec![("subject", Value::from("did:web:bob.example"))]);
+        repo.put_record("com.fastatp.auth.capability", "g", grant)
+            .await
+            .unwrap();
+
+        // opened again, it takes anything until it is told
+        let mut open = Repo::open(pen.did_key(), Some(pen.clone()), storage.clone())
+            .await
+            .unwrap();
+        open.put_record(other, "a", note("out")).await.unwrap();
+        refused(open.allow_only(["com.example.*"]));
+        open.put_record(other, "b", note("nothing was set"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            open.allow_only(["com.th*.note"]),
+            Err(RepoError::Invalid(_))
+        ));
+
+        // a CAR with something else is refused before a block is stored
+        let car = open.export_car().unwrap();
+        let store = Storage::memory();
+        let mut limited = Repo::create(pen.did_key(), pen, store.clone())
+            .await
+            .unwrap();
+        limited.allow_only([NOTE]).unwrap();
+        let before = store.blocks.cids().unwrap().len();
+        refused(limited.import_car(&car, Import::default()).await);
+        assert_eq!(store.blocks.cids().unwrap().len(), before);
+
+        // what is not allowed may still be deleted, and then the list fits
+        for rkey in ["a", "b"] {
+            open.delete_record(other, rkey).await.unwrap();
+        }
+        open.allow_only([NOTE]).unwrap();
+    });
+}
+
+#[test]
+fn an_identitys_server_is_held_to_its_repos_list() {
+    run(async {
+        let mut me = fastatp::identity::Identity::builder()
+            .bootstrap()
+            .await
+            .unwrap();
+        me.repo_mut().allow_only([NOTE]).unwrap();
+        let handle = me.create_server().await.unwrap().primary();
+        handle.put_record(NOTE, "a", note("in")).await.unwrap();
+        assert!(handle
+            .put_record("com.other.note", "a", note("out"))
+            .await
+            .is_err());
+    });
+}

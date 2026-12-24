@@ -1438,12 +1438,13 @@ impl Identity {
         if let Some(server) = &self.served {
             return Ok(server.clone());
         }
-        let repo = Repo::open(
+        let mut repo = Repo::open(
             self.did.clone(),
             Some(self.signer.clone()),
             self.repo.storage().clone(),
         )
         .await?;
+        repo.allow_as(&self.repo);
         let server = configure(PeerServer::builder(repo))?.build();
         self.served = Some(server.clone());
         Ok(server)

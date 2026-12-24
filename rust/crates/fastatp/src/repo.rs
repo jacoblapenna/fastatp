@@ -45,6 +45,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use fastatp_core::allowed::Allowed;
 use fastatp_core::car;
 use fastatp_core::cid::Cid;
 use fastatp_core::commit::{Commit, CommitError};
@@ -111,6 +112,14 @@ pub enum RepoError {
     /// The request, or the stored repo, is not valid.
     #[error("{0}")]
     Invalid(String),
+    /// A record of a type the app did not let into this repo
+    /// ([`Repo::allow_only`]): written, imported, or already there when the
+    /// list was given. Nothing was changed.
+    #[error(
+        "this repo does not take {0} records: the app limited it with allow_only(). Put the \
+         type on its list, or write the record to another repo"
+    )]
+    NotAllowed(String),
     /// The storage failed.
     #[error(transparent)]
     Storage(#[from] StorageError),
@@ -277,10 +286,19 @@ pub struct Repo {
     commit_cid: Cid,
     entries: BTreeMap<String, Cid>,
     mst_nodes: HashSet<Cid>,
+    /// Everything, until [`Repo::allow_only`].
+    allowed: Allowed,
 }
 
 /// How many times a write is retried on a head another process moved.
 const RETRIES: usize = 3;
+
+fn check_allowed(entries: &BTreeMap<String, Cid>, allowed: &Allowed) -> Result<(), RepoError> {
+    match allowed.refuses(entries.keys().map(String::as_str)) {
+        Some(collection) => Err(RepoError::NotAllowed(collection.to_owned())),
+        None => Ok(()),
+    }
+}
 
 fn check_rev(rev: &str) -> Result<(), RepoError> {
     tid::decode_tid(rev)
@@ -422,6 +440,7 @@ impl Repo {
             commit_cid,
             entries,
             mst_nodes,
+            allowed: Allowed::default(),
         })
     }
 
@@ -525,6 +544,7 @@ impl Repo {
             commit_cid: loaded.commit_cid,
             entries: loaded.entries,
             mst_nodes: loaded.mst_nodes,
+            allowed: Allowed::default(),
         })
     }
 
@@ -647,6 +667,64 @@ impl Repo {
             .blocks
             .get(cid)?
             .ok_or_else(|| RepoError::MissingBlock(cid.clone()))
+    }
+
+    // --- what goes in it -------------------------------------------------------
+
+    /// Let only records of these types into this repo from now on.
+    ///
+    /// A repo kept for one reader should not take a record meant for
+    /// another. Say what belongs in it, each time you open it, and a write
+    /// of anything else fails with [`RepoError::NotAllowed`] and commits
+    /// nothing.
+    ///
+    /// ```
+    /// use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
+    /// use fastatp::repo::Repo;
+    /// use fastatp::storage::Storage;
+    ///
+    /// # pollster::block_on(async {
+    /// let pen = Signer::generate(SIGNING_ALGORITHM);
+    /// let mut repo = Repo::create(pen.did_key(), pen, Storage::memory()).await?;
+    /// repo.allow_only(["com.example.shared.*", "com.example.invoice"])?;
+    /// # Ok::<(), fastatp::repo::RepoError>(())
+    /// # }).unwrap();
+    /// ```
+    ///
+    /// Each entry is a record type or a pattern of one. A `*` at the end is
+    /// everything below, so `com.example.*` takes `com.example.a.note` too;
+    /// a `*` anywhere else is exactly one part. Capabilities and
+    /// revocations are always let in, so a limited repo can still be shared
+    /// and unshared. Everything else is only what you list: a delegation,
+    /// or the lexicons and offers an app publishes, need their types on it.
+    /// Deleting is always allowed.
+    ///
+    /// It fails, and sets nothing, when the repo already holds a type that
+    /// is not listed, and [`import_car`](Repo::import_car) refuses a CAR
+    /// that does. Called again it narrows further: a type has to be on
+    /// every list. To widen it, open the repo again with a longer one.
+    ///
+    /// The list is this program's check on itself. It is not in the repo,
+    /// nobody else can see it, and it does not stop another program that
+    /// holds the same key. A server made by an
+    /// [`Identity`](crate::identity::Identity) takes the list its repo has
+    /// at that moment, so give it before.
+    pub fn allow_only(
+        &mut self,
+        collections: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<(), RepoError> {
+        let mut allowed = self.allowed.clone();
+        allowed
+            .narrow(collections)
+            .map_err(|(entry, why)| RepoError::Invalid(format!("{entry:?}: {why}")))?;
+        check_allowed(&self.entries, &allowed)?;
+        self.allowed = allowed;
+        Ok(())
+    }
+
+    /// Hold this repo to the same lists as `other`, another view of it.
+    pub(crate) fn allow_as(&mut self, other: &Repo) {
+        self.allowed = other.allowed.clone();
     }
 
     // --- writes --------------------------------------------------------------
@@ -794,6 +872,9 @@ impl Repo {
                 .map_err(|e| RepoError::Invalid(format!("invalid collection: {e}")))?;
             let path = write.path();
             fastatp_core::repo::check_write_path(write)?;
+            if write.action != WriteAction::Delete && !self.allowed.takes(&write.collection) {
+                return Err(RepoError::NotAllowed(write.collection.clone()));
+            }
             match write.action {
                 WriteAction::Create => {
                     if write.record.is_none() {
@@ -1255,6 +1336,7 @@ impl Repo {
                 });
             }
         }
+        check_allowed(&entries, &self.allowed)?;
         let old_reachable = self.reachable();
         for (cid, block) in &blocks {
             self.storage.blocks.put(cid, block)?; // blocks before head
