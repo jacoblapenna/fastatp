@@ -213,6 +213,26 @@ async def test_reconcile_respects_pinned_pubkeys():
     assert operator_key in interface.peers()
 
 
+async def test_a_record_that_is_no_capability_does_not_stop_reconcile(grantor):
+    """It admits nobody, its key comes off the interface, and the expired
+    grant beside it still ends."""
+    server, interface, reconciler = grantor
+    await reconciler.grant(ALICE, expires_at="2030-01-01T00:00:00Z")
+    limited = {
+        "$type": Capability.nsid,
+        "subject": BOB,
+        "actions": ["subscribe"],
+        "wg_public_key": BOB_KEY,
+        "collections": ["com.example.public"],
+    }
+    # first in the repo's order, so the sweep meets it before alice's
+    await server.put_record(Capability.nsid, "2222222222222", limited)
+    interface.add_peer(BOB_KEY, "10.0.0.9/32")
+    report = await reconciler.reconcile(now=datetime(2031, 1, 1, tzinfo=UTC))
+    assert report.expired == [ALICE]
+    assert interface.peers() == {}
+
+
 async def test_expiry_is_a_lifecycle_revocation(grantor):
     server, interface, reconciler = grantor
     soon = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()

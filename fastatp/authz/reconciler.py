@@ -49,7 +49,7 @@ from fastatp.authz.wireguard import (
     validate_wireguard_key,
 )
 from fastatp.did.resolver import DIDResolver
-from fastatp.exceptions import AuthzError
+from fastatp.exceptions import AuthzError, FastATPError
 from fastatp.lex.types import validate_did
 from fastatp.repo.repo import CommitEvent, RecordLike, WriteOp
 from fastatp.tid import generate_tid
@@ -355,7 +355,12 @@ class WireGuardReconciler:
             data = repo.get_record(Capability.nsid, rkey)  # type: ignore[attr-defined]
             if data is None:
                 continue
-            cap = Capability.from_json_dict(data)
+            try:
+                cap = Capability.from_json_dict(data)
+            except FastATPError:
+                # not a capability: it admits nobody, so there is no grant to
+                # end, and it must not keep the others from being settled
+                continue
             if cap.is_expired(moment):
                 expired_writes.append(WriteOp("delete", Capability.nsid, rkey))
                 expired_writes.append(

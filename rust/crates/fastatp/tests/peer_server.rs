@@ -810,7 +810,7 @@ fn a_capability_that_names_a_limit_nobody_applies_admits_nobody() {
             .put_record(CAPABILITY_COLLECTION, "3kaaaaaaaaa22", limited)
             .await
             .unwrap();
-        assert_ne!(read().await.status, 200);
+        assert_eq!(read().await.status, 404);
         let whole = capability(alice, &["subscribe"], None);
         gated
             .put_record(CAPABILITY_COLLECTION, "3kbbbbbbbbb22", whole)

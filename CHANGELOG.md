@@ -37,8 +37,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
   collections could read the whole repo. If you made such a grant, that is
   what its holder could read. A grant is for the whole repo; to show
   different things to different peers, host a repo for each audience. A
-  capability that names `collections` is refused when it is written, and
-  admits nobody when it is read.
+  record that names `collections` admits nobody, and Python's `Capability`
+  refuses to be built with it. `put_record` still stores one given as plain
+  JSON, as it does any record.
 - Peers check continuity chains strictly by default (ADR 0014). A Python
   `Peer` or `PeerApp` with no resolver named resolves through the new
   `default_resolver`, a strict `ContinuityResolver`, where it used the

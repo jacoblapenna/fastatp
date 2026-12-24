@@ -104,7 +104,8 @@ async def test_a_capability_that_names_a_limit_nobody_applies_admits_nobody(serv
     limited = {**whole, "collections": ["com.example.note"]}
     async with serve_app(srv.app) as port:
         await a.put_record(Capability.nsid, generate_tid(), limited)
-        assert (await _get(port, a.did)).status_code != 200
+        refused = await _get(port, a.did)
+        assert (refused.status_code, refused.json()["error"]) == (404, "RepoNotFound")
         await a.put_record(Capability.nsid, generate_tid(), whole)
         assert (await _get(port, a.did)).status_code == 200
 
