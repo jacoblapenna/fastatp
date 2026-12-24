@@ -41,17 +41,20 @@ and [a sensor other atproto software can read](../../examples/sensorthings_inter
   [Build one](../../docs/BUILDING.md), or
   [let a host serve it](../../docs/HOSTED-PEERS.md) while you keep the key.
 - **A way to connect.** Your app composes how peers discover one another. One
-  side of each private pair must be reachable. If neither is, a relay can carry the traffic without being able to read it.
+  side of each private pair must be reachable. If neither is, a relay can carry
+  the encrypted WireGuard traffic without being able to read it.
   [How private repos connect](../../docs/TOPOLOGIES.md#where-a-private-repos-tunnel-ends)
 - **A repo per audience.** To share less, make another private repo.
-  Private DIDs are cheap here, and still secure.
+  Here, private repos and their DIDs are cheap. They just branch off the main
+  identity's repo, and the scope of each one composes.
   [Why access works this way](../../docs/decisions/0016-a-grant-is-a-whole-repo.md)
 - **Some patience.** It is young, with one maintainer and no outside security
   audit. [Where it stands](status.md)
 
 ## See it run
 
-You need git and Docker. The first chapter takes a few minutes.
+You need git and Docker with the compose plugin. The first chapter takes a few
+minutes.
 
 ```bash
 git clone https://github.com/jacoblapenna/fastatp

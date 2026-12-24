@@ -46,10 +46,11 @@ uv run python website/build.py --serve   # and serves it on :8000
 - The landing page opens on `video/what-is-fastatp.mp4`, "FastATP in 90
   seconds". `video/what_is_fastatp.js` draws it, one frame for any second,
   and `video/what_is_fastatp.py` renders the video, its still
-  (`what-is-fastatp.png`, shown first and when motion is reduced) and the
-  same still with a play button for the main README, which cannot play a
-  video. To change the film, edit the script, render, and commit all four:
-  nothing checks that the video is what the script draws.
+  (`what-is-fastatp.png`, shown first and when motion is reduced) and
+  `what-is-fastatp-play.png`, the same still with a play button for the main
+  README, which cannot play a video. To change the film, edit the script,
+  render, and commit the script and all three: nothing checks that the video
+  is what the script draws.
 - The video in the essay on local CUD is drawn by `video/crud_flipped.py`,
   which writes `video/crud-flipped.svg`: one SVG that animates itself. `video/render.py` draws the same picture
   from the script again (it does not read the SVG file, so an edit made

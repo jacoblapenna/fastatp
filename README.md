@@ -90,8 +90,11 @@ Your coding agent can
 A private repo works the same way, with mutual consent. The owner signs a
 record that admits a reader, and the reader chooses to follow. The app
 composes how they discover one another. Either side can end it: the owner
-deletes the record, or the reader stops following. To share less, make
-another private repo. Private DIDs are cheap here, and still secure.
+deletes the record, or the reader stops following.
+
+To share less, make another private repo. Here, private repos and their DIDs
+are cheap. They just branch off the main identity's repo, and the scope of
+each one composes.
 [Why access works this way](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0016-a-grant-is-a-whole-repo.md).
 
 ## Sign a record, verify it elsewhere
@@ -207,7 +210,8 @@ or see [everything in the box](https://github.com/jacoblapenna/fastatp/blob/main
 - **It never encrypts records.** Privacy comes from who can reach a repo, and
   from the network that carries it.
 - **Private peers have to reach each other.** One side of each pair must be
-  reachable, or a relay carries the traffic without being able to read it.
+  reachable, or a relay carries the encrypted WireGuard traffic without being
+  able to read it.
   [How private repos connect](https://github.com/jacoblapenna/fastatp/blob/main/docs/TOPOLOGIES.md#where-a-private-repos-tunnel-ends).
 - **It is strict by default.** A peer refuses an identity whose key could be
   swapped with no signed history to show it, which includes nearly every

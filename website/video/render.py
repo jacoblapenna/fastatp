@@ -120,7 +120,7 @@ async def tab(html: str, width: int, height: int) -> AsyncIterator[Tab]:
                     break
                 await asyncio.sleep(0.1)
             else:
-                raise RuntimeError("Chrome did not start within a minute")
+                raise SystemExit("Chrome did not start within a minute; nothing rendered")
             port = port_file.read_text().split()[0]
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=10) as response:
                 target = next(t for t in json.load(response) if t["type"] == "page")
@@ -168,7 +168,7 @@ async def encode(frames: AsyncIterator[bytes], video: Path, codec: str, crf: int
         raise
     if encoder.wait() != 0:
         draft.unlink(missing_ok=True)
-        raise RuntimeError("ffmpeg failed; the video is as it was")
+        raise SystemExit("ffmpeg failed; the video and its still are as they were")
     draft.replace(video)
     print(video, f"{video.stat().st_size / 1e6:.1f} MB")
 
