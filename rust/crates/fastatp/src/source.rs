@@ -418,7 +418,8 @@ mod websocket {
     ///
     /// - A connection that drops is opened again after a wait that
     ///   doubles each time, up to [`max_backoff`](Self::max_backoff),
-    ///   with a little jitter. A frame that arrives resets the wait.
+    ///   with a little jitter. A frame that arrives resets the wait,
+    ///   unless it is an error frame, the producer's refusal.
     /// - It reconnects from the cursor last given to
     ///   [`advance`](FrameSource::advance), never from the one it was
     ///   built with.
