@@ -1,7 +1,7 @@
 """The composition demo, end to end and fully local (no live network):
 
   curator (slug DID, GATED repo) --signed selection records--> firehose
-      -> poster (subscribe capability, verifies every frame)
+      -> poster (by capability, verifies every frame)
           -> persona posts (image blob, persona pen IN-PROCESS)
               -> PUBLIC firehose -> any verifying consumer (a relay's view)
 

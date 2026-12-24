@@ -46,7 +46,7 @@ fn capability(subject: &str) -> Value {
     .to_value()
 }
 
-/// Host ROOT's gated repo, holding a subscribe capability for `subject`.
+/// Host ROOT's gated repo, holding a capability for `subject`.
 async fn user_repo(server: &PeerServer, subject: &str) -> RepoHandle {
     let handle = server
         .register(new_repo(ROOT).await, Hosting::gated())
