@@ -11,7 +11,9 @@
 //! - the **public peer** (`serve`) is the account, a `did:web`. Its repo is
 //!   the one Bluesky reads;
 //! - the **hub** (`hub`) runs beside it on the same machine and is private.
-//!   Its repo names your devices, so that the public one does not;
+//!   Its repo names your devices, so that the public one does not. It is a
+//!   hub because more of them can join: a laptop, a phone, whatever else you
+//!   delegate to;
 //! - a **device** (`post`), your laptop, is a private peer too, on a machine
 //!   of its own. It writes a post in its own repo.
 //!

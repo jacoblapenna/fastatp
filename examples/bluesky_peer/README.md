@@ -21,6 +21,9 @@ Three peers, each with its own key and its own small repo:
 - **A device**, such as your laptop, is a private peer as well, on a machine of its
   own. It is where you write. Its key is made there and never leaves it.
 
+It is called a hub because more devices can join it. You can post from your laptop,
+your smartphone, and whatever else you delegate to, all to the one account.
+
 The laptop signs a post and sends the hub the proof. The hub passes it on if the
 laptop is one of your devices. The public peer checks it again and writes the same
 post with the account's key. What crosses the wire is a signed record, never a
@@ -171,6 +174,12 @@ bluesky_peer post --state ~/bluesky/laptop "Hello from my own machine"
 ```
 
 When it says `posted`, the post is in your public repo.
+
+To add another device, run `init` on it, and start the hub again with one more
+`--device` beside the first, such as `--device desktop=did:key:THE-DESKTOP`. Leave a
+device out and it can no longer post. Neither shows in the public repo. This example
+is a command line and has no phone app: a phone needs an app that does what `post`
+does, with a key of its own.
 
 ### 8. Make it start with the box (BOX)
 
