@@ -22,34 +22,36 @@
 </p>
 <!-- markdownlint-enable MD033 -->
 
-FastATP is a Python and Rust library that lets a program, a device or a
-person keep their own signed records and share them without ever sharing a
-password. Each one is a **peer**: it holds its own key, writes to its own
-repo, and checks what it reads from everyone else.
+FastATP is a Python and Rust library that turns anything into an
+[atproto](https://atproto.com) peer. A **peer** holds its own key, signs what
+it writes, and chooses who it shares with.
 
-It speaks [atproto](https://atproto.com), the open protocol under Bluesky,
-and uses it for more than social posts: apps, agents, sensors and
-workloads. It is not affiliated with Bluesky. The name is FastATP, not
-FastAPI.
+It is not affiliated with Bluesky, and the name is not FastAPI.
 
-## One library, many shapes
+## What is FastATP?
 
 <!-- markdownlint-disable MD033 -->
 <p align="center">
-  <a href="https://fastatp.com/#fastatp-in-90-seconds"><img src="https://raw.githubusercontent.com/jacoblapenna/fastatp/main/website/video/many-shapes-play.png" alt="Watch FastATP in 90 seconds: a cartoon goose is told to turn off a switch and can't tell who sent the message, then FastATP gives each sender its own signing key, and the same signed peers rearrange into five shapes." width="420"></a>
+  <a href="https://fastatp.com/#fastatp-in-90-seconds"><img src="https://raw.githubusercontent.com/jacoblapenna/fastatp/main/website/video/what-is-fastatp-play.png" alt="Watch FastATP in 90 seconds: a phone, a pump and an assistant each become an atproto peer with its own key, then share privately, pass signed notes along, and form networks of people, machines and agents." width="420"></a>
 </p>
 <!-- markdownlint-enable MD033 -->
 
-| Shape | What happens | Try it |
-| --- | --- | --- |
-| Your own devices | One signed record lets a device in. Delete it and the device is out. | [`hub_and_spoke`](https://github.com/jacoblapenna/fastatp/tree/main/examples/hub_and_spoke) |
-| Machines that follow each other | Each follows the next from its identity alone, with no central server. | [`device_fleet`](https://github.com/jacoblapenna/fastatp/tree/main/examples/device_fleet) |
-| People with just a browser | A host keeps the records, and the keys stay with the people. | [`hosted_peer`](https://github.com/jacoblapenna/fastatp/tree/main/examples/hosted_peer) |
-| An agent that needs a ride | It writes one signed request, and every bid comes back signed. | [`HOOT`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/HOOT.md) |
-| A gauge for everyone | It speaks atproto, so other atproto software can read it. | [`sensorthings_interop`](https://github.com/jacoblapenna/fastatp/tree/main/examples/sensorthings_interop) |
+## Why now
 
-[`docs/TOPOLOGIES.md`](https://github.com/jacoblapenna/fastatp/blob/main/docs/TOPOLOGIES.md)
-helps you pick one.
+Every peer has to run software. That was always the cost, and it was too
+high. But software keeps getting cheaper to build and maintain, so I think
+peers that deal with each other as equals might finally have their day.
+
+## What you can build
+
+| | What happens | How |
+| --- | --- | --- |
+| **People who talk directly** | An app introduces them, then steps aside. | [Topologies](https://github.com/jacoblapenna/fastatp/blob/main/docs/TOPOLOGIES.md) |
+| **Machines that run themselves** | Each follows the other, with nothing in the middle. | [`device_fleet`](https://github.com/jacoblapenna/fastatp/tree/main/examples/device_fleet) |
+| **Agents that take sealed bids** | One signed request goes out, and signed bids come back. | [`HOOT`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/HOOT.md) |
+| **A hub for your own devices** | One signed record lets a device in. Delete it and the device is out. | [`hub_and_spoke`](https://github.com/jacoblapenna/fastatp/tree/main/examples/hub_and_spoke) |
+| **An app for people with just a browser** | A host serves their records, and they keep the keys. | [`hosted_peer`](https://github.com/jacoblapenna/fastatp/tree/main/examples/hosted_peer) |
+| **A sensor anyone can read** | It speaks atproto, so other atproto software can read it. | [`sensorthings_interop`](https://github.com/jacoblapenna/fastatp/tree/main/examples/sensorthings_interop) |
 
 ## Install
 
@@ -58,14 +60,15 @@ pip install fastatp    # Python 3.11 or later
 cargo add fastatp      # Rust
 ```
 
-Wheels are ready-built for Linux (x86_64, aarch64, and armv7 on glibc),
-macOS and Windows. FastATP is 0.x: a minor release may break, a patch
-release never does, and each break is listed in the
-[changelog](https://github.com/jacoblapenna/fastatp/blob/main/CHANGELOG.md).
+Wheels are ready-built for Linux, macOS and Windows. A minor release may
+break, and the
+[changelog](https://github.com/jacoblapenna/fastatp/blob/main/CHANGELOG.md)
+lists each break. A patch release never does.
 
 ## See it run
 
-You need git and Docker with the compose plugin.
+You need git and Docker with the compose plugin. The first chapter takes a
+few minutes.
 
 ```bash
 git clone https://github.com/jacoblapenna/fastatp
@@ -73,35 +76,26 @@ cd fastatp/tutorials/lab
 ./lab.sh conductor
 ```
 
-Open <http://localhost:8080> and pick the first chapter. Alice signs a note,
-and bob, who has never spoken to alice, checks it, catches a changed byte,
-and checks it again with alice switched off. It takes a few minutes, and
-ends with where to go next.
-[All the tutorials](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/README.md),
-or point your coding agent at
-[`tutorials/AGENTS.md`](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/AGENTS.md)
-and it can run one itself.
+Open <http://localhost:8080>, or browse
+[all the tutorials](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/README.md).
+Your coding agent can
+[run one itself](https://github.com/jacoblapenna/fastatp/blob/main/tutorials/AGENTS.md).
 
 ## How it works
 
-<!-- markdownlint-disable MD033 -->
-<p align="center">
-  <img src="https://raw.githubusercontent.com/jacoblapenna/fastatp/main/website/video/crud-flipped.svg" alt="Two ways to share data, side by side. Traditional CRUD: a user sends a secret to a server to log in, gets a token back, and sends that token with every create, read, update and delete. FastATP symmetric peers: each peer keeps create, update and delete inside, signs every change with a key that never leaves it, and lets only signed records cross, both ways, which the other peer checks." width="100%">
-</p>
-<!-- markdownlint-enable MD033 -->
-
 1. **Write.** A peer signs a record and commits it to its own repo.
 2. **Follow.** Another peer copies that repo and checks every signature.
-3. **Answer.** It does the work when it is ready and signs a reply in its
-   own repo. No connection is held open for the job.
+3. **Answer.** It signs a reply in its own repo, when it is ready.
 
-Access works the same way. The owner of a private repo publishes a signed
-record that lets a peer in, and deleting the record takes the access back.
-A peer with a tunnel is held to it by WireGuard. A browser has no tunnel, so
-it signs its request to read instead.
+A private repo works the same way, with mutual consent. The owner signs a
+record that admits a reader, and the reader chooses to follow. The app
+composes how they discover one another. Either side can end it: the owner
+deletes the record, or the reader stops following.
 
-The [essay on local CUD](https://fastatp.com/essays/local-cud-not-remote-crud/)
-walks through the picture.
+To share less, make another private repo. Here, private repos and their DIDs
+are cheap. They just branch off the main identity's repo, and the scope of
+each one composes.
+[Why access works this way](https://github.com/jacoblapenna/fastatp/blob/main/docs/decisions/0016-a-grant-is-a-whole-repo.md).
 
 ## Sign a record, verify it elsewhere
 
@@ -212,9 +206,13 @@ or see [everything in the box](https://github.com/jacoblapenna/fastatp/blob/main
 ## Before you use it
 
 - **It is young.** One maintainer, no outside security audit.
-  [Where it stands](https://fastatp.com/status/) lists what is tested and
-  what is not.
-- **It never encrypts records.** Privacy comes from who can reach a repo.
+  [Where it stands](https://fastatp.com/status/).
+- **It never encrypts records.** Privacy comes from who can reach a repo, and
+  from the network that carries it.
+- **Private peers have to reach each other.** One side of each pair must be
+  reachable, or a relay carries the encrypted WireGuard traffic without being
+  able to read it.
+  [How private repos connect](https://github.com/jacoblapenna/fastatp/blob/main/docs/TOPOLOGIES.md#where-a-private-repos-tunnel-ends).
 - **It is strict by default.** A peer refuses an identity whose key could be
   swapped with no signed history to show it, which includes nearly every
   Bluesky account. A `did:key` is fine: its name is its key. One setting

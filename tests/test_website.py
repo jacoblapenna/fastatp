@@ -502,18 +502,19 @@ def test_the_rust_reference_is_carried_when_cargo_has_built_it(tmp_path: Path) -
         site.RUST_DOC = real
 
 
-def test_the_landing_page_video_is_the_picture_its_script_draws(built: tuple[Path, list]) -> None:
+def test_the_essay_video_is_the_picture_its_script_draws(built: tuple[Path, list]) -> None:
     out, _ = built
     sys.path.insert(0, str(BUILD.parent / "video"))
     import crud_flipped
 
     assert crud_flipped.main(["--check"]) == 0, "website/video/crud-flipped.svg is out of date"
-    home = (out / "index.html").read_text()
+    essay = (out / "essays" / "local-cud-not-remote-crud" / "index.html").read_text()
     for name in ("crud-flipped.mp4", "crud-flipped.png"):
-        assert f"/website/video/{name}" in home
+        assert f"/website/video/{name}" in essay
         assert (out / "website" / "video" / name).stat().st_size > 0
-    # the README shows the same picture, playing as an image
-    assert "/website/video/crud-flipped.svg" in (out / "readme" / "index.html").read_text()
+    (video,) = re.findall(r"<video.*?</video>", essay, re.S)
+    assert " autoplay" not in video
+    assert 'media="(prefers-reduced-motion: no-preference)"' in video
 
 
 def test_the_readme_opens_on_the_banner_in_words_a_newcomer_has() -> None:
@@ -535,22 +536,23 @@ def test_the_readme_opens_on_the_banner_in_words_a_newcomer_has() -> None:
     assert len(prose.split()) < 1200
 
 
-def test_the_landing_page_opens_on_its_film_and_only_that_one_plays_itself(
+def test_the_landing_page_opens_on_its_film(
     built: tuple[Path, list],
 ) -> None:
     """The film plays muted, small enough to load on a phone, with a still
-    for a reader who asked for less motion; the second video waits for a press."""
+    for a reader who asked for less motion."""
     out, _ = built
     home = (out / "index.html").read_text()
-    film, crud = re.findall(r"<video.*?</video>", home, re.S)
-    assert "many-shapes.mp4" in film and "crud-flipped.mp4" in crud
-    assert " autoplay" in film and " muted" in film and " autoplay" not in crud
-    for video in (film, crud):  # the browser fetches no source when motion is reduced
-        sources = re.findall(r"<source[^>]*>", video)
-        assert sources
-        assert all('media="(prefers-reduced-motion: no-preference)"' in s for s in sources)
-    assert re.search(r'<img class="still" src="[^"]*many-shapes\.png"[^>]* alt="[^"]{40,}"', home)
-    size = (out / "website" / "video" / "many-shapes.mp4").stat().st_size
+    (film,) = re.findall(r"<video.*?</video>", home, re.S)
+    assert "what-is-fastatp.mp4" in film
+    assert " autoplay" in film and " muted" in film
+    sources = re.findall(r"<source[^>]*>", film)  # none is fetched when motion is reduced
+    assert sources
+    assert all('media="(prefers-reduced-motion: no-preference)"' in s for s in sources)
+    assert re.search(
+        r'<img class="still" src="[^"]*what-is-fastatp\.png"[^>]* alt="[^"]{40,}"', home
+    )
+    size = (out / "website" / "video" / "what-is-fastatp.mp4").stat().st_size
     assert 0 < size < 5_000_000
 
 

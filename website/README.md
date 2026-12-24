@@ -43,16 +43,16 @@ uv run python website/build.py --serve   # and serves it on :8000
   and LinkedIn ignore SVG), and every page names its card in `og:image`.
   With no Chrome installed the pages are built without cards;
   `--require-cards`, which the deploy passes, fails the build instead.
-- The landing page opens on `video/many-shapes.mp4`, "FastATP in 90
-  seconds". No script in the repo draws it: it was made in a motion tool,
-  exported by hand and compressed with `ffmpeg` (H.264, no audio track).
-  `many-shapes.png` is its still, shown first and when motion is reduced,
-  and `many-shapes-play.png` is the same still with a play button, for the
-  main README, which cannot play a video, to link here with. To change the
-  film, export it again and replace all three.
-- The page's second video, under "Under the hood", is drawn by `video/crud_flipped.py`, which
-  writes `video/crud-flipped.svg`: one SVG that animates itself, so the
-  README shows it as an image. `video/render.py` draws the same picture
+- The landing page opens on `video/what-is-fastatp.mp4`, "FastATP in 90
+  seconds". `video/what_is_fastatp.js` draws it, one frame for any second,
+  and `video/what_is_fastatp.py` renders the video, its still
+  (`what-is-fastatp.png`, shown first and when motion is reduced) and
+  `what-is-fastatp-play.png`, the same still with a play button for the main
+  README, which cannot play a video. To change the film, edit the script,
+  render, and commit the script and all three: nothing checks that the video
+  is what the script draws.
+- The video in the essay on local CUD is drawn by `video/crud_flipped.py`,
+  which writes `video/crud-flipped.svg`: one SVG that animates itself. `video/render.py` draws the same picture
   from the script again (it does not read the SVG file, so an edit made
   to that file by hand changes nothing), steps it frame by frame in a
   headless Chrome and encodes `crud-flipped.mp4` with `ffmpeg`, keeping
