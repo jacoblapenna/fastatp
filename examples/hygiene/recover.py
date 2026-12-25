@@ -15,8 +15,9 @@ prompted for (never passed on argv, which shell history keeps) or read from
 ``--pen-file``. It is single-use: the new page commits to the hash of a NEXT
 pen, minted here and printed once. Store it before you republish.
 
-With no copy of the repo left, bring ``identity.json`` and ``chain.json``
-and add ``--empty-repo``: the same identity goes on with an empty repo.
+With no copy of the repo left, bring ``chain.json`` alone (it is public: any
+copy of the one you served will do) and add ``--empty-repo``: the same
+identity goes on with an empty repo.
 
 Run with the peer STOPPED (single writer). The domain and curve come from
 the state dir itself.
@@ -39,6 +40,7 @@ from pathlib import Path
 from fastatp import IdentityDocuments
 from fastatp.crypto import (
     ROTATION_ALGORITHM,
+    algorithm_of,
     encode_did_key,
     generate_key,
     load_key,
@@ -75,11 +77,13 @@ async def main() -> None:
             "it; recovering is for a pen that is gone. Move it aside to recover anyway."
         )
     try:
-        meta = json.loads((state / "identity.json").read_text())
         chain = ContinuityChain.from_json(json.loads((state / "chain.json").read_text()))
+        chain.verify()
     except FileNotFoundError:
-        sys.exit(f"{state} lacks identity.json or chain.json: restore.py a complete backup first")
-    if args.out and meta.get("did") != f"did:web:{meta.get('domain')}":
+        sys.exit(f"{state} lacks chain.json: restore.py a backup, or fetch the one you served")
+    except FastATPError as exc:
+        sys.exit(f"recovery refused (nothing changed): {state}/chain.json does not verify: {exc}")
+    if args.out and not chain.pretty_did:
         # a shelved identity has no did:web of its domain's own to export
         ap.error("--out is for a did:web of its own domain; a shelved identity's shelf serves it")
 
@@ -106,7 +110,8 @@ async def main() -> None:
             state_dir=state,
             rotation_private_key=rotation_pen,
             next_rotation_keys=[encode_did_key(next_pen.public_key())],
-            algorithm=meta.get("curve"),  # the new pen is of the curve the old one was
+            # the new pen is of the curve the old one was
+            algorithm=algorithm_of(chain.head.get_verification_method().public_key()),
             empty_repo_ok=args.empty_repo,
         )
     except FastATPError as exc:

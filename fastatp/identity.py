@@ -158,6 +158,14 @@ def _write_pen(sdir: Path, pen: AnyPrivateKey | Signer, meta: dict[str, Any]) ->
         (sdir / _SIGNING_KEY).unlink(missing_ok=True)  # ...the old software pen goes
 
 
+def _meta_from_chain(chain: ContinuityChain) -> dict[str, Any]:
+    """What ``identity.json`` said of the identity a verified chain is for.
+    The chain's DID is its domain and a slug. The first page also names the
+    domain's own DID, unless the identity goes by the chain's DID alone."""
+    domain = chain.twin_did.removeprefix("did:web:").rpartition(":")[0]
+    return {"kind": "did:web", "did": chain.pretty_did or chain.twin_did, "domain": domain}
+
+
 def _write_secret(path: Path, raw: bytes) -> None:
     # create the file 0600 ATOMICALLY (os.open mode, not write-then-chmod): the
     # write-then-chmod pattern leaves a private key world-readable under the
@@ -679,9 +687,11 @@ class Identity:
         machine that died, a ``signing.key`` that was not copied.
 
         ``state_dir`` holds the identity's state (none of it the pen), brought
-        to the new machine: ``identity.json``, ``chain.json`` and the repo (its SQLite
-        file, or ``storage`` holding it). The old pen is never needed and
-        never read. The new pen is ``signer`` (a hardware pen), or one
+        to the new machine: ``chain.json`` and the repo (its SQLite file, or
+        ``storage`` holding it). ``identity.json`` is read when it is there,
+        and made again from the chain when it is not. The chain is public: a
+        copy comes from wherever the identity's documents were served. The old
+        pen is never needed and never read. The new pen is ``signer`` (a hardware pen), or one
         minted here (of ``algorithm``, else the default); a page naming it
         is added to the chain, signed by ``rotation_private_key`` (the key
         kept off the machine), and the repo head is re-signed under it.
@@ -711,13 +721,18 @@ class Identity:
         again finishes it; one interrupted after the chain page and before
         the head was re-signed is finished by the next :meth:`load`."""
         sdir = Path(state_dir)
+        chain: ContinuityChain | None = None
         try:
             meta = json.loads((sdir / _META).read_text())
         except (FileNotFoundError, NotADirectoryError):
-            raise IdentityError(
-                f"state_dir {sdir} holds no identity to recover: bring its identity.json, "
-                "chain.json and repo"
-            ) from None
+            try:
+                chain = ContinuityChain.from_json(json.loads((sdir / _CHAIN).read_text()))
+            except (FileNotFoundError, NotADirectoryError):
+                raise IdentityError(
+                    f"state_dir {sdir} holds no identity to recover: bring its chain.json and repo"
+                ) from None
+            chain.verify()
+            meta = _meta_from_chain(chain)
         if meta.get("kind") != "did:web":
             raise IdentityError(
                 "only a did:web identity is recovered; a did:key's name IS its key "
@@ -726,14 +741,14 @@ class Identity:
         did = meta["did"]
         if not next_rotation_keys:
             raise IdentityError("recover() needs at least one next rotation key")
-        try:
-            chain = ContinuityChain.from_json(json.loads((sdir / _CHAIN).read_text()))
-        except FileNotFoundError:
-            raise IdentityError(
-                f"state_dir {sdir} holds no chain.json to recover: bring it with identity.json "
-                "and the repo"
-            ) from None
-        chain.verify()  # fail closed on a corrupt or tampered chain
+        if chain is None:
+            try:
+                chain = ContinuityChain.from_json(json.loads((sdir / _CHAIN).read_text()))
+            except FileNotFoundError:
+                raise IdentityError(
+                    f"state_dir {sdir} holds no chain.json to recover: bring it with the repo"
+                ) from None
+            chain.verify()  # fail closed on a corrupt or tampered chain
         # the pen whose signature the brought repo must carry: the chain's
         # head before this recovery adds a page
         old_pen = chain.head.get_verification_method().public_key()

@@ -447,10 +447,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
   your own: a public peer, a private hub that names your devices, and a
   device that posts. Its guide is `examples/bluesky_peer/README.md`.
 - An identity whose repo is lost, with every copy of it, is recovered with
-  its rotation key, `identity.json` and `chain.json`: Python
+  its rotation key and `chain.json`, which is public: Python
   `Identity.recover(empty_repo_ok=True)`, Rust
   `IdentityBuilder::empty_repo_ok`. It goes on with an empty repo. Without
-  it a missing repo is refused, as before. `examples/hygiene/recover.py`
+  it a missing repo is refused, as before. `identity.json` is no longer
+  needed for any recovery: it is made again from the chain. `examples/hygiene/recover.py`
   takes `--empty-repo`.
 - Rust: a fetched `resolver::Response` says where a redirect points, in
   `location`. Bluesky's hosts answer a request for a picture with a
