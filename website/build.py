@@ -61,8 +61,6 @@ FIXED = {
     "README.md": "/readme/",
     # the `fastatp` crate's own page on crates.io: the README for Rust
     "rust/crates/fastatp/README.md": "/rust/",
-    # an example whose README is a guide to follow, not notes beside code
-    "examples/bluesky_peer/README.md": "/examples/bluesky-peer/",
     "PHILOSOPHY.md": "/philosophy/",
     "CHANGELOG.md": "/changelog/",
     "CONTRIBUTING.md": "/contributing/",
@@ -84,6 +82,7 @@ NAV = (
 )
 DOCS = (
     ("README", "/readme/"),
+    ("Examples", "/examples/"),
     ("Philosophy", "/philosophy/"),
     ("API", "/api/"),
     ("Decisions", "/decisions/"),
@@ -162,6 +161,8 @@ def source_pages() -> dict[str, str]:
         found[f"docs/decisions/{p.name}"] = f"/decisions/{name}"
     for p in sorted((ROOT / "tutorials").glob("*.md")):
         found[f"tutorials/{p.name}"] = f"/tutorials/{slug(p.stem)}/"
+    for p in sorted((ROOT / "examples").glob("*/README.md")):
+        found[f"examples/{p.parent.name}/README.md"] = f"/examples/{slug(p.parent.name)}/"
     # An explainer is a resource with live parts: markdown, read like any page.
     for p in sorted((HERE / "explainers").glob("*.md")):
         if p.stem != "README":
@@ -1194,6 +1195,7 @@ DESCRIPTIONS = {
         "login: each agent is its own atproto peer, compared with agents on a hosted PDS."
     ),
     "/philosophy/": "The seven tenets FastATP is held to, and what each one forbids.",
+    "/examples/": "Working programs to run, read and take apart, in Python, Rust or both.",
     "/tutorials/": (
         "The guides in order, and how to watch one played on your own machine in Docker."
     ),

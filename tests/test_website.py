@@ -254,6 +254,24 @@ def test_the_header_keeps_the_docs_under_one_tab(built: tuple[Path, list]) -> No
     assert 'href="/resources/merkle-trees/"' in resources
 
 
+def test_every_example_is_listed(built: tuple[Path, list]) -> None:
+    """The Docs menu leads to one page of examples, and an example added to
+    the folder has to be on it: a program, or a folder whose README is a page."""
+    out, _ = built
+    site = _site()
+    assert ("Examples", "/examples/") in site.DOCS
+    text = (out / "examples/index.html").read_text()
+    listed = text[text.index("<article") :]
+    examples = Path(__file__).resolve().parent.parent / "examples"
+    for script in examples.glob("*.py"):
+        assert f'href="{site.GITHUB}/blob/main/examples/{script.name}"' in listed, script.name
+    folders = [p.parent.name for p in examples.glob("*/README.md")]
+    assert folders
+    for name in folders:
+        assert f'href="/examples/{site.slug(name)}/"' in listed, name
+        assert (out / "examples" / site.slug(name) / "index.html").is_file(), name
+
+
 def test_the_built_site_can_be_searched(built: tuple[Path, list]) -> None:
     """Pagefind indexed the pages, and the search page loads what it wrote."""
     out, pages = built
