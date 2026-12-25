@@ -464,7 +464,7 @@ To upgrade safely within one minor line, pin with `~=`, for example
   what a follower had seen left the repo's event numbers behind it, so the
   follower was answered `FutureCursor`, and Bluesky's relay drops a host
   that answers so. `Identity.recover` now moves the numbers to the
-  time in milliseconds, or a million on when that is more, and the
+  time in milliseconds, or a million past the copy's when that is more, and the
   follower reads the repo again. `Repo.restart_seq`, new in both languages, does it for a
   copy put back by hand, and `examples/hygiene/restore.py` calls it.
 - A reader let into a private repo after it began to follow gets what the
