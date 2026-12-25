@@ -446,6 +446,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - A Rust example, `bluesky_peer`, hosts a Bluesky account on a machine of
   your own: a public peer, a private hub that names your devices, and a
   device that posts. Its guide is `examples/bluesky_peer/README.md`.
+- Rust: a fetched `resolver::Response` says where a redirect points, in
+  `location`. Bluesky's hosts answer a request for a picture with a
+  redirect, and an app could not learn where the picture was. Nothing
+  follows a redirect that did not before. In Python the HTTP client is
+  yours, and already says.
 
 ### Fixed
 

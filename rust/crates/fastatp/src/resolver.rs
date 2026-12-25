@@ -200,16 +200,28 @@ pub struct Response {
     pub status: u16,
     /// The `Cache-Control` header, when there was one.
     pub cache_control: Option<String>,
+    /// The `Location` header, when there was one: where a redirect points,
+    /// as the server wrote it, so it may be relative to the address asked.
+    ///
+    /// No resolver reads it, and [`HttpFetch`] does not follow it. An
+    /// application may, when what comes back is checked by its own hash,
+    /// as a blob is by its CID: then it does not matter who hands it over.
+    /// The server chose this address, so check it as you would any address
+    /// a stranger gives you (its scheme, and that it is not on your own
+    /// network), and again for each redirect after it. Do not follow one
+    /// for a DID document, which nothing but its host vouches for.
+    pub location: Option<String>,
     /// The body.
     pub body: Vec<u8>,
 }
 
 impl Response {
-    /// An answer with a status and a body, and no `Cache-Control` header.
+    /// An answer with a status and a body, and neither header.
     pub fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
         Response {
             status,
             cache_control: None,
+            location: None,
             body: body.into(),
         }
     }
@@ -217,6 +229,12 @@ impl Response {
     /// Set the `Cache-Control` header the server sent.
     pub fn cache_control(mut self, value: impl Into<String>) -> Self {
         self.cache_control = Some(value.into());
+        self
+    }
+
+    /// Set the `Location` header the server sent.
+    pub fn location(mut self, value: impl Into<String>) -> Self {
+        self.location = Some(value.into());
         self
     }
 }
@@ -238,7 +256,8 @@ pub enum FetchError {
 ///
 /// Do not follow redirects: a `did:web` names the host its document is
 /// served from, and a redirect would let that host hand the answer to
-/// another. Bound the time and the size of what you read.
+/// another. Say where it points in [`Response::location`] instead. Bound
+/// the time and the size of what you read.
 pub trait Fetch: Send + Sync {
     /// GET `url`.
     fn get<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<Response, FetchError>>;
@@ -742,11 +761,12 @@ mod http {
                     .await
                     .map_err(failed)?;
                 let status = response.status().as_u16();
-                let cache_control = response
-                    .headers()
-                    .get(reqwest::header::CACHE_CONTROL)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned);
+                let header = |name| {
+                    let value = response.headers().get(name)?;
+                    value.to_str().ok().map(str::to_owned)
+                };
+                let cache_control = header(reqwest::header::CACHE_CONTROL);
+                let location = header(reqwest::header::LOCATION);
                 let mut body = Vec::new();
                 while let Some(chunk) = response.chunk().await.map_err(failed)? {
                     if body.len() + chunk.len() > self.max_body {
@@ -759,6 +779,7 @@ mod http {
                 }
                 let mut answer = Response::new(status, body);
                 answer.cache_control = cache_control;
+                answer.location = location;
                 Ok(answer)
             })
         }
