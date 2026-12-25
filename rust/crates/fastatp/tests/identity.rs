@@ -1616,3 +1616,24 @@ fn a_copy_older_than_its_followers_is_recovered_ahead_of_them() {
         assert!(second >= first + 1_000_000);
     });
 }
+
+/// The spec keeps a seq under 2^53. Past it is refused, and nothing moves.
+#[test]
+fn a_seq_never_passes_the_specs_limit() {
+    run(async {
+        let storage = Storage::memory();
+        let did = "did:web:alice.example";
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let repo = fastatp::repo::Repo::create(did, pen, storage.clone());
+        drop(repo.await.unwrap());
+        let held = storage.heads.load(did).await.unwrap().unwrap();
+        let mut last = held.clone();
+        last.seq = (1 << 53) - 2;
+        assert!(storage.heads.swap(did, Some(&held), &last).await.unwrap());
+        let mut repo = fastatp::repo::Repo::open(did, None, storage).await.unwrap();
+        assert!(repo.restart_seq().await.is_err());
+        assert_eq!(repo.advance_seq().await.unwrap(), (1 << 53) - 1);
+        assert!(repo.advance_seq().await.is_err());
+        assert_eq!(repo.seq(), (1 << 53) - 1);
+    });
+}

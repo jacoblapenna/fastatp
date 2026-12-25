@@ -212,7 +212,8 @@ machine:
    signed by the rotation key, and the repo head is re-signed under it.
    If the machine stops between the chain page and the re-signing, the
    next `load` finishes the re-signing. The repo's event numbers (`seq`)
-   go on from well past any the lost machine can have used, because a
+   go on from the time in milliseconds, or a million past the copy's
+   when that is more, because a
    follower that saw more than the copy holds would otherwise ask to
    resume from an event the repo does not have, and be refused. A copy put
    back by hand, with its pen, needs the same: call `Repo.restart_seq()`

@@ -16,11 +16,12 @@ from starlette.testclient import TestClient
 
 from fastatp import Identity, PeerServer, SoftwareSigner, _core, crypto
 from fastatp.did.continuity import ContinuityChain
-from fastatp.exceptions import DIDDocumentInvalid, IdentityError
+from fastatp.exceptions import DIDDocumentInvalid, IdentityError, RepoError
 from fastatp.repo.repo import Repo
 from fastatp.repo.storage import SqliteStorage
 from fastatp.repo.sync import decode_frame
 from fastatp.server.peer_server import FIREHOSE_PATH
+from fastatp.tid import TidClock, encode_tid
 
 DOMAIN = "alice.example"
 NOTE = "com.example.note"
@@ -538,3 +539,30 @@ async def test_a_seq_the_clock_is_behind_still_moves_well_past(tmp_path, monkeyp
     monkeypatch.setattr("fastatp.repo.repo.time.time_ns", lambda: 0)
     assert await identity.repo.restart_seq() == first + 1_000_000
     assert first + 1_000_000 < 2**53  # the spec's bound on a seq
+
+
+async def test_a_seq_never_passes_the_specs_limit(monkeypatch):
+    identity = await Identity.bootstrap(domain=DOMAIN, ephemeral_ok=True)
+    seq = identity.repo.seq
+    monkeypatch.setattr("fastatp.repo.repo.time.time_ns", lambda: 2**53 * 1_000_000)
+    with pytest.raises(RepoError, match="limit"):
+        await identity.repo.restart_seq()
+    assert identity.repo.seq == seq
+
+
+async def test_an_empty_repo_from_the_future_is_not_endorsed(tmp_path):
+    """Its rev would be under every later one, and followers refuse those."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    cold = identity.rotation_private_key
+    assert cold is not None
+    _bring_no_repo(old, new)
+    ahead = TidClock()
+    ahead.observe(encode_tid(int((time.time() + 86_400) * 1_000_000), 0))
+    storage = SqliteStorage(new)
+    await Repo.create(identity.did, crypto.generate_keypair(), clock=ahead, storage=storage)
+    storage.close()
+    with pytest.raises(IdentityError, match="does not verify"):
+        await Identity.recover(
+            state_dir=new, rotation_private_key=cold, next_rotation_keys=_next(), empty_repo_ok=True
+        )

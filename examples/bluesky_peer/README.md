@@ -224,7 +224,8 @@ To add or remove a device from now on, change the `--device`s in
 ### 9. Back it up (BOX)
 
 Back up `~/bluesky/public`, unless you do not mind losing your old posts. With your
-rotation key and a backup, even an old one, you can get the account back on a new box.
+rotation key and any backup made since you last changed the signing key, you can get the
+account back on a new box.
 If you keep nothing else, keep `identity.json` and `chain.json` from that folder beside
 the key: neither is secret, and the three are enough to get the account back without
 its posts. Changing the signing key uses up the rotation key and gives you the next

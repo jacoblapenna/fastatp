@@ -118,7 +118,8 @@ chain no longer names it.
 identity back, with `identity.json` and `chain.json`: put those two in a
 state dir and run `recover.py --empty-repo`. The old records are gone. The
 DID, its chain and everyone's trust in them go on. Neither file is secret and
-both change only on a rotation, so keep a copy beside the pen.
+both change only on a rotation: keep a copy beside the pen, and a new copy
+each time the pen changes, because a pen fits only the chain that names it.
 
 **Why a restored repo counts on from a much higher number.** Every event a
 peer sends has a number, and a follower resumes from the last one it saw. A
@@ -126,8 +127,9 @@ backup is always a little old, so the follower may be ahead of it. A peer
 answers a number it has not reached with `FutureCursor`, and Bluesky's relay
 then drops the host; asked to crawl it again, it resumes from the same number
 and is refused again. So `recover.py` and `restore.py` both move the count to
-the time in milliseconds, past anything a follower holds. It is told it is
-behind, and reads the repo again.
+the time in milliseconds (or a million further on, when that is more), which
+no ordinary repo's count comes near. The follower is then told it is behind,
+and reads the repo again as it is now.
 
 **Path 2 — re-genesis (the honest fallback).** Rotation pen gone. Re-run
 `bootstrap_identity.py` against an empty state dir: new keys, new genesis,

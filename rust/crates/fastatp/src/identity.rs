@@ -76,6 +76,7 @@ use fastatp_core::crypto::{
     ROTATION_ALGORITHM, SIGNING_ALGORITHM,
 };
 use fastatp_core::dagcbor::Value;
+use fastatp_core::tid::TidClock;
 use thiserror::Error;
 
 use crate::json;
@@ -499,7 +500,9 @@ impl IdentityBuilder {
     /// Let [`recover`](Self::recover) begin an empty repo when none was
     /// brought, because no copy of it is left. The records are gone; the
     /// DID and its chain go on. A repo that was brought is recovered as
-    /// without this. Nothing but `recover` reads it.
+    /// without this. Blobs that were brought are kept, as they may be the
+    /// only copy left: [`Repo::gc_blobs`] deletes those no record names.
+    /// Nothing but `recover` reads this.
     pub fn empty_repo_ok(mut self, empty_repo_ok: bool) -> Self {
         self.empty_repo_ok = empty_repo_ok;
         self
@@ -652,9 +655,9 @@ impl IdentityBuilder {
     ///
     /// The rotation key is enough when every copy of the repo is lost: with
     /// [`empty_repo_ok`](Self::empty_repo_ok) the repo begins again, empty,
-    /// under the same DID. The repo's firehose seq is moved past any the
-    /// lost machine can have used ([`Repo::restart_seq`]), so a follower
-    /// that saw more than the copy holds is not refused.
+    /// under the same DID. The repo's firehose seq is moved well past the
+    /// copy's ([`Repo::restart_seq`]), so a follower that saw more than the
+    /// copy holds is not refused.
     ///
     /// Every check runs before anything is written. A `did:key` cannot be
     /// recovered (its name is its key); a wrong or spent rotation key, a
@@ -715,7 +718,11 @@ impl IdentityBuilder {
         };
         // an empty repo is what a recovery interrupted after beginning one
         // left, signed by a pen that was never kept: nothing in it to endorse
-        if !(self.empty_repo_ok && repo.record_count(None) == 0) {
+        // but its rev, which every later one must pass, so not a future one
+        let begun = self.empty_repo_ok
+            && repo.record_count(None) == 0
+            && *repo.rev() <= *TidClock::random().now();
+        if !begun {
             // the whole repo, every block, must be what the old pen signed:
             // re-signing a head endorses everything under it
             let car = repo.export_car()?;

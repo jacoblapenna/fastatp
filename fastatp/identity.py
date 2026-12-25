@@ -81,6 +81,7 @@ from fastatp.repo.head import Head, HeadStore
 from fastatp.repo.repo import Repo
 from fastatp.repo.storage import BLOCKS_FILE, MemoryStorage, SqliteStorage, Storage
 from fastatp.repo.store import BlockStore
+from fastatp.tid import TidClock
 
 if TYPE_CHECKING:
     from fastatp.peer import Peer
@@ -693,11 +694,13 @@ class Identity:
         with ``empty_repo_ok``, a repo that was not brought begins again,
         empty, under the same DID. Its records are gone. Without it a
         missing repo is refused, so a file left behind is not taken for a
-        lost one. A repo that was brought is recovered either way.
+        lost one. A repo that was brought is recovered either way. Blobs
+        that were brought are kept, as they may be the only copy left:
+        :meth:`Repo.gc_blobs` deletes those no record names.
 
-        The repo's firehose seq is moved past any the lost machine can have
-        used (:meth:`Repo.restart_seq`), so a follower that saw more than
-        the copy holds is not refused.
+        The repo's firehose seq is moved well past the copy's
+        (:meth:`Repo.restart_seq`), so a follower that saw more than the
+        copy holds is not refused.
 
         Every check runs before anything is written. A ``did:key`` cannot be
         recovered (its name is its key); a wrong or spent rotation key, a
@@ -763,7 +766,9 @@ class Identity:
             repo = await Repo.open(did, new_signer, storage=kept)
         # an empty repo is what a recovery interrupted after beginning one
         # left, signed by a pen that was never kept: nothing in it to endorse
-        if not (empty_repo_ok and repo.record_count() == 0):
+        # but its rev, which every later one must pass, so not a future one
+        begun = empty_repo_ok and repo.record_count() == 0 and repo.rev <= TidClock().now()
+        if not begun:
             # the whole repo, every block, must be what the old pen signed:
             # re-signing a head endorses everything under it
             try:
