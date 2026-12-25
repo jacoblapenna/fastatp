@@ -1643,7 +1643,7 @@ fn a_seq_never_passes_the_specs_limit() {
 #[test]
 fn the_chain_says_all_that_identity_json_did() {
     run(async {
-        for shelved in [false, true] {
+        for (shelved, lost) in [(false, true), (true, true), (false, false), (true, false)] {
             let dir = tempfile::tempdir().unwrap();
             let (old, new) = (dir.path().join("old"), dir.path().join("new"));
             let minted = web(&old).shelved(shelved).bootstrap().await;
@@ -1651,9 +1651,16 @@ fn the_chain_says_all_that_identity_json_did() {
             let cold = identity.take_rotation_private_key().unwrap();
             let did = identity.did().to_owned();
             let domain = identity.domain().map(str::to_owned);
+            let kept = identity.repo_mut().put_record(NOTE, "a", note("before"));
+            kept.await.unwrap();
             drop(identity);
-            fs::create_dir_all(&new).unwrap();
-            fs::copy(old.join("chain.json"), new.join("chain.json")).unwrap();
+            if lost {
+                fs::create_dir_all(&new).unwrap();
+                fs::copy(old.join("chain.json"), new.join("chain.json")).unwrap();
+            } else {
+                bring_without_pen(&old, &new);
+                fs::remove_file(new.join("identity.json")).unwrap();
+            }
 
             // a directory with no identity.json still opens as nothing
             assert!(matches!(
@@ -1667,8 +1674,10 @@ fn the_chain_says_all_that_identity_json_did() {
             assert!(matches!(wrong.unwrap_err(), IdentityError::Continuity(_)));
             assert_eq!(snapshot(&new), before);
 
-            let recovered = web(&new).empty_repo_ok(true).recover(&cold, next).await;
+            let recovered = web(&new).empty_repo_ok(lost).recover(&cold, next).await;
             let recovered = recovered.unwrap();
+            let held = recovered.repo().get_record(NOTE, "a").unwrap();
+            assert_eq!(held, (!lost).then(|| note("before")));
             assert_eq!(recovered.did(), did);
             assert_eq!(recovered.domain(), domain.as_deref());
             let (mut was, mut now) = (meta(&old), meta(&new));

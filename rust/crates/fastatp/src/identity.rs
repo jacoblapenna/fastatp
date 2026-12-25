@@ -666,7 +666,8 @@ impl IdentityBuilder {
     /// file, or the builder's [`storage`](Self::storage) holding it).
     /// `identity.json` is read when it is there, and made again from the
     /// chain when it is not. The chain is public: a copy comes from wherever
-    /// the identity's documents were served. The old pen is never needed and never read. The new pen is the
+    /// the identity's documents were served, if it is from after the last
+    /// rotation. The old pen is never needed and never read. The new pen is the
     /// builder's [`signer`](Self::signer) (a hardware pen), or one minted
     /// here; a page naming it is added to the chain, signed by
     /// `rotation_private_key` (the key kept off the machine), and the repo

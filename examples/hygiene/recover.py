@@ -15,9 +15,10 @@ prompted for (never passed on argv, which shell history keeps) or read from
 ``--pen-file``. It is single-use: the new page commits to the hash of a NEXT
 pen, minted here and printed once. Store it before you republish.
 
-With no copy of the repo left, bring ``chain.json`` alone (it is public: any
-copy of the one you served will do) and add ``--empty-repo``: the same
-identity goes on with an empty repo.
+With no copy of the repo left, bring ``chain.json`` alone and add
+``--empty-repo``: the same identity goes on with an empty repo. The chain is
+public, so a copy of the one you served will do, if it is from after your
+last rotation: an older one does not list your current rotation pen.
 
 Run with the peer STOPPED (single writer). The domain and curve come from
 the state dir itself.

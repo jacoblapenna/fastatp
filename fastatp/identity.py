@@ -690,15 +690,15 @@ class Identity:
         to the new machine: ``chain.json`` and the repo (its SQLite file, or
         ``storage`` holding it). ``identity.json`` is read when it is there,
         and made again from the chain when it is not. The chain is public: a
-        copy comes from wherever the identity's documents were served. The old
-        pen is never needed and never read. The new pen is ``signer`` (a hardware pen), or one
-        minted here (of ``algorithm``, else the default); a page naming it
-        is added to the chain, signed by ``rotation_private_key`` (the key
-        kept off the machine), and the repo head is re-signed under it.
-        Followers accept the recovery as they accept any rotation, from the
-        chain. The rotation key is spent, and ``next_rotation_keys`` names
-        the keys that may sign the page after this one, as in
-        :meth:`rotate`.
+        copy comes from wherever the identity's documents were served, if it is
+        from after the last rotation. The old pen is never needed and never
+        read. The new pen is ``signer`` (a hardware pen), or one minted here
+        (of ``algorithm``, else the default); a page naming it is added to the
+        chain, signed by ``rotation_private_key`` (the key kept off the
+        machine), and the repo head is re-signed under it. Followers accept the
+        recovery as they accept any rotation, from the chain. The rotation key
+        is spent, and ``next_rotation_keys`` names the keys that may sign the
+        page after this one, as in :meth:`rotate`.
 
         The rotation key is enough when every copy of the repo is lost:
         with ``empty_repo_ok``, a repo that was not brought begins again,
