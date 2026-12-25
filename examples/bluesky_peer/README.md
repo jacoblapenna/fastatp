@@ -226,9 +226,8 @@ To add or remove a device from now on, change the `--device`s in
 Back up `~/bluesky/public`, unless you do not mind losing your old posts. With your
 rotation key and any backup made since you last changed the signing key, you can get the
 account back on a new box.
-If you keep nothing else, keep `identity.json` and `chain.json` from that folder beside
-the key: neither is secret, and the three are enough to get the account back without
-its posts. Changing the signing key uses up the rotation key and gives you the next
+If you keep nothing else, keep `chain.json` from that folder beside the key: it is not
+secret, and the two are enough to get the account back without its posts. Changing the signing key uses up the rotation key and gives you the next
 one, so store that and make a new backup then. [hygiene](../hygiene/README.md) has the scripts, which are Python and
 read the same folder: a backup without the key in it, recovering, and changing the
 key. A plain copy of the folder has the signing key in it.

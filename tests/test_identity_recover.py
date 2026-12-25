@@ -566,3 +566,66 @@ async def test_an_empty_repo_from_the_future_is_not_endorsed(tmp_path):
         await Identity.recover(
             state_dir=new, rotation_private_key=cold, next_rotation_keys=_next(), empty_repo_ok=True
         )
+
+
+@pytest.mark.parametrize("shelved", [False, True])
+@pytest.mark.parametrize("repo", ["brought", "lost"])
+async def test_the_chain_says_all_that_identity_json_did(tmp_path, shelved, repo):
+    """Whether it goes by its domain's DID or the chain's, the identity is
+    named by the chain, and the file is made again as it was."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old, shelved=shelved)
+    await identity.repo.put_record(NOTE, "a", {"text": "before"})
+    cold = identity.rotation_private_key
+    assert cold is not None
+    if repo == "brought":
+        shutil.copytree(old, new)
+        for name in ("signing.key", "identity.json"):
+            (new / name).unlink()
+    else:
+        new.mkdir()
+        shutil.copy(old / "chain.json", new / "chain.json")
+
+    # a directory with no identity.json still opens as nothing
+    with pytest.raises(IdentityError):
+        await Identity.load(state_dir=new)
+    # and a key the chain does not list writes nothing
+    before = _snapshot(new)
+    with pytest.raises(DIDDocumentInvalid):
+        await Identity.recover(
+            state_dir=new,
+            rotation_private_key=_cold_key(),
+            next_rotation_keys=_next(),
+            empty_repo_ok=True,
+        )
+    assert _snapshot(new) == before
+
+    recovered = await Identity.recover(
+        state_dir=new,
+        rotation_private_key=cold,
+        next_rotation_keys=_next(),
+        empty_repo_ok=repo == "lost",
+    )
+    assert (recovered.did, recovered.domain) == (identity.did, identity.domain)
+    assert recovered.repo.record_count() == (1 if repo == "brought" else 0)
+    was, now = (json.loads((d / "identity.json").read_text()) for d in (old, new))
+    assert was.keys() == now.keys()
+    for field in was.keys() - {"public_key"}:
+        assert was[field] == now[field], field
+    assert (await Identity.load(state_dir=new)).did == identity.did
+
+
+async def test_a_chain_that_does_not_verify_names_nobody(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    cold = identity.rotation_private_key
+    assert cold is not None
+    new.mkdir()
+    chain = (old / "chain.json").read_text()
+    (new / "chain.json").write_text(chain.replace(DOMAIN, "mallory.example"))
+    before = _snapshot(new)
+    with pytest.raises(DIDDocumentInvalid):
+        await Identity.recover(
+            state_dir=new, rotation_private_key=cold, next_rotation_keys=_next(), empty_repo_ok=True
+        )
+    assert _snapshot(new) == before

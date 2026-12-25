@@ -191,7 +191,8 @@ that died, a `signing.key` nobody copied. The identity's state is
 everything recovery needs, with the rotation key the person keeps off the
 machine:
 
-1. Bring `identity.json`, `chain.json` and the repo into a state directory
+1. Bring `chain.json` and the repo (and `identity.json`, if you have it:
+   it is made again from the chain) into a state directory
    on the new machine: `blocks.sqlite` and `blobs.sqlite` with their
    `-wal` files, copied while no peer has them open, or, for a peer whose
    `storage=` keeps its repo elsewhere, that storage, copied or
@@ -199,8 +200,8 @@ machine:
    records all the same (a gated repo's records are not encrypted), so
    move it as carefully as the data in it. Recovery checks every block of
    the repo against the pen the chain names before it changes anything.
-   **With no copy of the repo left, the rotation key and the first two
-   files are enough**: ask for an empty repo by name (`empty_repo_ok=True`,
+   **With no copy of the repo left, the rotation key and `chain.json`
+   are enough**: ask for an empty repo by name (`empty_repo_ok=True`,
    `.empty_repo_ok(true)`) and the same identity goes on without its old
    records. Unasked, a missing repo is refused, so a forgotten file is not
    taken for a lost one.

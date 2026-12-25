@@ -62,7 +62,8 @@ Two files people forget, and why they matter:
 
 - the **rotation pen**: its own entry, printed once at mint, and replaced
   by the next pen `rotate.py` or `recover.py` prints each time it is spent;
-- `identity.json` and `chain.json` fit in a note field and cost nothing.
+- `chain.json`, which the rotation pen is no use without. It fits in a note
+  field and costs nothing.
 
 `signing.key` goes in no password manager and no backup. It lives on the
 box and nowhere else; when the box is lost, `recover.py` mints a new one.
@@ -115,11 +116,13 @@ pre-authorized event, not an anomaly. If a thief holds the old pen, the
 chain no longer names it.
 
 **If no copy of the repo is left**, the rotation pen still brings the
-identity back, with `identity.json` and `chain.json`: put those two in a
-state dir and run `recover.py --empty-repo`. The old records are gone. The
-DID, its chain and everyone's trust in them go on. Neither file is secret and
-both change only on a rotation: keep a copy beside the pen, and a new copy
+identity back, with `chain.json`: put it in a state dir and run
+`recover.py --empty-repo`. The old records are gone. The DID, its chain and
+everyone's trust in them go on. `chain.json` is public, so a static host or a
+mirror may still have it. If the box that died was the only place it was
+served, your own copy is the only one: keep it beside the pen, and a new copy
 each time the pen changes, because a pen fits only the chain that names it.
+`identity.json` is made again from the chain.
 
 **Why a restored repo counts on from a much higher number.** Every event a
 peer sends has a number, and a follower resumes from the last one it saw. A

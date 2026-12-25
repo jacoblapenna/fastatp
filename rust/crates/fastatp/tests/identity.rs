@@ -1637,3 +1637,56 @@ fn a_seq_never_passes_the_specs_limit() {
         assert_eq!(repo.seq(), (1 << 53) - 1);
     });
 }
+
+/// Whether it goes by its domain's DID or the chain's, the identity is
+/// named by the chain, and `identity.json` is made again as it was.
+#[test]
+fn the_chain_says_all_that_identity_json_did() {
+    run(async {
+        for (shelved, lost) in [(false, true), (true, true), (false, false), (true, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+            let minted = web(&old).shelved(shelved).bootstrap().await;
+            let mut identity = minted.unwrap();
+            let cold = identity.take_rotation_private_key().unwrap();
+            let did = identity.did().to_owned();
+            let domain = identity.domain().map(str::to_owned);
+            let kept = identity.repo_mut().put_record(NOTE, "a", note("before"));
+            kept.await.unwrap();
+            drop(identity);
+            if lost {
+                fs::create_dir_all(&new).unwrap();
+                fs::copy(old.join("chain.json"), new.join("chain.json")).unwrap();
+            } else {
+                bring_without_pen(&old, &new);
+                fs::remove_file(new.join("identity.json")).unwrap();
+            }
+
+            // a directory with no identity.json still opens as nothing
+            assert!(matches!(
+                web(&new).load().await,
+                Err(IdentityError::NoIdentity(_))
+            ));
+            let (stranger, next) = cold_key();
+            let before = snapshot(&new);
+            let next = std::slice::from_ref(&next);
+            let wrong = web(&new).empty_repo_ok(true).recover(&stranger, next).await;
+            assert!(matches!(wrong.unwrap_err(), IdentityError::Continuity(_)));
+            assert_eq!(snapshot(&new), before);
+
+            let recovered = web(&new).empty_repo_ok(lost).recover(&cold, next).await;
+            let recovered = recovered.unwrap();
+            let held = recovered.repo().get_record(NOTE, "a").unwrap();
+            assert_eq!(held, (!lost).then(|| note("before")));
+            assert_eq!(recovered.did(), did);
+            assert_eq!(recovered.domain(), domain.as_deref());
+            let (mut was, mut now) = (meta(&old), meta(&new));
+            for file in [&mut was, &mut now] {
+                file["public_key"] = "the pen's own".into();
+            }
+            assert_eq!(was, now);
+            drop(recovered);
+            assert_eq!(web(&new).load().await.unwrap().did(), did);
+        }
+    });
+}

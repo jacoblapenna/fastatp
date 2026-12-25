@@ -174,8 +174,7 @@ def test_operator_runbook(tmp_path):
     # every copy of the repo is lost: refused, until an empty one is asked for
     lost = tmp_path / "lost"
     lost.mkdir()
-    for name in ("identity.json", "chain.json"):
-        (lost / name).write_bytes((restored / name).read_bytes())
+    (lost / "chain.json").write_bytes((restored / "chain.json").read_bytes())
     pen_file.write_text(_rotation_pen(out) + "\n")
     recover = ("hygiene/recover.py", "--state", lost, "--pen-file", pen_file)
     refused = _run_example(*recover, cwd=tmp_path)

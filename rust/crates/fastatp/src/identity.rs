@@ -357,6 +357,26 @@ fn meta_str<'a>(meta: &'a Meta, key: &str) -> Option<&'a str> {
     meta.get(key).and_then(serde_json::Value::as_str)
 }
 
+/// What `identity.json` said of the identity a verified chain is for. The
+/// chain's DID is its domain and a slug. The first page also names the
+/// domain's own DID, unless the identity goes by the chain's DID alone.
+fn meta_from_chain(chain: &Chain) -> Result<Meta, IdentityError> {
+    let twin = chain.twin_did()?;
+    let under = twin.rsplit_once(':').map_or("", |(under, _slug)| under);
+    let names = match chain.genesis().get("alsoKnownAs") {
+        Some(Value::Array(names)) => names.as_slice(),
+        _ => &[],
+    };
+    let did = if names.is_empty() { &twin } else { under };
+    let domain = under.strip_prefix("did:web:");
+    Ok(new_meta(
+        "did:web",
+        did,
+        domain,
+        page_key(chain.head())?.algorithm(),
+    ))
+}
+
 fn new_meta(kind: &str, did: &str, domain: Option<&str>, algorithm: Algorithm) -> Meta {
     let mut meta = Meta::new();
     meta.insert("kind".into(), kind.into());
@@ -642,9 +662,12 @@ impl IdentityBuilder {
     /// machine that died, a `signing.key` that was not copied.
     ///
     /// The state directory holds the identity's state (none of it the pen),
-    /// brought to the new machine: `identity.json`, `chain.json` and the repo (its
-    /// SQLite file, or the builder's [`storage`](Self::storage) holding
-    /// it). The old pen is never needed and never read. The new pen is the
+    /// brought to the new machine: `chain.json` and the repo (its SQLite
+    /// file, or the builder's [`storage`](Self::storage) holding it).
+    /// `identity.json` is read when it is there, and made again from the
+    /// chain when it is not. The chain is public: a copy comes from wherever
+    /// the identity's documents were served, if it is from after the last
+    /// rotation. The old pen is never needed and never read. The new pen is the
     /// builder's [`signer`](Self::signer) (a hardware pen), or one minted
     /// here; a page naming it is added to the chain, signed by
     /// `rotation_private_key` (the key kept off the machine), and the repo
@@ -677,10 +700,13 @@ impl IdentityBuilder {
             .state_dir
             .clone()
             .ok_or(IdentityError::Missing("recover needs a state_dir"))?;
-        if !sdir.join(META).try_exists()? {
+        let mut meta = if sdir.join(META).try_exists()? {
+            read_meta(&sdir)?
+        } else if sdir.join(CHAIN).try_exists()? {
+            meta_from_chain(&read_chain(&sdir)?)?
+        } else {
             return Err(IdentityError::NoIdentity(sdir));
-        }
-        let mut meta = read_meta(&sdir)?;
+        };
         if meta_str(&meta, "kind") != Some("did:web") {
             return Err(IdentityError::NotDidWeb);
         }
