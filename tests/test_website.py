@@ -264,7 +264,7 @@ def test_every_example_is_listed(built: tuple[Path, list]) -> None:
     listed = text[text.index("<article") :]
     examples = Path(__file__).resolve().parent.parent / "examples"
     for script in examples.glob("*.py"):
-        assert f"/examples/{script.name}" in listed, script.name
+        assert f'href="{site.GITHUB}/blob/main/examples/{script.name}"' in listed, script.name
     folders = [p.parent.name for p in examples.glob("*/README.md")]
     assert folders
     for name in folders:

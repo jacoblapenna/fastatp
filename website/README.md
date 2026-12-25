@@ -10,7 +10,8 @@ uv run python website/build.py --serve   # and serves it on :8000
 
 - `build.py` finds the pages (`FIXED`, plus every `docs/*.md` under
   `/docs/`, every explainer in `explainers/*.md` under `/resources/`, every
-  ADR, every guide and every essay in `essays/` under `/essays/`),
+  ADR, every guide, every `examples/*/README.md` under `/examples/` and
+  every essay in `essays/` under `/essays/`),
   renders them with markdown-it-py, and rewrites links: to another page,
   to that page; to code, to GitHub; a picture, copied beside the page at
   its repo path. A link or `#anchor` that leads nowhere fails the build.
@@ -33,7 +34,9 @@ uv run python website/build.py --serve   # and serves it on :8000
   which makes the page, and its entry in `DOCS`, not `NAV`, which lists
   it. A new file directly in `docs/` is a page under `/docs/` and is
   listed with no change here (a record in `docs/decisions/` is a page
-  under `/decisions/`, as before). The notes in `docs/` were under
+  under `/decisions/`, as before). A new example's README is a page too,
+  and `pages/examples.md` has to list it, as it does a single-file
+  example: a test fails until it does. The notes in `docs/` were under
   `/resources/` once, so each old address is still written, saying
   where the page went.
 - The output also carries `sitemap.xml` (dated from git), `robots.txt`,
