@@ -355,6 +355,16 @@ def test_a_shared_link_shows_a_card(built: tuple[Path, list]) -> None:
     assert essay.card == "/cards/spotify-wrapped-authenticity.png"  # its own title, not the site's
 
 
+def test_a_shared_link_says_what_the_landing_page_says(built: tuple[Path, list]) -> None:
+    """The slogan is written twice, on the page and for the card, so the two are held together."""
+    site = _site()
+    text = (built[0] / "index.html").read_text()
+    assert f'<h1 class="slogan">{site.SLOGAN}</h1>' in text
+    assert f'<meta property="og:title" content="FastATP: {site.SLOGAN}">' in text
+    assert f'<meta property="og:description" content="{site.LEAD}">' in text
+    assert f"{site.TAGLINE[1:]}</title>" in text  # a search engine still gets the plain words
+
+
 def test_an_explainer_is_a_page_with_live_parts(built: tuple[Path, list]) -> None:
     """Its prose is markdown the site renders; npm builds only the parts that move."""
     out, pages = built
