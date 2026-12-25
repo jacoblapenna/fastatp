@@ -591,3 +591,60 @@ fn a_did_plc_asks_the_directory_it_was_given() {
         assert!(resolver.resolve(DID).await.unwrap_err().is_not_found());
     });
 }
+
+/// A redirect is reported and not followed: the application learns where it
+/// points, and a `did:web` behind one is refused though a good document is
+/// both in the redirect's body and at the address it names.
+#[cfg(feature = "http")]
+#[tokio::test]
+async fn a_redirect_is_reported_and_not_followed() {
+    use fastatp::resolver::HttpFetch;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let did = format!("did:web:127.0.0.1%3A{port}");
+    let pen = Signer::generate(SIGNING_ALGORITHM);
+    let page = serde_json::to_string(&json::from_value(&document(&did, &pen))).unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let serving = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap();
+            let path = request.split(' ').nth(1).unwrap().to_owned();
+            let head = if path == "/elsewhere" {
+                "200 OK".to_owned()
+            } else {
+                format!("307 Temporary Redirect\r\nLocation: http://127.0.0.1:{port}/elsewhere")
+            };
+            seen.lock().unwrap().push(path);
+            let length = page.len();
+            let answer = format!(
+                "HTTP/1.1 {head}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{page}"
+            );
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+
+    let fetch = HttpFetch::new().unwrap();
+    let elsewhere = format!("http://127.0.0.1:{port}/elsewhere");
+    let answer = fetch
+        .get(&format!("http://127.0.0.1:{port}/blob"))
+        .await
+        .unwrap();
+    assert_eq!(answer.status, 307);
+    assert_eq!(answer.location.as_deref(), Some(elsewhere.as_str()));
+    let answer = fetch.get(&elsewhere).await.unwrap();
+    assert_eq!((answer.status, answer.location), (200, None));
+
+    asked.lock().unwrap().clear();
+    let refused = WebResolver::new(fetch).resolve(&did).await.unwrap_err();
+    assert!(matches!(refused, ResolveError::Refused(_)), "{refused}");
+    assert_eq!(*asked.lock().unwrap(), ["/.well-known/did.json"]);
+    serving.abort();
+}
