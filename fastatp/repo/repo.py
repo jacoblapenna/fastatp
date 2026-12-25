@@ -53,6 +53,7 @@ walkable history chain. Retention is a per-collection application policy
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -80,6 +81,9 @@ from fastatp.repo.mst import MST, validate_mst_key, validate_record_path
 from fastatp.repo.storage import Storage
 from fastatp.repo.store import BlockStore, MemoryBlockStore
 from fastatp.tid import TidClock, decode_tid
+
+# How far restart_seq moves a seq the clock is not already past.
+_RESTART_MARGIN = 1_000_000
 
 RecordLike = Union[Lexicon, dict[str, Any]]  # noqa: UP007 - runtime alias
 
@@ -308,14 +312,36 @@ class Repo:
         """The last firehose seq used on this repo (0 before any)."""
         return self._head.seq if self._head is not None else 0
 
+    async def restart_seq(self) -> int:
+        """Move the firehose seq well past any this repo can have used.
+
+        For a repo brought back from a copy, or begun again: the seqs used
+        after the copy was made are not in it. A follower that saw one asks
+        to resume from it, and is refused (``FutureCursor``) for as long as
+        this repo's seq is lower. A relay may then drop the host, and ask
+        from the same place each time it comes back.
+
+        The new seq is the time in milliseconds, above any count of events,
+        or a million past the seq held when that is more (a machine whose
+        clock is wrong). The spec allows gaps, so a follower takes it as any
+        other: it is told it is behind and reads the repo again.
+        :meth:`Identity.recover` calls this. Call it yourself after putting
+        back an older copy whose pen is still here. Returns the new seq."""
+        return await self._move_seq(
+            lambda seq: max(time.time_ns() // 1_000_000, seq + _RESTART_MARGIN)
+        )
+
     async def advance_seq(self) -> int:
         """Take the next firehose seq for a frame that is not a commit (an
         account, identity or sync announcement): the head stays, the seq
         moves, through the same swap, so the number is durable before the
         frame it stamps is delivered. Returns the seq taken."""
+        return await self._move_seq(lambda seq: seq + 1)
+
+    async def _move_seq(self, after: Callable[[int], int]) -> int:
         async with self._write_lock:
             for _attempt in range(self._RETRIES + 1):
-                new_head = Head(self.commit_cid, self.seq + 1)
+                new_head = Head(self.commit_cid, after(self.seq))
                 if await self.head_store.swap(self.did, self._head, new_head):
                     self._head = new_head
                     return new_head.seq

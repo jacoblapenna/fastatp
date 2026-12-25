@@ -15,11 +15,15 @@ prompted for (never passed on argv, which shell history keeps) or read from
 ``--pen-file``. It is single-use: the new page commits to the hash of a NEXT
 pen, minted here and printed once. Store it before you republish.
 
+With no copy of the repo left, bring ``identity.json`` and ``chain.json``
+and add ``--empty-repo``: the same identity goes on with an empty repo.
+
 Run with the peer STOPPED (single writer). The domain and curve come from
 the state dir itself.
 
 Usage:
   python recover.py --state ../bluesky_peer/state \\
+      [--empty-repo] \\
       [--pds https://YOUR-TUNNEL-HOSTNAME --out ../bluesky_peer/static]
 """
 
@@ -54,6 +58,11 @@ async def main() -> None:
     ap.add_argument("--out", help="export the refreshed identity documents here, for a static host")
     ap.add_argument(
         "--pen-file", help="file holding the rotation pen hex (default: prompt, no echo)"
+    )
+    ap.add_argument(
+        "--empty-repo",
+        action="store_true",
+        help="no copy of the repo is left: begin an empty one if the state dir holds none",
     )
     args = ap.parse_args()
     if args.out and not args.pds:
@@ -98,6 +107,7 @@ async def main() -> None:
             rotation_private_key=rotation_pen,
             next_rotation_keys=[encode_did_key(next_pen.public_key())],
             algorithm=meta.get("curve"),  # the new pen is of the curve the old one was
+            empty_repo_ok=args.empty_repo,
         )
     except FastATPError as exc:
         sys.exit(
@@ -106,6 +116,7 @@ async def main() -> None:
         )
     print(f"recovered: {identity.did} now signs with a new {identity.curve} pen")
     print(f"           chain has {len(identity.chain.pages) if identity.chain else 0} pages")
+    print(f"           the repo holds {identity.repo.record_count()} records")
     print("           the pen you typed is now spent: keep only the NEXT pen above")
 
     if args.out:

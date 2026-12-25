@@ -9,14 +9,18 @@ chain alone.
 
 import json
 import shutil
+import time
 
 import pytest
+from starlette.testclient import TestClient
 
-from fastatp import Identity, SoftwareSigner, crypto
+from fastatp import Identity, PeerServer, SoftwareSigner, _core, crypto
 from fastatp.did.continuity import ContinuityChain
 from fastatp.exceptions import DIDDocumentInvalid, IdentityError
 from fastatp.repo.repo import Repo
 from fastatp.repo.storage import SqliteStorage
+from fastatp.repo.sync import decode_frame
+from fastatp.server.peer_server import FIREHOSE_PATH
 
 DOMAIN = "alice.example"
 NOTE = "com.example.note"
@@ -410,3 +414,127 @@ async def test_a_shelved_identity_names_its_services_on_its_chain(tmp_path):
     assert pretty.rotation_private_key is not None
     with pytest.raises(IdentityError, match="only a shelved"):
         pretty.name_services([], pretty.rotation_private_key, next_rotation_keys=_next())
+
+
+def _bring_no_repo(old, new) -> None:
+    new.mkdir()
+    for name in ("identity.json", "chain.json"):
+        shutil.copy(old / name, new / name)
+
+
+async def test_the_rotation_key_is_enough_when_the_repo_is_lost(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    await identity.repo.put_record(NOTE, "a", {"text": "lost"})
+    cold = identity.rotation_private_key
+    assert cold is not None and identity.chain is not None
+    held = ContinuityChain.from_json(identity.chain.to_json())
+    _bring_no_repo(old, new)
+
+    # asked for or not, a wrong rotation key writes nothing
+    before = _snapshot(new)
+    with pytest.raises(DIDDocumentInvalid):
+        await Identity.recover(
+            state_dir=new,
+            rotation_private_key=_cold_key(),
+            next_rotation_keys=_next(),
+            empty_repo_ok=True,
+        )
+    assert _snapshot(new) == before
+
+    recovered = await Identity.recover(
+        state_dir=new, rotation_private_key=cold, next_rotation_keys=_next(), empty_repo_ok=True
+    )
+    assert recovered.did == identity.did and recovered.chain is not None
+    _extends(held, recovered.chain)
+    assert recovered.repo.record_count() == 0
+    # a follower takes the empty repo: its rev and its seq are both later
+    assert recovered.repo.rev > identity.repo.rev
+    assert recovered.repo.seq > identity.repo.seq + 1_000_000
+    await recovered.repo.put_record(NOTE, "b", {"text": "after"})
+    loaded = await Identity.load(state_dir=new)
+    assert loaded.repo.get_record(NOTE, "b") == {"text": "after"}
+
+
+async def test_a_repo_that_was_brought_is_recovered_though_an_empty_one_would_do(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    await identity.repo.put_record(NOTE, "a", {"text": "kept"})
+    cold = identity.rotation_private_key
+    assert cold is not None
+    shutil.copytree(old, new)
+    (new / "signing.key").unlink()
+    recovered = await Identity.recover(
+        state_dir=new, rotation_private_key=cold, next_rotation_keys=_next(), empty_repo_ok=True
+    )
+    assert recovered.repo.get_record(NOTE, "a") == {"text": "kept"}
+
+    # and one a stranger signed is refused as ever
+    other, forged_dir = tmp_path / "other", tmp_path / "forged"
+    victim = await Identity.bootstrap(domain=DOMAIN, state_dir=other)
+    cold = victim.rotation_private_key
+    assert cold is not None
+    _bring_no_repo(other, forged_dir)
+    storage = SqliteStorage(forged_dir)
+    forged = await Repo.create(victim.did, crypto.generate_keypair(), storage=storage)
+    await forged.put_record(NOTE, "a", {"text": "forged"})
+    storage.close()
+    with pytest.raises(IdentityError, match="does not verify"):
+        await Identity.recover(
+            state_dir=forged_dir,
+            rotation_private_key=cold,
+            next_rotation_keys=_next(),
+            empty_repo_ok=True,
+        )
+
+
+async def test_beginning_an_empty_repo_can_be_interrupted_and_run_again(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    cold = identity.rotation_private_key
+    assert cold is not None
+    _bring_no_repo(old, new)
+    # the crash: the empty repo was made, under a pen that was never kept
+    storage = SqliteStorage(new)
+    await Repo.create(identity.did, crypto.generate_keypair(), storage=storage)
+    storage.close()
+    recovered = await Identity.recover(
+        state_dir=new, rotation_private_key=cold, next_rotation_keys=_next(), empty_repo_ok=True
+    )
+    assert recovered.repo.commit.verify(recovered.signer.public_key)
+    assert (await Identity.load(state_dir=new)).did == identity.did
+
+
+async def test_a_follower_ahead_of_the_copy_is_served_after_a_recovery(tmp_path):
+    """The copy is older than what a follower, such as a relay, has seen. It
+    asks to resume from the seq it holds, which must not be in the future."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+    cold = identity.rotation_private_key
+    assert cold is not None
+    shutil.copytree(old, new)
+    (new / "signing.key").unlink()
+    for i in range(20):  # written after the copy was made
+        await identity.repo.put_record(NOTE, f"r{i}", {"n": i})
+    seen = identity.repo.seq
+    copied = await Repo.open(identity.did, None, storage=SqliteStorage(new))
+    assert _core.doorman_catch_up(seen, copied.seq, None) == "future"
+
+    recovered = await Identity.recover(
+        state_dir=new, rotation_private_key=cold, next_rotation_keys=_next()
+    )
+    server = await PeerServer.create(recovered.peer(), recovered.repo)
+    with TestClient(server.app).websocket_connect(f"{FIREHOSE_PATH}?cursor={seen}") as ws:
+        header, body = decode_frame(ws.receive_bytes())
+        assert header["t"] == "#info" and body["name"] == "OutdatedCursor"
+        header, body = decode_frame(ws.receive_bytes())
+        assert header["t"] == "#sync" and body["seq"] > seen
+
+
+async def test_a_seq_the_clock_is_behind_still_moves_well_past(tmp_path, monkeypatch):
+    identity = await Identity.bootstrap(domain=DOMAIN, ephemeral_ok=True)
+    first = await identity.repo.restart_seq()
+    assert abs(first - time.time() * 1000) < 60_000
+    monkeypatch.setattr("fastatp.repo.repo.time.time_ns", lambda: 0)
+    assert await identity.repo.restart_seq() == first + 1_000_000
+    assert first + 1_000_000 < 2**53  # the spec's bound on a seq

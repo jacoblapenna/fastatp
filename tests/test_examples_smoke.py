@@ -164,12 +164,25 @@ def test_operator_runbook(tmp_path):
     pen_file.write_text(_rotation_pen(out) + "\n")
     rotate = ("hygiene/rotate.py", "--state", restored, "--pds", PDS)
     key_before = (restored / "signing.key").read_bytes()
-    _ok(
+    out = _ok(
         _run_example(*rotate, "--out", tmp_path / "s3", "--pen-file", pen_file, cwd=tmp_path),
         "rotate",
     )
     assert (restored / "signing.key").read_bytes() != key_before, "signing pen did not change"
     _ok(_run_example(*post, "--state", restored, "--text", "after rotation", cwd=tmp_path), "post")
+
+    # every copy of the repo is lost: refused, until an empty one is asked for
+    lost = tmp_path / "lost"
+    lost.mkdir()
+    for name in ("identity.json", "chain.json"):
+        (lost / name).write_bytes((restored / name).read_bytes())
+    pen_file.write_text(_rotation_pen(out) + "\n")
+    recover = ("hygiene/recover.py", "--state", lost, "--pen-file", pen_file)
+    refused = _run_example(*recover, cwd=tmp_path)
+    assert refused.returncode != 0 and "empty_repo_ok" in refused.stderr
+    out = _ok(_run_example(*recover, "--empty-repo", cwd=tmp_path), "recover")
+    assert "holds 0 records" in out
+    _ok(_run_example(*post, "--state", lost, "--text", "a new start", cwd=tmp_path), "post")
 
 
 def _stored_head(state, did: str) -> str:

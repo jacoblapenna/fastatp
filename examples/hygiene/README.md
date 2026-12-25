@@ -114,6 +114,21 @@ to your posts still matches, and continuity verifiers see a legitimate,
 pre-authorized event, not an anomaly. If a thief holds the old pen, the
 chain no longer names it.
 
+**If no copy of the repo is left**, the rotation pen still brings the
+identity back, with `identity.json` and `chain.json`: put those two in a
+state dir and run `recover.py --empty-repo`. The old records are gone. The
+DID, its chain and everyone's trust in them go on. Neither file is secret and
+both change only on a rotation, so keep a copy beside the pen.
+
+**Why a restored repo counts on from a much higher number.** Every event a
+peer sends has a number, and a follower resumes from the last one it saw. A
+backup is always a little old, so the follower may be ahead of it. A peer
+answers a number it has not reached with `FutureCursor`, and Bluesky's relay
+then drops the host; asked to crawl it again, it resumes from the same number
+and is refused again. So `recover.py` and `restore.py` both move the count to
+the time in milliseconds, past anything a follower holds. It is told it is
+behind, and reads the repo again.
+
 **Path 2 — re-genesis (the honest fallback).** Rotation pen gone. Re-run
 `bootstrap_identity.py` against an empty state dir: new keys, new genesis,
 new twin — nothing cryptographically links old to new. Plain `did:web`
@@ -160,6 +175,8 @@ python restore.py --backup /backups/alice-2026-07-19 --state ../bluesky_peer/sta
 # path 1: the pen is gone; a new one on the restored identity, from the
 # cold rotation pen (prompted for; takes --pds/--out as rotate.py does)
 python recover.py --state ../bluesky_peer/state
+# or, when no copy of the repo is left: the same identity, with an empty one
+python recover.py --state ../bluesky_peer/state --empty-repo
 
 # routine rotation: new signing pen, same identity; prompts for the cold
 # rotation pen (domain and curve come from the state dir itself)

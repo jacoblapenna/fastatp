@@ -671,6 +671,7 @@ class Identity:
         signer: Signer | None = None,
         algorithm: str | None = None,
         storage: Storage | None = None,
+        empty_repo_ok: bool = False,
     ) -> Identity:
         """Recover the identity in ``state_dir`` onto a new pen, with its
         rotation key, when the old pen is gone: a TPM that bricked, a
@@ -687,6 +688,16 @@ class Identity:
         chain. The rotation key is spent, and ``next_rotation_keys`` names
         the keys that may sign the page after this one, as in
         :meth:`rotate`.
+
+        The rotation key is enough when every copy of the repo is lost:
+        with ``empty_repo_ok``, a repo that was not brought begins again,
+        empty, under the same DID. Its records are gone. Without it a
+        missing repo is refused, so a file left behind is not taken for a
+        lost one. A repo that was brought is recovered either way.
+
+        The repo's firehose seq is moved past any the lost machine can have
+        used (:meth:`Repo.restart_seq`), so a follower that saw more than
+        the copy holds is not refused.
 
         Every check runs before anything is written. A ``did:key`` cannot be
         recovered (its name is its key); a wrong or spent rotation key, a
@@ -723,11 +734,12 @@ class Identity:
         # the pen whose signature the brought repo must carry: the chain's
         # head before this recovery adds a page
         old_pen = chain.head.get_verification_method().public_key()
-        if storage is None and not (sdir / BLOCKS_FILE).exists():
+        if storage is None and not empty_repo_ok and not (sdir / BLOCKS_FILE).exists():
             # checked before the store is opened, which would create it
             raise IdentityError(
                 f"state_dir {sdir} holds no repo to recover: bring blocks.sqlite (and "
-                "blobs.sqlite, with their -wal files), or pass the storage that holds it"
+                "blobs.sqlite, with their -wal files), or pass the storage that holds it. If "
+                "no copy of it is left, empty_repo_ok=True begins an empty one"
             )
         pen: AnyPrivateKey | Signer = signer if signer is not None else _mint_pen(algorithm)
         new_signer = as_signer(pen)
@@ -745,17 +757,26 @@ class Identity:
         await _fold_legacy_head(sdir, did, kept.heads)
         # the repo is opened before anything is written: one that was not
         # brought is refused with the state directory as it was
-        repo = await Repo.open(did, new_signer, storage=kept)
-        # the whole repo, every block, must be what the old pen signed:
-        # re-signing a head endorses everything under it
-        try:
-            await Repo(did, None).import_car(repo.export_car(), verify_key=old_pen)
-        except FastATPError as exc:
-            raise IdentityError(
-                f"the repo brought to recover {did} does not verify under the pen its chain "
-                f"names: {exc}; nothing was written"
-            ) from exc
+        if empty_repo_ok and await kept.heads.load(did) is None:
+            repo = await Repo.create(did, new_signer, storage=kept)
+        else:
+            repo = await Repo.open(did, new_signer, storage=kept)
+        # an empty repo is what a recovery interrupted after beginning one
+        # left, signed by a pen that was never kept: nothing in it to endorse
+        if not (empty_repo_ok and repo.record_count() == 0):
+            # the whole repo, every block, must be what the old pen signed:
+            # re-signing a head endorses everything under it
+            try:
+                await Repo(did, None).import_car(repo.export_car(), verify_key=old_pen)
+            except FastATPError as exc:
+                raise IdentityError(
+                    f"the repo brought to recover {did} does not verify under the pen its chain "
+                    f"names: {exc}; nothing was written"
+                ) from exc
 
+        # before the chain page, which cannot be added twice: a recovery
+        # interrupted here is run again
+        await repo.restart_seq()
         # the new pen first, then the page that names it: a crash between
         # them leaves the old chain, which this can recover again; a crash
         # after the page and before the head is re-signed is finished by

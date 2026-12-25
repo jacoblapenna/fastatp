@@ -112,6 +112,7 @@ Python to Rust.
 | `Identity.recover(signer=)` | `identity::IdentityBuilder::signer` |  |
 | `Identity.recover(algorithm=)` | `identity::IdentityBuilder::algorithm` |  |
 | `Identity.recover(storage=)` | `identity::IdentityBuilder::storage` |  |
+| `Identity.recover(empty_repo_ok=)` | `identity::IdentityBuilder::empty_repo_ok` |  |
 | `Identity.rotate` | `identity::Identity::rotate` |  |
 | `IdentityDocuments` | `server::Documents` | Python names it for what it holds; Rust's is also the in-memory `DidSource` and `ShelfStore` of a `DidServer`. |
 | `IdentityDocuments.publish` | `server::Documents::publish` |  |
@@ -253,6 +254,7 @@ Python to Rust.
 | `Repo.record_count(collection=)` | `repo::Repo::record_count` |  |
 | `Repo.rev` | `repo::Repo::rev` |  |
 | `Repo.root` | `repo::Repo::root` |  |
+| `Repo.restart_seq` | `repo::Repo::restart_seq` |  |
 | `Repo.seq` | `repo::Repo::seq` |  |
 | `WriteOp` | `repo::WriteOp` |  |
 | `WriteOp.action` | `repo::WriteOp::action` |  |

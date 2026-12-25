@@ -199,6 +199,11 @@ machine:
    records all the same (a gated repo's records are not encrypted), so
    move it as carefully as the data in it. Recovery checks every block of
    the repo against the pen the chain names before it changes anything.
+   **With no copy of the repo left, the rotation key and the first two
+   files are enough**: ask for an empty repo by name (`empty_repo_ok=True`,
+   `.empty_repo_ok(true)`) and the same identity goes on without its old
+   records. Unasked, a missing repo is refused, so a forgotten file is not
+   taken for a lost one.
 2. Recover with the rotation key: Python
    `Identity.recover(state_dir=, rotation_private_key=, next_rotation_keys=)`,
    Rust `Identity::builder().state_dir(..).recover(&rotation_key, &next)`.
@@ -206,7 +211,12 @@ machine:
    (`signer=`, `.signer(..)`); a page naming it is added to the chain,
    signed by the rotation key, and the repo head is re-signed under it.
    If the machine stops between the chain page and the re-signing, the
-   next `load` finishes the re-signing.
+   next `load` finishes the re-signing. The repo's event numbers (`seq`)
+   go on from well past any the lost machine can have used, because a
+   follower that saw more than the copy holds would otherwise ask to
+   resume from an event the repo does not have, and be refused. A copy put
+   back by hand, with its pen, needs the same: call `Repo.restart_seq()`
+   (`repo::Repo::restart_seq`) once before serving it.
 3. Serve the longer chain where the identity's documents are served. A
    follower that held the old chain checks the new page as it checks any
    rotation, and accepts the new pen without being told.
