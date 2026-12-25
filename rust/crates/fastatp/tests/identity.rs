@@ -1529,3 +1529,111 @@ fn a_server_setup_that_fails_reaches_the_caller() {
         );
     });
 }
+
+/// The rotation key's authority is the chain, so it is enough when every
+/// copy of the repo is lost; an empty repo has to be asked for by name.
+#[test]
+fn the_rotation_key_is_enough_when_the_repo_is_lost() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let mut identity = web(&old).bootstrap().await.unwrap();
+        let lost = identity.repo_mut().put_record(NOTE, "a", note("lost"));
+        lost.await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let held = identity.chain().unwrap().clone();
+        let did = identity.did().to_owned();
+        let (rev, seq) = (identity.repo().rev().to_owned(), identity.repo().seq());
+        drop(identity);
+        fs::create_dir_all(&new).unwrap();
+        for file in ["identity.json", "chain.json"] {
+            fs::copy(old.join(file), new.join(file)).unwrap();
+        }
+
+        let (stranger, next) = cold_key();
+        let before = snapshot(&new);
+        let next = std::slice::from_ref(&next);
+        let refused = web(&new).recover(&cold, next).await.unwrap_err();
+        assert!(matches!(refused, IdentityError::NoRepo(_)));
+        let wrong = web(&new).empty_repo_ok(true).recover(&stranger, next).await;
+        assert!(matches!(wrong.unwrap_err(), IdentityError::Continuity(_)));
+        assert_eq!(snapshot(&new), before);
+
+        // a run interrupted after the empty repo was made, under a pen that
+        // was never kept, is run again
+        let gone = Signer::generate(SIGNING_ALGORITHM);
+        let begun = fastatp::repo::Repo::create(&*did, gone, Storage::sqlite(&new).unwrap());
+        drop(begun.await.unwrap());
+
+        let recovered = web(&new).empty_repo_ok(true).recover(&cold, next).await;
+        let recovered = recovered.unwrap();
+        assert_eq!(recovered.did(), did);
+        extends(&held, recovered.chain().unwrap());
+        assert_eq!(recovered.repo().record_count(None), 0);
+        // a follower takes the empty repo: its rev and its seq are both later
+        assert!(recovered.repo().rev() > rev.as_str());
+        assert!(recovered.repo().seq() > seq + 1_000_000);
+        drop(recovered);
+        let mut loaded = web(&new).load().await.unwrap();
+        let after = loaded.repo_mut().put_record(NOTE, "b", note("after"));
+        after.await.unwrap();
+    });
+}
+
+/// A repo that was brought is recovered, and checked, whether or not an
+/// empty one would do; and its seq goes past what a follower can hold.
+#[test]
+fn a_copy_older_than_its_followers_is_recovered_ahead_of_them() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let mut identity = web(&old).bootstrap().await.unwrap();
+        let kept = identity.repo_mut().put_record(NOTE, "a", note("kept"));
+        kept.await.unwrap();
+        let cold = identity.take_rotation_private_key().unwrap();
+        let did = identity.did().to_owned();
+        bring_without_pen(&old, &new);
+        for i in 0..20 {
+            let rkey = format!("r{i}");
+            let later = identity.repo_mut().put_record(NOTE, &rkey, note("later"));
+            later.await.unwrap();
+        }
+        let seen = identity.repo().seq();
+        let copy = fastatp::repo::Repo::open(&*did, None, Storage::sqlite(&new).unwrap());
+        assert!(copy.await.unwrap().seq() < seen);
+
+        let (_, next) = cold_key();
+        let recovered = web(&new).empty_repo_ok(true).recover(&cold, &[next]).await;
+        let mut recovered = recovered.unwrap();
+        assert!(recovered.repo().seq() > seen);
+        assert_eq!(
+            recovered.repo().get_record(NOTE, "a").unwrap(),
+            Some(note("kept"))
+        );
+        // each restart is well past the last, whatever the clock says
+        let first = recovered.repo_mut().restart_seq().await.unwrap();
+        let second = recovered.repo_mut().restart_seq().await.unwrap();
+        assert!(second >= first + 1_000_000);
+    });
+}
+
+/// The spec keeps a seq under 2^53. Past it is refused, and nothing moves.
+#[test]
+fn a_seq_never_passes_the_specs_limit() {
+    run(async {
+        let storage = Storage::memory();
+        let did = "did:web:alice.example";
+        let pen = Signer::generate(SIGNING_ALGORITHM);
+        let repo = fastatp::repo::Repo::create(did, pen, storage.clone());
+        drop(repo.await.unwrap());
+        let held = storage.heads.load(did).await.unwrap().unwrap();
+        let mut last = held.clone();
+        last.seq = (1 << 53) - 2;
+        assert!(storage.heads.swap(did, Some(&held), &last).await.unwrap());
+        let mut repo = fastatp::repo::Repo::open(did, None, storage).await.unwrap();
+        assert!(repo.restart_seq().await.is_err());
+        assert_eq!(repo.advance_seq().await.unwrap(), (1 << 53) - 1);
+        assert!(repo.advance_seq().await.is_err());
+        assert_eq!(repo.seq(), (1 << 53) - 1);
+    });
+}

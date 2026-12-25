@@ -446,6 +446,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - A Rust example, `bluesky_peer`, hosts a Bluesky account on a machine of
   your own: a public peer, a private hub that names your devices, and a
   device that posts. Its guide is `examples/bluesky_peer/README.md`.
+- An identity whose repo is lost, with every copy of it, is recovered with
+  its rotation key, `identity.json` and `chain.json`: Python
+  `Identity.recover(empty_repo_ok=True)`, Rust
+  `IdentityBuilder::empty_repo_ok`. It goes on with an empty repo. Without
+  it a missing repo is refused, as before. `examples/hygiene/recover.py`
+  takes `--empty-repo`.
 - Rust: a fetched `resolver::Response` says where a redirect points, in
   `location`. Bluesky's hosts answer a request for a picture with a
   redirect, and an app could not learn where the picture was. Nothing
@@ -454,6 +460,13 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- A peer recovered from a backup is followed again. A backup older than
+  what a follower had seen left the repo's event numbers behind it, so the
+  follower was answered `FutureCursor`, and Bluesky's relay drops a host
+  that answers so. `Identity.recover` now moves the numbers to the
+  time in milliseconds, or a million past the copy's when that is more, and the
+  follower reads the repo again. `Repo.restart_seq`, new in both languages, does it for a
+  copy put back by hand, and `examples/hygiene/restore.py` calls it.
 - A reader let into a private repo after it began to follow gets what the
   repo already holds the next time its source connects. It held nothing
   until the owner next wrote. Both languages.

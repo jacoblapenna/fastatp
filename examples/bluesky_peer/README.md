@@ -223,16 +223,19 @@ To add or remove a device from now on, change the `--device`s in
 
 ### 9. Back it up (BOX)
 
-Back up `~/bluesky/public`, unless you do not mind losing your old posts. With a
-backup, even today's, and your rotation key, you can always get the account back on
-a new box. Changing the signing key uses up the rotation key and gives you the next
+Back up `~/bluesky/public`, unless you do not mind losing your old posts. With your
+rotation key and any backup made since you last changed the signing key, you can get the
+account back on a new box.
+If you keep nothing else, keep `identity.json` and `chain.json` from that folder beside
+the key: neither is secret, and the three are enough to get the account back without
+its posts. Changing the signing key uses up the rotation key and gives you the next
 one, so store that and make a new backup then. [hygiene](../hygiene/README.md) has the scripts, which are Python and
 read the same folder: a backup without the key in it, recovering, and changing the
 key. A plain copy of the folder has the signing key in it.
 
-**Never put an old copy back while the newer one still exists.** The relay is ahead
-of the old copy, and it drops a host whose posts go backwards. And never run two
-copies: two writers on one identity split its history.
+**Never put an old copy back by hand.** The relay is ahead of the old copy, and it
+drops a host whose posts go backwards. The restore and recover scripts take care of
+that. And never run two copies: two writers on one identity split its history.
 
 The hub needs no backup. If it is lost, make another and give the public peer its
 name.

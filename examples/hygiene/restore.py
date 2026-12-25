@@ -83,6 +83,9 @@ async def main() -> None:
             f"the pen in {state} does not open the restored identity ({exc}); if the pen "
             f"is not this identity's, move it aside and run recover.py --state {state}"
         )
+    # followers may have seen more than this snapshot holds, and would ask to
+    # resume from an event it does not know: count on from well past them
+    await identity.repo.restart_seq()
     print(f"verified: {identity.did} loads from {state}")
 
 

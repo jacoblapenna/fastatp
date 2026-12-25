@@ -76,6 +76,7 @@ use fastatp_core::crypto::{
     ROTATION_ALGORITHM, SIGNING_ALGORITHM,
 };
 use fastatp_core::dagcbor::Value;
+use fastatp_core::tid::TidClock;
 use thiserror::Error;
 
 use crate::json;
@@ -217,7 +218,8 @@ pub enum IdentityError {
     /// Recovery found no repo in the state directory to recover.
     #[error(
         "state_dir {0} holds no repo to recover: bring blocks.sqlite (and blobs.sqlite, with \
-         their -wal files), or give the builder the storage that holds it"
+         their -wal files), or give the builder the storage that holds it. If no copy of it is \
+         left, empty_repo_ok(true) begins an empty one"
     )]
     NoRepo(PathBuf),
     /// The repo brought for a recovery is not one the identity's pen signed.
@@ -448,6 +450,7 @@ pub struct IdentityBuilder {
     services: Option<Vec<Service>>,
     next_rotation_keys: Option<Vec<String>>,
     persist_rotation_key: bool,
+    empty_repo_ok: bool,
     algorithm: Option<Algorithm>,
     signer: Option<Signer>,
     storage: Option<Storage>,
@@ -491,6 +494,17 @@ impl IdentityBuilder {
     /// compromise of the authority to rotate.
     pub fn persist_rotation_key(mut self, persist: bool) -> Self {
         self.persist_rotation_key = persist;
+        self
+    }
+
+    /// Let [`recover`](Self::recover) begin an empty repo when none was
+    /// brought, because no copy of it is left. The records are gone; the
+    /// DID and its chain go on. A repo that was brought is recovered as
+    /// without this. Blobs that were brought are kept, as they may be the
+    /// only copy left: [`Repo::gc_blobs`] deletes those no record names.
+    /// Nothing but `recover` reads this.
+    pub fn empty_repo_ok(mut self, empty_repo_ok: bool) -> Self {
+        self.empty_repo_ok = empty_repo_ok;
         self
     }
 
@@ -639,6 +653,12 @@ impl IdentityBuilder {
     /// `next_rotation_keys` names the keys that may sign the page after
     /// this one, as in [`Identity::rotate`].
     ///
+    /// The rotation key is enough when every copy of the repo is lost: with
+    /// [`empty_repo_ok`](Self::empty_repo_ok) the repo begins again, empty,
+    /// under the same DID. The repo's firehose seq is moved well past the
+    /// copy's ([`Repo::restart_seq`]), so a follower that saw more than the
+    /// copy holds is not refused.
+    ///
     /// Every check runs before anything is written. A `did:key` cannot be
     /// recovered (its name is its key); a wrong or spent rotation key, a
     /// directory with no repo ([`IdentityError::NoRepo`]), and a repo whose
@@ -675,7 +695,10 @@ impl IdentityBuilder {
         // head before this recovery adds a page
         let old_pen = page_key(chain.head())?;
         #[cfg(feature = "sqlite")]
-        if self.storage.is_none() && !sdir.join(crate::storage::BLOCKS_FILE).try_exists()? {
+        if self.storage.is_none()
+            && !self.empty_repo_ok
+            && !sdir.join(crate::storage::BLOCKS_FILE).try_exists()?
+        {
             // checked before the store is opened, which would create it
             return Err(IdentityError::NoRepo(sdir));
         }
@@ -688,16 +711,32 @@ impl IdentityBuilder {
         fold_legacy_head(&sdir, &did, &storage).await?;
         // the repo is opened before anything is written: one that was not
         // brought is refused with the state directory as it was
-        let mut repo = Repo::open(&*did, Some(signer.clone()), storage).await?;
-        // the whole repo, every block, must be what the old pen signed:
-        // re-signing a head endorses everything under it
-        let car = repo.export_car()?;
-        if let Err(error) = Repo::from_car(&*did, &car, &old_pen, Storage::memory()).await {
-            return Err(IdentityError::RepoUnverified {
-                did,
-                why: error.to_string(),
-            });
+        let mut repo = if self.empty_repo_ok && storage.heads.load(&did).await?.is_none() {
+            Repo::create(&*did, signer.clone(), storage).await?
+        } else {
+            Repo::open(&*did, Some(signer.clone()), storage).await?
+        };
+        // an empty repo is what a recovery interrupted after beginning one
+        // left, signed by a pen that was never kept: nothing in it to endorse
+        // but its rev, which every later one must pass, so not a future one
+        let begun = self.empty_repo_ok
+            && repo.record_count(None) == 0
+            && *repo.rev() <= *TidClock::random().now();
+        if !begun {
+            // the whole repo, every block, must be what the old pen signed:
+            // re-signing a head endorses everything under it
+            let car = repo.export_car()?;
+            if let Err(error) = Repo::from_car(&*did, &car, &old_pen, Storage::memory()).await {
+                return Err(IdentityError::RepoUnverified {
+                    did,
+                    why: error.to_string(),
+                });
+            }
         }
+
+        // before the chain page, which cannot be added twice: a recovery
+        // interrupted here is run again
+        repo.restart_seq().await?;
 
         // the new pen first, then the page that names it: a crash between
         // them leaves the old chain, which this can recover again; a crash

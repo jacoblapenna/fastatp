@@ -44,6 +44,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use fastatp_core::allowed::Allowed;
 use fastatp_core::car;
@@ -292,6 +293,12 @@ pub struct Repo {
 
 /// How many times a write is retried on a head another process moved.
 const RETRIES: usize = 3;
+
+/// How far [`Repo::restart_seq`] moves a seq the clock is not already past.
+const RESTART_MARGIN: u64 = 1_000_000;
+
+/// The spec keeps a seq under this, so a JavaScript number holds it.
+const SEQ_LIMIT: u64 = 1 << 53;
 
 fn check_allowed(entries: &BTreeMap<String, Cid>, allowed: &Allowed) -> Result<(), RepoError> {
     match allowed.refuses(entries.keys().map(String::as_str)) {
@@ -1117,16 +1124,53 @@ impl Repo {
         Ok(())
     }
 
+    /// Move the firehose seq well past the one this repo holds.
+    ///
+    /// For a repo brought back from a copy, or begun again: the seqs used
+    /// after the copy was made are not in it. A follower that saw one asks
+    /// to resume from it, and is refused (`FutureCursor`) for as long as
+    /// this repo's seq is lower. A relay may then drop the host, and ask
+    /// from the same place each time it comes back.
+    ///
+    /// The new seq is the time in milliseconds, or a million past the seq
+    /// held when that is more. What was used after the copy is not known,
+    /// so this is a margin and not a proof: it holds for a repo that
+    /// averages under a thousand events a second, on a machine whose clock
+    /// is right. The spec allows gaps. A follower is told it is behind
+    /// (`OutdatedCursor`) and reads the repo again; the events it missed
+    /// are not replayed.
+    /// [`IdentityBuilder::recover`](crate::identity::IdentityBuilder::recover)
+    /// calls this. Call it yourself after putting back an older copy whose
+    /// pen is still here. Returns the new seq.
+    pub async fn restart_seq(&mut self) -> Result<u64, RepoError> {
+        self.move_seq(|seq| {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let millis = now.map_or(0, |since| since.as_millis() as u64);
+            millis.max(seq.saturating_add(RESTART_MARGIN))
+        })
+        .await
+    }
+
     /// Take the next firehose seq for a frame that is not a commit (an
     /// account, identity or sync announcement): the head stays, the seq
     /// moves, through the same swap, so the number is durable before the
     /// frame it stamps is delivered.
     pub async fn advance_seq(&mut self) -> Result<u64, RepoError> {
+        self.move_seq(|seq| seq.saturating_add(1)).await
+    }
+
+    async fn move_seq(&mut self, after: impl Fn(u64) -> u64) -> Result<u64, RepoError> {
         for _ in 0..=RETRIES {
             let new_head = Head {
                 cid: self.commit_cid.clone(),
-                seq: self.head.seq + 1,
+                seq: after(self.head.seq),
             };
+            if new_head.seq >= SEQ_LIMIT {
+                return Err(RepoError::Invalid(format!(
+                    "the seq {} is past the spec's limit, 2^53",
+                    new_head.seq
+                )));
+            }
             let swapped = self
                 .storage
                 .heads
