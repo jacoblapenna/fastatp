@@ -210,6 +210,10 @@ or see [everything in the box](https://github.com/jacoblapenna/fastatp/blob/main
   [Where it stands](https://fastatp.com/status/).
 - **It never encrypts records.** Privacy comes from who can reach a repo, and
   from the network that carries it.
+- **"Later" needs the author's DID document.** A proof can be checked for ever,
+  offline, if you keep the document it was checked under. Once the author
+  replaces their key, today's document no longer matches an old proof.
+  [What to keep](https://github.com/jacoblapenna/fastatp/blob/main/docs/KEEPING-PROOFS.md).
 - **Private peers have to reach each other.** One side of each pair must be
   reachable, or a relay carries the encrypted WireGuard traffic without being
   able to read it.

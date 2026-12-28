@@ -6,6 +6,11 @@
 //! signature under one of that document's signing keys, and follow the
 //! tree down to the record. Nothing is asked of the peer that made it.
 //!
+//! The document is the one the resolver gives now. After the signer replaces
+//! its key, a proof saved earlier is refused under its new document. To check
+//! it later, save the document with the proof and give a [`Resolver`] that
+//! returns it. FastATP's `docs/KEEPING-PROOFS.md` has an example.
+//!
 //! ```
 //! use fastatp::dagcbor::Value;
 //! use fastatp::identity::Identity;

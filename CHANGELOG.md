@@ -104,6 +104,11 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - Python: the copy of a followed repo an app reads, `app.mirror(did)`, has
   `prove` and `prove_absent`, as Rust's does: an app that collects records
   can keep each one's proof with it.
+- docs/KEEPING-PROOFS.md, "Keeping a proof": a saved proof checks for ever if
+  the DID document it was checked under is saved with it, and is refused under
+  the author's new document once the key is replaced. What to save for each
+  kind of DID, and what such a check does not say. With an example in both
+  languages that is run as a test.
 - docs/DIRECT.md, "Two peers, introduced by an app, then talking
   directly": an app introduces two peers and steps aside, how two machines reach each other
   from anywhere, and what a phone app needs in place of the `wg` tool. With
