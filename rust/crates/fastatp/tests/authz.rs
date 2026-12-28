@@ -1181,3 +1181,60 @@ async fn run_reconciles_now_and_again_every_interval() {
     }
     looping.abort();
 }
+
+/// Connections that never were TCP, each with the address its tunnel says
+/// it came from.
+#[cfg(feature = "axum")]
+struct InsideTheApp(tokio::sync::mpsc::Receiver<(tokio::io::DuplexStream, std::net::SocketAddr)>);
+
+#[cfg(feature = "axum")]
+impl axum::serve::Listener for InsideTheApp {
+    type Io = tokio::io::DuplexStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.0.recv().await {
+            Some(came) => came,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok((overlay_address(KEY_C).unwrap(), 8000).into())
+    }
+}
+
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn the_doorman_names_a_caller_on_a_listener_of_the_apps_own() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let server = PeerServer::builder(repo().await).tunnel_callers().build();
+    let private = repo().await;
+    let path = format!("{GET_REPO_PATH}?did={}", private.did());
+    let gated = server.register(private, Hosting::gated()).await.unwrap();
+    Reconciler::new(gated, MemoryWireGuard::new(), KeyResolver)
+        .grant(&did_key(), Grant::by_key(KEY_A))
+        .await
+        .unwrap();
+
+    let (door, came) = tokio::sync::mpsc::channel(1);
+    let serving = fastatp::server::Serving::on(InsideTheApp(came), server.router()).unwrap();
+    assert_eq!(serving.local_addr().port(), 8000);
+
+    let mut statuses = Vec::new();
+    for key in [KEY_A, KEY_B] {
+        let (mut near, far) = tokio::io::duplex(64 * 1024);
+        let from = (overlay_address(key).unwrap(), 40000).into();
+        door.send((far, from)).await.unwrap();
+        let ask = format!("GET {path} HTTP/1.1\r\nHost: peer\r\nConnection: close\r\n\r\n");
+        near.write_all(ask.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        near.read_to_end(&mut answer).await.unwrap();
+        statuses.push(String::from_utf8_lossy(&answer[9..12]).into_owned());
+    }
+    serving.stop().await;
+    // the reader that was let in, and one that was not
+    assert_eq!(statuses[0], "200");
+    assert!(statuses[1].starts_with('4'), "{statuses:?}");
+}

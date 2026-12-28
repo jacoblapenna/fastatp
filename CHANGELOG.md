@@ -87,6 +87,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- Rust: `Serving::on` takes any `axum::serve::Listener` whose addresses are
+  socket addresses, where it took only tokio's `TcpListener`. An app that
+  keeps its tunnel inside itself serves on it directly, and the doorman sees
+  the address the listener gave for each caller.
 - Python: the copy of a followed repo an app reads, `app.mirror(did)`, has
   `prove` and `prove_absent`, as Rust's does: an app that collects records
   can keep each one's proof with it.
