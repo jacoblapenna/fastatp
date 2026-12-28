@@ -200,7 +200,10 @@ def _checked_endpoint(endpoint: str) -> str:
 
 class WireGuardInterface(Protocol):
     """The enforcement backend: a live WireGuard peer list, and the one
-    key of its own that the interface is reached by (ADR 0012)."""
+    key of its own that the interface is reached by (ADR 0012).
+
+    An interface belongs to one server and the repos it hosts. A second app
+    on the same machine needs its own."""
 
     def public_key(self) -> str:
         """This interface's own public key."""

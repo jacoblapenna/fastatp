@@ -461,6 +461,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- The docs say, wherever an interface is chosen, that a WireGuard interface
+  belongs to one app. Two apps sharing one take each other's readers off at
+  every reconcile. A reconcile now logs each peer it takes off (at `info`,
+  from `fastatp.authz`; `fastatp::authz` in Rust), so it can be seen.
 - A peer recovered from a backup is followed again. A backup older than
   what a follower had seen left the repo's event numbers behind it, so the
   follower was answered `FutureCursor`, and Bluesky's relay drops a host

@@ -57,6 +57,11 @@ Keep the key in `/etc/wireguard`: on recent Ubuntu the `wg` tool may not
 touch a file anywhere else, and `wg genkey > some.key` leaves an empty file
 without saying so.
 
+An interface belongs to one app. If a second app with a peer of its own runs
+on the same machine, make it another interface, with its own key and port. A
+peer takes everyone off its interface that it has not let in itself, so two
+apps on one interface would keep shutting out each other's readers.
+
 After that the code does the rest. The interface lists no peers yet; saying
 yes is what adds them. The first half is the app, which is a peer too, and the
 second half is the peer each person runs:

@@ -838,6 +838,11 @@ impl PeerAppBuilder {
     /// one, [`MemoryWireGuard`](crate::authz::MemoryWireGuard) is for
     /// tests.
     ///
+    /// The interface is this app's alone. Its reconciler takes off every
+    /// peer that no grant of this app's server names, so two apps on one
+    /// machine each need an interface of their own: sharing one, they
+    /// would keep taking each other's readers off.
+    ///
     /// The interface is the enforcement. For the app's own server to tell
     /// an admitted caller from a stranger, build it with
     /// [`PeerServerBuilder::tunnel_callers`](crate::server::PeerServerBuilder::tunnel_callers).

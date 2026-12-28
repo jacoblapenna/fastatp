@@ -876,6 +876,12 @@ class PeerApp:
     between could read and rewrite. Records are still verified against
     the producer's key, so plain http exposes what is read, not who
     signed it; how the DID document itself is fetched is the resolver's.
+
+    ``wg_interface`` is the WireGuard interface this app admits and evicts
+    on, and it is this app's alone. Its reconciler takes off every peer that
+    no grant of this app's server names, so two apps on one machine each
+    need an interface of their own: sharing one, they would keep taking each
+    other's readers off.
     """
 
     def __init__(

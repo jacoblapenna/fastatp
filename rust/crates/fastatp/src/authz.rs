@@ -818,6 +818,9 @@ fn live(
 }
 
 /// The enforcement backend: a live WireGuard peer list.
+///
+/// An interface belongs to one server and the repos it hosts. A second
+/// app on the same machine needs its own.
 pub trait WireGuardInterface: Send + Sync {
     /// The peers now on the interface: `public key -> allowed ips`.
     fn peers(&self) -> Result<BTreeMap<String, String>, AuthzError>;
@@ -830,8 +833,8 @@ pub trait WireGuardInterface: Send + Sync {
     fn remove_peer(&self, public_key: &str) -> Result<(), AuthzError>;
 
     /// This interface's own public key. An interface has one, and every
-    /// tunnel to this host is addressed to it, whichever of the host's
-    /// repos is being read (ADR 0012).
+    /// tunnel to the server it belongs to is addressed to it, whichever of
+    /// that server's repos is being read (ADR 0012).
     fn public_key(&self) -> Result<String, AuthzError>;
 
     /// Say where a peer is sent to, as `host:port`. The side that sends
@@ -1202,7 +1205,12 @@ pub const MIN_RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::fro
 /// [`reconcile`](Self::reconcile) removes, never a revoked peer that
 /// could come back.
 ///
-/// The repos a server hosts share its interface: the doorman names a
+/// The interface belongs to one server. Two apps on one machine each need
+/// an interface of their own: a reconcile takes off every peer that its
+/// own server's grants do not name, so on a shared one each app would keep
+/// taking the other's readers off. A removal is logged.
+///
+/// The repos one server hosts share its interface: the doorman names a
 /// tunnel caller from the capabilities of any of them. So a reconciler
 /// writes records only to its own repo, and reads the others before it
 /// takes a peer off: a key that a live capability in any repo the server
@@ -1221,7 +1229,8 @@ pub struct Reconciler {
 impl Reconciler {
     /// A reconciler that writes capabilities into `writer`'s repo and
     /// enforces them on `interface`. `resolver` is asked for a grantee's
-    /// DID document, once, when it is granted.
+    /// DID document, once, when it is granted. `interface` is for the
+    /// server `writer` belongs to and no other.
     pub fn new(
         writer: RepoHandle,
         interface: impl WireGuardInterface + 'static,
@@ -1585,6 +1594,12 @@ impl Reconciler {
                 }
             }
             report.removed = removed;
+            for key in &report.removed {
+                log::info!(
+                    target: "fastatp::authz",
+                    "took peer {key} off the interface: no live grant names it"
+                );
+            }
         }
         Ok(())
     }
