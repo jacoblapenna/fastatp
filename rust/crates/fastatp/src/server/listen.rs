@@ -8,6 +8,7 @@
 use std::io;
 use std::net::SocketAddr;
 
+use axum::serve::{Listener, ListenerExt};
 use tokio::net::{TcpListener, ToSocketAddrs};
 use tokio::task::JoinHandle;
 
@@ -34,10 +35,28 @@ impl Serving {
         Self::on(TcpListener::bind(addr).await?, router)
     }
 
-    /// As [`start`](Self::start), on a port already open: for a server
-    /// whose own DID document must name its port before it exists.
-    pub fn on(listener: TcpListener, router: axum::Router) -> io::Result<Self> {
+    /// As [`start`](Self::start), on a listener already open: a TCP port,
+    /// for a server whose own DID document must name its port before it
+    /// exists, or any other [`Listener`], such as one inside a tunnel the
+    /// app keeps itself.
+    ///
+    /// Each request carries the address the listener gave for its caller,
+    /// and that is who the doorman takes the caller to be. A listener of
+    /// your own must take it from what the tunnel has checked against the
+    /// caller's key, never from anything the caller wrote.
+    ///
+    /// This serves the router and no more. A peer's own `start` also
+    /// announces its account at once; here
+    /// [`PeerServer::announce`](super::PeerServer::announce) is yours to
+    /// call, or it happens at the first write or subscriber.
+    pub fn on<L>(listener: L, router: axum::Router) -> io::Result<Self>
+    where
+        L: Listener<Addr = SocketAddr>,
+    {
         let local_addr = listener.local_addr()?;
+        // axum hands on the caller's address for its own TCP listener and
+        // for a tapped one of any kind, and a type of ours cannot be added
+        let listener = listener.tap_io(|_| {});
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
         let task = tokio::spawn(async move { axum::serve(listener, service).await });
         Ok(Serving { local_addr, task })
