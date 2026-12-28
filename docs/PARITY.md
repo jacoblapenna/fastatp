@@ -319,6 +319,7 @@ Python to Rust.
 | `PeerServer(public=)` | `server::PeerServerBuilder::gated` | Rust's primary is public unless `gated()` is called; Python's unless `public=False`. |
 | `PeerServer(describe_server=)` | `server::PeerServerBuilder::describe_server` | A DID that is not one is refused when given: Python raises `ValueError`, Rust returns `PeerServerError::NotADid`. |
 | `PeerServer(identity_documents=)` | `server::PeerServerBuilder::identity_documents` |  |
+| `PeerServer(pq_tunnel=)` | `server::PeerServerBuilder::pq_tunnel` |  |
 | `PeerServer.apply_writes` | `server::RepoHandle::apply_writes` | On the handle of the server's own repo, `PeerServer::primary()`. |
 | `PeerServer.create` | `server::PeerServer::new`, `server::PeerServer::builder` |  |
 | `PeerServer.create(repo=)` | `server::PeerServer::new` | Always given in Rust. |
@@ -345,6 +346,7 @@ Python to Rust.
 | `PeerServer.register(backfill_window=)` | `server::Hosting::backfill_window` |  |
 | `PeerServer.register(ttl=)` | `server::Hosting::ttl` |  |
 | `PeerServer.register(expires_at=)` | `server::Hosting::expires_at` |  |
+| `PeerServer.register(pq_tunnel=)` | `server::Hosting::pq_tunnel` | A uvicorn you run yourself needs `fastatp.server.pq_tunnel.pq_tunnel_http`; Rust's `server::Serving` (with the `axum` feature) has it built in. |
 | `PeerServer.repo` | `server::RepoHandle::repo` | On the handle of the server's own repo, `PeerServer::primary()`. |
 | `PeerServer.run` | `server::PeerServer::serve` | With the `axum` feature in Rust. Serves until it stops, on the application's runtime: the crate starts none. `router()` is the axum router for an application that serves it on its own stack. |
 | `PeerServer.run(host=)` | `server::PeerServer::serve` | Host and port are one address, `"127.0.0.1:8001"`. |
@@ -366,6 +368,7 @@ Python to Rust.
 | `RepoHandle.emit_sync` | `server::RepoHandle::emit_sync` |  |
 | `RepoHandle.expires_at` | `server::RepoHandle::expires_at` |  |
 | `RepoHandle.owner_pull` | `server::Hosting::owner_pull` | Chosen when the repo is registered; the Rust handle does not say it back. |
+| `RepoHandle.pq_tunnel` | `server::RepoHandle::pq_tunnel` |  |
 | `RepoHandle.public` | `server::RepoHandle::public` |  |
 | `RepoHandle.put_record` | `server::RepoHandle::put_record` |  |
 | `RepoHandle.repo` | `server::RepoHandle::repo`, `server::RepoHandle::repo_mut` |  |
@@ -389,6 +392,7 @@ Python to Rust.
 | `RepoIntake(path=)` | `server::RepoIntake::path` |  |
 | `RepoIntake(max_bytes=)` | `server::RepoIntake::max_bytes` | Python refuses `max_bytes` below 1 with a `ValueError`; a Rust builder method cannot fail, so Rust takes it as 1. |
 | `RepoIntake(public=)` | `server::RepoIntake::public` |  |
+| `RepoIntake(pq_tunnel=)` | `server::RepoIntake::pq_tunnel` |  |
 | `RepoIntake.install` | `server::PeerServerBuilder::repo_intake` | Python hands the intake a server; Rust hands the builder the intake. |
 | `RepoIntake.restore` | `server::RepoIntake::restore` | Rust names the server, which the Python intake already knows from `install`. |
 | `Push` | `server::Push` |  |
@@ -465,11 +469,13 @@ Python to Rust.
 | `PeerApp.open_private_channel(issuer_wg_public_key=)` | `app::Channel::issuer_key` |  |
 | `PeerApp.open_private_channel(endpoint_host=)` | `app::Channel::endpoint` |  |
 | `PeerApp.open_private_channel(ttl=)` | `app::Channel::ttl` |  |
+| `PeerApp.open_private_channel(pq_tunnel=)` | `app::Channel::pq_tunnel` |  |
 | `PeerApp.publish_schemas` | `app::PeerApp::publish_schemas` |  |
 | `PeerApp.reply_private` | `app::PeerApp::reply_private` |  |
 | `PeerApp.reply_private(ttl=)` | `app::Reply::ttl` |  |
 | `PeerApp.reply_private(to=)` | `app::Reply::to` |  |
 | `PeerApp.reply_private(self_attestation_timeout=)` | `app::Reply::self_attestation_timeout` |  |
+| `PeerApp.reply_private(pq_tunnel=)` | `app::Reply::pq_tunnel` |  |
 | `PeerApp.unfollow` | `app::PeerApp::unfollow` |  |
 | `PeerApp.wg_public_key` | `authz::WireGuardInterface::public_key` | The interface says its own key in both, so the app is never told it. |
 | `Envelope` | `app::Envelope` |  |

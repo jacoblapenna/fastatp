@@ -462,23 +462,49 @@ system's own included.
 
 **Keep it from tomorrow's computers.** WireGuard's key exchange is one that a
 large quantum computer could break, and traffic can be recorded today and
-opened then. In Rust a private repo can ask its readers for a second lock
-inside the tunnel: standard TLS 1.3 with a post-quantum key exchange
+opened then. A private repo can ask its readers for a second lock inside the
+tunnel: standard TLS 1.3 with a post-quantum key exchange
 ([ADR 0018](decisions/0018-post-quantum-private-repos-use-tls.md)).
 
-```rust,ignore
-// the host: for this repo, or for the server's own with .gated().pq_tunnel(true)
-server.register(room, Hosting::gated().pq_tunnel(true)).await?;
-// the reader, with a tunnel of its own; over the system's, leave out connector
-let source = WebSocketSource::at(&their_address, &room)?
-    .connector(tunnel.connector())
-    .pq_tunnel(true);
+<!-- example: post_quantum_tunnel -->
+```python
+# alice, the host: this room is read over the post-quantum tunnel only
+handle = await alice.register(room, public=False, pq_tunnel=True)
+
+# bob, the reader, at alice's address inside the tunnel
+firehose = f"{address}{FIREHOSE_PATH}?did={room.did}"
+source = WebSocketFrameSource(firehose, pq_tunnel=True, keep_trying=True)
+await bob.follow(room.did, source=source)
 ```
+
+```rust
+// alice, the host: this room is read over the post-quantum tunnel only
+let hosting = Hosting::gated().pq_tunnel(true);
+let handle = alice.register(room, hosting).await.unwrap();
+
+// bob, the reader, at alice's address inside the tunnel
+let source = WebSocketSource::at(&address, &room_did)
+    .unwrap()
+    .pq_tunnel(true)
+    .keep_trying();
+bob.follow(&room_did, source).await.unwrap();
+```
+
+It changes nothing else about a private repo: the room still needs a grant for
+bob, and the server still needs its doorman, as above. For the server's own
+repo, add `pq_tunnel=True` beside `public=False` in Python, and
+`.pq_tunnel(true)` after `.gated()` in Rust. With a `fastatp::tunnel` of your own, the source takes
+`.connector(tunnel.connector())` too.
+
+One port takes such readers and all the others: `server.run()` and
+`server.serve()` in Python and `Serving` in Rust do it by themselves. If you
+run uvicorn yourself, give its `Config` `http=pq_tunnel_http()`, from
+`fastatp.server.pq_tunnel`.
 
 Both ends need it. A reader who is let in and comes without it is refused and
 told so, and a reader who asks for it from a host without it gets an error.
-Neither falls back. It works in `fastatp::tunnel` and over the system's
-WireGuard, and Python does not have it yet.
+Neither falls back. A Python peer and a Rust peer can read each other this
+way. In Rust it works in `fastatp::tunnel` and over the system's WireGuard.
 
 With another WireGuard library, or in Python, you supply the three yourself:
 

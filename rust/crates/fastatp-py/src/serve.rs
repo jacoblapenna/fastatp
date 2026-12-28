@@ -89,7 +89,8 @@ pub fn serve_cursor<'py>(py: Python<'py>, param: Option<&str>) -> PyResult<Bound
 
 /// A refusal the server's own code found: `"repo-not-found"` (with the DID
 /// asked for, or None), `"record-not-found"` (collection, rkey),
-/// `"blob-not-found"` (the CID as asked), `"bad-cid"` or `"too-slow"`.
+/// `"blob-not-found"` (the CID as asked), `"bad-cid"`, `"too-slow"` or
+/// `"post-quantum-required"` (the DID).
 #[pyfunction]
 #[pyo3(signature = (kind, first=None, second=None))]
 pub fn serve_refusal(
@@ -106,6 +107,7 @@ pub fn serve_refusal(
         "blob-not-found" => ServeRefusal::BlobNotFound(first.unwrap_or_default()),
         "bad-cid" => ServeRefusal::BadCid,
         "too-slow" => ServeRefusal::ConsumerTooSlow,
+        "post-quantum-required" => ServeRefusal::PostQuantumRequired(first.unwrap_or_default()),
         other => {
             return Err(PyValueError::new_err(format!(
                 "unknown peer server refusal {other:?}"

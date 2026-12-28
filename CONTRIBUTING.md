@@ -55,7 +55,7 @@ uv run mypy fastatp
 ```
 
 You need a Rust toolchain ([rustup](https://rustup.rs); `rust-toolchain.toml`
-picks the version). The install compiles `rust/crates/fastatp-py` into
+picks the version) and a C compiler. The install compiles `rust/crates/fastatp-py` into
 `fastatp/_core`, the module the Python package runs on, and `uv` rebuilds it
 when the Rust changes. After editing Rust, `uv sync --extra dev` (or the
 install line again) picks it up. The browser peer ships pre-built in every

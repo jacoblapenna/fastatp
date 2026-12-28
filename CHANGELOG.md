@@ -87,6 +87,15 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- Python: a private repo can be served over the post-quantum tunnel, as in
+  Rust below, and the two languages read each other over it (ADR 0018). The
+  host asks for it with `register(repo, public=False, pq_tunnel=True)` (also
+  on `PeerServer`, `RepoIntake`, `PeerApp.open_private_channel` and
+  `PeerApp.reply_private`), and the reader with `WebSocketFrameSource(url,
+  pq_tunnel=True)`. It is off unless asked for. `PeerServer.run` and
+  `PeerServer.serve` take readers with it and without it on one port; a
+  uvicorn you run yourself needs `http=pq_tunnel_http()`, from the new
+  `fastatp.server.pq_tunnel`. Building from source now needs a C compiler too.
 - Rust: a private repo can be served over a post-quantum tunnel, TLS 1.3 with
   X25519MLKEM768 inside WireGuard, so that traffic recorded today stays closed
   to a quantum computer built later (ADR 0018). The host asks for it with

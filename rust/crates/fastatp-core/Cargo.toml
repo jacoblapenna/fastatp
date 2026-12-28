@@ -21,6 +21,10 @@ authors.workspace = true
 # never from linear-memory keygen.
 default = ["rand"]
 rand = ["k256/getrandom", "p256/getrandom", "dep:getrandom"]
+# TLS 1.3 with ML-KEM for private repos (ADR 0018), as bytes in and bytes
+# out: no socket here either. Off by default: it brings AWS's aws-lc, which
+# is C and does not build for the browser.
+pq-tunnel = ["dep:rustls", "dep:aws-lc-rs"]
 
 [dependencies]
 sha2 = "0.11"
@@ -41,6 +45,16 @@ data-encoding = "2"
 thiserror = "2"
 # grapheme clusters (UAX #29), for the Lexicon maxGraphemes and minGraphemes
 unicode-segmentation = "1.13"
+# the TLS of the post-quantum tunnel, with aws-lc-rs as its crypto: the pair
+# the `fastatp` crate already speaks HTTPS with
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"], optional = true }
+# what rustls is built on, named to make the key a host shows
+aws-lc-rs = { version = "1", default-features = false, optional = true }
+
+# Windows builds AWS's assembly with NASM. Without one installed, use the
+# objects AWS ships in the crate, so building a wheel needs nothing more
+[target.'cfg(windows)'.dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"], optional = true }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

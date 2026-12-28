@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -51,9 +52,8 @@ pytestmark = pytest.mark.skipif(not _OK, reason=f"real-wg netns unavailable: {_W
 
 
 def _run_scenario() -> dict:
-    argv = [".venv/bin/python", "-m", "tests._wg_netns_scenario"]
-    if not os.path.exists(os.path.join(_REPO_ROOT, ".venv/bin/python")):
-        argv[0] = "python"  # fall back to the ambient interpreter
+    # the interpreter running this test: the one with fastatp installed
+    argv = [sys.executable, "-m", "tests._wg_netns_scenario"]
     if not _IS_ROOT:
         argv = ["unshare", "--user", "--net", "--mount", "--map-root-user", *argv]
     proc = subprocess.run(argv, cwd=_REPO_ROOT, capture_output=True, text=True, timeout=180)

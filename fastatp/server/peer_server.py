@@ -42,7 +42,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from fastatp import _core, hooks
 from fastatp.authz.capability import live_capabilities
-from fastatp.authz.wireguard import overlay_address
+from fastatp.authz.wireguard import _in_overlay, overlay_address
 from fastatp.cid import CID
 from fastatp.crypto import decode_ecdsa_did_key
 from fastatp.exceptions import CryptoError, FastATPError, RepoError
@@ -59,6 +59,7 @@ from fastatp.repo.sync import (
     sync_frame_body,
 )
 from fastatp.server.did_server import IdentityDocuments
+from fastatp.server.pq_tunnel import over_pq_tunnel, pq_tunnel_http
 
 log = logging.getLogger("fastatp.peerserver")
 
@@ -109,6 +110,9 @@ class ResolvedCaller:
     _renew: Callable[[], Awaitable[tuple[bool, bool]]] | None = field(
         default=None, compare=False, repr=False
     )
+    #: A browser proved who it is, so it came over the web's own HTTPS
+    #: unless its address is inside the tunnel.
+    _browser: bool = field(default=False, compare=False, repr=False)
 
 
 #: The collections whose records decide who is admitted, or who a caller is.
@@ -238,8 +242,10 @@ class _HostedRepo:
         owner_pull: bool | OwnerRule = False,
         expires_at: datetime | None = None,
         grants: _Grants | None = None,
+        pq_tunnel: bool = False,
     ) -> None:
         self.repo = repo
+        self.pq_tunnel = pq_tunnel
         self.grants = grants if grants is not None else _Grants()
         self.backfill_window = backfill_window
         self.public = public
@@ -532,6 +538,14 @@ class TunnelIdentityResolver:
         return bound
 
 
+def _sealed_enough(conn: HTTPConnection, caller: ResolvedCaller) -> bool:
+    """Did ``caller`` come over the post-quantum tunnel, or over the web,
+    where a browser cannot speak it?"""
+    if over_pq_tunnel(conn.scope):
+        return True
+    return caller._browser and not _in_overlay(_source_ip(conn))
+
+
 class RepoHandle:
     """A write + admin handle to one hosted repo.
 
@@ -562,6 +576,12 @@ class RepoHandle:
     @property
     def public(self) -> bool:
         return self._host.public
+
+    @property
+    def pq_tunnel(self) -> bool:
+        """Whether a private repo is served only over the post-quantum
+        tunnel."""
+        return self._host.pq_tunnel
 
     @property
     def owner_pull(self) -> bool | OwnerRule:
@@ -618,6 +638,7 @@ class PeerServer:
         public: bool = True,
         describe_server: str | None = None,
         identity_documents: IdentityDocuments | None = None,
+        pq_tunnel: bool = False,
     ) -> None:
         """Host ``repo`` as ``peer``'s firehose. For a fresh repo use
         ``await PeerServer.create(peer)``, which signs the genesis commit.
@@ -627,7 +648,8 @@ class PeerServer:
         is right for a server hosting one repo behind a tunnel, where
         reaching the server is the admission. ``public=False`` gates it like
         any repo ``register`` hosts: readable only by callers the doorman
-        admits.
+        admits. ``pq_tunnel=True`` beside it serves the primary repo only
+        over the post-quantum tunnel, as in :meth:`register`.
 
         ``describe_server`` is the host's own DID. Given, the server answers
         ``com.atproto.server.describeServer`` with it and no domains to make
@@ -661,6 +683,7 @@ class PeerServer:
             backfill_window,
             public=public,
             grants=self._grants,
+            pq_tunnel=pq_tunnel,
         )
         self._primary = primary
         self._hosts: dict[str, _HostedRepo] = {primary.did: primary}
@@ -758,6 +781,7 @@ class PeerServer:
         backfill_window: int | None = None,
         ttl: float | None = None,
         expires_at: datetime | None = None,
+        pq_tunnel: bool = False,
     ) -> RepoHandle:
         """Host ``repo`` (routed by its DID) and return its write handle.
 
@@ -765,6 +789,22 @@ class PeerServer:
         ``public=True`` opts it into open reads (a board). Writes go **only**
         through the returned handle — there is no string-DID write API (see
         ``RepoHandle``).
+
+        ``pq_tunnel=True`` serves a gated repo only to a reader on the
+        post-quantum tunnel: TLS 1.3 with ML-KEM, inside WireGuard (ADR
+        0018). WireGuard's own key exchange is one a quantum computer
+        breaks, so without this, traffic recorded today can be read by
+        whoever has one later. The reader asks for it with
+        ``WebSocketFrameSource(url, pq_tunnel=True)``. One that is let in and
+        does not is told so (``PostQuantumRequired``); a stranger is told
+        what a stranger always is. :meth:`run` and :meth:`serve` take both
+        kinds of connection on one port. An ``app`` you hand to uvicorn
+        yourself needs ``http=pq_tunnel_http()``
+        (:mod:`fastatp.server.pq_tunnel`), and one served any other
+        way refuses every reader of such a repo. A browser the
+        :class:`~fastatp.server.browser_gate.BrowserGate` named may still
+        read from outside the tunnel: it comes over the web's own HTTPS,
+        which is its host's to set up. On a public repo this changes nothing.
 
         ``owner_pull`` lets the pen that writes a gated repo, and the identity
         itself through a delegated device, read it back with no capability
@@ -819,6 +859,7 @@ class PeerServer:
             owner_pull=owner_pull,
             expires_at=expires_at,
             grants=self._grants,
+            pq_tunnel=pq_tunnel,
         )
         self._hosts[repo.did] = host
         await host.announce()
@@ -1077,6 +1118,9 @@ class PeerServer:
             return False, verdict
         if verdict == "not-admitted":
             return False, verdict
+        # only one who is let in is told what is missing
+        if host.pq_tunnel and caller is not None and not _sealed_enough(conn, caller):
+            return False, "post-quantum-required"
         return True, ""
 
     async def _standing(self, caller: ResolvedCaller, host: _HostedRepo) -> tuple[bool, bool]:
@@ -1093,11 +1137,11 @@ class PeerServer:
         admitted = verdict not in ("no-identity", "not-admitted")
         return admitted, entry is not None and entry[1].expires_at is not None
 
-    async def _open_read(self, conn: HTTPConnection, did: str | None) -> _HostedRepo | None:
-        """The host a single-repo read may proceed against, or ``None``.
+    async def _open_read(self, conn: HTTPConnection, did: str | None) -> _HostedRepo | Refusal:
+        """The host a single-repo read may proceed against, or the refusal.
 
-        ``None`` covers both "not hosted here" and "hosted, gated, and this
-        caller is refused". A public host returns at once, needing no caller.
+        One refusal covers both "not hosted here" and "hosted, gated, and
+        this caller is not let in". A public host returns at once, needing no caller.
         For a gated or an absent DID the caller is resolved first, so the two
         run the same checks and answer identically (``RepoNotFound``): a
         gated repo's existence is never leaked to a stranger by status code,
@@ -1108,11 +1152,11 @@ class PeerServer:
         measure. ``listRepos`` keeps the same rule per repo.
         """
         read = await self._open_read_as(conn, did)
-        return None if read is None else read[0]
+        return read if isinstance(read[0], int) else read[0]
 
     async def _open_read_as(
         self, conn: HTTPConnection, did: str | None
-    ) -> tuple[_HostedRepo, ResolvedCaller | None] | None:
+    ) -> tuple[_HostedRepo, ResolvedCaller | None] | Refusal:
         """:meth:`_open_read`, and who the caller was admitted as (``None``
         for a public repo), for a read that goes on after this answer."""
         host = self._resolve_host(did)
@@ -1121,12 +1165,14 @@ class PeerServer:
         # gated or absent: resolve first, so both run the same checks
         caller = await self._resolve_caller(conn)
         if host is None:
-            return None
+            return _repo_not_found(did)
         allowed, reason = await self._admit_caller(conn, caller, host)
         if allowed:
             return host, caller
         self._tell_refused_read(host, caller, reason)
-        return None
+        if reason == "post-quantum-required":
+            return _core.serve_refusal(reason, host.did)
+        return _repo_not_found(did)
 
     def on_refused_read(self, handler: hooks.RefusedReadHandler) -> hooks.RefusedReadHandler:
         """Register ``handler`` to be told when the doorman refuses a read
@@ -1150,7 +1196,7 @@ class PeerServer:
         - ``"not-admitted"``: the caller is known, and the repo grants it
           nothing for reading.
         - ``"post-quantum-required"``: the caller is let in and did not come
-          over the post-quantum tunnel. Only a Rust host asks for it so far.
+          over the post-quantum tunnel that the repo is hosted with.
 
         It covers a read that names one repo: its records, blobs,
         checkpoint and firehose. A repo left out of a listing is not a
@@ -1285,8 +1331,8 @@ class PeerServer:
     async def _get_repo(self, request: Request) -> Response:
         did = request.query_params.get("did")
         host = await self._open_read(request, did)
-        if host is None:
-            return _refused(_repo_not_found(did))
+        if isinstance(host, tuple):
+            return _refused(host)
         return Response(
             host.repo.export_car(),
             media_type=_CAR_MEDIA_TYPE,
@@ -1342,8 +1388,8 @@ class PeerServer:
         if missing := _core.serve_require([("did", did is not None)]):
             return _refused(missing)
         host = await self._open_read(request, did)
-        if host is None:
-            return _refused(_repo_not_found(did))
+        if isinstance(host, tuple):
+            return _refused(host)
         return JSONResponse(
             _core.serve_latest_commit_body(host.repo.commit_cid.encode(), host.repo.rev)
         )
@@ -1356,8 +1402,8 @@ class PeerServer:
         if missing := _core.serve_require([("did", did is not None)]):
             return _refused(missing)
         host = await self._open_read(request, did)
-        if host is None:
-            return _refused(_repo_not_found(did))
+        if isinstance(host, tuple):
+            return _refused(host)
         return JSONResponse(
             _core.serve_repo_status_body(host.did, host.active, host.status, host.repo.rev)
         )
@@ -1382,8 +1428,8 @@ class PeerServer:
             return _refused(missing)
         assert collection is not None and rkey is not None
         host = await self._open_read(request, did)
-        if host is None:
-            return _refused(_repo_not_found(did))
+        if isinstance(host, tuple):
+            return _refused(host)
         try:
             car = host.repo.prove(collection, rkey)
         except RepoError:
@@ -1399,8 +1445,8 @@ class PeerServer:
             return _refused(missing)
         assert cid_param is not None
         host = await self._open_read(request, did)
-        if host is None:
-            return _refused(_repo_not_found(did))
+        if isinstance(host, tuple):
+            return _refused(host)
         try:
             cid = CID.decode(cid_param)
         except ValueError:
@@ -1426,8 +1472,8 @@ class PeerServer:
         if missing := _core.serve_require([("did", did is not None)]):
             return _refused(missing)
         host = await self._open_read(request, did)
-        if host is None:
-            return _refused(_repo_not_found(did))
+        if isinstance(host, tuple):
+            return _refused(host)
         limit = _core.serve_limit(request.query_params.get("limit"))
         if not isinstance(limit, int):
             return _refused(limit)
@@ -1444,15 +1490,15 @@ class PeerServer:
         # moves the count, and the stream checks again
         seen = self._grants.count
         read = await self._open_read_as(websocket, did)
-        host, reader = (None, None) if read is None else read
         cursor = _core.serve_cursor(websocket.query_params.get("cursor"))
 
         async def refuse(refusal: tuple[int, str, str]) -> None:
             await websocket.accept()
             await _refuse_stream(websocket, refusal)
 
-        if host is None:
-            return await refuse(_repo_not_found(did))
+        if len(read) == 3:
+            return await refuse(read)
+        host, reader = read
         if isinstance(cursor, tuple):
             return await refuse(cursor)
 
@@ -1534,10 +1580,13 @@ class PeerServer:
                     return
 
     def run(self, host: str = "127.0.0.1", port: int = 8001, **kwargs: Any) -> None:
-        """Run standalone under uvicorn (blocking)."""
+        """Run standalone under uvicorn (blocking), which takes ``kwargs``.
+        A connection may speak the post-quantum tunnel or not, so one port
+        serves every repo."""
         import uvicorn
 
-        uvicorn.run(self.app, host=host, port=port, **kwargs)
+        http = pq_tunnel_http(kwargs.pop("http", "auto"))
+        uvicorn.run(self.app, host=host, port=port, http=http, **kwargs)
 
     async def serve(self, host: str = "127.0.0.1", port: int = 8001, **kwargs: Any) -> None:
         """Serve on the running event loop; :meth:`run` starts its own.
@@ -1547,5 +1596,7 @@ class PeerServer:
         """
         import uvicorn
 
+        http = pq_tunnel_http(kwargs.pop("http", "auto"))
         await self._primary.announce()
-        await uvicorn.Server(uvicorn.Config(self.app, host=host, port=port, **kwargs)).serve()
+        config = uvicorn.Config(self.app, host=host, port=port, http=http, **kwargs)
+        await uvicorn.Server(config).serve()

@@ -79,6 +79,15 @@ def overlay_address(wg_public_key: str) -> str:
     return _core.wireguard_overlay_address(prefix, wg_public_key)
 
 
+def _in_overlay(address: str | None) -> bool:
+    """Is ``address`` one a WireGuard key could derive? None, and what is no
+    address, such as a test client's, is not."""
+    try:
+        return address is not None and ipaddress.ip_address(address) in OVERLAY_PREFIX
+    except ValueError:
+        return False
+
+
 def check_overlay_support(ifname: str, *, proc_root: str = "/proc") -> None:
     """Fail loudly, with the fix, when this kernel will not put an IPv6
     address on ``ifname``. The one real way to be locked out of the overlay is

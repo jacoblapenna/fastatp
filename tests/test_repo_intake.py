@@ -91,6 +91,16 @@ async def test_a_push_is_hosted_then_updated_and_a_replay_is_refused():
         assert replay.status_code == 409 and replay.json()["error"] == "Stale"
 
 
+@pytest.mark.parametrize("asked", [True, False])
+async def test_what_it_hosts_asks_for_the_post_quantum_tunnel_when_told_to(asked):
+    shelf = Shelf()
+    server = await _server(RepoIntake(shelf.chains, pq_tunnel=asked))
+    _repo, cars = await _written(shelf.did, shelf.pen)
+    assert (await _push(server, shelf.did, cars[0])).status_code == 201
+    host = server._resolve_host(shelf.did)
+    assert host is not None and host.pq_tunnel is asked
+
+
 async def test_a_foreign_repo_and_a_wrong_signature_are_refused():
     shelf, stranger = Shelf(), Shelf()
     server = await _server(RepoIntake(shelf.chains))

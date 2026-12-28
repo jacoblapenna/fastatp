@@ -79,12 +79,14 @@ fn main() -> ExitCode {
         Some("resolve") => net::resolve(&args[1..]),
         Some("serve-peer") => net::serve_peer(&args[1..]),
         Some("follow") => net::follow(&args[1..]),
+        Some("old-exchange") => net::old_exchange(&args[1..]),
         Some("app") => net::app(&args[1..]),
         Some("channel") => channel::run(&args[1..]),
         _ => Err(
             "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
                   verify-resolved|verify-chain|any-did-key|sign-any|verify-any|authz|lexicon|peer|\
-                  serve-did|document|resolve|serve-peer|follow|app|channel> ..."
+                  serve-did|document|resolve|serve-peer|follow|old-exchange|\
+                  app|channel> ..."
                 .into(),
         ),
     };

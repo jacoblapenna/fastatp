@@ -1,7 +1,8 @@
 [build-system]
 # maturin compiles rust/crates/fastatp-py into the fastatp._core extension
 # module and packs it with the Python package (ADR 0005). Building from
-# source needs a Rust toolchain; installing a published wheel does not.
+# source needs a Rust toolchain and a C compiler; installing a published
+# wheel does not.
 requires = ["maturin>=1.16,<2"]
 build-backend = "maturin"
 

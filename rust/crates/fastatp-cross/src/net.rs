@@ -17,24 +17,33 @@
 //!   resolve <did> [strict]
 //!       Resolve a did:key or did:web, its continuity twin checked; print
 //!       the document as JSON. Exit 1 with the refusal otherwise.
-//!   serve-peer <state_dir> <port> <backfill_window>
+//!   serve-peer <state_dir> <port> <backfill_window> [reader_did]
 //!       Mint or load the did:key identity in `state_dir`, serve its repo's
 //!       sync routes and firehose on 127.0.0.1:<port>, print one JSON line
 //!       (`did`, `seq`, `rev`) when listening, then do what each line of
 //!       stdin says and answer it with one JSON line (`seq`, `rev`). A
-//!       line it cannot do ends the process with the reason on stderr:
+//!       line it cannot do ends the process with the reason on stderr.
+//!       With a reader's DID, everybody who connects is taken for that
+//!       reader, and the repo is private, let that reader in, and is read
+//!       over the post-quantum tunnel only (ADR 0018):
 //!         put <rkey> <text>    write a note
 //!         delete <rkey>        delete one
 //!         blob <text>          store a blob (also answers `cid`)
 
-//!   follow <firehose_url> <did> <document.json|-> <until_rkey> [cursor|-] [max_frame]
+//!   follow <firehose_url> <did> <document.json|-> <until_rkey> [cursor|-] [max_frame|-] [pq-tunnel]
 //!       Follow a firehose with a Rust mirror, over a WebSocket, until a
 //!       note with that rkey is held. One JSON line when subscribed
 //!       (`listening`), one per frame taken in (`seq`, `records`) or
 //!       refused (`refused`), one per checkpoint adopted (`recovered`),
 //!       and a last one with what the mirror holds (`done`, `rev`, `seq`,
 //!       `entries`). The DID's document is read from the file, or from
-//!       the DID itself when it is a did:key (`-`).
+//!       the DID itself when it is a did:key (`-`). `pq-tunnel` reads
+//!       over the post-quantum tunnel.
+
+//!   old-exchange <port> <x25519|both>
+//!       Offer a host the key exchange of before the post-quantum tunnel,
+//!       alone or beside the new one, and print what was `agreed` or how
+//!       it `refused`.
 
 //!   app <state_dir> <port> <peer_did> <peer_firehose_url>
 //!       A Rust `PeerApp`: mint or load the did:key identity in
@@ -55,7 +64,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fastatp::app::{push_proof, Call, PeerApp};
-use fastatp::authz::WireGuardPeer;
+use fastatp::authz::{WireGuardPeer, CAPABILITY_COLLECTION};
 use fastatp::crypto::{decode_multikey, Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::did::{DocumentBuilder, Service};
@@ -65,9 +74,12 @@ use fastatp::mirror::{MirrorError, RepoMirror};
 use fastatp::policy::Next;
 use fastatp::repo::Repo;
 use fastatp::resolver::{ContinuityResolver, HttpFetch, KeyResolver, Resolver, WebResolver};
-use fastatp::server::{DidServer, Documents, PeerServer, RepoHandle};
+use fastatp::server::{
+    CallerResolver, DidServer, Documents, PeerServer, RepoHandle, Request, ResolvedCaller, Serving,
+};
 use fastatp::source::{FrameSource, SourceError, WebSocketSource};
 use fastatp::storage::Storage;
+use fastatp::BoxFuture;
 use fastatp_core::sync::FrameError;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -285,19 +297,21 @@ async fn recover(
 }
 
 pub fn follow(args: &[String]) -> Result<(), String> {
-    let usage = "follow <firehose_url> <did> <document.json|-> <until_rkey> [cursor|-] [max_frame]";
+    let usage = "follow <firehose_url> <did> <document.json|-> <until_rkey> [cursor|-] [max_frame|-] [pq-tunnel]";
     let [url, did, document, until, rest @ ..] = args else {
         return Err(usage.into());
     };
     let number = |text: &String| text.parse::<i64>().map_err(|_| usage.to_owned());
-    let (cursor, max_frame) = match rest {
-        [] => (None, None),
-        [cursor] => (Some(cursor), None),
-        [cursor, max_frame] => (
-            Some(cursor),
-            Some(max_frame.parse::<usize>().map_err(|_| usage.to_owned())?),
-        ),
+    let (cursor, max_frame, pq_tunnel) = match rest {
+        [] => (None, None, false),
+        [cursor] => (Some(cursor), None, false),
+        [cursor, max_frame] => (Some(cursor), Some(max_frame), false),
+        [cursor, max_frame, pq] if pq == "pq-tunnel" => (Some(cursor), Some(max_frame), true),
         _ => return Err(usage.into()),
+    };
+    let max_frame = match max_frame {
+        Some(bytes) if bytes != "-" => Some(bytes.parse::<usize>().map_err(|_| usage.to_owned())?),
+        _ => None,
     };
     let cursor = match cursor {
         Some(cursor) if cursor != "-" => Some(number(cursor)?),
@@ -319,7 +333,8 @@ pub fn follow(args: &[String]) -> Result<(), String> {
         let mut mirror = RepoMirror::new(did.as_str(), OneDocument(document));
         let mut source = WebSocketSource::new(url.as_str())
             .recv_timeout(Some(std::time::Duration::from_secs(20)))
-            .max_backoff(std::time::Duration::from_secs(1));
+            .max_backoff(std::time::Duration::from_secs(1))
+            .pq_tunnel(pq_tunnel);
         if let Some(cursor) = cursor {
             source = source.start_cursor(cursor);
         }
@@ -526,9 +541,106 @@ pub fn app(args: &[String]) -> Result<(), String> {
     })
 }
 
+/// Names everybody who connects as one reader, as a tunnel would name its
+/// one other end.
+struct TakenFor(String);
+
+impl CallerResolver for TakenFor {
+    fn resolve<'a>(&'a self, _: &'a Request) -> BoxFuture<'a, Option<ResolvedCaller>> {
+        Box::pin(async { Some(ResolvedCaller::unscoped(self.0.as_str())) })
+    }
+}
+
+/// Offer the host at `port` the exchange of before, X25519 alone, and say
+/// how it answers.
+pub fn old_exchange(args: &[String]) -> Result<(), String> {
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::crypto::aws_lc_rs;
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::{DigitallySignedStruct, Error, SignatureScheme};
+
+    #[derive(Debug)]
+    struct AnyKey;
+    impl ServerCertVerifier for AnyKey {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            aws_lc_rs::default_provider()
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+        fn requires_raw_public_keys(&self) -> bool {
+            true
+        }
+    }
+
+    let [port, group] = args else {
+        return Err("old-exchange <port> <x25519|both>".into());
+    };
+    let port: u16 = port.parse().map_err(|_| "port must be a number")?;
+    let (old, new) = (
+        aws_lc_rs::kx_group::X25519,
+        aws_lc_rs::kx_group::X25519MLKEM768,
+    );
+    let kx_groups = match group.as_str() {
+        "x25519" => vec![old],
+        "both" => vec![old, new],
+        _ => return Err("old-exchange <port> <x25519|both>".into()),
+    };
+    let provider = rustls::crypto::CryptoProvider {
+        kx_groups,
+        ..aws_lc_rs::default_provider()
+    };
+    let config = rustls::ClientConfig::builder_with_provider(provider.into())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyKey))
+        .with_no_client_auth();
+    let nobody = ServerName::from(std::net::IpAddr::from([127, 0, 0, 1]));
+    let mut tls =
+        rustls::ClientConnection::new(Arc::new(config), nobody).map_err(|e| e.to_string())?;
+    let mut tcp = std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    let said = match tls.complete_io(&mut tcp) {
+        Ok(_) => {
+            let agreed = tls.negotiated_key_exchange_group();
+            serde_json::json!({"agreed": agreed.map(|group| format!("{:?}", group.name()))})
+        }
+        Err(error) => serde_json::json!({"refused": error.to_string()}),
+    };
+    println!("{said}");
+    Ok(())
+}
+
 pub fn serve_peer(args: &[String]) -> Result<(), String> {
-    let [state, port, window] = args else {
-        return Err("serve-peer <state_dir> <port> <backfill_window>".into());
+    let (state, port, window, reader) = match args {
+        [state, port, window] => (state, port, window, None),
+        [state, port, window, reader] => (state, port, window, Some(reader)),
+        _ => return Err("serve-peer <state_dir> <port> <backfill_window> [reader_did]".into()),
     };
     let port: u16 = port.parse().map_err(|_| "port must be a number")?;
     let window: usize = window.parse().map_err(|_| "window must be a number")?;
@@ -545,18 +657,35 @@ pub fn serve_peer(args: &[String]) -> Result<(), String> {
         )
         .await
         .map_err(|e| e.to_string())?;
-        let server = PeerServer::builder(repo).backfill_window(window).build();
+        let mut server = PeerServer::builder(repo).backfill_window(window);
+        if let Some(reader) = reader {
+            server = server
+                .gated()
+                .pq_tunnel(true)
+                .caller_resolver(TakenFor(reader.clone()));
+        }
+        let server = server.build();
         server.announce().await.map_err(|e| e.to_string())?;
         let primary = server.primary();
+        if let Some(reader) = reader {
+            let capability = Value::map(vec![
+                ("$type", Value::from(CAPABILITY_COLLECTION)),
+                ("subject", Value::from(reader.as_str())),
+            ]);
+            primary
+                .put_record(CAPABILITY_COLLECTION, "reader", capability)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
 
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        let serving = Serving::start(server.router(), ("127.0.0.1", port))
             .await
             .map_err(|e| e.to_string())?;
         let mut said = stood(&primary).await;
         said["did"] = identity.did().into();
         println!("{said}");
         tokio::spawn(async move {
-            if let Err(error) = axum::serve(listener, server.router()).await {
+            if let Err(error) = serving.wait().await {
                 eprintln!("the server stopped: {error}");
             }
         });

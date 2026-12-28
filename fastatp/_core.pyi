@@ -586,3 +586,42 @@ def policy_follow_endings() -> list[str]:
 
 def policy_read_refusals() -> list[str]:
     """The reasons the doorman refuses a read of a gated repo."""
+
+@final
+class PqTunnelHost:
+    """What a host answers with on the post-quantum tunnel (ADR 0018): a key
+    made here and kept nowhere."""
+
+    def __new__(cls) -> PqTunnelHost: ...
+
+@final
+class PqTunnelSession:
+    """One connection's TLS, as bytes in and bytes out. A
+    ``ConnectionError`` ends it; what is still in ``outgoing`` then tells
+    the other end why."""
+
+    def __new__(cls, host: PqTunnelHost | None = None) -> PqTunnelSession:
+        """The host's end with ``host``, the reader's without."""
+
+    def receive(self, bytes: bytes) -> bytes:
+        """Take in bytes off the wire; what they say."""
+
+    def send(self, bytes: bytes) -> None:
+        """Say ``bytes``."""
+
+    def finish(self) -> None:
+        """Say that nothing more will be said."""
+
+    def outgoing(self) -> bytes:
+        """What is to go on the wire now."""
+
+    @property
+    def agreed(self) -> bool:
+        """Whether the handshake is over."""
+
+    @property
+    def ended(self) -> bool:
+        """Whether the other end has said that it is done."""
+
+def pq_tunnel_not_spoken() -> str | None:
+    """What to say of a host that hung up during the handshake."""

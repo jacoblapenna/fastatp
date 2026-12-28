@@ -643,7 +643,9 @@ mod websocket {
         ///
         /// For an address inside the tunnel only. It keeps what is said
         /// from a quantum computer built later, and does not say who is at
-        /// the other end: WireGuard does.
+        /// the other end: WireGuard does. The address is a `ws://` one,
+        /// which [`at`](Self::at) makes of an `http://` one: at a `wss://`
+        /// address, opening the source is an error.
         pub fn pq_tunnel(mut self, on: bool) -> Self {
             self.pq_tunnel = on;
             self
@@ -694,6 +696,12 @@ mod websocket {
                 .map_err(|error| failed(&error.to_string()))?;
             if !matches!(request.uri().scheme_str(), Some("ws" | "wss")) {
                 return Err(failed("the address is not a ws:// or wss:// one"));
+            }
+            if self.pq_tunnel && request.uri().scheme_str() == Some("wss") {
+                return Err(failed(
+                    "the post-quantum tunnel is TLS already, inside WireGuard: read it at a \
+                     ws:// address",
+                ));
             }
             let (host, port) = host_port(request.uri())
                 .ok_or_else(|| failed("the address names no host or port"))?;
@@ -1054,6 +1062,9 @@ mod websocket {
         let uri: hyper::Uri = url
             .parse()
             .map_err(|error: hyper::http::uri::InvalidUri| error.to_string())?;
+        if pq_tunnel && uri.scheme_str() == Some("https") {
+            return Err("the post-quantum tunnel is read at a ws:// address".to_owned());
+        }
         let (host, port) = host_port(&uri).ok_or("the address names no host or port")?;
         let mut connection = dial(host.clone(), port)
             .await
