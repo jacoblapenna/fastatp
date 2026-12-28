@@ -94,6 +94,11 @@ pub fn overlay_address(wg_public_key: &str) -> Result<Ipv6Addr, WireGuardError> 
     wireguard::overlay_address(wg_public_key)
 }
 
+/// Whether an address is one inside the tunnel.
+pub(crate) fn in_overlay(address: std::net::IpAddr) -> bool {
+    matches!(address, std::net::IpAddr::V6(at) if at.octets().starts_with(&OVERLAY_PREFIX))
+}
+
 /// A peer's WireGuard identity: its static public key and, when it
 /// published one, the host it can be reached at.
 #[derive(Debug, Clone, PartialEq, Eq)]

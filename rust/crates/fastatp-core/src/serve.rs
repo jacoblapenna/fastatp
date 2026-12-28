@@ -110,6 +110,14 @@ pub enum Refusal {
     /// A subscriber read too slowly and was dropped.
     #[error("subscriber fell behind; reconnect with cursor")]
     ConsumerTooSlow,
+    /// The caller is let in, and the repo is read over the post-quantum
+    /// tunnel only (ADR 0018). Never the answer to a stranger.
+    #[error(
+        "the repo {} is served over the post-quantum tunnel only: read it with pq_tunnel, \
+         on FastATP 0.6 or later",
+        quoted(.0)
+    )]
+    PostQuantumRequired(String),
 }
 
 fn shown(did: Option<&str>) -> String {
@@ -160,6 +168,7 @@ impl Refusal {
             Refusal::RepoNotFound(_)
             | Refusal::RecordNotFound { .. }
             | Refusal::BlobNotFound(_) => 404,
+            Refusal::PostQuantumRequired(_) => 403,
             _ => 400,
         }
     }
@@ -172,6 +181,7 @@ impl Refusal {
             Refusal::BlobNotFound(_) => "BlobNotFound",
             Refusal::FutureCursor { .. } => "FutureCursor",
             Refusal::ConsumerTooSlow => "ConsumerTooSlow",
+            Refusal::PostQuantumRequired(_) => "PostQuantumRequired",
             Refusal::Missing(_) | Refusal::BadLimit | Refusal::BadCursor | Refusal::BadCid => {
                 "InvalidRequest"
             }

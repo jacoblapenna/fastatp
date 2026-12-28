@@ -436,6 +436,7 @@ pub struct Channel {
     issuer_key: Option<String>,
     endpoint: Option<String>,
     ttl: Duration,
+    pq_tunnel: bool,
 }
 
 impl Default for Channel {
@@ -452,7 +453,18 @@ impl Channel {
             issuer_key: None,
             endpoint: None,
             ttl: Duration::from_secs(600),
+            pq_tunnel: false,
         }
+    }
+
+    /// Serve the channel only over the post-quantum tunnel
+    /// ([`Hosting::pq_tunnel`]). The counterpart follows it with a source of
+    /// its own that asks for it
+    /// ([`WebSocketSource::pq_tunnel`](crate::source::WebSocketSource::pq_tunnel),
+    /// given to [`PeerApp::follow_attested`]).
+    pub fn pq_tunnel(mut self, on: bool) -> Self {
+        self.pq_tunnel = on;
+        self
     }
 
     /// The WireGuard key a `did:key` counterpart is admitted by. It has
@@ -590,6 +602,7 @@ pub struct Reply {
     ttl: Duration,
     to: Option<String>,
     wait: Duration,
+    pq_tunnel: bool,
 }
 
 impl Default for Reply {
@@ -606,7 +619,15 @@ impl Reply {
             ttl: Duration::from_secs(600),
             to: None,
             wait: Duration::from_secs(2),
+            pq_tunnel: false,
         }
+    }
+
+    /// Serve the reply's channel only over the post-quantum tunnel
+    /// ([`Channel::pq_tunnel`]).
+    pub fn pq_tunnel(mut self, on: bool) -> Self {
+        self.pq_tunnel = on;
+        self
     }
 
     /// How long the reply's channel lasts.
@@ -1852,7 +1873,9 @@ impl PeerApp {
         let repo = Repo::create(pen.did_key(), pen, Storage::memory())
             .await
             .map_err(PeerServerError::from)?;
-        let hosting = Hosting::gated().expires_at(until);
+        let hosting = Hosting::gated()
+            .pq_tunnel(channel.pq_tunnel)
+            .expires_at(until);
         let handle = self.inner.server.register(repo, hosting).await?;
 
         let granted = {
@@ -1916,7 +1939,8 @@ impl PeerApp {
         })?;
         let opened = Channel::new()
             .issuer_key(of_itself.peer()?.public_key)
-            .ttl(reply.ttl);
+            .ttl(reply.ttl)
+            .pq_tunnel(reply.pq_tunnel);
         let channel = self.open_private_channel(issuer, opened).await?;
         let published = async {
             let rkey = fastatp_core::tid::generate_tid();
@@ -2161,7 +2185,7 @@ impl PeerApp {
         producer_did: &str,
         source: impl FrameSource + 'static,
     ) -> Result<(), AppError> {
-        self.follow_from(producer_did, Box::new(source), None, None, false)
+        self.follow_from(producer_did, Box::new(source), None, None, None)
             .await
     }
 
@@ -2187,14 +2211,8 @@ impl PeerApp {
         source: impl FrameSource + 'static,
         newer_than: &FollowStatus,
     ) -> Result<(), AppError> {
-        self.follow_from(
-            producer_did,
-            Box::new(source),
-            Some(newer_than),
-            None,
-            false,
-        )
-        .await
+        self.follow_from(producer_did, Box::new(source), Some(newer_than), None, None)
+            .await
     }
 
     /// Follow `producer_did` from a copy of its repo saved earlier, as
@@ -2240,7 +2258,7 @@ impl PeerApp {
             Box::new(source),
             Some(at),
             Some((car, at)),
-            false,
+            None,
         )
         .await
     }
@@ -2406,7 +2424,7 @@ impl PeerApp {
         mut source: Box<dyn FrameSource>,
         newer_than: Option<&FollowStatus>,
         saved: Option<(&[u8], &FollowStatus)>,
-        delegated: bool,
+        delegated: Option<Option<&String>>,
     ) -> Result<(), AppError> {
         {
             let followed = lock(&self.inner.followed);
@@ -2489,8 +2507,13 @@ impl PeerApp {
                 let worker =
                     tokio::spawn(work(Arc::downgrade(&self.inner), waiting)).abort_handle();
                 let ingest = tokio::spawn(following.run());
-                if delegated {
-                    followed.delegated.insert(producer_did.to_owned(), None);
+                // with where its delegation says it is, in the same step:
+                // one without would look like a device that has moved
+                if let Some(served_at) = delegated {
+                    let served_at = served_at.cloned();
+                    followed
+                        .delegated
+                        .insert(producer_did.to_owned(), served_at);
                 }
                 followed.live.insert(
                     producer_did.to_owned(),
@@ -2749,16 +2772,9 @@ impl PeerApp {
             url
         };
         let source = Box::new(WebSocketSource::new(url));
-        match self.follow_from(device, source, None, None, true).await {
-            Ok(()) => {
-                // remembered only where this try's follow was claimed
-                let mut followed = lock(&self.inner.followed);
-                if let Some(at) = followed.delegated.get_mut(device) {
-                    *at = served_at.cloned();
-                }
-                Ok(())
-            }
-            Err(AppError::Closed) => Ok(()),
+        let following = self.follow_from(device, source, None, None, Some(served_at));
+        match following.await {
+            Ok(()) | Err(AppError::Closed) => Ok(()),
             Err(error) => Err(error.to_string()),
         }
     }

@@ -8,11 +8,13 @@
 use std::io;
 use std::net::SocketAddr;
 
-use axum::serve::{Listener, ListenerExt};
+use axum::extract::{ConnectInfo, Request};
+use axum::serve::Listener;
 use tokio::net::{TcpListener, ToSocketAddrs};
 use tokio::task::JoinHandle;
 
 use super::FIREHOSE_PATH;
+use crate::sealed::{Came, SealingListener};
 
 /// A server being served on a port, in the background.
 ///
@@ -45,6 +47,10 @@ impl Serving {
     /// your own must take it from what the tunnel has checked against the
     /// caller's key, never from anything the caller wrote.
     ///
+    /// The same port takes a reader that speaks the post-quantum tunnel
+    /// ([`Hosting::pq_tunnel`](super::Hosting::pq_tunnel)) and one that
+    /// does not.
+    ///
     /// This serves the router and no more. A peer's own `start` also
     /// announces its account at once; here
     /// [`PeerServer::announce`](super::PeerServer::announce) is yours to
@@ -54,10 +60,16 @@ impl Serving {
         L: Listener<Addr = SocketAddr>,
     {
         let local_addr = listener.local_addr()?;
-        // axum hands on the caller's address for its own TCP listener and
-        // for a tapped one of any kind, and a type of ours cannot be added
-        let listener = listener.tap_io(|_| {});
-        let service = router.into_make_service_with_connect_info::<SocketAddr>();
+        let listener = SealingListener::new(listener)?;
+        // a route finds the caller's address where axum always puts it
+        let router = router.layer(axum::middleware::map_request(
+            async |ConnectInfo(came): ConnectInfo<Came>, mut request: Request| {
+                request.extensions_mut().insert(came.sealed());
+                request.extensions_mut().insert(ConnectInfo(came.from));
+                request
+            },
+        ));
+        let service = router.into_make_service_with_connect_info::<Came>();
         let task = tokio::spawn(async move { axum::serve(listener, service).await });
         Ok(Serving { local_addr, task })
     }

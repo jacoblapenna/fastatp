@@ -105,8 +105,10 @@ KEY_PLACES: tuple[str, ...] = tuple(_core.policy_key_places())
 FOLLOW_ENDINGS: tuple[str, ...] = tuple(_core.policy_follow_endings())
 
 #: Why the doorman refuses a read of a gated repo: ``"no-identity"`` (the
-#: connection could not be tied to anyone) and ``"not-admitted"`` (the
-#: caller is known and the repo grants it nothing for reading).
+#: connection could not be tied to anyone), ``"not-admitted"`` (the caller
+#: is known and the repo grants it nothing for reading) and
+#: ``"post-quantum-required"`` (the caller is let in and did not come over
+#: the post-quantum tunnel; only a Rust host asks for it so far).
 READ_REFUSALS: tuple[str, ...] = tuple(_core.policy_read_refusals())
 
 
@@ -166,8 +168,10 @@ class RefusedRead:
     caller: str | None
     """Who asked, when the connection could be tied to someone."""
     reason: str
-    """Why: ``"no-identity"`` (the connection could not be tied to anyone)
-    or ``"not-admitted"`` (the repo grants the caller nothing for reading)."""
+    """Why: ``"no-identity"`` (the connection could not be tied to anyone),
+    ``"not-admitted"`` (the repo grants the caller nothing for reading) or
+    ``"post-quantum-required"`` (the caller is let in and did not come over
+    the post-quantum tunnel; only a Rust host asks for it so far)."""
 
 
 #: Answers with one of :data:`ANSWERS`. May be a plain function or a

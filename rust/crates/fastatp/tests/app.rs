@@ -1865,7 +1865,8 @@ mod channels {
                 let request = Request::get(FIREHOSE_PATH)
                     .with_query("did", self.channel())
                     .with_query("cursor", "0")
-                    .with_remote(self.from);
+                    .with_remote(self.from)
+                    .with_pq_tunnel(true);
                 self.feed = Some(self.server.subscribe(&request).await);
                 Ok(())
             })
@@ -2003,7 +2004,9 @@ mod channels {
             async move {
                 let context_id = mail.context_id().unwrap_or_default().to_owned();
                 let reply = typed(THANKS, &context_id);
-                replies.reply_private(&mail, reply, Reply::new()).await?;
+                let how = Reply::new().pq_tunnel(true);
+                let channel = replies.reply_private(&mail, reply, how).await?;
+                assert!(channel.handle().pq_tunnel());
                 Ok(())
             }
         });
@@ -2066,7 +2069,14 @@ mod channels {
         );
         // a stranger's tunnel address reads nothing
         assert_eq!(read(&service, &channel[0], HOST).await, 404);
-        assert_eq!(read(&service, &channel[0], REQUESTER).await, 200);
+        // the reply was asked to go over the post-quantum tunnel, and its
+        // reader is refused any other way
+        assert_eq!(read(&service, &channel[0], REQUESTER).await, 403);
+        let sealed = Request::get(GET_REPO_PATH)
+            .with_query("did", channel[0].clone())
+            .with_remote(address(REQUESTER))
+            .with_pq_tunnel(true);
+        assert_eq!(service.server().handle(sealed).await.status, 200);
 
         // a request nobody attested for gets no private reply: the
         // service has no key to admit its sender by
@@ -2347,6 +2357,39 @@ async fn a_writer_speaks_for_a_did_through_the_delegations_the_app_holds_now() {
 
     for each in [pi, phone, watch, stranger] {
         each.close().await;
+    }
+}
+
+/// One device is let in while another's follow is just beginning. Neither
+/// is taken for one that has moved.
+#[cfg(feature = "axum")]
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_added_one_upon_another_are_all_followed() {
+    use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+
+    let mut devices = Vec::new();
+    for _ in 0..8 {
+        let device = app().await;
+        let serving = device.start("127.0.0.1:0").await.unwrap();
+        devices.push((device, serving));
+    }
+    for round in 0..10 {
+        let hub = app().await;
+        hub.follow_delegates().await.unwrap();
+        for (n, (device, serving)) in devices.iter().enumerate() {
+            let vouch = Delegation::new(hub.did(), device.did()).served_at(serving.url());
+            hub.emit(DELEGATION_COLLECTION, &format!("d{n}"), vouch.to_value())
+                .await
+                .unwrap();
+        }
+        let all = async {
+            while hub.following().len() < devices.len() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let followed = tokio::time::timeout(Duration::from_secs(5), all).await;
+        assert!(followed.is_ok(), "round {round}: {:?}", hub.following());
+        hub.close().await;
     }
 }
 

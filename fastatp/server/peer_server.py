@@ -1149,6 +1149,8 @@ class PeerServer:
           ``caller`` is None.
         - ``"not-admitted"``: the caller is known, and the repo grants it
           nothing for reading.
+        - ``"post-quantum-required"``: the caller is let in and did not come
+          over the post-quantum tunnel. Only a Rust host asks for it so far.
 
         It covers a read that names one repo: its records, blobs,
         checkpoint and firehose. A repo left out of a listing is not a

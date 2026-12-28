@@ -121,6 +121,7 @@ pub struct RepoIntake {
     path: String,
     max_bytes: usize,
     public: bool,
+    pq_tunnel: bool,
     locks: Arc<Locks>,
 }
 
@@ -154,6 +155,7 @@ impl RepoIntake {
             path: REPO_INTAKE_PATH.to_owned(),
             max_bytes: DEFAULT_MAX_PUSH_BYTES,
             public: false,
+            pq_tunnel: false,
             locks: Arc::default(),
         }
     }
@@ -204,6 +206,16 @@ impl RepoIntake {
     /// each repo is gated with owner pull.
     pub fn public(mut self) -> Self {
         self.public = true;
+        self
+    }
+
+    /// Ask the readers of the gated repos it takes in for the post-quantum
+    /// tunnel, as [`Hosting::pq_tunnel`] does and with the same exception: a
+    /// browser the gate named may still read from outside the tunnel. Hosted
+    /// [`public`](Self::public), the repos stay open to everyone. Pushing a
+    /// repo here is not changed.
+    pub fn pq_tunnel(mut self, on: bool) -> Self {
+        self.pq_tunnel = on;
         self
     }
 
@@ -294,6 +306,7 @@ impl RepoIntake {
         } else {
             Hosting::gated().owner_pull()
         };
+        let hosting = hosting.pq_tunnel(self.pq_tunnel);
         let handle = server.register(repo, hosting).await?;
         handle.emit_sync().await
     }

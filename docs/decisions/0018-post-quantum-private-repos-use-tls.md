@@ -1,7 +1,8 @@
 # 0018: Post-quantum private repos use TLS 1.3 inside the tunnel
 
 - Date: 2026-12-28
-- Status: accepted; not built yet
+- Status: accepted; built in Rust, where a repo turns it on; Python and the
+  default follow
 - Tenets served: no trusted third party (1); symmetric peers (3); no shared
   secrets, ever (7)
 - Amends: ADR 0004, "The WireGuard private channel", which expected a
@@ -46,6 +47,16 @@ the key exchange `X25519MLKEM768`.**
   checked against a name. There is no certificate authority, because that
   would be a trusted third party. The doorman goes on asking what it asks
   now: which WireGuard key did this come from, and is there a grant for it?
+- **One port, both ways.** A server looks at the first byte of a connection:
+  TLS starts with one that no HTTP request does. So a public repo and a
+  private one can share a port, and a repo's own setting decides.
+- **Only a reader who is let in is told.** It gets `PostQuantumRequired`. A
+  stranger gets the answer it always got, so it still cannot learn that the
+  repo is there.
+- **A browser on the web is not asked for it.** A browser cannot speak TLS to
+  a key with no certificate. One that the browser gate names reads over its
+  host's HTTPS, outside the tunnel, and that is the host's to set up. From an
+  address inside the tunnel there is no exception.
 - **The exchange is named in one place** in the code, so it can be replaced,
   as ADR 0004 asks of the signing algorithms.
 
@@ -133,6 +144,7 @@ sent now.
 - Python cannot do this with its own `ssl` module on every version FastATP
   supports: only 3.15 can name the exchange to use, and an older system
   OpenSSL does not have it. It will probably go through the Rust core's
-  bindings. That, and TLS over the kernel's WireGuard, are not tried yet.
+  bindings. That is not tried yet. Over the kernel's WireGuard it works, at
+  either end, and a test holds it to that.
 - If WireGuard gets a standard post-quantum handshake, the TLS layer can go,
   in a new record.

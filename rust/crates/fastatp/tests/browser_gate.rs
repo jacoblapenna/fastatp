@@ -514,3 +514,39 @@ fn a_gate_sees_a_key_at_a_knock_and_nowhere_else() {
     assert!(challenge_message(ROOT, &nonce).is_ok());
     assert_ne!(nonce, gate.issue());
 }
+
+/// A repo on the post-quantum tunnel: a browser reads it over the web, and
+/// from inside the tunnel nobody reads it the old way.
+#[test]
+fn a_browser_on_the_web_is_not_asked_for_the_post_quantum_tunnel() {
+    run(async {
+        let server = server_with_gate().await;
+        let hosting = Hosting::gated().pq_tunnel(true);
+        let handle = server
+            .register(new_repo(ROOT).await, hosting)
+            .await
+            .unwrap();
+        assert!(handle.pq_tunnel());
+        let pen = pen();
+        delegate(&handle, &pen.did_key()).await;
+        handle
+            .put_record(CAPABILITY_COLLECTION, "3kaaaaaaaaa22", capability(ROOT))
+            .await
+            .unwrap();
+
+        let web = honest(&server, &pen).await;
+        assert_eq!(server.handle(web).await.status, 200);
+        let web = honest(&server, &pen).await;
+        let web = web.with_remote("192.0.2.7".parse().unwrap());
+        assert_eq!(server.handle(web).await.status, 200);
+
+        let inside = "fd5a:7a7f:9c3e::7".parse().unwrap();
+        let plain = honest(&server, &pen).await.with_remote(inside);
+        let refused = server.handle(plain).await;
+        assert_eq!(refused.status, 403);
+        assert_eq!(body(&refused)["error"], "PostQuantumRequired");
+        let sealed = honest(&server, &pen).await.with_remote(inside);
+        let sealed = sealed.with_pq_tunnel(true);
+        assert_eq!(server.handle(sealed).await.status, 200);
+    });
+}

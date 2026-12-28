@@ -81,6 +81,9 @@ pub struct Request {
     /// The address the request came from, when the carrier knows it. A
     /// doorman that names callers by their tunnel address reads this.
     pub remote: Option<std::net::IpAddr>,
+    /// Whether the request came over the post-quantum tunnel, which a repo
+    /// hosted with [`Hosting::pq_tunnel`] asks of its readers.
+    pub pq_tunnel: bool,
 }
 
 impl Request {
@@ -92,6 +95,7 @@ impl Request {
             query: Vec::new(),
             body: Vec::new(),
             remote: None,
+            pq_tunnel: false,
         }
     }
 
@@ -120,6 +124,13 @@ impl Request {
     /// Set the address the request came from.
     pub fn with_remote(mut self, remote: std::net::IpAddr) -> Self {
         self.remote = Some(remote);
+        self
+    }
+
+    /// Say that the request came over the post-quantum tunnel. For a
+    /// carrier of your own, that knows it to be so.
+    pub fn with_pq_tunnel(mut self, sealed: bool) -> Self {
+        self.pq_tunnel = sealed;
         self
     }
 
@@ -247,6 +258,9 @@ pub(crate) mod carry {
             // an IPv4 caller on a dual-stack listener arrives as an
             // IPv4-mapped IPv6 address: it is named as the IPv4 it is
             .map(|connected| connected.0.ip().to_canonical());
+        request.pq_tunnel = extensions
+            .get::<crate::sealed::Sealed>()
+            .is_some_and(|sealed| sealed.0);
         request
     }
 

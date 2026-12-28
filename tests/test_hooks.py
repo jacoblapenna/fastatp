@@ -146,7 +146,11 @@ def test_the_kinds_answers_and_places_are_the_cores():
     assert hooks.answers_for("producer-error") == ("recover", "unfollow")
     assert hooks.answers_for("no-such-kind") == ()
     assert hooks.FOLLOW_ENDINGS == ("closed", "failed")
-    assert hooks.READ_REFUSALS == ("no-identity", "not-admitted")
+    assert hooks.READ_REFUSALS == (
+        "no-identity",
+        "not-admitted",
+        "post-quantum-required",
+    )
     assert hooks.ANSWERS == ("recover", "unfollow", "ignore")
     assert hooks.KEY_PLACES == ("knock", "commit", "pushed-proof")
     # nothing unfollows unless a builder says so, and nothing accepts
