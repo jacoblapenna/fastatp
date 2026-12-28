@@ -258,6 +258,8 @@ This ADR ships as one pull request and the 0.4.0 release.
   and unlike a signature, traffic recorded today can be read later. A
   post-quantum preshared key (Rosenpass or similar) is the transport's
   fix, outside the identity core.
+  *[ADR 0018](0018-post-quantum-private-repos-use-tls.md) chose TLS 1.3
+  inside the tunnel instead of a preshared key.*
 
 ## What stays on ECDSA, and why
 
