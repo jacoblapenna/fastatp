@@ -1,29 +1,12 @@
 //! TLS 1.3 with a post-quantum key exchange, inside the tunnel (ADR 0018).
 //!
-//! What a private repo says is read over this, so that traffic recorded
-//! today stays closed to a quantum computer built later. The handshake is
-//! the standard one, from rustls; none of it is ours.
+//! What a private repo says is read over this. What the two ends agree on
+//! is the core's (`fastatp_core::pq_tunnel`); this carries it over tokio.
 //!
 //! It proves nothing about who is at the other end. WireGuard has done that
 //! already: a packet comes from an address only if it was sealed with the
 //! key the address is derived from. So each end takes whatever key the other
 //! shows, and this is for use inside a tunnel and nowhere else.
-
-use std::sync::Arc;
-
-use rustls::crypto::{aws_lc_rs, CryptoProvider, SupportedKxGroup};
-
-/// Replace here to change the post-quantum key exchange. The only one
-/// offered and the only one taken: a peer without it is refused and never
-/// met half way.
-const EXCHANGE: &dyn SupportedKxGroup = aws_lc_rs::kx_group::X25519MLKEM768;
-
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(CryptoProvider {
-        kx_groups: vec![EXCHANGE],
-        ..aws_lc_rs::default_provider()
-    })
-}
 
 #[cfg(feature = "http")]
 pub(crate) use reader::seal;
@@ -31,89 +14,21 @@ pub(crate) use reader::seal;
 #[cfg(feature = "http")]
 mod reader {
     use std::io;
-    use std::net::Ipv6Addr;
     use std::sync::Arc;
 
-    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-    use rustls::client::Resumption;
-    use rustls::crypto::{verify_tls13_signature_with_raw_key, CryptoProvider};
-    use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
-    use rustls::{ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
+    use fastatp_core::pq_tunnel::{nobody, not_spoken, reader_config};
+    use rustls::Error;
     use tokio::io::{AsyncRead, AsyncWrite};
     use tokio_rustls::client::TlsStream;
-
-    /// Takes the key it is shown. The handshake is still checked to have
-    /// been signed with it.
-    #[derive(Debug)]
-    struct TheTunnelKnows(Arc<CryptoProvider>);
-
-    impl ServerCertVerifier for TheTunnelKnows {
-        fn verify_server_cert(
-            &self,
-            _key: &CertificateDer<'_>,
-            _more: &[CertificateDer<'_>],
-            _name: &ServerName<'_>,
-            _ocsp: &[u8],
-            _now: UnixTime,
-        ) -> Result<ServerCertVerified, Error> {
-            Ok(ServerCertVerified::assertion())
-        }
-
-        fn verify_tls12_signature(
-            &self,
-            _message: &[u8],
-            _key: &CertificateDer<'_>,
-            _signed: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            Err(Error::General("only TLS 1.3 is spoken here".to_owned()))
-        }
-
-        fn verify_tls13_signature(
-            &self,
-            message: &[u8],
-            key: &CertificateDer<'_>,
-            signed: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            verify_tls13_signature_with_raw_key(
-                message,
-                &SubjectPublicKeyInfoDer::from(key.as_ref()),
-                signed,
-                &self.0.signature_verification_algorithms,
-            )
-        }
-
-        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            self.0.signature_verification_algorithms.supported_schemes()
-        }
-
-        fn requires_raw_public_keys(&self) -> bool {
-            true
-        }
-    }
-
-    fn config() -> Result<ClientConfig, Error> {
-        let provider = super::provider();
-        let mut config = ClientConfig::builder_with_provider(provider.clone())
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(TheTunnelKnows(provider)))
-            .with_no_client_auth();
-        // every connection agrees keys of its own
-        config.resumption = Resumption::disabled();
-        Ok(config)
-    }
 
     /// Speak TLS over `connection`, which goes through the tunnel.
     pub(crate) async fn seal<S>(connection: S) -> io::Result<TlsStream<S>>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        let config = config().map_err(io::Error::other)?;
-        // an address is never sent, as a name would be, and no key is
-        // checked against it
-        let nobody = ServerName::from(std::net::IpAddr::from(Ipv6Addr::LOCALHOST));
+        let config = reader_config().map_err(io::Error::other)?;
         tokio_rustls::TlsConnector::from(Arc::new(config))
-            .connect(nobody, connection)
+            .connect(nobody(), connection)
             .await
             .map_err(explained)
     }
@@ -121,23 +36,13 @@ mod reader {
     /// Say what to do about an end that answered with something else.
     fn explained(error: io::Error) -> io::Error {
         let tls = error.get_ref().and_then(|e| e.downcast_ref::<Error>());
-        let other_kind = match tls {
-            Some(tls) => matches!(
-                tls,
-                Error::InvalidMessage(_) | Error::AlertReceived(_) | Error::PeerIncompatible(_)
-            ),
-            None => error.kind() == io::ErrorKind::UnexpectedEof,
-        };
-        if !other_kind {
+        if tls.is_none() && error.kind() != io::ErrorKind::UnexpectedEof {
             return error;
         }
-        io::Error::new(
-            error.kind(),
-            format!(
-                "the other end does not speak the post-quantum tunnel ({error}): it needs \
-                 FastATP 0.6 or later, or `pq_tunnel(false)` at both ends"
-            ),
-        )
+        match not_spoken(tls) {
+            Some(told) => io::Error::new(error.kind(), told),
+            None => error,
+        }
     }
 }
 
@@ -156,16 +61,10 @@ mod host {
 
     use axum::extract::connect_info::Connected;
     use axum::serve::{IncomingStream, Listener};
-    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
-    use rustls::server::AlwaysResolvesServerRawPublicKeys;
-    use rustls::sign::CertifiedKey;
-    use rustls::ServerConfig;
+    use fastatp_core::pq_tunnel::{host_config, HANDSHAKE};
     use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
     use tokio_rustls::server::TlsStream;
     use tokio_rustls::{Accept, TlsAcceptor};
-
-    /// The first byte of a TLS connection, and of no HTTP request.
-    const HANDSHAKE: u8 = 0x16;
 
     /// Whether a request came over the post-quantum exchange.
     #[derive(Debug, Clone, Copy)]
@@ -208,34 +107,12 @@ mod host {
     impl<L> SealingListener<L> {
         /// With a key made here and kept nowhere.
         pub(crate) fn new(inner: L) -> io::Result<Self> {
-            let config = config().map_err(io::Error::other)?;
+            let config = host_config().map_err(io::Error::other)?;
             Ok(SealingListener {
                 inner,
                 acceptor: TlsAcceptor::from(Arc::new(config)),
             })
         }
-    }
-
-    fn config() -> Result<ServerConfig, Box<dyn std::error::Error + Send + Sync>> {
-        use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
-
-        let provider = super::provider();
-        let made = EcdsaKeyPair::generate_pkcs8(
-            &ECDSA_P256_SHA256_ASN1_SIGNING,
-            &aws_lc_rs::rand::SystemRandom::new(),
-        )?;
-        let key = PrivatePkcs8KeyDer::from(made.as_ref().to_vec());
-        let key = provider.key_provider.load_private_key(key.into())?;
-        let public = key.public_key().ok_or("a key with no public half")?;
-        let public = CertificateDer::from(public.as_ref().to_vec());
-        let held = Arc::new(CertifiedKey::new(vec![public], key));
-        let mut config = ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(held)));
-        // every connection agrees keys of its own
-        config.send_tls13_tickets = 0;
-        Ok(config)
     }
 
     impl<L> Listener for SealingListener<L>

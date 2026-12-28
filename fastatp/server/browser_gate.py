@@ -208,7 +208,7 @@ class BrowserGate:
         issuer = _core.knock_speaker(pen, params.get("iss"))
         if issuer is None:
             # a documentless did:key speaks only for itself, and proved it
-            return ResolvedCaller(pen, proof="signature")
+            return ResolvedCaller(pen, proof="signature", _browser=True)
         if self._repo_source is None:
             return None
         source = self._repo_source
@@ -228,7 +228,7 @@ class BrowserGate:
             return True, expires or not watched
 
         # the chain is rooted in the issuer's own repo: that repo's word
-        return ResolvedCaller(issuer, proof=f"repo:{issuer}", _renew=renew)
+        return ResolvedCaller(issuer, proof=f"repo:{issuer}", _renew=renew, _browser=True)
 
     # --- wiring -------------------------------------------------------------------
 

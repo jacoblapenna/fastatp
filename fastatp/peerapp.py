@@ -46,7 +46,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from fastatp import _core, hooks
+from fastatp import _core, _sealed, hooks
 from fastatp import crypto as _crypto
 from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.authz.delegation import walk_delegation_chain
@@ -340,6 +340,14 @@ class WebSocketFrameSource(FrameSource):
     inside the program. For ``wss`` the source still speaks TLS over it and
     checks the certificate against the machine's store.
 
+    ``pq_tunnel=True`` reads over the post-quantum tunnel: TLS 1.3 with
+    ML-KEM, inside WireGuard, which a repo hosted with
+    ``register(..., pq_tunnel=True)`` asks for. A host that does not speak it
+    is an error, and is never read some weaker way. It is for an address
+    inside the tunnel only: it keeps what is said from a quantum computer
+    built later, and does not say who is at the other end, which WireGuard
+    does.
+
     With ``keep_trying`` a producer that is not there yet is waited for: a
     first connection that fails is logged and tried again as a lost one is,
     where ``open`` would raise. An address that is malformed raises either
@@ -368,8 +376,10 @@ class WebSocketFrameSource(FrameSource):
         connector: Callable[[str, int], Awaitable[socket.socket]] | None = None,
         connect_timeout: float = 10.0,
         keep_trying: bool = False,
+        pq_tunnel: bool = False,
     ) -> None:
         self.url = url
+        self.pq_tunnel = pq_tunnel
         self.keep_trying = keep_trying
         self._reached = False  # connected at least once
         self._attempt = 0  # failed tries since the link was last live
@@ -446,15 +456,28 @@ class WebSocketFrameSource(FrameSource):
         self._reached = True
         self._health = SourceHealth("connected", datetime.now(UTC))
 
+    def _connector(self) -> Callable[[str, int], Awaitable[socket.socket]] | None:
+        """What opens every connection of this source, when that is not
+        the websockets and httpx libraries' own business."""
+        if not self.pq_tunnel:
+            return self.connector
+        connector = self.connector or _sealed.dial
+
+        async def sealed(host: str, port: int) -> socket.socket:
+            return await _sealed.seal(await connector(host, port))
+
+        return sealed
+
     async def _open_socket(self) -> None:
         import websockets
 
         url = self._full_url()
-        if self.connector is None:
+        connector = self._connector()
+        if connector is None:
             self._ws = await websockets.connect(url, max_size=self.max_size)
             return
         host, port, _secure = _host_port(url)
-        sock = await self.connector(host, port)
+        sock = await connector(host, port)
         self._ws = await websockets.connect(url, sock=sock, max_size=self.max_size)
 
     async def open(self) -> None:
@@ -595,9 +618,10 @@ class WebSocketFrameSource(FrameSource):
         if "subscribeRepos" not in url:
             return None
         url = url.replace("subscribeRepos", "getRepo")
-        if self.connector is not None:
+        connector = self._connector()
+        if connector is not None:
             async with asyncio.timeout(60.0):
-                return await _fetch_dialed(self.connector, url, {"did": did}, self.max_checkpoint)
+                return await _fetch_dialed(connector, url, {"did": did}, self.max_checkpoint)
         async with (
             httpx.AsyncClient() as client,
             client.stream("GET", url, params={"did": did}) as resp,
@@ -1298,6 +1322,7 @@ class PeerApp:
         issuer_wg_public_key: str | None = None,
         endpoint_host: str | None = None,
         ttl: float = 600.0,
+        pq_tunnel: bool = False,
     ) -> PrivateChannel:
         """Spin an ephemeral ``did:key`` reply repo that admits only ``issuer_did``.
 
@@ -1311,6 +1336,11 @@ class PeerApp:
         A ``did:web`` issuer is admitted by resolving its document instead
         (omit the key).
 
+        ``pq_tunnel=True`` serves the channel only over the post-quantum
+        tunnel, as in :meth:`PeerServer.register`. The issuer follows it with
+        a source that asks for it: ``follow_attested(...,
+        source=WebSocketFrameSource(..., pq_tunnel=True))``.
+
         Raises :class:`EnforcementError`, before anything is made, when the
         app was given no WireGuard interface: pass ``wg_interface`` to
         :class:`PeerApp`.
@@ -1319,7 +1349,7 @@ class PeerApp:
         signing_key = generate_keypair()
         ephemeral_did = encode_did_key(signing_key.public_key())
         repo = await Repo.create(ephemeral_did, signing_key)
-        handle = await self.server.register(repo, public=False, ttl=ttl)
+        handle = await self.server.register(repo, public=False, ttl=ttl, pq_tunnel=pq_tunnel)
 
         recon = WireGuardReconciler(handle, self._interface(), self._channel_resolver())
         if issuer_did.startswith("did:key:"):
@@ -1423,6 +1453,7 @@ class PeerApp:
         ttl: float = 600.0,
         to: str | None = None,
         self_attestation_timeout: float = 2.0,
+        pq_tunnel: bool = False,
     ) -> PrivateChannel:
         """Answer a request privately in one call.
 
@@ -1434,7 +1465,8 @@ class PeerApp:
 
         ``to`` is an optional board push-intake URL: a fully private service
         (no reachable public firehose) pushes its engagement attestation to the
-        board the requester is watching. Returns the live channel.
+        board the requester is watching. ``pq_tunnel`` is
+        :meth:`open_private_channel`'s. Returns the live channel.
 
         Raises :class:`EnforcementError`, before anything else, when the app
         was given no WireGuard interface.
@@ -1464,6 +1496,7 @@ class PeerApp:
             issuer_wg_public_key=info.public_key,
             endpoint_host=self._channel_endpoint,
             ttl=ttl,
+            pq_tunnel=pq_tunnel,
         )
         collection = type(record).nsid if isinstance(record, Lexicon) else record["$type"]
         await channel.put_record(collection, generate_tid(), record)

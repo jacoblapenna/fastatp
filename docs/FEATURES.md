@@ -43,7 +43,7 @@ That installs a ready-built wheel, with nothing to compile, on Linux (glibc:
 x86_64, aarch64, armv7; musl: x86_64, aarch64), macOS (Apple silicon and
 Intel) and Windows (x86_64), for every supported Python. Part of FastATP is
 written in Rust, so on any other platform pip builds it from source, which
-needs a [Rust toolchain](https://rustup.rs). On 32-bit ARM (armv7) one
+needs a [Rust toolchain](https://rustup.rs) and a C compiler. On 32-bit ARM (armv7) one
 dependency, `cffi`, publishes no wheel of its own, so pip builds it with a
 C compiler (and libffi's headers) unless your index has it (Raspberry Pi
 OS's piwheels does). If you want a wheel for your platform,

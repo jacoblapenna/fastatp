@@ -131,7 +131,9 @@ class RepoIntake:
     -> Storage``, called once per DID (a ``Storage`` serves one repo, so
     one shared by many would mix their blocks). ``public`` hosts what it takes in open to every
     reader, for a host whose network is the admission (a fleet's private
-    network); by default each repo is gated with owner pull. Install it on
+    network); by default each repo is gated with owner pull.
+    ``pq_tunnel`` asks a gated repo's readers for the post-quantum tunnel, as
+    :meth:`PeerServer.register <fastatp.server.peer_server.PeerServer.register>` does. Install it on
     the server that serves the repos::
 
         intake = RepoIntake(chain_resolver)
@@ -148,6 +150,7 @@ class RepoIntake:
         path: str = DEFAULT_PATH,
         max_bytes: int = DEFAULT_MAX_BYTES,
         public: bool = False,
+        pq_tunnel: bool = False,
     ) -> None:
         if max_bytes < 1:
             raise ValueError("max_bytes must be at least 1")
@@ -166,6 +169,7 @@ class RepoIntake:
         self.path = path
         self.max_bytes = max_bytes
         self.public = public
+        self.pq_tunnel = pq_tunnel
         self._server: PeerServer | None = None
         # one push per DID at a time; a lock is dropped when nobody holds it
         self._locks: dict[str, tuple[asyncio.Lock, int]] = {}
@@ -349,7 +353,11 @@ class RepoIntake:
             handle = await server.register(repo, public=True)
         else:
             owner = _ChainOwner(self._pen) if shelved else True
-            handle = await server.register(repo, owner_pull=owner)  # type: ignore[arg-type]
+            handle = await server.register(
+                repo,
+                owner_pull=owner,  # type: ignore[arg-type]
+                pq_tunnel=self.pq_tunnel,
+            )
         await handle.emit_sync()
 
     # --- housekeeping ---------------------------------------------------------------

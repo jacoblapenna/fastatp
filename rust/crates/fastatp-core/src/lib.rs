@@ -40,6 +40,8 @@ pub mod lexicon;
 pub mod mst;
 pub mod plc;
 pub mod policy;
+#[cfg(feature = "pq-tunnel")]
+pub mod pq_tunnel;
 pub mod repo;
 pub mod resolve;
 pub mod serve;

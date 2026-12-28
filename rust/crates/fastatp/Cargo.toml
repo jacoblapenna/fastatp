@@ -52,6 +52,7 @@ http = [
     "dep:hyper",
     "dep:hyper-util",
     "dep:http-body-util",
+    "fastatp-core/pq-tunnel",
     "dep:rustls",
     "dep:rustls-native-certs",
     "dep:tokio-rustls",
@@ -70,7 +71,7 @@ axum = [
     "dep:axum",
     "axum/tokio",
     "axum/http1",
-    "dep:aws-lc-rs",
+    "fastatp-core/pq-tunnel",
     "dep:rustls",
     "dep:tokio",
     "dep:tokio-rustls",
@@ -126,9 +127,6 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"], 
 http-body-util = { version = "0.1", optional = true }
 # aws-lc-rs named as the crypto provider: the one reqwest already builds
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"], optional = true }
-# what rustls is built on, named to make the key a server shows inside the
-# tunnel (ADR 0018)
-aws-lc-rs = { version = "1", default-features = false, optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
 tokio-rustls = { version = "0.26", default-features = false, optional = true }
 # what async-lock waits with, named to let a task wait for a server's

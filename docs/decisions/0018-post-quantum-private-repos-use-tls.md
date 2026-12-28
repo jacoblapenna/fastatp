@@ -1,8 +1,8 @@
 # 0018: Post-quantum private repos use TLS 1.3 inside the tunnel
 
 - Date: 2026-12-28
-- Status: accepted; built in Rust, where a repo turns it on; Python and the
-  default follow
+- Status: accepted; built in Rust and Python, where a repo turns it on; the
+  default follows
 - Tenets served: no trusted third party (1); symmetric peers (3); no shared
   secrets, ever (7)
 - Amends: ADR 0004, "The WireGuard private channel", which expected a
@@ -143,8 +143,13 @@ sent now.
   X25519.
 - Python cannot do this with its own `ssl` module on every version FastATP
   supports: only 3.15 can name the exchange to use, and an older system
-  OpenSSL does not have it. It will probably go through the Rust core's
-  bindings. That is not tried yet. Over the kernel's WireGuard it works, at
-  either end, and a test holds it to that.
+  OpenSSL does not have it. So the core does it for both languages
+  (ADR 0005): `fastatp_core::pq_tunnel` takes bytes in and gives bytes out,
+  and opens no socket. Tests have a Python peer and a Rust peer read each
+  other's private repos, and refuse each other when either lacks it.
+- The Python wheel now has aws-lc-rs compiled in. Building FastATP from
+  source needs a C compiler as well as Rust; installing a wheel does not.
+- In Rust it works over the kernel's WireGuard, at either end, and a test
+  holds it to that.
 - If WireGuard gets a standard post-quantum handshake, the TLS layer can go,
   in a new record.

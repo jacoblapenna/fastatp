@@ -79,6 +79,7 @@ fn main() -> ExitCode {
         Some("resolve") => net::resolve(&args[1..]),
         Some("serve-peer") => net::serve_peer(&args[1..]),
         Some("follow") => net::follow(&args[1..]),
+        Some("old-exchange") => net::old_exchange(&args[1..]),
         Some("app") => net::app(&args[1..]),
         Some("channel") => channel::run(&args[1..]),
         _ => Err(

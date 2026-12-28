@@ -10,7 +10,7 @@ uv run pytest
 ```
 
 The install compiles FastATP's Rust core, so it needs a Rust toolchain
-([rustup](https://rustup.rs)).
+([rustup](https://rustup.rs)) and a C compiler.
 
 That baseline runs the entire suite — identity, crypto, the strict
 DAG-CBOR/CID codec, the full wire-conformance vectors (vendored in

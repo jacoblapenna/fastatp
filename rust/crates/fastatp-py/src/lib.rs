@@ -21,6 +21,7 @@ mod errors;
 mod handle;
 mod mst;
 mod policy;
+mod pq_tunnel;
 mod resolve;
 mod serve;
 mod sync;
@@ -194,6 +195,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(policy::policy_refusal_answers, module)?)?;
     module.add_function(wrap_pyfunction!(policy::policy_follow_endings, module)?)?;
     module.add_function(wrap_pyfunction!(policy::policy_read_refusals, module)?)?;
+    module.add_class::<pq_tunnel::PqTunnelHost>()?;
+    module.add_class::<pq_tunnel::PqTunnelSession>()?;
+    module.add_function(wrap_pyfunction!(pq_tunnel::pq_tunnel_not_spoken, module)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
