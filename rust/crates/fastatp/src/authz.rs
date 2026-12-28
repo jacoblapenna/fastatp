@@ -1206,9 +1206,10 @@ pub const MIN_RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::fro
 /// could come back.
 ///
 /// The interface belongs to one server. Two apps on one machine each need
-/// an interface of their own: a reconcile takes off every peer that its
-/// own server's grants do not name, so on a shared one each app would keep
-/// taking the other's readers off. A removal is logged.
+/// an interface of their own: a reconcile takes off every peer that no
+/// live grant in its own server's repos names and nobody pinned, so on a
+/// shared one each app would keep taking the other's readers off. It logs
+/// each peer it takes off.
 ///
 /// The repos one server hosts share its interface: the doorman names a
 /// tunnel caller from the capabilities of any of them. So a reconciler
@@ -1575,6 +1576,11 @@ impl Reconciler {
                     .or_insert_with(|| "kept: unresolved subjects present".to_owned());
             } else {
                 self.interface.remove_peer(key)?;
+                // said at once: a failure further on returns no report
+                log::info!(
+                    target: "fastatp::authz",
+                    "took peer {key} off the interface: no live grant names it"
+                );
                 report.removed.push(key.clone());
             }
         }
@@ -1594,12 +1600,6 @@ impl Reconciler {
                 }
             }
             report.removed = removed;
-            for key in &report.removed {
-                log::info!(
-                    target: "fastatp::authz",
-                    "took peer {key} off the interface: no live grant names it"
-                );
-            }
         }
         Ok(())
     }

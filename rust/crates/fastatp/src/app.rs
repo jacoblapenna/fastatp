@@ -839,7 +839,8 @@ impl PeerAppBuilder {
     /// tests.
     ///
     /// The interface is this app's alone. Its reconciler takes off every
-    /// peer that no grant of this app's server names, so two apps on one
+    /// peer that no live grant in a repo its server hosts names, that no
+    /// open channel uses and that is not pinned. So two apps on one
     /// machine each need an interface of their own: sharing one, they
     /// would keep taking each other's readers off.
     ///

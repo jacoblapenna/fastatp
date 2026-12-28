@@ -15,8 +15,8 @@ record before touching the interface.
 
 The reconciler assumes it OWNS its interface (run it on a dedicated one,
 e.g. ``wg-fastatp``): any peer on the interface that no live capability
-explains is removed, and the removal is logged. ``pinned_pubkeys`` exempts
-keys the reconciler must never touch.
+explains is removed at the next ``reconcile()``, which logs each one it
+takes off. ``pinned_pubkeys`` exempts keys the reconciler must never touch.
 
 An interface therefore belongs to one server. Two apps on one machine each
 need an interface of their own: on a shared one, each app's reconcile takes
@@ -121,8 +121,9 @@ class WireGuardReconciler:
     """grant / revoke / reconcile: capabilities in, kernel enforcement out.
 
     ``interface`` belongs to the one server ``writer`` is part of. A
-    reconcile takes off every peer that server's grants do not name, so a
-    second app on the machine needs an interface of its own.
+    reconcile takes off every peer that no live grant in that server's repos
+    names and ``pinned_pubkeys`` does not list, so a second app on the
+    machine needs an interface of its own.
     """
 
     def __init__(
