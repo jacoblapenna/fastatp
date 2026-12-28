@@ -405,7 +405,8 @@ alone, and nothing asks for admin rights. It suits a desktop app, a container
 and several peers on one machine just as well.
 
 In Rust, FastATP has one: `fastatp::tunnel`, with the crate's `tunnel`
-feature. It has a key of its own, kept in a file, and is used in three places:
+feature (`cargo add fastatp --features tunnel`; the example also uses `http`
+and `axum`, which are on by default). It has a key of its own, kept in a file, and is used in three places:
 
 ```rust,ignore
 let key = TunnelKey::kept_in(state.join("wireguard.key"))?;

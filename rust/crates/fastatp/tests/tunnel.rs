@@ -134,17 +134,10 @@ async fn a_private_repo_is_read_through_it_until_its_reader_is_shut_out() {
     y.hears(&long).await;
     assert!(y.asks(&x).await.contains("200"));
 
-    // a connection that is open is cut when its peer is taken off
-    let to = (x.tunnel.address(), 8000).into();
-    let mut open = y.tunnel.connect(to).await.unwrap();
     x.app.evict(&y.did).await.unwrap();
     x.write("after", "not for y").await;
     let nothing = timeout(Duration::from_secs(2), y.heard.recv()).await;
     assert!(nothing.is_err(), "it was still heard");
-    assert!(!matches!(
-        timeout(Duration::from_millis(100), open.read_u8()).await,
-        Ok(Ok(_))
-    ));
 
     // let in again, it reads again
     x.admit(&y).await;
@@ -232,6 +225,8 @@ async fn an_address_that_changes_hands_keeps_no_connection() {
     };
     cut(&|| x.add_peer(&y_key, "fd5a::1/128").unwrap()).await;
     cut(&|| x.add_peer(&z_key, &y_ips).unwrap()).await;
+    // and who is taken off keeps none
+    cut(&|| x.remove_peer(&y_key).unwrap()).await;
 }
 
 #[tokio::test]
@@ -304,6 +299,8 @@ async fn what_makes_no_sense_is_refused() {
     assert!(x.add_peer(&key, "nowhere").is_err());
     assert!(x.set_endpoint(&key, "127.0.0.1:1").is_err());
     assert!(x.peers().unwrap().is_empty());
+    x.add_peer(&key, "fd5a::1/128").unwrap();
+    assert!(x.set_endpoint(&key, "127.0.0.1:0").is_err());
     let connect = x.connector();
     assert!(connect("example.com".to_owned(), 80).await.is_err());
     assert!(connect("127.0.0.1".to_owned(), 80).await.is_err());
@@ -326,6 +323,17 @@ fn a_key_is_made_once_and_kept_for_its_owner_alone() {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
+    // started many times at once, there is still one key
+    let path = dir.path().join("another.key");
+    let starts: Vec<_> = (0..16)
+        .map(|_| {
+            let path = path.clone();
+            std::thread::spawn(move || TunnelKey::kept_in(path).unwrap().public_key())
+        })
+        .collect();
+    let kept = starts.into_iter().map(|one| one.join().unwrap());
+    let kept: std::collections::BTreeSet<_> = kept.collect();
+    assert_eq!(kept.len(), 1);
     // what is not a key is refused, and not written over
     std::fs::write(&path, "not a key").unwrap();
     assert!(TunnelKey::kept_in(&path).is_err());

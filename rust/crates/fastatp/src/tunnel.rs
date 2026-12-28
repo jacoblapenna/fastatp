@@ -60,6 +60,7 @@ use std::time::Duration;
 
 use bytes::BytesMut;
 use data_encoding::BASE64;
+use fastatp_core::wireguard;
 use gotatun::device::{Device, DeviceBuilder, Peer};
 use gotatun::packet::{Ip, Packet, PacketBufPool};
 use gotatun::tun::{IpRecv, IpSend, MtuWatcher};
@@ -122,7 +123,10 @@ impl TunnelKey {
         let path = path.as_ref();
         match std::fs::read_to_string(path) {
             Ok(written) => match key_bytes(written.trim()) {
-                Some(key) => Ok(TunnelKey(key)),
+                Some(key) => {
+                    warn_if_open(path);
+                    Ok(TunnelKey(key))
+                }
                 None => {
                     let why = format!("{} does not hold a WireGuard key", path.display());
                     Err(io::Error::new(io::ErrorKind::InvalidData, why))
@@ -130,15 +134,21 @@ impl TunnelKey {
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let key = TunnelKey::generate()?;
-                key.keep(path)?;
-                Ok(key)
+                match key.keep(path) {
+                    // another start of this program was first: its key is the one
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        TunnelKey::kept_in(path)
+                    }
+                    kept => kept.map(|()| key),
+                }
             }
             Err(error) => Err(error),
         }
     }
 
-    /// Written whole beside its place and then moved there, so that a write
-    /// cut short leaves no half a key where the next start would read it.
+    /// Written whole beside its place and then linked there, so that a write
+    /// cut short leaves no half a key where the next start would read it,
+    /// and a key that is there already is never written over.
     fn keep(&self, path: &Path) -> io::Result<()> {
         use std::io::Write;
         let mut mark = [0; 8];
@@ -152,10 +162,14 @@ impl TunnelKey {
         let mut file = options.open(&beside)?;
         let kept = writeln!(file, "{}", BASE64.encode(&self.0))
             .and_then(|()| file.sync_all())
-            .and_then(|()| std::fs::rename(&beside, path));
-        if kept.is_err() {
-            let _ = std::fs::remove_file(&beside);
-        }
+            .and_then(|()| match std::fs::hard_link(&beside, path) {
+                // where files cannot be linked (some phones, FAT)
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                    std::fs::rename(&beside, path)
+                }
+                linked => linked,
+            });
+        let _ = std::fs::remove_file(&beside);
         kept
     }
 
@@ -180,6 +194,20 @@ impl std::fmt::Debug for TunnelKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "TunnelKey(for {})", self.public_key())
     }
+}
+
+/// Said and not refused, as `wg` does: a container's mounted secret is often
+/// readable by all who are in it, which is nobody else.
+fn warn_if_open(path: &Path) {
+    #[cfg(unix)]
+    if let Ok(about) = std::fs::metadata(path) {
+        use std::os::unix::fs::PermissionsExt;
+        if about.permissions().mode() & 0o077 != 0 {
+            log::warn!("{} can be read by others than its owner", path.display());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// The 32 bytes of a key, from how `wg` writes one.
@@ -295,6 +323,7 @@ impl Tunnel {
         if !locked(&self.end.peers).contains_key(key) {
             return refuse(format!("no peer {key:?} to reach: add it first"));
         }
+        wireguard::check_endpoint(endpoint)?;
         let same_kind = |at: &SocketAddr| at.is_ipv4() == self.end.udp.is_ipv4();
         let found = endpoint.to_socket_addrs().map(|mut at| at.find(same_kind));
         let Ok(Some(at)) = found else {

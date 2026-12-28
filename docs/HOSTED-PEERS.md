@@ -421,7 +421,7 @@ Curves are k256 and p256. TPM 2.0 parts, YubiKey PIV and most secure
 elements offer only P-256, so a hardware pen is usually a p256 `did:key`.
 
 The package ships no adapter: a TPM, PKCS#11 or HSM library is the app's
-dependency, never fastatp's (`AGENTS.md`: no new primitive dependency).
+dependency, never fastatp's (`AGENTS.md`: one source of primitives where one will do).
 An adapter is a few lines. For a TPM 2.0 through `tpm2-pytss`, the shape
 is:
 

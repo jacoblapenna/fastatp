@@ -26,8 +26,8 @@ needed one each wrote nearly the same several hundred lines.
 The `fastatp` crate has a feature, `tunnel`, off by default.
 `tunnel::Tunnel` is WireGuard (gotatun) with TCP inside it (smoltcp), in the
 program, over a UDP socket the application binds. It is a
-`WireGuardInterface`, it gives a source its `connector`, and it is a listener
-for `Serving::on`.
+`WireGuardInterface`, it gives a source its `connector`, and `Tunnel::listen`
+gives a listener for `Serving::on`.
 
 - **A feature and not a crate.** Nobody compiles it without asking, and no
   type of gotatun's or smoltcp's is in the API, so a new release of either
@@ -37,10 +37,14 @@ for `Serving::on`.
   be the system's.
 - **How peers meet stays the application's.** It does no hole punching, runs
   no relay and names no server.
-- **`AGENTS.md` says to add no new cryptographic dependency.** This is a
-  deliberate exception, for WireGuard's own handshake and encryption inside
-  this feature. Signing, verifying and everything in `fastatp-core` are as
-  they were.
+- **A second source of cryptography, and a reputable one.** FastATP never
+  rolls its own and prefers one dependency, but WireGuard's handshake and
+  encryption are not in the one it has. gotatun is Mullvad's, a fork of
+  Cloudflare's BoringTun. It had an independent audit in February 2026 and
+  released eight times between August and December 2026. Its three published
+  security advisories, all of October 2026, were fixed by 0.10.1; FastATP
+  asks for 0.11 or later. Signing, verifying and everything in
+  `fastatp-core` are as they were.
 
 ## Consequences
 

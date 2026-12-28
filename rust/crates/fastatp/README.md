@@ -130,7 +130,8 @@ resolves, serves and has typed records with nothing else to choose:
 | `tunnel` (off by default) | `tunnel::Tunnel`: WireGuard inside the program, for a private peer with no admin rights, on gotatun and smoltcp |
 
 `http`, `axum` and `tunnel` run on tokio. The application still starts the runtime
-and binds the listener.
+and binds the listener. A `Tunnel` also runs a thread with a small runtime of
+its own, for WireGuard alone; it needs nothing from yours.
 
 Building the defaults needs a C compiler, because SQLite and the TLS
 library are compiled in. A Linux server, a NAS or a Raspberry Pi with a
