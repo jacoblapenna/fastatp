@@ -57,11 +57,24 @@ Keep the key in `/etc/wireguard`: on recent Ubuntu the `wg` tool may not
 touch a file anywhere else, and `wg genkey > some.key` leaves an empty file
 without saying so.
 
-An interface belongs to one app. If a second app with a peer of its own runs
-on the same machine, make it another interface, with its own key and port. An
-app takes everyone off its interface that none of its own repos lets in, unless
-their key is pinned, so two apps on one interface would keep shutting out each
-other's readers.
+Several peers can run on one machine, each with its own identity: a personal
+one and a work one, say. An app that hosts several repos needs one interface
+for all of them, but separate apps each need their own, with its own key and
+port. An app takes everyone off its interface that none of its own repos lets
+in, unless their key is pinned, so two apps on one interface would keep
+shutting out each other's readers.
+
+A second interface made as above also needs a route for each peer it talks to,
+where `$theirs` is that peer's address, made from its key in the same way:
+
+```bash
+sudo ip -6 route add "$theirs/128" dev wg1
+```
+
+Both interfaces cover the same range of addresses, so without the route Linux
+sends everything out of the first, and the second app reaches nobody. A tunnel
+kept inside each app, described under [Phones](#phones), has no such problem:
+it adds nothing to the system's interfaces or routes.
 
 After that the code does the rest. The interface lists no peers yet; saying
 yes is what adds them. The first half is the app, which is a peer too, and the
