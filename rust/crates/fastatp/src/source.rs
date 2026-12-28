@@ -643,8 +643,9 @@ mod websocket {
         ///
         /// For an address inside the tunnel only. It keeps what is said
         /// from a quantum computer built later, and does not say who is at
-        /// the other end: WireGuard does. The address is an `http://` or
-        /// `ws://` one: at any other, opening the source is an error.
+        /// the other end: WireGuard does. The address is a `ws://` one,
+        /// which [`at`](Self::at) makes of an `http://` one: at a `wss://`
+        /// address, opening the source is an error.
         pub fn pq_tunnel(mut self, on: bool) -> Self {
             self.pq_tunnel = on;
             self
