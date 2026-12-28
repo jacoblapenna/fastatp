@@ -33,8 +33,10 @@ the key exchange `X25519MLKEM768`.**
   still decides who can connect. TLS mixes X25519 with ML-KEM-768, so what a
   repo says stays secret as long as either one holds.
 - **On by default for private repos, with a way out for each repo.** This is
-  the shape of ADR 0014. The names are to be `public=False, pq_tunnel=False`
-  in Python and `Hosting::gated().pq_tunnel(false)` in Rust. A public repo is
+  the shape of ADR 0014. A builder who writes only `public=False` in Python,
+  or `Hosting::gated()` in Rust, gets it. Turning it off for one repo has to
+  be written out: `public=False, pq_tunnel=False`, or
+  `Hosting::gated().pq_tunnel(false)`. A public repo is
   not affected: it has nothing to hide.
 - **Refused, never downgraded.** Only `X25519MLKEM768` is offered and only it
   is accepted. A peer without it gets an error that says so. A quiet fallback
