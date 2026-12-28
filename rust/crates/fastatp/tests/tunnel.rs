@@ -39,18 +39,24 @@ struct Peer {
     app: PeerApp,
     tunnel: Tunnel,
     heard: mpsc::UnboundedReceiver<String>,
+    serving: Serving,
 }
 
 async fn peer(state: &std::path::Path) -> Peer {
+    peer_with(state, tunnel(), false).await
+}
+
+/// `sealed`: its own repo is read over the post-quantum tunnel.
+async fn peer_with(state: &std::path::Path, tunnel: Tunnel, sealed: bool) -> Peer {
     let me = Identity::builder().state_dir(state);
     let me = me.bootstrap().await.unwrap();
     let storage = me.storage().clone();
     let repo = Repo::open(me.did(), Some(me.signer().clone()), storage);
     let server = PeerServer::builder(repo.await.unwrap())
         .gated()
+        .pq_tunnel(sealed)
         .tunnel_callers()
         .build();
-    let tunnel = tunnel();
     let app = PeerApp::builder(server, KeyResolver)
         .wireguard(tunnel.clone())
         .build();
@@ -63,12 +69,13 @@ async fn peer(state: &std::path::Path) -> Peer {
             Ok(())
         }
     });
-    Serving::on(tunnel.listen(8000).unwrap(), app.router()).unwrap();
+    let serving = Serving::on(tunnel.listen(8000).unwrap(), app.router()).unwrap();
     Peer {
         did: me.did().to_owned(),
         app,
         tunnel,
         heard,
+        serving,
     }
 }
 
@@ -88,10 +95,14 @@ impl Peer {
         repo.put_record(NOTE, rkey, note).await.unwrap();
     }
 
-    async fn follow(&self, whom: &Peer) {
+    fn source(&self, whom: &Peer) -> WebSocketSource {
         let at = format!("http://[{}]:8000", whom.tunnel.address());
         let source = WebSocketSource::at(&at, &whom.did).unwrap();
-        let source = source.connector(self.tunnel.connector()).keep_trying();
+        source.connector(self.tunnel.connector())
+    }
+
+    async fn follow(&self, whom: &Peer) {
+        let source = self.source(whom).keep_trying();
         self.app.follow(&whom.did, source).await.unwrap();
     }
 
@@ -103,7 +114,15 @@ impl Peer {
     /// What the server of `whom` answers this one, by its first line.
     async fn asks(&self, whom: &Peer) -> String {
         let to = (whom.tunnel.address(), 8000).into();
-        let mut stream = self.tunnel.connect(to).await.unwrap();
+        let stream = self.tunnel.connect(to).await.unwrap();
+        self.asks_on(stream, whom).await
+    }
+
+    async fn asks_on(
+        &self,
+        mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        whom: &Peer,
+    ) -> String {
         let asked = format!(
             "GET /xrpc/com.atproto.sync.getRepo?did={} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
             whom.did
@@ -142,6 +161,226 @@ async fn a_private_repo_is_read_through_it_until_its_reader_is_shut_out() {
     // let in again, it reads again
     x.admit(&y).await;
     assert!(y.asks(&x).await.contains("200"));
+}
+
+fn seals(peer: &Peer, whom: &Peer) -> WebSocketSource {
+    let source = peer.source(whom).pq_tunnel(true);
+    // a host that went away without a word is asked after soon
+    let source = source.recv_timeout(Some(Duration::from_secs(1)));
+    source.max_backoff(Duration::from_millis(200)).keep_trying()
+}
+
+/// TLS as another program would speak it, offering `groups` and taking any
+/// key: what is agreed, or why nothing is.
+async fn agrees(
+    peer: &Peer,
+    whom: &Peer,
+    groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+) -> Result<tokio_rustls::client::TlsStream<fastatp::tunnel::Stream>, String> {
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::{DigitallySignedStruct, Error, SignatureScheme};
+
+    #[derive(Debug)]
+    struct Any(rustls::crypto::CryptoProvider);
+    impl ServerCertVerifier for Any {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+        fn requires_raw_public_keys(&self) -> bool {
+            true
+        }
+    }
+
+    let provider = rustls::crypto::CryptoProvider {
+        kx_groups: groups,
+        ..rustls::crypto::aws_lc_rs::default_provider()
+    };
+    let config = rustls::ClientConfig::builder_with_provider(provider.clone().into())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(std::sync::Arc::new(Any(provider)))
+        .with_no_client_auth();
+    let at = whom.tunnel.address();
+    let stream = peer.tunnel.connect((at, 8000).into()).await.unwrap();
+    tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+        .connect(std::net::IpAddr::from(at).into(), stream)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tokio::test]
+async fn a_private_repo_is_read_over_the_post_quantum_tunnel_after_either_end_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (kx, ky) = (
+        TunnelKey::generate().unwrap(),
+        TunnelKey::generate().unwrap(),
+    );
+    let open = |key: &TunnelKey| {
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        Tunnel::open(key, udp).unwrap()
+    };
+    let (dx, dy) = (dir.path().join("x"), dir.path().join("y"));
+    let mut x = peer_with(&dx, open(&kx), true).await;
+    let mut y = peer_with(&dy, open(&ky), false).await;
+    x.write("first", "hello").await;
+    x.admit(&y).await;
+    knows(&y.tunnel, &x.tunnel);
+    y.app.follow(&x.did, seals(&y, &x)).await.unwrap();
+    y.hears("hello").await;
+    // more than any window, buffer or TLS record holds, on a live stream
+    let long = "0123456789".repeat(60_000);
+    x.write("long", &long).await;
+    y.hears(&long).await;
+
+    // the reader starts again, remembering nothing
+    y.app.close().await;
+    drop(y);
+    y = peer_with(&dy, open(&ky), false).await;
+    knows(&y.tunnel, &x.tunnel);
+    y.app.follow(&x.did, seals(&y, &x)).await.unwrap();
+    let mut both = Vec::new();
+    for _ in 0..2 {
+        let heard = timeout(SOON, y.heard.recv()).await;
+        both.push(heard.expect("nothing was heard").unwrap());
+    }
+    both.sort();
+    assert!(both == [long, "hello".to_owned()]);
+
+    // and the host, with the reader still following
+    x.serving.stop().await;
+    x.app.close().await;
+    drop((x.app, x.tunnel));
+    x = peer_with(&dx, open(&kx), true).await;
+    x.app.reconciler().unwrap().reconcile().await.unwrap();
+    knows(&y.tunnel, &x.tunnel);
+    x.write("after", "still here").await;
+    y.hears("still here").await;
+}
+
+#[tokio::test]
+async fn one_who_is_let_in_and_came_without_it_is_told_what_is_missing() {
+    use fastatp::policy::Unadmitted;
+
+    let dir = tempfile::tempdir().unwrap();
+    let x = peer_with(&dir.path().join("x"), tunnel(), true).await;
+    let y = peer(&dir.path().join("y")).await;
+    let (tell, mut told) = mpsc::unbounded_channel();
+    let server = x.app.server();
+    server.on_refused_read(move |read: &fastatp::policy::RefusedRead| {
+        tell.send((read.caller.clone(), read.why)).unwrap();
+    });
+    knows(&x.tunnel, &y.tunnel);
+    knows(&y.tunnel, &x.tunnel);
+
+    // a stranger is told nothing of it, whichever way it comes
+    use rustls::crypto::aws_lc_rs::kx_group::{X25519, X25519MLKEM768};
+    assert!(y.asks(&x).await.contains("404"));
+    let sealed = agrees(&y, &x, vec![X25519MLKEM768]).await.unwrap();
+    assert!(y.asks_on(sealed, &x).await.contains("404"));
+    assert_eq!(told.recv().await.unwrap(), (None, Unadmitted::NoIdentity));
+    assert_eq!(told.recv().await.unwrap(), (None, Unadmitted::NoIdentity));
+
+    x.admit(&y).await;
+    knows(&x.tunnel, &y.tunnel);
+    assert!(y.asks(&x).await.contains("403"));
+    let who = Some(y.did.clone());
+    assert_eq!(
+        told.recv().await.unwrap(),
+        (who, Unadmitted::PostQuantumRequired)
+    );
+    // the firehose says it too
+    let mut source = y.source(&x).start_cursor(0);
+    use fastatp::source::FrameSource;
+    source.open().await.unwrap();
+    let frame = source.next().await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&frame).contains("PostQuantumRequired"));
+
+    // offered a choice, it takes the one it wants
+    let sealed = agrees(&y, &x, vec![X25519, X25519MLKEM768]).await.unwrap();
+    let agreed = sealed.get_ref().1.negotiated_key_exchange_group();
+    assert_eq!(agreed.unwrap().name(), rustls::NamedGroup::X25519MLKEM768);
+    assert!(y.asks_on(sealed, &x).await.contains("200"));
+    // and offered only the old one, it takes nothing
+    let refused = agrees(&y, &x, vec![X25519]).await.err().unwrap();
+    assert!(refused.contains("HandshakeFailure"), "{refused}");
+
+    // a public repo on the same port is anybody's, either way
+    let storage = fastatp::storage::Storage::memory();
+    let pen = fastatp::crypto::Signer::generate(fastatp::crypto::SIGNING_ALGORITHM);
+    let open = Repo::create(pen.did_key(), pen, storage).await.unwrap();
+    let hosting = fastatp::server::Hosting::public().pq_tunnel(true);
+    let open = server.register(open, hosting).await.unwrap();
+    let z = Peer {
+        did: open.did().to_owned(),
+        ..x
+    };
+    assert!(y.asks(&z).await.contains("200"));
+}
+
+/// A host that knows nothing of it is not read some other way.
+#[tokio::test]
+async fn a_host_that_does_not_speak_it_is_an_error_that_says_so() {
+    use fastatp::source::FrameSource;
+
+    let dir = tempfile::tempdir().unwrap();
+    let y = peer(&dir.path().join("y")).await;
+    let old = tunnel();
+    knows(&old, &y.tunnel);
+    knows(&y.tunnel, &old);
+    let mut door = old.listen(8000).unwrap();
+    tokio::spawn(async move {
+        while let Some((mut stream, _)) = door.accept().await {
+            let mut asked = [0; 512];
+            let read = stream.read(&mut asked).await.unwrap();
+            assert!(!asked[..read].windows(4).any(|w| w == b"xrpc"));
+            let no = b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n";
+            stream.write_all(no).await.unwrap();
+        }
+    });
+    let at = format!("http://[{}]:8000", old.address());
+    let mut source = WebSocketSource::at(&at, "did:web:old.example")
+        .unwrap()
+        .connector(y.tunnel.connector())
+        .pq_tunnel(true);
+    let error = source.open().await.unwrap_err().to_string();
+    assert!(
+        error.contains("does not speak the post-quantum tunnel"),
+        "{error}"
+    );
+    let error = source.checkpoint("did:web:old.example").await;
+    let error = error.unwrap_err().to_string();
+    assert!(
+        error.contains("does not speak the post-quantum tunnel"),
+        "{error}"
+    );
 }
 
 /// Being on the interface is not being let into the repo.
@@ -427,4 +666,53 @@ async fn it_talks_to_the_systems_wireguard_both_ways() {
     read.unwrap();
     wrote.unwrap();
     assert!(all == sent);
+
+    // and a private repo over the post-quantum tunnel, with the system's
+    // WireGuard at the host's end, and then at the reader's
+    for system_hosts in [true, false] {
+        use fastatp::source::FrameSource;
+
+        let system_key = key.public_key();
+        let reader = if system_hosts { &y_key } else { &system_key };
+        let pen = fastatp::crypto::Signer::generate(fastatp::crypto::SIGNING_ALGORITHM);
+        let repo = Repo::create(pen.did_key(), pen, fastatp::storage::Storage::memory());
+        let server = PeerServer::builder(repo.await.unwrap())
+            .gated()
+            .pq_tunnel(true)
+            .tunnel_callers()
+            .build();
+        let grant = fastatp::authz::Capability {
+            subject: "did:web:reader.example".to_owned(),
+            expires_at: None,
+            note: None,
+            wg_public_key: Some(reader.clone()),
+        };
+        let (repo, held) = (server.primary(), grant.to_value());
+        repo.put_record(
+            fastatp::server::CAPABILITY_COLLECTION,
+            "3kaaaaaaaaa22",
+            held,
+        )
+        .await
+        .unwrap();
+        let did = repo.did().to_owned();
+        let serving = if system_hosts {
+            server.start((address, 8001)).await.unwrap()
+        } else {
+            Serving::on(y.listen(8001).unwrap(), server.router()).unwrap()
+        };
+        for sealed in [true, false] {
+            let source = WebSocketSource::at(&serving.url(), &did).unwrap();
+            let mut source = source.start_cursor(0).pq_tunnel(sealed);
+            if system_hosts {
+                source = source.connector(y.connector());
+            }
+            source.open().await.unwrap();
+            let frame = timeout(SOON, source.next()).await.unwrap().unwrap();
+            let frame = String::from_utf8_lossy(&frame.unwrap()).into_owned();
+            assert_eq!(frame.contains("PostQuantumRequired"), !sealed, "{frame}");
+            assert_eq!(source.checkpoint(&did).await.is_ok(), sealed);
+        }
+        serving.stop().await;
+    }
 }

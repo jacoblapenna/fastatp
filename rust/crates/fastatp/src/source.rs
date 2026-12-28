@@ -389,6 +389,10 @@ mod websocket {
         Ok(Box::new(stream))
     }
 
+    fn kernel_dial() -> Dial {
+        Arc::new(|host, port| Box::pin(kernel(host, port)))
+    }
+
     /// The host (an IPv6 address without its brackets) and port an
     /// address reaches, the port from its scheme when it names none.
     fn host_port(uri: &hyper::Uri) -> Option<(String, u16)> {
@@ -454,6 +458,7 @@ mod websocket {
         max_backoff: Duration,
         client: Option<crate::http_client::Client>,
         dial: Option<Dial>,
+        pq_tunnel: bool,
         connect_timeout: Duration,
         keep_trying: bool,
         /// Connected at least once.
@@ -503,6 +508,7 @@ mod websocket {
                 max_backoff: Duration::from_secs(64),
                 client: None,
                 dial: None,
+                pq_tunnel: false,
                 connect_timeout: Duration::from_secs(10),
                 keep_trying: false,
                 reached: false,
@@ -629,6 +635,20 @@ mod websocket {
             self
         }
 
+        /// Read over the post-quantum tunnel: TLS 1.3 with ML-KEM, inside
+        /// WireGuard, which a repo hosted with
+        /// [`Hosting::pq_tunnel`](crate::server::Hosting::pq_tunnel) asks
+        /// for. A host that does not speak it is an error, and is never
+        /// read some weaker way.
+        ///
+        /// For an address inside the tunnel only. It keeps what is said
+        /// from a quantum computer built later, and does not say who is at
+        /// the other end: WireGuard does.
+        pub fn pq_tunnel(mut self, on: bool) -> Self {
+            self.pq_tunnel = on;
+            self
+        }
+
         /// The cursor a reconnect would resume from.
         pub fn cursor(&self) -> Option<i64> {
             self.cursor
@@ -695,7 +715,11 @@ mod websocket {
                 Some(dial) => dial(host, port),
                 None => Box::pin(kernel(host, port)),
             };
-            let connection = opening.await.map_err(|error| failed(error.to_string()))?;
+            let mut connection = opening.await.map_err(|error| failed(error.to_string()))?;
+            if self.pq_tunnel {
+                let sealed = crate::sealed::seal(connection).await;
+                connection = Box::new(sealed.map_err(|error| failed(error.to_string()))?);
+            }
             let (socket, _answer) =
                 client_async_tls_with_config(request, connection, Some(config), None)
                     .await
@@ -940,8 +964,9 @@ mod websocket {
                     url: url.clone(),
                     reason,
                 };
-                if let Some(dial) = &self.dial {
-                    let fetching = fetch_dialed(dial, &url, self.max_checkpoint);
+                let sealing = self.pq_tunnel.then(kernel_dial);
+                if let Some(dial) = self.dial.as_ref().or(sealing.as_ref()) {
+                    let fetching = fetch_dialed(dial, self.pq_tunnel, &url, self.max_checkpoint);
                     let (status, seq, car) =
                         tokio::time::timeout(Duration::from_secs(60), fetching)
                             .await
@@ -1022,6 +1047,7 @@ mod websocket {
     /// is 200.
     async fn fetch_dialed(
         dial: &Dial,
+        pq_tunnel: bool,
         url: &str,
         max: usize,
     ) -> Result<(u16, Option<i64>, Vec<u8>), String> {
@@ -1032,6 +1058,10 @@ mod websocket {
         let mut connection = dial(host.clone(), port)
             .await
             .map_err(|error| error.to_string())?;
+        if pq_tunnel {
+            let sealed = crate::sealed::seal(connection).await;
+            connection = Box::new(sealed.map_err(|error| error.to_string())?);
+        }
         if uri.scheme_str() == Some("https") {
             connection = Box::new(tls(connection, &host).await?);
         }

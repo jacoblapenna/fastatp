@@ -436,6 +436,7 @@ pub struct Channel {
     issuer_key: Option<String>,
     endpoint: Option<String>,
     ttl: Duration,
+    pq_tunnel: bool,
 }
 
 impl Default for Channel {
@@ -452,7 +453,18 @@ impl Channel {
             issuer_key: None,
             endpoint: None,
             ttl: Duration::from_secs(600),
+            pq_tunnel: false,
         }
+    }
+
+    /// Serve the channel only over the post-quantum tunnel
+    /// ([`Hosting::pq_tunnel`]). The counterpart follows it with a source of
+    /// its own that asks for it
+    /// ([`WebSocketSource::pq_tunnel`](crate::source::WebSocketSource::pq_tunnel),
+    /// given to [`PeerApp::follow_attested`]).
+    pub fn pq_tunnel(mut self, on: bool) -> Self {
+        self.pq_tunnel = on;
+        self
     }
 
     /// The WireGuard key a `did:key` counterpart is admitted by. It has
@@ -1852,7 +1864,9 @@ impl PeerApp {
         let repo = Repo::create(pen.did_key(), pen, Storage::memory())
             .await
             .map_err(PeerServerError::from)?;
-        let hosting = Hosting::gated().expires_at(until);
+        let hosting = Hosting::gated()
+            .pq_tunnel(channel.pq_tunnel)
+            .expires_at(until);
         let handle = self.inner.server.register(repo, hosting).await?;
 
         let granted = {

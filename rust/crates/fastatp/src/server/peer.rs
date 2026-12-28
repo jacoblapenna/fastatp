@@ -21,7 +21,7 @@ use super::gate::BrowserGate;
 use super::{Method, Request, Response};
 use crate::authz::{live_capabilities, DELEGATION_COLLECTION};
 use crate::json;
-use crate::policy::{RefusedRead, RefusedReadHandler};
+use crate::policy::{RefusedRead, RefusedReadHandler, Unadmitted};
 use crate::repo::{CommitEvent, Repo, RepoError, WriteOp};
 use crate::BoxFuture;
 
@@ -174,6 +174,7 @@ enum OwnerPull {
 #[derive(Clone)]
 pub struct Hosting {
     public: bool,
+    pq_tunnel: bool,
     owner: OwnerPull,
     backfill_window: Option<usize>,
     expires_at: Option<SystemTime>,
@@ -183,6 +184,7 @@ impl fmt::Debug for Hosting {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Hosting")
             .field("public", &self.public)
+            .field("pq_tunnel", &self.pq_tunnel)
             .field("owner_pull", &!matches!(self.owner, OwnerPull::Off))
             .field("backfill_window", &self.backfill_window)
             .field("expires_at", &self.expires_at)
@@ -195,6 +197,7 @@ impl Hosting {
     pub fn gated() -> Self {
         Hosting {
             public: false,
+            pq_tunnel: false,
             owner: OwnerPull::Off,
             backfill_window: None,
             expires_at: None,
@@ -207,6 +210,29 @@ impl Hosting {
             public: true,
             ..Hosting::gated()
         }
+    }
+
+    /// Serve a gated repo only to a reader on the post-quantum tunnel: TLS
+    /// 1.3 with ML-KEM, inside WireGuard (ADR 0018). WireGuard's own key
+    /// exchange is one a quantum computer breaks, so without this, traffic
+    /// recorded today can be read by whoever has one later.
+    ///
+    /// The reader asks for it with
+    /// [`WebSocketSource::pq_tunnel`](crate::source::WebSocketSource::pq_tunnel).
+    /// One that is let in and does not is told so
+    /// ([`Refusal::PostQuantumRequired`](super::Refusal::PostQuantumRequired));
+    /// a stranger is told what a stranger always is. [`Serving`](super::Serving)
+    /// takes both kinds on one port, so nothing else is set up. A router
+    /// served some other way has not seen the exchange, so it refuses:
+    /// such a carrier says so itself
+    /// ([`Request::with_pq_tunnel`](super::Request::with_pq_tunnel)).
+    ///
+    /// A browser that a [`BrowserGate`] named may still read from outside
+    /// the tunnel: it comes over the web's own HTTPS, which is its host's
+    /// to set up. On a public repo this changes nothing.
+    pub fn pq_tunnel(mut self, on: bool) -> Self {
+        self.pq_tunnel = on;
+        self
     }
 
     /// Let the pen that writes a gated repo, and the identity itself
@@ -322,6 +348,7 @@ struct Host {
     did: String,
     repo: async_lock::RwLock<Repo>,
     public: bool,
+    pq_tunnel: bool,
     owner: OwnerPull,
     expires_at: Option<SystemTime>,
     window: usize,
@@ -346,6 +373,7 @@ impl Host {
             did: repo.did().to_owned(),
             repo: async_lock::RwLock::new(repo),
             public: hosting.public,
+            pq_tunnel: hosting.pq_tunnel,
             owner: hosting.owner,
             expires_at: hosting.expires_at,
             window: hosting.backfill_window.unwrap_or(window),
@@ -376,6 +404,14 @@ impl Host {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Whether a caller let in has to come over the post-quantum tunnel
+    /// first. A browser comes over the web, unless it is in the tunnel too.
+    fn wants_sealed(&self, request: &Request, naming: &Naming) -> bool {
+        let over_the_web = matches!(naming, Naming::Pen | Naming::Chain { .. })
+            && !request.remote.is_some_and(crate::authz::in_overlay);
+        !self.public && self.pq_tunnel && !request.pq_tunnel && !over_the_web
     }
 
     fn is_expired(&self, now: SystemTime) -> bool {
@@ -661,7 +697,13 @@ impl PeerServerBuilder {
     /// a server hosting one repo behind a tunnel, where reaching the server
     /// is the admission.
     pub fn gated(mut self) -> Self {
-        self.primary = Hosting::gated();
+        self.primary.public = false;
+        self
+    }
+
+    /// [`Hosting::pq_tunnel`], for the primary repo.
+    pub fn pq_tunnel(mut self, on: bool) -> Self {
+        self.primary.pq_tunnel = on;
         self
     }
 
@@ -932,12 +974,7 @@ impl PeerServer {
         Some(host)
     }
 
-    async fn resolve_caller(&self, request: &Request) -> Option<ResolvedCaller> {
-        self.name_caller(request).await.map(|(caller, _)| caller)
-    }
-
-    /// [`resolve_caller`](Self::resolve_caller), and what the name rests
-    /// on, so a stream that goes on after the request can prove it again.
+    /// Who a request comes from, and what the name rests on, so a stream that goes on after the request can prove it again.
     async fn name_caller(&self, request: &Request) -> Option<(ResolvedCaller, Naming)> {
         let named = match &self.inner.resolver {
             Callers::Resolver(resolver) => resolver
@@ -964,7 +1001,7 @@ impl PeerServer {
     /// Answers whether it holds and whether it can expire.
     async fn still_named(&self, caller: &ResolvedCaller, naming: &Naming) -> (bool, bool) {
         match naming {
-            Naming::Kept => (true, false),
+            Naming::Kept | Naming::Pen => (true, false),
             Naming::Tunnel(request) => {
                 let again = self.tunnel_caller(request).await;
                 let holds = again.as_ref() == Some(caller);
@@ -1030,7 +1067,7 @@ impl PeerServer {
         let knock = self.inner.gate.as_ref()?.knock(request).await?;
         let issuer = match knock.speaker {
             // a documentless did:key speaks only for itself, and proved it
-            Speaker::Pen => return Some((ResolvedCaller::signature(knock.pen), Naming::Kept)),
+            Speaker::Pen => return Some((ResolvedCaller::signature(knock.pen), Naming::Pen)),
             Speaker::Issuer(issuer) => issuer,
         };
         // rooted in the issuer's own repo: that repo's word
@@ -1153,7 +1190,9 @@ impl PeerServer {
     /// request could be tied to one, and why:
     /// [`Unadmitted::NoIdentity`](crate::policy::Unadmitted::NoIdentity)
     /// or
-    /// [`Unadmitted::NotAdmitted`](crate::policy::Unadmitted::NotAdmitted).
+    /// [`Unadmitted::NotAdmitted`](crate::policy::Unadmitted::NotAdmitted),
+    /// or, for a caller that is let in and only came the wrong way,
+    /// [`Unadmitted::PostQuantumRequired`](crate::policy::Unadmitted::PostQuantumRequired).
     ///
     /// It covers a read that names one repo: its records, blobs,
     /// checkpoint and firehose. A repo left out of a listing is not a
@@ -1187,8 +1226,8 @@ impl PeerServer {
     }
 
     /// Tell the builder a read of `host` was refused.
-    fn tell_refused(&self, host: &Host, caller: Option<&ResolvedCaller>, verdict: Verdict) {
-        let Some(why) = verdict.unadmitted() else {
+    fn tell_refused(&self, host: &Host, caller: Option<&ResolvedCaller>, why: Option<Unadmitted>) {
+        let Some(why) = why else {
             return;
         };
         let handler = self
@@ -1223,7 +1262,7 @@ impl PeerServer {
     /// two run the same checks and answer alike: a gated repo's existence
     /// is never told to a stranger, and a single-use proof presented for a
     /// DID this server does not host is still spent.
-    async fn open_read(&self, request: &Request, did: Option<&str>) -> Option<Arc<Host>> {
+    async fn open_read(&self, request: &Request, did: Option<&str>) -> Result<Arc<Host>, Refusal> {
         self.open_read_as(request, did, false)
             .await
             .map(|admitted| admitted.host)
@@ -1238,10 +1277,11 @@ impl PeerServer {
         request: &Request,
         did: Option<&str>,
         stream: bool,
-    ) -> Option<Admitted> {
+    ) -> Result<Admitted, Refusal> {
+        let not_here = || Refusal::RepoNotFound(did.map(str::to_owned));
         let host = self.resolve_host(did).await;
         if let Some(host) = host.as_ref().filter(|host| host.public) {
-            return Some(Admitted {
+            return Ok(Admitted {
                 host: host.clone(),
                 reader: None,
             });
@@ -1250,16 +1290,24 @@ impl PeerServer {
         // moves the count, and the first frame checks again
         let generation = self.inner.grants.count();
         let named = self.name_caller(request).await;
-        let host = host?;
+        let host = host.ok_or_else(not_here)?;
         let caller = named.as_ref().map(|(caller, _)| caller);
         let (verdict, granted_expires) = admits(caller, &host).await;
         if verdict.admits() {
+            // only one who is let in is told what is missing
+            if named
+                .as_ref()
+                .is_some_and(|(_, naming)| host.wants_sealed(request, naming))
+            {
+                self.tell_refused(&host, caller, Some(Unadmitted::PostQuantumRequired));
+                return Err(Refusal::PostQuantumRequired(host.did.clone()));
+            }
             let mut reader = None;
             if let Some((caller, naming)) = named.filter(|_| stream) {
                 let naming_expires = match &naming {
                     Naming::Chain { .. } => self.still_named(&caller, &naming).await.1,
                     Naming::Tunnel(_) => self.binding_expires(&caller).await,
-                    Naming::Kept => false,
+                    Naming::Kept | Naming::Pen => false,
                 };
                 reader = Some(Reader {
                     server: self.clone(),
@@ -1269,10 +1317,10 @@ impl PeerServer {
                     expires: granted_expires || naming_expires,
                 });
             }
-            return Some(Admitted { host, reader });
+            return Ok(Admitted { host, reader });
         }
-        self.tell_refused(&host, caller, verdict);
-        None
+        self.tell_refused(&host, caller, verdict.unadmitted());
+        Err(not_here())
     }
 
     /// Answer one request for a sync route.
@@ -1333,10 +1381,7 @@ impl PeerServer {
     }
 
     async fn readable(&self, request: &Request) -> Result<Arc<Host>, Answer> {
-        let did = request.param("did");
-        self.open_read(request, did)
-            .await
-            .ok_or_else(|| Refusal::RepoNotFound(did.map(str::to_owned)).into())
+        Ok(self.open_read(request, request.param("did")).await?)
     }
 
     async fn get_repo(&self, request: &Request) -> Result<Response, Answer> {
@@ -1357,7 +1402,8 @@ impl PeerServer {
         let cursor = request.param("cursor");
         // resolved once for the whole list: a proof may be single-use, and
         // resolving it for each repo would spend it on the first
-        let caller = self.resolve_caller(request).await;
+        let named = self.name_caller(request).await;
+        let caller = named.as_ref().map(|(caller, _)| caller);
         let mut visible = HashMap::new();
         let mut dids = Vec::new();
         for did in self.inner.dids() {
@@ -1367,7 +1413,13 @@ impl PeerServer {
             let Some(host) = self.resolve_host(Some(&did)).await else {
                 continue;
             };
-            if !self.admits(caller.as_ref(), &host).await.admits() {
+            if !self.admits(caller, &host).await.admits() {
+                continue;
+            }
+            if named
+                .as_ref()
+                .is_some_and(|(_, naming)| host.wants_sealed(request, naming))
+            {
                 continue;
             }
             let repo = host.repo.read().await;
@@ -1489,8 +1541,9 @@ impl PeerServer {
     /// hosted and for one this caller may not read is the same frame.
     pub async fn subscribe(&self, request: &Request) -> Subscription {
         let did = request.param("did");
-        let Some(admitted) = self.open_read_as(request, did, true).await else {
-            return Subscription::refused(&Refusal::RepoNotFound(did.map(str::to_owned)));
+        let admitted = match self.open_read_as(request, did, true).await {
+            Ok(admitted) => admitted,
+            Err(refused) => return Subscription::refused(&refused),
         };
         let cursor = match serve::cursor(request.param("cursor")) {
             Ok(cursor) => cursor,
@@ -1542,8 +1595,10 @@ struct Admitted {
 
 /// What a caller's name rests on.
 enum Naming {
-    /// The builder's resolver named it, or a pen proved itself: kept.
+    /// The builder's resolver named it: kept.
     Kept,
+    /// A pen proved itself to the browser gate: kept.
+    Pen,
     /// A capability whose WireGuard key derives the address it came from.
     Tunnel(Request),
     /// A chain of delegation records from `issuer` down to `pen`.
@@ -1925,6 +1980,12 @@ impl RepoHandle {
     /// Whether anyone may read the repo.
     pub fn public(&self) -> bool {
         self.host.public
+    }
+
+    /// Whether a gated repo's readers have to come over the post-quantum
+    /// tunnel ([`Hosting::pq_tunnel`]).
+    pub fn pq_tunnel(&self) -> bool {
+        self.host.pq_tunnel
     }
 
     /// When the repo is retired, if it is hosted for a time.

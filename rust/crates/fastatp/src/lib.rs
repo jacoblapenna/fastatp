@@ -107,6 +107,8 @@ pub mod policy;
 pub mod proof;
 pub mod repo;
 pub mod resolver;
+#[cfg(any(feature = "http", feature = "axum"))]
+mod sealed;
 pub mod server;
 #[cfg(feature = "http")]
 mod shelve;

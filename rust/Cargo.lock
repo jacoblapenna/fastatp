@@ -686,6 +686,7 @@ version = "0.6.0-dev.0"
 dependencies = [
  "async-channel",
  "async-lock",
+ "aws-lc-rs",
  "axum",
  "bytes",
  "data-encoding",

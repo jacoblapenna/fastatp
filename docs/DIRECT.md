@@ -460,6 +460,24 @@ Build the server with `.tunnel_callers()`, or the doorman looks at no address
 and lets nobody into a private repo. The other end can be any WireGuard, the
 system's own included.
 
+**Keep it from tomorrow's computers.** WireGuard's key exchange is one that a
+large quantum computer could break, and traffic can be recorded today and
+opened then. In Rust a private repo can ask its readers for a second lock
+inside the tunnel: standard TLS 1.3 with a post-quantum key exchange
+([ADR 0018](decisions/0018-post-quantum-private-repos-use-tls.md)).
+
+```rust,ignore
+// the host: for this repo, or for the server's own with .gated().pq_tunnel(true)
+server.register(room, Hosting::gated().pq_tunnel(true)).await?;
+// the reader
+let source = WebSocketSource::at(&their_address, &room)?.pq_tunnel(true);
+```
+
+Both ends need it. A reader who is let in and comes without it is refused and
+told so, and a reader who asks for it from a host without it gets an error.
+Neither falls back. It works in `fastatp::tunnel` and over the system's
+WireGuard, and Python does not have it yet.
+
 With another WireGuard library, or in Python, you supply the three yourself:
 
 1. **The peer list.** Write your own `WireGuardInterface`. It has five

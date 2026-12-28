@@ -223,15 +223,23 @@ pub enum Unadmitted {
     NoIdentity,
     /// The caller is known, and the repo grants it nothing for reading.
     NotAdmitted,
+    /// The caller is let in, and did not come over the post-quantum tunnel
+    /// the repo is hosted with.
+    PostQuantumRequired,
 }
 
 impl Unadmitted {
-    pub const ALL: &'static [Unadmitted] = &[Unadmitted::NoIdentity, Unadmitted::NotAdmitted];
+    pub const ALL: &'static [Unadmitted] = &[
+        Unadmitted::NoIdentity,
+        Unadmitted::NotAdmitted,
+        Unadmitted::PostQuantumRequired,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Unadmitted::NoIdentity => "no-identity",
             Unadmitted::NotAdmitted => "not-admitted",
+            Unadmitted::PostQuantumRequired => "post-quantum-required",
         }
     }
 
