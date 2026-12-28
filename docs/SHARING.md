@@ -156,6 +156,8 @@ What each part does:
   told, and wait for it when it is not there yet. The two machines can start
   in any order. At the address alice's WireGuard key derives, a private repo
   is read over the [post-quantum tunnel](DIRECT.md) and nothing has to say so.
+  At any other address, bob's source says it, or alice turns it off for that
+  repo.
 
 ## How a reader finds its repo
 

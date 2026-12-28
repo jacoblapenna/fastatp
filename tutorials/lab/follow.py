@@ -9,6 +9,7 @@ WireGuard public key in its service entry. Nobody has to be told either one.
 
 import argparse
 import asyncio
+from ipaddress import ip_address
 from urllib.parse import quote
 
 import httpx
@@ -17,6 +18,7 @@ import websockets
 from dids import resolver
 
 from fastatp import RepoMirror
+from fastatp.authz.wireguard import OVERLAY_PREFIX
 from fastatp.exceptions import FirehoseErrorFrame, UnknownLexicon
 from fastatp.lexicon import parse_record
 from fastatp.pq_tunnel import pq_tunnel_connect, pq_tunnel_transport
@@ -28,8 +30,8 @@ args.add_argument("host")
 opts = args.parse_args()
 
 # A tunnel address is IPv6, and an IPv6 literal goes in brackets in a URL.
-IN_TUNNEL = ":" in opts.host
-HOST = f"[{opts.host}]" if IN_TUNNEL else opts.host
+HOST = f"[{opts.host}]" if ":" in opts.host else opts.host
+IN_TUNNEL = ":" in opts.host and ip_address(opts.host) in OVERLAY_PREFIX
 BASE = f"{HOST}/xrpc/com.atproto.sync"
 
 
@@ -110,7 +112,8 @@ async def main() -> None:
         url = f"ws://{BASE}.subscribeRepos?did={DID_PARAM}&cursor={cursor}"
         try:
             # the same second lock for the stream; None lets websockets connect by itself
-            inside = await pq_tunnel_connect(opts.host, 80) if IN_TUNNEL else None
+            async with asyncio.timeout(5):
+                inside = await pq_tunnel_connect(opts.host, 80) if IN_TUNNEL else None
             async with websockets.connect(url, sock=inside) as ws:
                 print(f"tailing {opts.did} after seq {cursor}, via {opts.host}")
                 async for frame in ws:

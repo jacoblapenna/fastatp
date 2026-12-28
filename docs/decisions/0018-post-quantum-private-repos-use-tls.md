@@ -52,6 +52,9 @@ the key exchange `X25519MLKEM768`.**
   it unless told not to, and so does a proof pushed there. At any other
   address, or a name, the reader has to say so: FastATP cannot tell that it
   is inside a tunnel, and does not guess from what DNS or the host answers.
+  What FastATP follows with no source of the builder's (a delegated device, or
+  an attested channel by URL) has nowhere to say so: a private repo followed
+  that way is served at the address its host's key derives, or turns this off.
 - **One port, both ways.** A server looks at the first byte of a connection:
   TLS starts with one that no HTTP request does. So a public repo and a
   private one can share a port, and a repo's own setting decides.
@@ -161,6 +164,7 @@ sent now.
   exchange too. Python has a transport for `httpx` and a socket for
   `websockets` (`fastatp.pq_tunnel`). Another TLS 1.3 client has to offer
   `X25519MLKEM768` and take a raw public key where a certificate usually is.
-  `curl` does not take one, so it cannot read a private repo.
+  `curl` does not take one, so it cannot read a private repo in the tunnel
+  unless the repo has this turned off.
 - If WireGuard gets a standard post-quantum handshake, the TLS layer can go,
   in a new record.

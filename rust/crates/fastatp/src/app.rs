@@ -3125,6 +3125,9 @@ async fn post(url: &str, proof: &[u8]) -> Result<(u16, Vec<u8>), String> {
         .map_err(|error| error.without_url().to_string())?;
     // what was read before the body ended, broke off or ran long
     let mut said = Vec::new();
+    if answer.status().is_success() {
+        return Ok((answer.status().as_u16(), said)); // nothing it adds is waited for
+    }
     while let Ok(Some(chunk)) = answer.chunk().await {
         said.extend_from_slice(&chunk);
         if said.len() >= REASON_BYTES {

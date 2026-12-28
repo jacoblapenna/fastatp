@@ -837,7 +837,8 @@ def _host_port(url: str) -> tuple[str, int, bool]:
     secure = parts.scheme in ("wss", "https")
     if parts.hostname is None:
         raise ValueError(f"{url} names no host")
-    return parts.hostname, parts.port or (443 if secure else 80), secure
+    port = parts.port if parts.port is not None else (443 if secure else 80)
+    return parts.hostname, port, secure
 
 
 async def _end(task: asyncio.Task[None]) -> None:

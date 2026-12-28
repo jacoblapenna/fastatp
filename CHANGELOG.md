@@ -19,12 +19,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 - **A private repo is served over the post-quantum tunnel unless its host
   says otherwise** (ADR 0018, below). Upgrade both ends of a private repo
-  together: a 0.5 reader is refused with `PostQuantumRequired`, and a 0.6
+  together: a 0.5 reader who is let in is refused with `PostQuantumRequired`, and a 0.6
   reader gets an error from a 0.5 host. To turn it off for one repo, host it
   with `public=False, pq_tunnel=False`, or `Hosting::gated().pq_tunnel(false)`
   in Rust. What else may need a change:
   - A reader uses it by itself at an address a WireGuard key derives. At any
-    other address, or a name, say so: `WebSocketFrameSource(url,
+    other `ws://` address, or a name, say so: `WebSocketFrameSource(url,
     pq_tunnel=True)`, or `.pq_tunnel(true)` in Rust.
   - A uvicorn you run yourself needs `http=pq_tunnel_http()`, from
     `fastatp.server.pq_tunnel`. In Rust, serve the router with

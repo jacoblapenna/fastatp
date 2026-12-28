@@ -643,9 +643,10 @@ no repo host, and
 writing the record again with a new address moves the follow. The address
 is only where to connect: it vouches for nothing, and anyone who can read
 the app's repo can read it. For a private device repo in a WireGuard tunnel,
-name the address its key derives: there the app reads over the
-[post-quantum tunnel](DIRECT.md) by itself, which a private repo asks for. At
-any other address the device's host has to turn that off for the repo. A device with no repo to follow (a `did:key`
+name the address its WireGuard key derives (`overlay_address`): there the app
+reads over the [post-quantum tunnel](DIRECT.md) by itself, which a private
+repo asks for. At a name, or an address outside FastATP's own range, the
+device's host has to turn that off for the repo. A device with no repo to follow (a `did:key`
 whose delegation names no address, or a document that names no repo host)
 is not followed: it pushes its records to the app instead, once the app
 turns on push intake.

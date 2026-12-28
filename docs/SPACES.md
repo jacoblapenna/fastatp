@@ -55,7 +55,7 @@ one-time challenge instead of a tunnel.
 
 | | atproto spaces | FastATP gated repos |
 | --- | --- | --- |
-| **Encrypted?** | No. Access-controlled. The writer's PDS stores records in the clear, and the HPKE in the design derives keys for MACs only. | No. Access-controlled. The repo is stored in the clear by whoever serves it. A WireGuard tunnel encrypts it in transit, with a post-quantum tunnel inside it ([ADR 0018](decisions/0018-post-quantum-private-repos-use-tls.md)), or TLS for a browser; field encryption between user-held keys is an app's choice, not shipped. |
+| **Encrypted?** | No. Access-controlled. The writer's PDS stores records in the clear, and the HPKE in the design derives keys for MACs only. | No. Access-controlled. The repo is stored in the clear by whoever serves it. A WireGuard tunnel encrypts it in transit, with a post-quantum tunnel inside it unless the owner turns that off ([ADR 0018](decisions/0018-post-quantum-private-repos-use-tls.md)), or TLS for a browser; field encryption between user-held keys is an app's choice, not shipped. |
 | **Who can read it besides members** | Each writer's PDS, and the space host for the writer set. | Whoever serves it: the owner's own peer, or the host it was pushed to. |
 | **Where records live** | Each writer's own PDS, in a space repo per space. | The owner's peer, or a host the owner pushed it to. |
 | **Who decides who reads** | The space authority, through the space's policy, enforced by the space host when it issues credentials and accepts writers. | The repo's owner, by writing or deleting a capability record in that repo. |

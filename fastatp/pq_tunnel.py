@@ -72,7 +72,8 @@ class _Dialed(httpx.AsyncBaseTransport):
         limits = request.extensions.get("timeout", {})
         try:
             async with asyncio.timeout(limits.get("connect")):
-                sock = await self._connector(url.host, url.port or (443 if secure else 80))
+                port = url.port if url.port is not None else (443 if secure else 80)
+                sock = await self._connector(url.host, port)
                 reader, writer = await asyncio.open_connection(
                     sock=sock,
                     ssl=ssl.create_default_context() if secure else None,
@@ -82,7 +83,7 @@ class _Dialed(httpx.AsyncBaseTransport):
             raise httpx.ConnectTimeout(str(e), request=request) from e
         except OSError as e:
             raise httpx.ConnectError(str(e), request=request) from e
-        answer = _Answer(request, reader, writer, limits.get("read"))
+        answer = _Answer(request, reader, writer, limits)
         try:
             return await answer.head()
         except BaseException:
@@ -98,12 +99,12 @@ class _Answer(httpx.AsyncByteStream):
         request: httpx.Request,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
-        patience: float | None,
+        limits: dict[str, float | None],
     ) -> None:
         self._request = request
         self._reader = reader
         self._writer = writer
-        self._patience = patience
+        self._limits = limits
         self._conn = h11.Connection(our_role=h11.CLIENT)
 
     async def head(self) -> httpx.Response:
@@ -116,9 +117,11 @@ class _Answer(httpx.AsyncByteStream):
             self._writer.write(self._conn.send(asked) or b"")
             async for chunk in request.stream:
                 self._writer.write(self._conn.send(h11.Data(data=chunk)) or b"")
-                await self._writer.drain()
+                await self._sent()
             self._writer.write(self._conn.send(h11.EndOfMessage()) or b"")
-            await self._writer.drain()
+            await self._sent()
+        except TimeoutError as e:
+            raise httpx.WriteTimeout(str(e), request=request) from e
         except OSError as e:
             raise httpx.WriteError(str(e), request=request) from e
         while not isinstance(event := await self._event(), h11.Response):
@@ -126,10 +129,14 @@ class _Answer(httpx.AsyncByteStream):
                 raise httpx.RemoteProtocolError("closed without an answer", request=request)
         return httpx.Response(event.status_code, headers=event.headers.raw_items(), stream=self)
 
+    async def _sent(self) -> None:
+        async with asyncio.timeout(self._limits.get("write")):
+            await self._writer.drain()
+
     async def _event(self) -> object:
         try:
             while (event := self._conn.next_event()) is h11.NEED_DATA:
-                async with asyncio.timeout(self._patience):
+                async with asyncio.timeout(self._limits.get("read")):
                     self._conn.receive_data(await self._reader.read(_CHUNK))
         except h11.RemoteProtocolError as e:
             raise httpx.RemoteProtocolError(str(e), request=self._request) from e

@@ -45,7 +45,7 @@ import asyncio, sys, httpx
 from fastatp.pq_tunnel import pq_tunnel_transport
 async def ask(url, how):
     transport = pq_tunnel_transport() if how == "sealed" else None
-    async with httpx.AsyncClient(transport=transport, timeout=10) as http:
+    async with httpx.AsyncClient(transport=transport, timeout=10, trust_env=False) as http:
         print((await http.get(url)).status_code)
 asyncio.run(ask(*sys.argv[1:]))
 """

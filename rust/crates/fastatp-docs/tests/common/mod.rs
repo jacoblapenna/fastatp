@@ -75,7 +75,7 @@ impl Local {
 
     fn request(&self, path: &str) -> Request {
         match self.from {
-            Some(from) => Request::get(path).with_remote(from).with_pq_tunnel(true),
+            Some(from) => Request::get(path).with_remote(from),
             None => Request::get(path),
         }
     }

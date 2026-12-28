@@ -1198,6 +1198,9 @@ mod websocket {
             let status = answer.status().as_u16();
             // what was read before the body ended, broke off or ran long
             let mut said = Vec::new();
+            if answer.status().is_success() {
+                return Ok((status, said)); // taken: nothing it adds is waited for
+            }
             let mut body = answer.into_body();
             while let Some(Ok(frame)) = body.frame().await {
                 if let Ok(chunk) = frame.into_data() {

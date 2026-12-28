@@ -510,15 +510,16 @@ you read with `httpx` or `websockets` yourself, `fastatp.pq_tunnel` has
 `pq_tunnel_transport()` for the one and `pq_tunnel_connect()` for the other.
 
 Both ends need it, and neither falls back. A reader who is let in and comes
-without it is refused and told so, and a reader who uses it with a host that
+through the tunnel without it is refused and told so (a browser reads over its
+host's own HTTPS, outside the tunnel, and is not asked for it), and a reader who uses it with a host that
 does not speak it gets an error. A Python peer and a Rust peer read each
 other this way, in `fastatp::tunnel` and over the system's WireGuard.
 
 To turn it off for one repo, host it with `public=False, pq_tunnel=False` in
 Python or `Hosting::gated().pq_tunnel(false)` in Rust. A public repo never
 asks for it. A reader at a derived address still uses it unless its source
-says `pq_tunnel=False`, or `.pq_tunnel(false)` in Rust; a FastATP host takes
-either.
+says `pq_tunnel=False`, or `.pq_tunnel(false)` in Rust. For a repo with it
+turned off, a FastATP host takes a reader either way.
 
 With another WireGuard library, or in Python, you supply the three yourself:
 

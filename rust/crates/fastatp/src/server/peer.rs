@@ -214,7 +214,7 @@ impl Hosting {
 
     /// Whether a gated repo is served only to a reader on the post-quantum
     /// tunnel: TLS 1.3 with ML-KEM, inside WireGuard (ADR 0018). It is
-    /// unless this says `false`. WireGuard's own key exchange is one a
+    /// required unless this says `false`. WireGuard's own key exchange is one a
     /// quantum computer breaks, so without it, traffic recorded today can
     /// be read by whoever has one later.
     ///
