@@ -782,7 +782,8 @@ through the commit's tree proves the record is in it. The reader can keep
 the record with that proof and show it to anyone, who can check it against
 the identity's published keys without ever being admitted to the repo. If the
 identity has since replaced its key, they need the DID document the proof was
-checked under, so keep that with it ([what to keep](KEEPING-PROOFS.md)).
+checked under, and its continuity chain to show the document was the
+identity's, so keep both with it ([what to keep](KEEPING-PROOFS.md)).
 Gating decides who gets the record from you; it does not bind what they
 do with it afterwards.
 

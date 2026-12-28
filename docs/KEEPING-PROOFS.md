@@ -87,6 +87,11 @@ async fn keep(
 }
 ```
 
+`keep` is where the document is judged: give it your peer's own resolver. The
+default one checks the author's continuity chain and refuses an author with
+none. `check` asks no one, so it takes the saved document as it is and looks at
+no chain. Trust it as far as you trust the place you kept it.
+
 You can't count on getting the old document later, so save it now, not when
 you need it. What you need depends on the author's DID:
 
@@ -95,7 +100,10 @@ you need it. What you need depends on the author's DID:
 | `did:key` | The proof alone. The name is the key, and it can't be replaced | Yes |
 | `did:web` with a continuity chain, as FastATP makes them | The proof, the document and the chain | Yes, when the DID ends in its hash: the chain holds every document that identity has had, each new one signed for. For a plain domain name, only while the domain still names that chain |
 | Any other `did:web` | The proof and the document | Only on your word. Nothing shows that the domain ever served that document |
-| `did:plc` | The proof and the document | Yes, while its directory can be asked: it keeps each identity's history |
+| `did:plc` | The proof and the document | Yes, while its directory can be asked. The directory's signed history of the identity shows it, not the document you saved |
+
+A default peer reads only the first two. The others are refused unless you
+[choose otherwise](TOPOLOGIES.md#strict-by-default-which-identities-a-peer-talks-to).
 
 ## What a check under a saved document says
 

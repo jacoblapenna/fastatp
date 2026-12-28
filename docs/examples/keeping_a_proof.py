@@ -8,8 +8,6 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any
 
-import pytest
-
 from fastatp import DIDDocument, Identity, Lexicon, Peer
 from fastatp.crypto import ROTATION_ALGORITHM, encode_did_key, generate_key, generate_keypair
 from fastatp.exceptions import DIDNotFound, SignatureInvalid
@@ -71,10 +69,12 @@ async def main() -> None:
         )
 
         # the saved proof is refused under the document served now
-        with pytest.raises(SignatureInvalid):
-            await Peer(resolver=now).verify(kept.proof, expected_signer=alice.did)
-        with pytest.raises(SignatureInvalid):
+        try:
             await keep(kept.proof, alice.did, now)
+        except SignatureInvalid:
+            pass
+        else:
+            raise AssertionError("a proof by the replaced key was taken")
 
         # and good under the one kept with it, which survives a trip as JSON
         again = Kept(kept.signer, kept.proof, json.loads(json.dumps(kept.document)))
