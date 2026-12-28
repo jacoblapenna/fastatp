@@ -85,7 +85,8 @@ fn main() -> ExitCode {
         _ => Err(
             "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
                   verify-resolved|verify-chain|any-did-key|sign-any|verify-any|authz|lexicon|peer|\
-                  serve-did|document|resolve|serve-peer|follow|app|channel> ..."
+                  serve-did|document|resolve|serve-peer|follow|old-exchange|\
+                  app|channel> ..."
                 .into(),
         ),
     };

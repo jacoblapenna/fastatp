@@ -602,10 +602,15 @@ pub fn old_exchange(args: &[String]) -> Result<(), String> {
         return Err("old-exchange <port> <x25519|both>".into());
     };
     let port: u16 = port.parse().map_err(|_| "port must be a number")?;
-    let mut kx_groups = vec![aws_lc_rs::kx_group::X25519];
-    if group == "both" {
-        kx_groups.push(aws_lc_rs::kx_group::X25519MLKEM768);
-    }
+    let (old, new) = (
+        aws_lc_rs::kx_group::X25519,
+        aws_lc_rs::kx_group::X25519MLKEM768,
+    );
+    let kx_groups = match group.as_str() {
+        "x25519" => vec![old],
+        "both" => vec![old, new],
+        _ => return Err("old-exchange <port> <x25519|both>".into()),
+    };
     let provider = rustls::crypto::CryptoProvider {
         kx_groups,
         ..aws_lc_rs::default_provider()

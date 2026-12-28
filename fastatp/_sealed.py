@@ -32,7 +32,11 @@ async def dial(host: str, port: int) -> socket.socket:
     found = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     failed: OSError = OSError(f"{host} has no address")
     for family, kind, proto, _name, address in found:
-        sock = socket.socket(family, kind, proto)
+        try:
+            sock = socket.socket(family, kind, proto)
+        except OSError as e:  # a family this machine does not have
+            failed = e
+            continue
         try:
             sock.setblocking(False)
             await loop.sock_connect(sock, address)

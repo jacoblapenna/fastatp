@@ -346,7 +346,8 @@ class WebSocketFrameSource(FrameSource):
     is an error, and is never read some weaker way. It is for an address
     inside the tunnel only: it keeps what is said from a quantum computer
     built later, and does not say who is at the other end, which WireGuard
-    does.
+    does. The address is a ``ws://`` one: a ``wss://`` one raises
+    ``ValueError``.
 
     With ``keep_trying`` a producer that is not there yet is waited for: a
     first connection that fails is logged and tried again as a lost one is,
@@ -378,6 +379,11 @@ class WebSocketFrameSource(FrameSource):
         keep_trying: bool = False,
         pq_tunnel: bool = False,
     ) -> None:
+        if pq_tunnel and urlsplit(url).scheme.lower() == "wss":
+            raise ValueError(
+                f"{url}: the post-quantum tunnel is TLS already, inside WireGuard: "
+                "read it at a ws:// address"
+            )
         self.url = url
         self.pq_tunnel = pq_tunnel
         self.keep_trying = keep_trying

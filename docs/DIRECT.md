@@ -490,9 +490,10 @@ let source = WebSocketSource::at(&address, &room_did)
 bob.follow(&room_did, source).await.unwrap();
 ```
 
-For the server's own repo it is `PeerServer.create(peer, public=False,
-pq_tunnel=True)` in Python and `.gated().pq_tunnel(true)` on the builder in
-Rust. With a `fastatp::tunnel` of your own, the source takes
+It changes nothing else about a private repo: the room still needs a grant for
+bob, and the server still needs its doorman, as above. For the server's own
+repo, add `pq_tunnel=True` beside `public=False` in Python, and
+`.pq_tunnel(true)` after `.gated()` in Rust. With a `fastatp::tunnel` of your own, the source takes
 `.connector(tunnel.connector())` too.
 
 One port takes such readers and all the others: `server.run()` and

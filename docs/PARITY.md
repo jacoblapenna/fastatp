@@ -346,7 +346,7 @@ Python to Rust.
 | `PeerServer.register(backfill_window=)` | `server::Hosting::backfill_window` |  |
 | `PeerServer.register(ttl=)` | `server::Hosting::ttl` |  |
 | `PeerServer.register(expires_at=)` | `server::Hosting::expires_at` |  |
-| `PeerServer.register(pq_tunnel=)` | `server::Hosting::pq_tunnel` | A uvicorn you run yourself needs `fastatp.server.pq_tunnel.pq_tunnel_http`; Rust's `Serving` has it built in. |
+| `PeerServer.register(pq_tunnel=)` | `server::Hosting::pq_tunnel` | A uvicorn you run yourself needs `fastatp.server.pq_tunnel.pq_tunnel_http`; Rust's `server::Serving` (with the `axum` feature) has it built in. |
 | `PeerServer.repo` | `server::RepoHandle::repo` | On the handle of the server's own repo, `PeerServer::primary()`. |
 | `PeerServer.run` | `server::PeerServer::serve` | With the `axum` feature in Rust. Serves until it stops, on the application's runtime: the crate starts none. `router()` is the axum router for an application that serves it on its own stack. |
 | `PeerServer.run(host=)` | `server::PeerServer::serve` | Host and port are one address, `"127.0.0.1:8001"`. |

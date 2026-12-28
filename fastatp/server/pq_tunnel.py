@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping
-from typing import Any, ClassVar, cast
+from typing import Any, cast
 
 from fastatp import _core
 
@@ -53,27 +53,38 @@ def pq_tunnel_http(http: Any = "auto") -> type[asyncio.Protocol]:
     the ``http`` you would have given uvicorn. The key is made here and kept
     nowhere.
     """
-    if isinstance(http, str):
-        from uvicorn.config import HTTP_PROTOCOLS
-        from uvicorn.importer import import_from_string
+    return cast("type[asyncio.Protocol]", _Front(http))
 
-        http = import_from_string(HTTP_PROTOCOLS.get(http, http))
 
-    class Sealing(_Sealing):
-        speaks = staticmethod(http)
-        host = _core.PqTunnelHost()
+class _Front:
+    """Makes the protocol of each connection. An object and not a class
+    made here, because uvicorn pickles its config for the processes that
+    ``reload`` and ``workers`` start; each of those makes a key of its own."""
 
-    return Sealing
+    def __init__(self, http: Any) -> None:
+        self._http = http
+        self._host = _core.PqTunnelHost()
+        self._speaks = http
+        if isinstance(http, str):
+            from uvicorn.config import HTTP_PROTOCOLS
+            from uvicorn.importer import import_from_string
+
+            self._speaks = import_from_string(HTTP_PROTOCOLS.get(http, http))
+
+    def __reduce__(self) -> tuple[type[_Front], tuple[Any]]:
+        return _Front, (self._http,)
+
+    def __call__(self, **made_with: Any) -> _Sealing:
+        return _Sealing(self._speaks, self._host, made_with)
 
 
 class _Sealing(asyncio.Protocol):
     """A connection that becomes TLS if its first byte says so, in front of
     uvicorn's own protocol, which is made once that is known."""
 
-    speaks: ClassVar[Any]
-    host: ClassVar[_core.PqTunnelHost]
-
-    def __init__(self, **made_with: Any) -> None:
+    def __init__(self, speaks: Any, host: _core.PqTunnelHost, made_with: dict[str, Any]) -> None:
+        self.speaks = speaks
+        self.host = host
         self._made_with = made_with
         # uvicorn closes what is in here when it stops, and waits for it
         self._open: set[Any] = made_with["server_state"].connections

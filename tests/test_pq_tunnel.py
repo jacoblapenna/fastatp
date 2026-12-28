@@ -5,6 +5,7 @@ handshake and its key exchange are tested in the core."""
 
 import asyncio
 import contextlib
+import pickle
 import socket
 from types import SimpleNamespace
 
@@ -54,6 +55,9 @@ async def _serving(server, port: int | None = None, **config):
     uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error", **config))
     task = asyncio.create_task(uv.serve(sockets=held(port)))
     while not uv.started:
+        if task.done():
+            task.result()
+            raise AssertionError("the server stopped before it started")
         await asyncio.sleep(0.01)
     try:
         yield port
@@ -337,3 +341,17 @@ async def test_a_transport_need_not_be_asyncios_own():
     (left,) = state.connections
     left.shutdown()
     assert waiting.closed and not asked.closed
+
+
+async def test_it_survives_the_pickling_uvicorn_does_to_start_a_process():
+    server = await _server()
+    await _admit(server)
+    config = uvicorn.Config("tests:app", http=pq_tunnel_http())
+    copied = pickle.loads(pickle.dumps(config)).http
+    async with _serving(server, http=copied) as port:
+        assert isinstance(await _get(server, port, sealed=True), bytes)
+
+
+def test_it_is_not_read_at_a_wss_address():
+    with pytest.raises(ValueError, match="ws:// address"):
+        WebSocketFrameSource("wss://host.example/xrpc/x", pq_tunnel=True)

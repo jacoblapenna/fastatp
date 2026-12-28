@@ -383,6 +383,15 @@ async fn a_host_that_does_not_speak_it_is_an_error_that_says_so() {
         error.contains("does not speak the post-quantum tunnel"),
         "{error}"
     );
+
+    // TLS of the web's kind inside it is refused before anything is sent
+    let at = "wss://host.example/xrpc/com.atproto.sync.subscribeRepos";
+    let mut source = WebSocketSource::new(at).pq_tunnel(true);
+    let error = source.open().await.unwrap_err().to_string();
+    assert!(error.contains("ws:// address"), "{error}");
+    let error = source.checkpoint("did:web:old.example").await;
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("ws:// address"), "{error}");
 }
 
 /// Being on the interface is not being let into the repo.
