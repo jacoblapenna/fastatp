@@ -118,7 +118,9 @@ path:
   Verification must reject high-S signatures.
 - Public keys in DID docs: Multikey / `did:key` multibase (base58btc, `z`
   prefix) with the correct multicodec prefix per curve (compressed point).
-- Never hand-roll primitives and never add a new primitive dependency:
+- Never hand-roll primitives and never add a new primitive dependency
+  (the one exception is WireGuard's own, inside the optional `tunnel`
+  feature: ADR 0017):
   RustCrypto in the Rust core, `cryptography` in Python. Signing and
   verification are moving into the Rust core (ADR 0005); a module that has
   not been swapped yet still uses `cryptography`. Either way, keys at the

@@ -87,6 +87,16 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- Rust: `fastatp::tunnel`, a WireGuard tunnel inside the program, with the new
+  `tunnel` feature (off by default). A private peer needs no admin rights, no
+  network interface and no route, and several peers on one machine each have
+  their own. `Tunnel` is the app's WireGuard interface, a source's connector
+  and a listener for `Serving::on`; `TunnelKey::kept_in(path)` makes its key
+  once and keeps it for its owner alone. The other end can be the system's
+  WireGuard (ADR 0017).
+- The minimum supported Rust version is 1.95, up from 1.89, for the crates
+  and for building the Python package from source. The published wheels are
+  unchanged.
 - Rust: `Serving::on` takes any `axum::serve::Listener` whose addresses are
   socket addresses, where it took only tokio's `TcpListener`. An app that
   keeps its tunnel inside itself serves on it directly, and the doorman sees

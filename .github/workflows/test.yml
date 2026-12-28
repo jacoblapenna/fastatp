@@ -294,17 +294,22 @@ jobs:
       - run: cargo test --locked --workspace
       - name: The crate's example runs end to end, two peers on real sockets
         run: timeout 120 cargo run --locked -p fastatp --example two_peers
-      # the workspace build has every feature of `fastatp` on, which is
+      # the workspace build has every default feature of `fastatp` on, which is
       # also what `cargo add fastatp` gives, so its other shapes are built
       # here: no feature at all, and each one alone
       - name: The fastatp crate with no feature, and with each alone
         run: |
           cargo clippy --locked -p fastatp --all-targets --no-default-features -- -D warnings
           cargo test --locked -p fastatp --no-default-features
-          for feature in sqlite http axum derive; do
+          for feature in sqlite http axum derive tunnel; do
             cargo clippy --locked -p fastatp --all-targets --no-default-features --features "$feature" -- -D warnings
             cargo test --locked -p fastatp --no-default-features --features "$feature"
           done
+      - name: The tunnel inside the program, between two peers
+        run: |
+          cargo clippy --locked -p fastatp --all-targets --all-features -- -D warnings
+          cargo test --locked -p fastatp --all-features --test tunnel
+          cargo test --locked -p fastatp --all-features --doc tunnel
       - name: Core builds for wasm32 without OS entropy or clock
         run: cargo build --locked -p fastatp-core --no-default-features --target wasm32-unknown-unknown
       - name: Browser bindings build for wasm32
@@ -467,6 +472,12 @@ jobs:
           --junitxml="$RUNNER_TEMP/junit/wireguard-rootless.xml"
           tests/test_wireguard_rootless_netns.py
           tests/test_wireguard_channel_netns.py
+      - name: The tunnel inside the program talks to the kernel's WireGuard
+        working-directory: rust
+        run: |
+          cargo test --locked -p fastatp --all-features --test tunnel --no-run
+          unshare --user --net --map-root-user \
+            cargo test --locked --offline -p fastatp --all-features --test tunnel -- --ignored
       - name: Root WireGuard enforcement (root netns, real Noise handshake)
         # passwordless sudo on the runner; the test skips without root, so the
         # check above it (sudo -n) makes a missing privilege fail, not skip.

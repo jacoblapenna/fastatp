@@ -113,6 +113,8 @@ mod shelve;
 mod signer;
 pub mod source;
 pub mod storage;
+#[cfg(feature = "tunnel")]
+pub mod tunnel;
 
 pub use signer::BoxFuture;
 
