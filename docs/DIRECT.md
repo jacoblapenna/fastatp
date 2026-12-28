@@ -423,7 +423,9 @@ FastATP meets a tunnel inside your app in three places, and you supply each:
    checked it against the caller's key, and never from anything the caller
    wrote. In Rust, write an `axum::serve::Listener` for your tunnel and give
    it to `Serving::on(listener, app.router())`: the address it returns
-   with each connection is the one the doorman sees.
+   with each connection is the one the doorman sees. Build the server with
+   `.tunnel_callers()`, or the doorman looks at no address and lets nobody
+   into a private repo.
 
 This part of the page is a map and not a recipe. The three places to plug
 into are there and tested, but not on a phone: we know of no phone app built
