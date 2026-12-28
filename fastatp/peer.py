@@ -155,6 +155,11 @@ class Peer:
         A proof normally witnesses exactly one record; pass ``path``
         (``collection/rkey``) to select one from a multi-record slice.
 
+        The check is against the DID document as the resolver gives it now.
+        After the signer replaces its key, a proof saved earlier is refused
+        under its new document. To check it later, save the document with the
+        proof and give a resolver that returns it (docs/KEEPING-PROOFS.md).
+
         Raises ``VerificationError`` subclasses (SignatureInvalid,
         SignerMismatch, NotAuthorized, UnknownLexicon) for anything wrong
         with the proof or the resolved document. Resolution failures

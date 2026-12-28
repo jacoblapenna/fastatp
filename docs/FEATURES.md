@@ -29,7 +29,8 @@ present-state repository; a record travels as a *proof slice* (signed commit +
 Merkle path + record) that anyone can verify with nothing but a DID resolver,
 over a firehose, HTTP, MQTT, or a serial line. Offline, the reader needs the
 signer's DID document already in hand, and a strict reader its continuity
-chain too.
+chain too. Save that document with the proof: once the signer replaces its key,
+the one it serves no longer matches ([what to keep](KEEPING-PROOFS.md)).
 
 ## Install
 

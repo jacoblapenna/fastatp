@@ -1243,6 +1243,7 @@ GUIDES = (
     "/docs/building/",
     "/docs/sharing/",
     "/docs/direct/",
+    "/docs/keeping-proofs/",
     "/docs/comparison/",
 )
 
