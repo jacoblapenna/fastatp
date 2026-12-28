@@ -72,9 +72,11 @@ sudo ip -6 route add "$theirs/128" dev wg1
 ```
 
 Both interfaces cover the same range of addresses, so without the route Linux
-sends everything out of the first, and the second app reaches nobody. A tunnel
-kept inside each app, described under [Phones](#phones), has no such problem:
-it adds nothing to the system's interfaces or routes.
+sends everything out of the first, and the second app reaches nobody. An
+address has one such route, so this does not serve somebody both apps talk to;
+that takes routing by source address (`ip rule`). A tunnel kept inside each
+app, described under [Phones](#phones), has neither problem: it adds nothing
+to the system's interfaces or routes.
 
 After that the code does the rest. The interface lists no peers yet; saying
 yes is what adds them. The first half is the app, which is a peer too, and the
