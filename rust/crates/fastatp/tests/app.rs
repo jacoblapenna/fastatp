@@ -2362,6 +2362,38 @@ async fn a_writer_speaks_for_a_did_through_the_delegations_the_app_holds_now() {
 
 // the phone serves its repo on a real socket, through the axum router
 #[cfg(feature = "axum")]
+/// One device is let in while another's follow is just beginning. Neither
+/// is taken for one that has moved.
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_added_one_upon_another_are_all_followed() {
+    use fastatp::authz::{Delegation, DELEGATION_COLLECTION};
+
+    let mut devices = Vec::new();
+    for _ in 0..8 {
+        let device = app().await;
+        let serving = device.start("127.0.0.1:0").await.unwrap();
+        devices.push((device, serving));
+    }
+    for round in 0..10 {
+        let hub = app().await;
+        hub.follow_delegates().await.unwrap();
+        for (n, (device, serving)) in devices.iter().enumerate() {
+            let vouch = Delegation::new(hub.did(), device.did()).served_at(serving.url());
+            hub.emit(DELEGATION_COLLECTION, &format!("d{n}"), vouch.to_value())
+                .await
+                .unwrap();
+        }
+        let all = async {
+            while hub.following().len() < devices.len() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let followed = tokio::time::timeout(Duration::from_secs(5), all).await;
+        assert!(followed.is_ok(), "round {round}: {:?}", hub.following());
+        hub.close().await;
+    }
+}
+
 #[tokio::test]
 async fn a_device_is_followed_while_it_is_delegated() {
     use fastatp::authz::{Delegation, DELEGATION_COLLECTION};

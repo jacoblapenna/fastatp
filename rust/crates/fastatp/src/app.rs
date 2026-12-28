@@ -2185,7 +2185,7 @@ impl PeerApp {
         producer_did: &str,
         source: impl FrameSource + 'static,
     ) -> Result<(), AppError> {
-        self.follow_from(producer_did, Box::new(source), None, None, false)
+        self.follow_from(producer_did, Box::new(source), None, None, None)
             .await
     }
 
@@ -2211,14 +2211,8 @@ impl PeerApp {
         source: impl FrameSource + 'static,
         newer_than: &FollowStatus,
     ) -> Result<(), AppError> {
-        self.follow_from(
-            producer_did,
-            Box::new(source),
-            Some(newer_than),
-            None,
-            false,
-        )
-        .await
+        self.follow_from(producer_did, Box::new(source), Some(newer_than), None, None)
+            .await
     }
 
     /// Follow `producer_did` from a copy of its repo saved earlier, as
@@ -2264,7 +2258,7 @@ impl PeerApp {
             Box::new(source),
             Some(at),
             Some((car, at)),
-            false,
+            None,
         )
         .await
     }
@@ -2430,7 +2424,7 @@ impl PeerApp {
         mut source: Box<dyn FrameSource>,
         newer_than: Option<&FollowStatus>,
         saved: Option<(&[u8], &FollowStatus)>,
-        delegated: bool,
+        delegated: Option<Option<&String>>,
     ) -> Result<(), AppError> {
         {
             let followed = lock(&self.inner.followed);
@@ -2513,8 +2507,13 @@ impl PeerApp {
                 let worker =
                     tokio::spawn(work(Arc::downgrade(&self.inner), waiting)).abort_handle();
                 let ingest = tokio::spawn(following.run());
-                if delegated {
-                    followed.delegated.insert(producer_did.to_owned(), None);
+                // with where its delegation says it is, in the same step:
+                // one without would look like a device that has moved
+                if let Some(served_at) = delegated {
+                    let served_at = served_at.cloned();
+                    followed
+                        .delegated
+                        .insert(producer_did.to_owned(), served_at);
                 }
                 followed.live.insert(
                     producer_did.to_owned(),
@@ -2773,16 +2772,9 @@ impl PeerApp {
             url
         };
         let source = Box::new(WebSocketSource::new(url));
-        match self.follow_from(device, source, None, None, true).await {
-            Ok(()) => {
-                // remembered only where this try's follow was claimed
-                let mut followed = lock(&self.inner.followed);
-                if let Some(at) = followed.delegated.get_mut(device) {
-                    *at = served_at.cloned();
-                }
-                Ok(())
-            }
-            Err(AppError::Closed) => Ok(()),
+        let following = self.follow_from(device, source, None, None, Some(served_at));
+        match following.await {
+            Ok(()) | Err(AppError::Closed) => Ok(()),
             Err(error) => Err(error.to_string()),
         }
     }
