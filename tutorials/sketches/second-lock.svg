@@ -1,0 +1,21 @@
+<!-- two locks, one inside the other: WireGuard says who is calling, the post-quantum tunnel keeps what is said from a later computer -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" role="img" aria-label="two locks, one inside the other: WireGuard outside, which says who is calling; the post-quantum tunnel inside, which keeps the note from a later computer">
+  <!-- theme:start (written by brand/make.py from tokens.css; do not edit) -->
+  <style>
+    :root { --fb-sealed: #0b6f66; --fb-surface-raised: #eceef0; --fb-terminal-bg: #f0f1f3; --fb-text: #15181b; --fb-text-muted: #58616b; --fb-verified: #256f1c; }
+    @media (prefers-color-scheme: dark) { :root { --fb-sealed: #5fd4c4; --fb-surface-raised: #20242a; --fb-terminal-bg: #0a0c0e; --fb-text: #eceef0; --fb-text-muted: #939ba5; --fb-verified: #8fd16a; } }
+  </style>
+  <rect x="0" y="0" width="320" height="200" rx="8" fill="var(--color-terminal-bg, var(--fb-terminal-bg, #f0f1f3))" />
+  <!-- theme:end -->
+  <text x="160" y="20" text-anchor="middle" font-size="10" font-family="system-ui, sans-serif" fill="var(--color-text-muted, var(--fb-text-muted, #58616b))">what somebody on the network can save today</text>
+  <rect x="14" y="30" width="292" height="128" rx="10" fill="none" stroke="var(--color-text-muted, var(--fb-text-muted, #58616b))" stroke-width="2" />
+  <text x="160" y="47" text-anchor="middle" font-size="11" font-family="system-ui, sans-serif" fill="var(--color-text, var(--fb-text, #15181b))">first lock: WireGuard</text>
+  <text x="160" y="60" text-anchor="middle" font-size="9" font-family="system-ui, sans-serif" fill="var(--color-text-muted, var(--fb-text-muted, #58616b))">says who is calling</text>
+  <rect x="40" y="68" width="240" height="80" rx="8" fill="var(--color-surface-raised, var(--fb-surface-raised, #eceef0))" stroke="var(--color-sealed, var(--fb-sealed, #0b6f66))" stroke-width="3" />
+  <text x="160" y="85" text-anchor="middle" font-size="11" font-family="system-ui, sans-serif" fill="var(--color-sealed, var(--fb-sealed, #0b6f66))">second lock: post-quantum tunnel</text>
+  <text x="160" y="98" text-anchor="middle" font-size="9" font-family="system-ui, sans-serif" fill="var(--color-text-muted, var(--fb-text-muted, #58616b))">keeps it from being read, now or later</text>
+  <rect x="84" y="106" width="152" height="32" rx="6" fill="var(--color-terminal-bg, var(--fb-terminal-bg, #f0f1f3))" stroke="var(--color-verified, var(--fb-verified, #256f1c))" stroke-width="2" />
+  <text x="160" y="126" text-anchor="middle" font-size="11" font-family="ui-monospace, Menlo, Consolas, monospace" fill="var(--color-text, var(--fb-text, #15181b))">alice's note</text>
+  <text x="160" y="176" text-anchor="middle" font-size="9" font-family="system-ui, sans-serif" fill="var(--color-text-muted, var(--fb-text-muted, #58616b))">a later quantum computer may open the first lock,</text>
+  <text x="160" y="189" text-anchor="middle" font-size="9" font-family="system-ui, sans-serif" fill="var(--color-text-muted, var(--fb-text-muted, #58616b))">and finds the second one still shut</text>
+</svg>

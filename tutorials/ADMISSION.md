@@ -270,18 +270,53 @@ matters in a moment.<!-- @demo /terminal -->
 
 <!-- @demo point bob.terminal -->
 
-Now ask alice's peer what repos it hosts: bob through the tunnel, bob over
-the LAN, then eve over the LAN:
+The tunnel's lock is a good one today. But somebody on the network could
+save every locked packet now, keep them, and wait for a computer that can
+open them.
+
+<!-- @demo point wire -->
+
+<!-- @demo ask Alice's note may still matter in twenty years. What could alice do today about the packets somebody is saving today? -->
+
+> 🔑 **Key concept: a second lock, for later.** Alice puts a second lock
+> inside the first, one that a quantum computer is not expected to open.
+> FastATP calls it the **post-quantum tunnel**. A private repo is read over
+> it unless its owner says otherwise. WireGuard's lock says who is calling,
+> and it is the one a large enough quantum computer could open. The second
+> lock says nothing about who is calling; it only keeps what was said from
+> being read, now or later. It is ordinary TLS 1.3, the lock web browsers
+> use, with a newer way to agree on a key.
+
+![two locks, one inside the other: WireGuard outside, which says who is calling; the post-quantum tunnel inside, which keeps the note from a later computer](sketches/second-lock.svg)
+
+`follow.py` used both locks and said nothing about it. To see the second
+one, bob asks for the private repo with plain `curl`, which goes through
+WireGuard and no further:
 
 ```bash
-./lab.sh bob curl -s "[$AT]/xrpc/com.atproto.sync.listRepos"      # bob, through the tunnel: two repos
-./lab.sh bob curl -s alice.lan/xrpc/com.atproto.sync.listRepos     # bob, over the LAN: one repo
+./lab.sh bob curl -s "[$AT]/xrpc/com.atproto.sync.getRepo?did=$CH"
+```
+
+```json
+{"error":"PostQuantumRequired","message":"the repo 'did:key:zQ3shrSrkz...' is served over the post-quantum tunnel only: read it with pq_tunnel, on FastATP 0.6 or later"}
+```
+
+Alice's peer says what is missing, and it says so only because bob is let
+in. A stranger still hears there is no such repo.
+
+<!-- @demo point bob.terminal -->
+
+Now bob and eve ask alice's peer what repos it hosts, over the LAN:
+
+```bash
+./lab.sh bob curl -s alice.lan/xrpc/com.atproto.sync.listRepos     # bob: one repo
 ./lab.sh eve curl -s alice.lan/xrpc/com.atproto.sync.listRepos     # eve: one repo
 ```
 
-Two repos through the tunnel, and one over the LAN. Bob over the LAN is
-nobody, same as eve. The private repo isn't hidden from eve in particular,
-but from everyone who doesn't arrive through a tunnel alice let in.
+One repo each, the public one, though bob is reading the other through the
+tunnel right now. Bob over the LAN is nobody, same as eve. The private repo
+isn't hidden from eve in particular, but from everyone who doesn't arrive
+through a tunnel alice let in.
 
 <!-- @demo point bob.terminal eve.terminal -->
 
@@ -318,9 +353,9 @@ discards it before any of alice's code runs.
 
 ### Alice evicts bob
 
-Bob's follow from earlier is still running in its terminal. <!-- @demo terminal -->In another:<!-- @demo /terminal -->
+<!-- @demo terminal -->Bob's follow from earlier is still running in its terminal. In another:<!-- @demo /terminal -->
 
-<!-- @demo ask Alice evicts bob, then writes one more private note. Bob's connection is still open. Will bob's follow print the note? -->
+<!-- @demo ask Bob's follow from earlier is still running. Alice evicts bob, then writes one more private note. Will bob's follow print the note? -->
 <!-- @demo code peer.py "async def evict(" -->
 ```bash
 ./lab.sh alice curl -s -X POST localhost/evict -H 'content-type: application/json' -d '{"did":"did:web:bob.lan"}'

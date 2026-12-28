@@ -31,6 +31,7 @@ from fastatp.crypto import encode_did_key, generate_keypair
 from fastatp.exceptions import FirehoseErrorFrame
 from fastatp.lex.types import AtUri, Blob, Cid, Datetime, Did, MaxGraphemes, MaxLength
 from fastatp.repo.blobs import MemoryBlobStore
+from fastatp.server.pq_tunnel import pq_tunnel_http
 from fastatp.tid import generate_tid
 
 # Who is who, agreed out of band like a phone number: each party's DID, and
@@ -645,6 +646,8 @@ async def serve(peer, decide: Decide, what: str, routes=()) -> None:
         flush=True,
     )
     print(f"[{peer.domain}] {what}", flush=True)
-    await uvicorn.Server(uvicorn.Config(app, port=80, log_level="warning")).serve(sockets=sockets)
+    # pq_tunnel_http() lets uvicorn speak the second lock private repos are read over
+    config = uvicorn.Config(app, port=80, http=pq_tunnel_http(), log_level="warning")
+    await uvicorn.Server(config).serve(sockets=sockets)
     for task in tasks:
         task.cancel()

@@ -143,6 +143,7 @@ from dids import resolver
 from fastatp import RepoMirror
 from fastatp.exceptions import FirehoseErrorFrame, UnknownLexicon
 from fastatp.lexicon import parse_record
+from fastatp.pq_tunnel import pq_tunnel_connect, pq_tunnel_transport
 from fastatp.repo.sync import decode_frame
 
 args = argparse.ArgumentParser()
@@ -151,7 +152,8 @@ args.add_argument("host")
 opts = args.parse_args()
 
 # A tunnel address is IPv6, and an IPv6 literal goes in brackets in a URL.
-HOST = f"[{opts.host}]" if ":" in opts.host else opts.host
+IN_TUNNEL = ":" in opts.host
+HOST = f"[{opts.host}]" if IN_TUNNEL else opts.host
 BASE = f"{HOST}/xrpc/com.atproto.sync"
 
 
@@ -176,7 +178,10 @@ async def checkpoint(mirror: RepoMirror) -> int:
     """getRepo: the whole current repo as one CAR, verified, adopted as our state."""
     # One request fetches a CAR file: every block the signed commit can reach
     # and nothing else. After this we hold the entire repo, not a feed of it.
-    async with httpx.AsyncClient(timeout=5) as client:
+    # Inside the WireGuard tunnel a private repo is read over a second lock, one a
+    # quantum computer is not expected to open: FastATP's post-quantum tunnel.
+    second_lock = pq_tunnel_transport() if IN_TUNNEL else None
+    async with httpx.AsyncClient(timeout=5, transport=second_lock) as client:
         try:
             resp = await client.get(f"http://{BASE}.getRepo", params={"did": opts.did})
         except httpx.TransportError as e:
@@ -228,7 +233,9 @@ async def main() -> None:
         # means "start after seq N": the server replays what we missed, then stays live.
         url = f"ws://{BASE}.subscribeRepos?did={DID_PARAM}&cursor={cursor}"
         try:
-            async with websockets.connect(url) as ws:
+            # the same second lock for the stream; None lets websockets connect by itself
+            inside = await pq_tunnel_connect(opts.host, 80) if IN_TUNNEL else None
+            async with websockets.connect(url, sock=inside) as ws:
                 print(f"tailing {opts.did} after seq {cursor}, via {opts.host}")
                 async for frame in ws:
                     try:

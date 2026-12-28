@@ -29,6 +29,7 @@ from fastatp.authz.capability import Capability, live_capabilities
 from fastatp.authz.wireguard import overlay_address, parse_wireguard_service
 from fastatp.crypto import encode_did_key, generate_keypair, private_key_bytes
 from fastatp.did.document import build_did_document
+from fastatp.server.pq_tunnel import pq_tunnel_http
 from fastatp.tid import generate_tid
 
 print = partial(print, flush=True)
@@ -348,7 +349,10 @@ async def main() -> None:
     # the source address from the doorman.
     print(f"[{domain}] serving on http://{domain} (LAN) and http://[{tunnel_ip}] (tunnel)")
     sockets = [listen(socket.AF_INET, "0.0.0.0"), listen(socket.AF_INET6, "::")]
-    await uvicorn.Server(uvicorn.Config(app, port=80, log_level="warning")).serve(sockets=sockets)
+    # The private repo is served over a second lock inside the tunnel. pq_tunnel_http()
+    # is what lets uvicorn speak it; the LAN's plain requests land on the same port.
+    config = uvicorn.Config(app, port=80, http=pq_tunnel_http(), log_level="warning")
+    await uvicorn.Server(config).serve(sockets=sockets)
 
 
 if __name__ == "__main__":

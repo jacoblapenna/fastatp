@@ -40,6 +40,7 @@ from fastatp import DIDServer, RepoIntake, RepoMirror
 from fastatp.browser import browser_peer_assets
 from fastatp.did.document import DIDDocument
 from fastatp.server.browser_gate import BrowserGate
+from fastatp.server.pq_tunnel import pq_tunnel_http
 
 APP = Path(__file__).resolve().parent / "geese"  # the app: a page and the module it runs
 
@@ -133,7 +134,10 @@ async def main() -> None:
         f" and http://[{peer.tunnel_ip}] (tunnel)"
     )
     print(f"[{peer.domain}] Geese: sign up from a browser at http://{peer.domain}/app/")
-    await uvicorn.Server(uvicorn.Config(app, port=80, log_level="warning")).serve(sockets=sockets)
+    config = uvicorn.Config(
+        app, port=80, http=pq_tunnel_http(), log_level="warning"
+    )  # as peer.py's
+    await uvicorn.Server(config).serve(sockets=sockets)
 
 
 if __name__ == "__main__":
