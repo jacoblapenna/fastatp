@@ -250,9 +250,13 @@ To put a machine of your own in front, there are two shapes:
   cannot change who wrote it. So it is a peer you trust, part of your own
   infrastructure.
 
-Which one is the builder's choice, and either way you grow by adding peers.
-You compose the hop from records today; the library does not yet ship one
-ready-made. [Tutorial part 5](../tutorials/ADMISSION.md) shows a private
+Which one depends on what you are building and for whom. Between people who
+should not have to trust you with what they say, use a relay: it stays
+encrypted from end to end. Where you have to inspect what passes, to scan,
+filter or log it on your own company's network, say, use an edge peer, and
+tell the people who use it. The library ships neither. A relay is any program
+that forwards UDP, and an edge peer's hop is a record you define yourself.
+[Tutorial part 5](../tutorials/ADMISSION.md) shows a private
 repo served through a tunnel that ends at its peer.
 
 ## Who may read: records, or a network you already have

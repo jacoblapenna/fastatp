@@ -372,12 +372,25 @@ usual ways out, and each is your choice:
 | One reachable side | A server, or a port forwarded on one router | Nothing in the middle to see anything |
 | A tailnet, or another mesh VPN | Both people on the same one | Its operator sees which machines connect. The packets are encrypted between the two |
 | A relay you run | A public machine that passes UDP packets on | Both addresses, when and how much. It holds no key, so it cannot read or change a packet |
+| An edge peer you run | A public machine with a peer of its own, which both sides connect to | Everything it passes on. It cannot change a record without the signature failing |
 
-A relay is the one an app for strangers usually ends up with, since it asks
-nothing of either person. It hands on WireGuard's encrypted packets as they
-are. It is not a proxy that opens the tunnel: a private repo has to be served
-where the tunnel ends, because the address inside the tunnel is how the
-reader is known. [Topologies](TOPOLOGIES.md) has more on that.
+**When neither side can be reached, put a machine of yours in the middle.**
+What you choose is whether it can read what passes, and that depends on what
+you are building and for whom:
+
+- **It stays encrypted: a relay.** It hands on WireGuard's packets as they
+  are. Choose it for an app between people, who should not have to trust you
+  with what they say. It asks nothing of either person.
+- **It can be inspected: an edge peer.** It ends the tunnel, reads and checks
+  each record, and passes it on from a repo of its own. Choose it for a
+  company's own machines, say, where traffic has to be scanned, filtered or
+  logged. Tell the people who use it that it reads what they send.
+
+A proxy that opens the tunnel and forwards requests is neither, and does not
+work: a private repo has to be served where the tunnel ends, because the
+address inside the tunnel is how the reader is known.
+[Topologies](TOPOLOGIES.md#where-a-private-repos-tunnel-ends) has more on
+both.
 
 With a relay, `endpoint` is the relay's address, and your peers have to agree
 with it on which port leads to whom.
