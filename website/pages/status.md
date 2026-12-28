@@ -82,8 +82,10 @@ These are choices, not bugs, and they decide where FastATP fits.
   nothing to compare, and a thief with the domain can serve it a fresh
   twin of their own. Ordinary atproto software does not check the twin at
   all, so to it the domain is still enough.
-- **Private repos need WireGuard.** A machine joins a tunnel with a kernel
-  interface, which takes privileges. A browser cannot join one at all, so
+- **Private repos need WireGuard.** A Rust peer built with the
+  `tunnel` feature, which is off by default, keeps the tunnel inside itself,
+  with no privileges. A Python peer joins with a kernel interface,
+  which takes them. A browser cannot join one at all, so
   a person in a browser reaches an app's peer, and that peer hosts their
   repo.
 - **It takes two.** A record is only useful to a counterparty that reads

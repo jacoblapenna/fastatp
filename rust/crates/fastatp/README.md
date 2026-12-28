@@ -118,7 +118,7 @@ question), a server answers a `Request` with a `Response`,
 and a firehose is a `Subscription` that hands out frames to send, so
 they run on whatever HTTP stack you have.
 
-`cargo add fastatp` gives you all four features, so a peer stores,
+`cargo add fastatp` gives you the four default features, so a peer stores,
 resolves, serves and has typed records with nothing else to choose:
 
 | Feature | Gives |
@@ -127,9 +127,11 @@ resolves, serves and has typed records with nothing else to choose:
 | `sqlite` | `Storage::sqlite`, the built-in durable storage, with SQLite compiled in |
 | `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls; `handle::SystemDns`, a DNS TXT lookup for handles over the system's own resolver, on hickory-resolver; `source::WebSocketSource`, a WebSocket client to follow a firehose, on tokio-tungstenite; `app::PeerApp`, which follows with it |
 | `axum` | `DidServer::router()`, `PeerServer::router()` and `BrowserAssets::router()`: a server as an `axum::Router`, the firehose a WebSocket |
+| `tunnel` (off by default) | `tunnel::Tunnel`: WireGuard inside the program, for a private peer with no admin rights, on gotatun and smoltcp |
 
-`http` and `axum` run on tokio. The application still starts the runtime
-and binds the listener.
+`http`, `axum` and `tunnel` run on tokio. The application still starts the runtime
+and binds the listener. A `Tunnel` also runs a thread with a small runtime of
+its own, for WireGuard alone; it needs nothing from yours.
 
 Building the defaults needs a C compiler, because SQLite and the TLS
 library are compiled in. A Linux server, a NAS or a Raspberry Pi with a
@@ -152,7 +154,7 @@ With `http` off, implement `Fetch` over the client you have, and
 off, pass each request to a server's `handle`, and send a subscriber the
 frames `PeerServer::subscribe` gives. With `sqlite` off,
 implement the storage traits. With `derive` off, check records with a
-`lexicon::Catalog` of documents. With all four off, the crate has no C
+`lexicon::Catalog` of documents. With every feature off, the crate has no C
 code and no runtime in it.
 
 Within a minor version this crate's API only grows.

@@ -393,12 +393,26 @@ usual ways out, and each is your choice:
 | One reachable side | A server, or a port forwarded on one router | Nothing in the middle to see anything |
 | A tailnet, or another mesh VPN | Both people on the same one | Its operator sees which machines connect. The packets are encrypted between the two |
 | A relay you run | A public machine that passes UDP packets on | Both addresses, when and how much. It holds no key, so it cannot read or change a packet |
+| An edge peer you run | A public machine with a peer of its own, which both sides connect to | Everything it passes on. It cannot change a record and still show its writer's signature, which the reader has to check |
 
-A relay is the one an app for strangers usually ends up with, since it asks
-nothing of either person. It hands on WireGuard's encrypted packets as they
-are. It is not a proxy that opens the tunnel: a private repo has to be served
-where the tunnel ends, because the address inside the tunnel is how the
-reader is known. [Topologies](TOPOLOGIES.md) has more on that.
+**When neither side can be reached, put a machine of yours in the middle.**
+What you choose is whether it can read what passes, and that depends on what
+you are building and for whom:
+
+- **It stays encrypted: a relay.** It hands on WireGuard's packets as they
+  are. Choose it for an app between people, who should not have to trust you
+  with what they say. It asks nothing of either person.
+- **It can be inspected: an edge peer.** It ends the tunnel, reads and checks
+  each record, and passes it on from a repo of its own, with the writer's
+  signed proof inside so that the reader can check both. Choose it for a
+  company's own machines, say, where traffic has to be scanned, filtered or
+  logged. Tell the people who use it that it reads what they send.
+
+A proxy that opens the tunnel and forwards requests from its own address is
+neither, and does not work: the address inside the tunnel is how the reader
+is known, so a private repo is served where the tunnel ends.
+[Topologies](TOPOLOGIES.md#where-a-private-repos-tunnel-ends) has more on
+both.
 
 With a relay, `endpoint` is the relay's address, and your peers have to agree
 with it on which port leads to whom.
@@ -419,21 +433,40 @@ network interface like any other.
 - On iOS it is a packet tunnel provider: an app extension with the Network
   Extensions entitlement. WireGuard's is WireGuardKit, in `wireguard-apple`.
 
-**Keep the tunnel inside your app.** A WireGuard library runs in your own
-process, with a small network stack beside it, and only your app's traffic
-goes through. There is no system interface, so the rest of the phone's
-traffic is left alone. `wireguard-go` has such a stack in its `netstack`
-package. `boringtun` does the WireGuard part and leaves the network stack to
-you.
+**Keep the tunnel inside your app.** WireGuard runs in your own process, with
+a small network stack beside it, and only your app's traffic goes through.
+There is no system interface, so the rest of the phone's traffic is left
+alone, and nothing asks for admin rights. It suits a desktop app, a container
+and several peers on one machine just as well.
 
-FastATP meets a tunnel inside your app in three places, and you supply each:
+In Rust, FastATP has one: `fastatp::tunnel`, with the crate's `tunnel`
+feature (`cargo add fastatp --features tunnel`; the example also uses `http`
+and `axum`, which are on by default). It has a key of its own, kept in a file, and is used in three places:
+
+```rust,ignore
+let key = TunnelKey::kept_in(state.join("wireguard.key"))?;
+let tunnel = Tunnel::open(&key, UdpSocket::bind("0.0.0.0:51820")?)?;
+
+// 1. the peer list: grants, and taking them back, work as on a server
+let app = PeerApp::builder(server, KeyResolver).wireguard(tunnel.clone()).build();
+// 2. connections in: served in the tunnel and nowhere else
+let serving = Serving::on(tunnel.listen(8000)?, app.router())?;
+// 3. connections out, to a repo served in another peer's tunnel
+let source = WebSocketSource::at(&their_address, &room)?.connector(tunnel.connector());
+app.follow(&room, source.keep_trying()).await?;
+```
+
+Build the server with `.tunnel_callers()`, or the doorman looks at no address
+and lets nobody into a private repo. The other end can be any WireGuard, the
+system's own included.
+
+With another WireGuard library, or in Python, you supply the three yourself:
 
 1. **The peer list.** Write your own `WireGuardInterface`. It has five
    methods: `public_key`, `peers`, `add_peer`, `set_endpoint` and
    `remove_peer`. WireGuard's own [configuration
    protocol](https://www.wireguard.com/xplatform/) covers what the last three
-   have to do. Then use it where the example has the one in memory. The
-   grants, and taking them back, work as they do on a server.
+   have to do.
 2. **Connections out.** Give the source a `connector`, a function that opens
    a connection to a host and port through your tunnel:
    `WebSocketFrameSource(url, connector=..., keep_trying=True)`, or
@@ -443,14 +476,10 @@ FastATP meets a tunnel inside your app in three places, and you supply each:
    knows readers by that address, so take it from the tunnel, which has
    checked it against the caller's key, and never from anything the caller
    wrote. In Rust, write an `axum::serve::Listener` for your tunnel and give
-   it to `Serving::on(listener, app.router())`: the address it returns
-   with each connection is the one the doorman sees. Build the server with
-   `.tunnel_callers()`, or the doorman looks at no address and lets nobody
-   into a private repo.
+   it to `Serving::on(listener, app.router())`.
 
-This part of the page is a map and not a recipe. The three places to plug
-into are there and tested, but not on a phone: we know of no phone app built
-this way yet. FastATP ships no mobile tunnel.
+`fastatp::tunnel` is tested on Linux, against itself and against the system's
+WireGuard. It has not been tried on a phone.
 
 A phone also sleeps. When the app is closed, the peer inside it serves
 nothing, and the
