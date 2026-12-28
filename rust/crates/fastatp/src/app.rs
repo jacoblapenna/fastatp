@@ -602,6 +602,7 @@ pub struct Reply {
     ttl: Duration,
     to: Option<String>,
     wait: Duration,
+    pq_tunnel: bool,
 }
 
 impl Default for Reply {
@@ -618,7 +619,15 @@ impl Reply {
             ttl: Duration::from_secs(600),
             to: None,
             wait: Duration::from_secs(2),
+            pq_tunnel: false,
         }
+    }
+
+    /// Serve the reply's channel only over the post-quantum tunnel
+    /// ([`Channel::pq_tunnel`]).
+    pub fn pq_tunnel(mut self, on: bool) -> Self {
+        self.pq_tunnel = on;
+        self
     }
 
     /// How long the reply's channel lasts.
@@ -1930,7 +1939,8 @@ impl PeerApp {
         })?;
         let opened = Channel::new()
             .issuer_key(of_itself.peer()?.public_key)
-            .ttl(reply.ttl);
+            .ttl(reply.ttl)
+            .pq_tunnel(reply.pq_tunnel);
         let channel = self.open_private_channel(issuer, opened).await?;
         let published = async {
             let rkey = fastatp_core::tid::generate_tid();

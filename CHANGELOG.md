@@ -90,8 +90,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - Rust: a private repo can be served over a post-quantum tunnel, TLS 1.3 with
   X25519MLKEM768 inside WireGuard, so that traffic recorded today stays closed
   to a quantum computer built later (ADR 0018). The host asks for it with
-  `Hosting::pq_tunnel(true)` (also on `PeerServerBuilder`, `RepoIntake` and
-  `app::Channel`), and the reader with `WebSocketSource::pq_tunnel(true)`. It is
+  `Hosting::pq_tunnel(true)` (also on `PeerServerBuilder`, `RepoIntake`,
+  `app::Channel` and `app::Reply`), and the reader with `WebSocketSource::pq_tunnel(true)`. It is
   off unless asked for, and works in `fastatp::tunnel` and over the system's
   WireGuard. A reader who is let in and comes without it is refused with
   `PostQuantumRequired`, and `on_refused_read` hears

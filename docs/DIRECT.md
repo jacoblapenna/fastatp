@@ -469,8 +469,10 @@ inside the tunnel: standard TLS 1.3 with a post-quantum key exchange
 ```rust,ignore
 // the host: for this repo, or for the server's own with .gated().pq_tunnel(true)
 server.register(room, Hosting::gated().pq_tunnel(true)).await?;
-// the reader
-let source = WebSocketSource::at(&their_address, &room)?.pq_tunnel(true);
+// the reader, with a tunnel of its own; over the system's, leave out connector
+let source = WebSocketSource::at(&their_address, &room)?
+    .connector(tunnel.connector())
+    .pq_tunnel(true);
 ```
 
 Both ends need it. A reader who is let in and comes without it is refused and

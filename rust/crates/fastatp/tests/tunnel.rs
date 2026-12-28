@@ -343,6 +343,8 @@ async fn one_who_is_let_in_and_came_without_it_is_told_what_is_missing() {
         ..x
     };
     assert!(y.asks(&z).await.contains("200"));
+    let sealed = agrees(&y, &z, vec![X25519MLKEM768]).await.unwrap();
+    assert!(y.asks_on(sealed, &z).await.contains("200"));
 }
 
 /// A host that knows nothing of it is not read some other way.

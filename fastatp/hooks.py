@@ -168,8 +168,10 @@ class RefusedRead:
     caller: str | None
     """Who asked, when the connection could be tied to someone."""
     reason: str
-    """Why: ``"no-identity"`` (the connection could not be tied to anyone)
-    or ``"not-admitted"`` (the repo grants the caller nothing for reading)."""
+    """Why: ``"no-identity"`` (the connection could not be tied to anyone),
+    ``"not-admitted"`` (the repo grants the caller nothing for reading) or
+    ``"post-quantum-required"`` (the caller is let in and did not come over
+    the post-quantum tunnel; only a Rust host asks for it so far)."""
 
 
 #: Answers with one of :data:`ANSWERS`. May be a plain function or a

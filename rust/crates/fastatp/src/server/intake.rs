@@ -209,8 +209,9 @@ impl RepoIntake {
         self
     }
 
-    /// Serve what it takes in only over the post-quantum tunnel
-    /// ([`Hosting::pq_tunnel`]). Pushing a repo here is not changed.
+    /// Serve the gated repos it takes in only over the post-quantum tunnel
+    /// ([`Hosting::pq_tunnel`]). Hosted [`public`](Self::public), they stay
+    /// open to everyone. Pushing a repo here is not changed.
     pub fn pq_tunnel(mut self, on: bool) -> Self {
         self.pq_tunnel = on;
         self

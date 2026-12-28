@@ -1865,7 +1865,8 @@ mod channels {
                 let request = Request::get(FIREHOSE_PATH)
                     .with_query("did", self.channel())
                     .with_query("cursor", "0")
-                    .with_remote(self.from);
+                    .with_remote(self.from)
+                    .with_pq_tunnel(true);
                 self.feed = Some(self.server.subscribe(&request).await);
                 Ok(())
             })
@@ -2003,7 +2004,9 @@ mod channels {
             async move {
                 let context_id = mail.context_id().unwrap_or_default().to_owned();
                 let reply = typed(THANKS, &context_id);
-                replies.reply_private(&mail, reply, Reply::new()).await?;
+                let how = Reply::new().pq_tunnel(true);
+                let channel = replies.reply_private(&mail, reply, how).await?;
+                assert!(channel.handle().pq_tunnel());
                 Ok(())
             }
         });
@@ -2066,7 +2069,14 @@ mod channels {
         );
         // a stranger's tunnel address reads nothing
         assert_eq!(read(&service, &channel[0], HOST).await, 404);
-        assert_eq!(read(&service, &channel[0], REQUESTER).await, 200);
+        // the reply was asked to go over the post-quantum tunnel, and its
+        // reader is refused any other way
+        assert_eq!(read(&service, &channel[0], REQUESTER).await, 403);
+        let sealed = Request::get(GET_REPO_PATH)
+            .with_query("did", channel[0].clone())
+            .with_remote(address(REQUESTER))
+            .with_pq_tunnel(true);
+        assert_eq!(service.server().handle(sealed).await.status, 200);
 
         // a request nobody attested for gets no private reply: the
         // service has no key to admit its sender by
