@@ -88,9 +88,10 @@ async fn keep(
 ```
 
 `keep` is where the document is judged: give it your peer's own resolver. The
-default one checks the author's continuity chain and refuses an author with
-none. `check` asks no one, so it takes the saved document as it is and looks at
-no chain. Trust it as far as you trust the place you kept it.
+default one takes a `did:key`, whose name is its key, and otherwise checks the
+author's continuity chain and refuses an author with none. `check` asks no one,
+so it takes the saved document as it is and looks at no chain. Trust it as far
+as you trust the place you kept it.
 
 You can't count on getting the old document later, so save it now, not when
 you need it. What you need depends on the author's DID:
