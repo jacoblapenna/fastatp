@@ -416,12 +416,15 @@ async def test_httpx_and_websockets_of_ones_own_read_through_it():
 
 
 async def test_a_host_that_says_nothing_runs_out_of_time():
-    async def silent(_reader, _writer):
-        await asyncio.sleep(30)
+    done = asyncio.Event()
+
+    async def silent(_reader, writer):
+        await done.wait()
+        writer.close()
 
     async with await asyncio.start_server(silent, "127.0.0.1", 0) as door:
         port = door.sockets[0].getsockname()[1]
         async with httpx.AsyncClient(transport=pq_tunnel_transport(), timeout=0.2) as client:
             with pytest.raises(httpx.ConnectTimeout):
                 await client.get(f"http://127.0.0.1:{port}/")
-        door.close_clients()
+        done.set()
