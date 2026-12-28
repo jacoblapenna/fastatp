@@ -40,7 +40,8 @@ Scale follows the same chain. A single peer hosting a few repos keeps the
 doorman's address-to-identity map as an in-memory walk and one WireGuard
 interface, and that is right at that size. A host serving millions runs
 several instances, each with its own WireGuard interface (a kernel handles
-thousands of peers, not millions), and keeps the commit lock for each repo
+thousands of peers, not millions, and two instances on one interface would
+take each other's readers off), and keeps the commit lock for each repo
 and a cache of "this address is this DID, granted in this repo" in its own
 database, updated as repo owners write and delete capabilities in the repos
 it hosts. The cache is for speed, not authority: it points the doorman at a

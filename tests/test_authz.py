@@ -201,6 +201,19 @@ async def test_reconcile_heals_drift_both_directions(grantor):
     assert set(interface.peers()) == {ALICE_KEY, BOB_KEY}
 
 
+async def test_two_servers_on_one_interface_take_each_others_readers_off(grantor, caplog):
+    _server, interface, reconciler = grantor
+    await reconciler.grant(ALICE)
+    key = crypto.generate_keypair("k256")
+    other = await PeerServer.create(Peer(did="did:web:other.example.com", signing_key=key))
+    with caplog.at_level("INFO", logger="fastatp.authz"):
+        report = await WireGuardReconciler(other, interface, resolver).reconcile()
+    # why an interface belongs to one server, and the line that shows it
+    assert report.removed == [ALICE_KEY]
+    assert f"took peer {ALICE_KEY} off the interface" in caplog.text
+    assert (await reconciler.reconcile()).added == [ALICE]
+
+
 async def test_reconcile_respects_pinned_pubkeys():
     key = crypto.generate_keypair("k256")
     server = await PeerServer.create(Peer(did=GRANTOR, signing_key=key))

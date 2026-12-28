@@ -58,7 +58,11 @@ to hand-roll it on `Peer.verify()` + `RepoMirror`:
   of the reconciler; PeerApp just exposes it as `admit`/`evict`.) A server
   hosting several repos shares one interface among them, so evicting a reader
   from one repo leaves it its WireGuard peer while another repo there still
-  admits it; the doorman refuses it the evicted repo all the same.
+  admits it; the doorman refuses it the evicted repo all the same. The
+  sharing stops at the server: two apps on one machine each need their own
+  interface, because each reconciler takes off every peer that no live grant
+  in its own server's repos names, unless the key is pinned. [Two peers,
+  introduced by an app](DIRECT.md) says how to run several on one machine.
 - **Idempotency is free** by content addressing: a record's CID is its
   identity, so replay after reconnect dedupes with zero coordination — but only
   if handlers are written idempotent per CID, which the framework should make

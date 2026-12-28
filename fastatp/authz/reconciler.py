@@ -15,10 +15,14 @@ record before touching the interface.
 
 The reconciler assumes it OWNS its interface (run it on a dedicated one,
 e.g. ``wg-fastatp``): any peer on the interface that no live capability
-explains is removed. ``pinned_pubkeys`` exempts keys the reconciler must
-never touch.
+explains is removed at the next ``reconcile()``, which logs each one it
+takes off. ``pinned_pubkeys`` exempts keys the reconciler must never touch.
 
-The repos a server hosts share its interface: the doorman names a tunnel
+An interface therefore belongs to one server. Two apps on one machine each
+need an interface of their own: on a shared one, each app's reconcile takes
+the other's readers off, and they come and go for as long as both run.
+
+The repos one server hosts share its interface: the doorman names a tunnel
 caller from the capabilities of any of them. So a reconciler writing through
 a ``PeerServer``, or a ``RepoHandle`` it gave, writes records only to its
 own repo, and reads the others before it takes a peer off: a key that a live
@@ -31,6 +35,7 @@ of them. How many repos to keep, and who reads which, is the builder's.
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -52,6 +57,8 @@ from fastatp.exceptions import AuthzError, FastATPError
 from fastatp.lex.types import validate_did
 from fastatp.repo.repo import CommitEvent, RecordLike, WriteOp
 from fastatp.tid import generate_tid
+
+log = logging.getLogger("fastatp.authz")
 
 
 class RepoWriter(Protocol):
@@ -111,7 +118,13 @@ class ReconcileReport:
 
 
 class WireGuardReconciler:
-    """grant / revoke / reconcile: capabilities in, kernel enforcement out."""
+    """grant / revoke / reconcile: capabilities in, kernel enforcement out.
+
+    ``interface`` belongs to the one server ``writer`` is part of. A
+    reconcile takes off every peer that no live grant in that server's repos
+    names and ``pinned_pubkeys`` does not list, so a second app on the
+    machine needs an interface of its own.
+    """
 
     def __init__(
         self,
@@ -423,6 +436,7 @@ class WireGuardReconciler:
             for pubkey in removable:
                 self.interface.remove_peer(pubkey)
                 report.removed.append(pubkey)
+                log.info("took peer %s off the interface: no live grant names it", pubkey)
 
     async def run(self, interval: float = 30.0) -> None:
         """Reconcile forever (expiry + drift healing). Cancel to stop."""
