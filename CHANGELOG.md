@@ -17,6 +17,25 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Breaking
 
+- **A private repo is served over the post-quantum tunnel unless its host
+  says otherwise** (ADR 0018, below). Upgrade both ends of a private repo
+  together: a 0.5 reader is refused with `PostQuantumRequired`, and a 0.6
+  reader gets an error from a 0.5 host. To turn it off for one repo, host it
+  with `public=False, pq_tunnel=False`, or `Hosting::gated().pq_tunnel(false)`
+  in Rust. What else may need a change:
+  - A reader uses it by itself at an address a WireGuard key derives. At any
+    other address, or a name, say so: `WebSocketFrameSource(url,
+    pq_tunnel=True)`, or `.pq_tunnel(true)` in Rust.
+  - A uvicorn you run yourself needs `http=pq_tunnel_http()`, from
+    `fastatp.server.pq_tunnel`. In Rust, serve the router with
+    `server::Serving`, not `axum::serve`.
+  - `push_proof` uses it too at such an address, so the app there has to be on
+    0.6.
+  - Code that reads a private repo with `httpx` or `websockets` of its own
+    needs `fastatp.pq_tunnel`.
+- Python: a source with a `connector` raises httpx's own errors from
+  `checkpoint` (`httpx.ConnectError`, `httpx.ReadError`), as one without does,
+  where a connection that failed raised an `OSError`.
 - FastATP's own record types and routes are named `com.fastatp.*`, where
   they were `dev.fastatp.*`. An NSID belongs to whoever controls its
   domain, and the project holds `fastatp.com`, not `fastatp.dev`. The
@@ -87,25 +106,25 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
-- Python: a private repo can be served over the post-quantum tunnel, as in
-  Rust below, and the two languages read each other over it (ADR 0018). The
-  host asks for it with `register(repo, public=False, pq_tunnel=True)` (also
-  on `PeerServer`, `RepoIntake`, `PeerApp.open_private_channel` and
-  `PeerApp.reply_private`), and the reader with `WebSocketFrameSource(url,
-  pq_tunnel=True)`. It is off unless asked for. `PeerServer.run` and
-  `PeerServer.serve` take readers with it and without it on one port; a
-  uvicorn you run yourself needs `http=pq_tunnel_http()`, from the new
-  `fastatp.server.pq_tunnel`. Building from source now needs a C compiler too.
-- Rust: a private repo can be served over a post-quantum tunnel, TLS 1.3 with
-  X25519MLKEM768 inside WireGuard, so that traffic recorded today stays closed
-  to a quantum computer built later (ADR 0018). The host asks for it with
-  `Hosting::pq_tunnel(true)` (also on `PeerServerBuilder`, `RepoIntake`,
-  `app::Channel` and `app::Reply`), and the reader with `WebSocketSource::pq_tunnel(true)`. It is
-  off unless asked for, and works in `fastatp::tunnel` and over the system's
-  WireGuard. A reader who is let in and comes without it is refused with
-  `PostQuantumRequired`, and `on_refused_read` hears
-  `Unadmitted::PostQuantumRequired` (`"post-quantum-required"`). The `axum`
-  feature now brings rustls.
+- The post-quantum tunnel, in both languages: a private repo is read over TLS
+  1.3 with X25519MLKEM768 inside WireGuard, so that traffic recorded today
+  stays closed to a quantum computer built later (ADR 0018). A Python peer and
+  a Rust peer read each other over it, and it works in `fastatp::tunnel` and
+  over the system's WireGuard. One port takes readers with it and without it.
+  A reader who is let in and comes without it is refused with
+  `PostQuantumRequired`, and `on_refused_read` hears `post-quantum-required`
+  (`Unadmitted::PostQuantumRequired`). `pq_tunnel` turns it off for a repo, on
+  everything that hosts one: `register`, `PeerServer`, `RepoIntake`,
+  `open_private_channel` and `reply_private` in Python, and `Hosting`,
+  `PeerServerBuilder`, `RepoIntake`, `app::Channel` and `app::Reply` in Rust.
+  The `axum` feature now brings rustls, and building the Python package from
+  source now needs a C compiler too.
+- Python: `fastatp.pq_tunnel`, for a program that reads over the post-quantum
+  tunnel with a client of its own: `pq_tunnel_transport()` for `httpx` and
+  `pq_tunnel_connect()` for `websockets`.
+- Rust: `server::OverPqTunnel`, which a layer of your own puts in a request's
+  extensions when something of yours, not `Serving`, speaks the post-quantum
+  tunnel in front of the router.
 - Rust: `fastatp::tunnel`, a WireGuard tunnel inside the program, with the new
   `tunnel` feature (off by default). A private peer needs no admin rights, no
   network interface and no route, and several peers on one machine each have

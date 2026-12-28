@@ -242,7 +242,7 @@ class _HostedRepo:
         owner_pull: bool | OwnerRule = False,
         expires_at: datetime | None = None,
         grants: _Grants | None = None,
-        pq_tunnel: bool = False,
+        pq_tunnel: bool = True,
     ) -> None:
         self.repo = repo
         self.pq_tunnel = pq_tunnel
@@ -581,7 +581,7 @@ class RepoHandle:
     def pq_tunnel(self) -> bool:
         """Whether a private repo is served only over the post-quantum
         tunnel."""
-        return self._host.pq_tunnel
+        return self._host.pq_tunnel and not self._host.public
 
     @property
     def owner_pull(self) -> bool | OwnerRule:
@@ -638,7 +638,7 @@ class PeerServer:
         public: bool = True,
         describe_server: str | None = None,
         identity_documents: IdentityDocuments | None = None,
-        pq_tunnel: bool = False,
+        pq_tunnel: bool = True,
     ) -> None:
         """Host ``repo`` as ``peer``'s firehose. For a fresh repo use
         ``await PeerServer.create(peer)``, which signs the genesis commit.
@@ -648,8 +648,8 @@ class PeerServer:
         is right for a server hosting one repo behind a tunnel, where
         reaching the server is the admission. ``public=False`` gates it like
         any repo ``register`` hosts: readable only by callers the doorman
-        admits. ``pq_tunnel=True`` beside it serves the primary repo only
-        over the post-quantum tunnel, as in :meth:`register`.
+        admits, over the post-quantum tunnel unless ``pq_tunnel=False`` is
+        beside it, as in :meth:`register`.
 
         ``describe_server`` is the host's own DID. Given, the server answers
         ``com.atproto.server.describeServer`` with it and no domains to make
@@ -781,7 +781,7 @@ class PeerServer:
         backfill_window: int | None = None,
         ttl: float | None = None,
         expires_at: datetime | None = None,
-        pq_tunnel: bool = False,
+        pq_tunnel: bool = True,
     ) -> RepoHandle:
         """Host ``repo`` (routed by its DID) and return its write handle.
 
@@ -790,11 +790,12 @@ class PeerServer:
         through the returned handle — there is no string-DID write API (see
         ``RepoHandle``).
 
-        ``pq_tunnel=True`` serves a gated repo only to a reader on the
-        post-quantum tunnel: TLS 1.3 with ML-KEM, inside WireGuard (ADR
+        A gated repo is served only to a reader on the post-quantum tunnel,
+        unless ``pq_tunnel=False``: TLS 1.3 with ML-KEM, inside WireGuard (ADR
         0018). WireGuard's own key exchange is one a quantum computer
-        breaks, so without this, traffic recorded today can be read by
-        whoever has one later. The reader asks for it with
+        breaks, so without it, traffic recorded today can be read by
+        whoever has one later. A reader at an address a WireGuard key derives
+        asks for it by itself; at any other address it says so, with
         ``WebSocketFrameSource(url, pq_tunnel=True)``. One that is let in and
         does not is told so (``PostQuantumRequired``); a stranger is told
         what a stranger always is. :meth:`run` and :meth:`serve` take both

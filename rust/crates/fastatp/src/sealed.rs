@@ -47,7 +47,9 @@ mod reader {
 }
 
 #[cfg(feature = "axum")]
-pub(crate) use host::{Came, Sealed, SealingListener};
+pub use host::OverPqTunnel;
+#[cfg(feature = "axum")]
+pub(crate) use host::{Came, SealingListener};
 
 #[cfg(feature = "axum")]
 mod host {
@@ -66,9 +68,13 @@ mod host {
     use tokio_rustls::server::TlsStream;
     use tokio_rustls::{Accept, TlsAcceptor};
 
-    /// Whether a request came over the post-quantum exchange.
+    /// Whether a request came over the post-quantum tunnel, in its
+    /// extensions. [`Serving`](crate::server::Serving) says it of every
+    /// request it takes. It is here for a router you serve some other way,
+    /// or behind something of yours that speaks the tunnel: a layer there
+    /// adds it, and only of what it knows to be so.
     #[derive(Debug, Clone, Copy)]
-    pub(crate) struct Sealed(pub(crate) bool);
+    pub struct OverPqTunnel(pub bool);
 
     /// Where a connection came from, and whether it is sealed. That is
     /// known once its first bytes are read, so before any request on it.
@@ -79,8 +85,8 @@ mod host {
     }
 
     impl Came {
-        pub(crate) fn sealed(&self) -> Sealed {
-            Sealed(self.sealed.load(Ordering::Acquire))
+        pub(crate) fn sealed(&self) -> OverPqTunnel {
+            OverPqTunnel(self.sealed.load(Ordering::Acquire))
         }
     }
 

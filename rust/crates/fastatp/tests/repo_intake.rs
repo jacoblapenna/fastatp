@@ -237,7 +237,7 @@ fn the_owner_is_the_pen_the_chain_head_names_now() {
         let documents = Arc::new(Documents::new());
         let mut shelf = Shelf::new(documents.clone()).await;
         let door = Door::default();
-        let server = server(RepoIntake::new(documents), &door).await;
+        let server = server(RepoIntake::new(documents).pq_tunnel(false), &door).await;
         let did = shelf.did();
         let (mut repo, cars) = written(&did, shelf.pen(), &[]).await;
         assert_eq!(push(&server, &did, &cars[0]).await.status, 201);

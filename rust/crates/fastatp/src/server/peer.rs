@@ -197,7 +197,7 @@ impl Hosting {
     pub fn gated() -> Self {
         Hosting {
             public: false,
-            pq_tunnel: false,
+            pq_tunnel: true,
             owner: OwnerPull::Off,
             backfill_window: None,
             expires_at: None,
@@ -212,20 +212,23 @@ impl Hosting {
         }
     }
 
-    /// Serve a gated repo only to a reader on the post-quantum tunnel: TLS
-    /// 1.3 with ML-KEM, inside WireGuard (ADR 0018). WireGuard's own key
-    /// exchange is one a quantum computer breaks, so without this, traffic
-    /// recorded today can be read by whoever has one later.
+    /// Whether a gated repo is served only to a reader on the post-quantum
+    /// tunnel: TLS 1.3 with ML-KEM, inside WireGuard (ADR 0018). It is
+    /// unless this says `false`. WireGuard's own key exchange is one a
+    /// quantum computer breaks, so without it, traffic recorded today can
+    /// be read by whoever has one later.
     ///
-    /// The reader asks for it with
-    /// [`WebSocketSource::pq_tunnel`](crate::source::WebSocketSource::pq_tunnel).
+    /// A reader at an address a WireGuard key derives asks for it by
+    /// itself; at any other address it says so
+    /// ([`WebSocketSource::pq_tunnel`](crate::source::WebSocketSource::pq_tunnel)).
     /// One that is let in and does not is told so
     /// ([`Refusal::PostQuantumRequired`](super::Refusal::PostQuantumRequired));
     /// a stranger is told what a stranger always is. [`Serving`](super::Serving)
     /// takes both kinds on one port, so nothing else is set up. A router
     /// served some other way has not seen the exchange, so it refuses:
     /// such a carrier says so itself
-    /// ([`Request::with_pq_tunnel`](super::Request::with_pq_tunnel)).
+    /// ([`Request::with_pq_tunnel`](super::Request::with_pq_tunnel), or
+    /// `OverPqTunnel` in the extensions of a request to its router).
     ///
     /// A browser that a [`BrowserGate`] named may still read from outside
     /// the tunnel: it comes over the web's own HTTPS, which is its host's
@@ -1985,7 +1988,7 @@ impl RepoHandle {
     /// Whether a gated repo's readers have to come over the post-quantum
     /// tunnel ([`Hosting::pq_tunnel`]).
     pub fn pq_tunnel(&self) -> bool {
-        self.host.pq_tunnel
+        !self.host.public && self.host.pq_tunnel
     }
 
     /// When the repo is retired, if it is hosted for a time.

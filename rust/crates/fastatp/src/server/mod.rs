@@ -29,6 +29,8 @@ mod intake;
 mod listen;
 mod peer;
 
+#[cfg(feature = "axum")]
+pub use crate::sealed::OverPqTunnel;
 pub use assets::{AssetsError, BrowserAssets};
 pub use did::{DidServer, DidSource, Documents, ShelfStore};
 pub use fastatp_core::serve::{
@@ -259,7 +261,7 @@ pub(crate) mod carry {
             // IPv4-mapped IPv6 address: it is named as the IPv4 it is
             .map(|connected| connected.0.ip().to_canonical());
         request.pq_tunnel = extensions
-            .get::<crate::sealed::Sealed>()
+            .get::<crate::sealed::OverPqTunnel>()
             .is_some_and(|sealed| sealed.0);
         request
     }

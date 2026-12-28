@@ -138,7 +138,7 @@ async def test_a_gated_frozen_repo_admits_only_live_capability_holders(serve_app
     refused = await _host(stranger)
     nobody = await _host(None)
     for srv in (admitted, refused, nobody):
-        await srv.register(frozen, public=False)
+        await srv.register(frozen, public=False, pq_tunnel=False)
 
     async with serve_app(admitted.app) as port:
         assert (await _get_repo(port, DID)).status_code == 200

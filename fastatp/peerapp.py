@@ -29,7 +29,6 @@ import itertools
 import logging
 import random
 import socket
-import ssl
 from collections import OrderedDict
 from collections.abc import (
     AsyncIterator,
@@ -51,7 +50,7 @@ from fastatp import crypto as _crypto
 from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.authz.delegation import walk_delegation_chain
 from fastatp.authz.reconciler import WireGuardReconciler
-from fastatp.authz.wireguard import _check_interface, overlay_address
+from fastatp.authz.wireguard import _check_interface, _in_overlay, overlay_address
 from fastatp.cid import CID
 from fastatp.crypto import accepted_algorithms, encode_did_key, generate_keypair
 from fastatp.exceptions import EnforcementError, FastATPError, RepoError, StaleEvent
@@ -340,14 +339,18 @@ class WebSocketFrameSource(FrameSource):
     inside the program. For ``wss`` the source still speaks TLS over it and
     checks the certificate against the machine's store.
 
-    ``pq_tunnel=True`` reads over the post-quantum tunnel: TLS 1.3 with
-    ML-KEM, inside WireGuard, which a repo hosted with
-    ``register(..., pq_tunnel=True)`` asks for. A host that does not speak it
-    is an error, and is never read some weaker way. It is for an address
-    inside the tunnel only: it keeps what is said from a quantum computer
-    built later, and does not say who is at the other end, which WireGuard
-    does. The address is a ``ws://`` one: a ``wss://`` one raises
-    ``ValueError``.
+    ``pq_tunnel`` is whether it reads over the post-quantum tunnel: TLS 1.3
+    with ML-KEM, inside WireGuard, which a private repo asks for unless its
+    host turned it off (``register(..., pq_tunnel=False)``). A host that does
+    not speak it is an error, and is never read some weaker way. Unset, it
+    is used at a ``ws://`` address that is itself one a WireGuard key derives
+    (under :data:`~fastatp.authz.wireguard.OVERLAY_PREFIX`), and nowhere
+    else. So say ``True`` for a tunnel whose addresses are your own choice,
+    or one reached by name, and ``False`` for a host in the tunnel that does
+    not speak it. It is for an address inside the tunnel only: it keeps what
+    is said from a quantum computer built later, and does not say who is at
+    the other end, which WireGuard does. ``True`` at a ``wss://`` address
+    raises ``ValueError``.
 
     With ``keep_trying`` a producer that is not there yet is waited for: a
     first connection that fails is logged and tried again as a lost one is,
@@ -377,7 +380,7 @@ class WebSocketFrameSource(FrameSource):
         connector: Callable[[str, int], Awaitable[socket.socket]] | None = None,
         connect_timeout: float = 10.0,
         keep_trying: bool = False,
-        pq_tunnel: bool = False,
+        pq_tunnel: bool | None = None,
     ) -> None:
         if pq_tunnel and urlsplit(url).scheme.lower() == "wss":
             raise ValueError(
@@ -385,7 +388,7 @@ class WebSocketFrameSource(FrameSource):
                 "read it at a ws:// address"
             )
         self.url = url
-        self.pq_tunnel = pq_tunnel
+        self.pq_tunnel = _at_overlay_address(url) if pq_tunnel is None else pq_tunnel
         self.keep_trying = keep_trying
         self._reached = False  # connected at least once
         self._attempt = 0  # failed tries since the link was last live
@@ -625,11 +628,17 @@ class WebSocketFrameSource(FrameSource):
             return None
         url = url.replace("subscribeRepos", "getRepo")
         connector = self._connector()
-        if connector is not None:
-            async with asyncio.timeout(60.0):
-                return await _fetch_dialed(connector, url, {"did": did}, self.max_checkpoint)
+        if connector is None:
+            making = httpx.AsyncClient()
+            limit = None  # httpx's own, on each step
+        else:
+            from fastatp.pq_tunnel import _Dialed
+
+            making = httpx.AsyncClient(transport=_Dialed(connector), timeout=None)
+            limit = 60.0
         async with (
-            httpx.AsyncClient() as client,
+            asyncio.timeout(limit),
+            making as client,
             client.stream("GET", url, params={"did": did}) as resp,
         ):
             resp.raise_for_status()
@@ -809,6 +818,18 @@ async def _frames_and_reconnects(
             waiting.cancel()
 
 
+def _at_overlay_address(url: str) -> bool:
+    """Whether ``url`` is an address inside the tunnel, spoken to with no TLS
+    of its own: its host is written as an address a WireGuard key derives. A
+    name is not looked up, so what is asked of it never depends on what DNS
+    answers."""
+    try:
+        parts = urlsplit(url)
+        return parts.scheme in ("ws", "http") and _in_overlay(parts.hostname)
+    except ValueError:  # malformed, which whoever opens it is told
+        return False
+
+
 def _host_port(url: str) -> tuple[str, int, bool]:
     """The host (an IPv6 address without brackets), the port (from the
     scheme when the address names none) and whether it is TLS."""
@@ -817,58 +838,6 @@ def _host_port(url: str) -> tuple[str, int, bool]:
     if parts.hostname is None:
         raise ValueError(f"{url} names no host")
     return parts.hostname, parts.port or (443 if secure else 80), secure
-
-
-async def _fetch_dialed(
-    connector: Callable[[str, int], Awaitable[socket.socket]],
-    url: str,
-    params: dict[str, str],
-    max_body: int,
-) -> bytes:
-    """GET ``url`` over a socket ``connector`` opens, speaking TLS over it
-    for ``https``; the body of a 200, or ``httpx.HTTPStatusError``."""
-    import h11
-    import httpx
-
-    request_url = httpx.URL(url, params=params)
-    host, port, secure = _host_port(str(request_url))
-    sock = await connector(host, port)
-    reader, writer = await asyncio.open_connection(
-        sock=sock,
-        ssl=ssl.create_default_context() if secure else None,
-        server_hostname=host if secure else None,
-    )
-    try:
-        conn = h11.Connection(our_role=h11.CLIENT)
-        target = request_url.raw_path.decode("ascii")
-        authority = request_url.netloc.decode("ascii")
-        writer.write(
-            conn.send(h11.Request(method="GET", target=target, headers=[("Host", authority)]))
-            or b""
-        )
-        writer.write(conn.send(h11.EndOfMessage()) or b"")
-        await writer.drain()
-        body = bytearray()
-        while True:
-            event = conn.next_event()
-            if event is h11.NEED_DATA:
-                conn.receive_data(await reader.read(65536))
-            elif isinstance(event, h11.Response):
-                if event.status_code != 200:
-                    # refused: the body is not the repo, so none is read
-                    request = httpx.Request("GET", request_url)
-                    httpx.Response(event.status_code, request=request).raise_for_status()
-            elif isinstance(event, h11.Data):
-                body += event.data
-                if len(body) > max_body:
-                    raise RepoError(f"the repo is longer than {max_body} bytes")
-            elif isinstance(event, (h11.EndOfMessage, h11.ConnectionClosed)):
-                break
-        return bytes(body)
-    finally:
-        writer.close()
-        with contextlib.suppress(Exception):
-            await writer.wait_closed()
 
 
 async def _end(task: asyncio.Task[None]) -> None:
@@ -1328,7 +1297,7 @@ class PeerApp:
         issuer_wg_public_key: str | None = None,
         endpoint_host: str | None = None,
         ttl: float = 600.0,
-        pq_tunnel: bool = False,
+        pq_tunnel: bool = True,
     ) -> PrivateChannel:
         """Spin an ephemeral ``did:key`` reply repo that admits only ``issuer_did``.
 
@@ -1342,10 +1311,11 @@ class PeerApp:
         A ``did:web`` issuer is admitted by resolving its document instead
         (omit the key).
 
-        ``pq_tunnel=True`` serves the channel only over the post-quantum
-        tunnel, as in :meth:`PeerServer.register`. The issuer follows it with
-        a source that asks for it: ``follow_attested(...,
-        source=WebSocketFrameSource(..., pq_tunnel=True))``.
+        The channel is served only over the post-quantum tunnel, as in
+        :meth:`PeerServer.register`, and :meth:`follow_attested` reads it
+        that way by itself. With ``pq_tunnel=False`` it is not, and the issuer
+        follows it with a source told so: ``follow_attested(...,
+        source=WebSocketFrameSource(..., pq_tunnel=False))``.
 
         Raises :class:`EnforcementError`, before anything is made, when the
         app was given no WireGuard interface: pass ``wg_interface`` to
@@ -1459,7 +1429,7 @@ class PeerApp:
         ttl: float = 600.0,
         to: str | None = None,
         self_attestation_timeout: float = 2.0,
-        pq_tunnel: bool = False,
+        pq_tunnel: bool = True,
     ) -> PrivateChannel:
         """Answer a request privately in one call.
 
@@ -2902,10 +2872,18 @@ async def push_proof(url: str, proof: bytes, *, timeout: float = 10.0) -> None:
     ``did:key`` peer can post a signed want ad to a public board with just this
     (no hosted firehose). A non-2xx answer raises ``httpx.HTTPStatusError``;
     its ``response`` has the ``status_code`` and, in ``text``, the host's reason.
+
+    At an ``http://`` address a WireGuard key derives, the proof goes over the
+    post-quantum tunnel, as a private repo is read
+    (:class:`WebSocketFrameSource`), and an app there that does not speak it
+    is an ``httpx.ConnectError``.
     """
     import httpx
 
-    async with httpx.AsyncClient() as client:
+    from fastatp.pq_tunnel import pq_tunnel_transport
+
+    transport = pq_tunnel_transport() if _at_overlay_address(url) else None
+    async with httpx.AsyncClient(transport=transport) as client:
         response = await client.post(
             url,
             content=proof,

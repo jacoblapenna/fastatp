@@ -1,8 +1,8 @@
 # 0018: Post-quantum private repos use TLS 1.3 inside the tunnel
 
 - Date: 2026-12-28
-- Status: accepted; built in Rust and Python, where a repo turns it on; the
-  default follows
+- Status: accepted; built in Rust and Python, and on by default for private
+  repos
 - Tenets served: no trusted third party (1); symmetric peers (3); no shared
   secrets, ever (7)
 - Amends: ADR 0004, "The WireGuard private channel", which expected a
@@ -47,6 +47,11 @@ the key exchange `X25519MLKEM768`.**
   checked against a name. There is no certificate authority, because that
   would be a trusted third party. The doorman goes on asking what it asks
   now: which WireGuard key did this come from, and is there a grant for it?
+- **A reader uses it by itself at an address inside the tunnel.** An address
+  that a WireGuard key derives is known to be inside, so a source there uses
+  it unless told not to, and so does a proof pushed there. At any other
+  address, or a name, the reader has to say so: FastATP cannot tell that it
+  is inside a tunnel, and does not guess from what DNS or the host answers.
 - **One port, both ways.** A server looks at the first byte of a connection:
   TLS starts with one that no HTTP request does. So a public repo and a
   private one can share a port, and a repo's own setting decides.
@@ -149,7 +154,13 @@ sent now.
   other's private repos, and refuse each other when either lacks it.
 - The Python wheel now has aws-lc-rs compiled in. Building FastATP from
   source needs a C compiler as well as Rust; installing a wheel does not.
-- In Rust it works over the kernel's WireGuard, at either end, and a test
-  holds it to that.
+- It works over the kernel's WireGuard. One test has a Rust peer read across
+  it at either end, and another has a Python peer and a Rust peer answer each
+  other in private, with neither told to use it.
+- A program that reads private repos with an HTTP client of its own needs the
+  exchange too. Python has a transport for `httpx` and a socket for
+  `websockets` (`fastatp.pq_tunnel`). Another TLS 1.3 client has to offer
+  `X25519MLKEM768` and take a raw public key where a certificate usually is.
+  `curl` does not take one, so it cannot read a private repo.
 - If WireGuard gets a standard post-quantum handshake, the TLS layer can go,
   in a new record.

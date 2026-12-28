@@ -154,7 +154,8 @@ What each part does:
   it keeps.
 - **`served_at` and `keep_trying`** follow a repo at an address you were
   told, and wait for it when it is not there yet. The two machines can start
-  in any order.
+  in any order. At the address alice's WireGuard key derives, a private repo
+  is read over the [post-quantum tunnel](DIRECT.md) and nothing has to say so.
 
 ## How a reader finds its repo
 

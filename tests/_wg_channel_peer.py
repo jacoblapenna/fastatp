@@ -31,6 +31,7 @@ from fastatp.authz import WgToolInterface
 from fastatp.authz.attestation import build_attestation
 from fastatp.crypto import encode_did_key, generate_keypair
 from fastatp.lexicon import Lexicon
+from fastatp.server.pq_tunnel import pq_tunnel_http
 
 
 class Ask(Lexicon):
@@ -86,7 +87,7 @@ async def main(interface: str, port: int, endpoint: str) -> int:
             bound.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         bound.bind((host, port))
         listening.append(bound)
-    uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error"))
+    uv = uvicorn.Server(uvicorn.Config(server.app, http=pq_tunnel_http(), log_level="error"))
     serving = asyncio.create_task(uv.serve(sockets=listening))
     while not uv.started:
         if serving.done():

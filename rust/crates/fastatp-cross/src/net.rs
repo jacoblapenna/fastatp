@@ -659,10 +659,7 @@ pub fn serve_peer(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         let mut server = PeerServer::builder(repo).backfill_window(window);
         if let Some(reader) = reader {
-            server = server
-                .gated()
-                .pq_tunnel(true)
-                .caller_resolver(TakenFor(reader.clone()));
+            server = server.gated().caller_resolver(TakenFor(reader.clone()));
         }
         let server = server.build();
         server.announce().await.map_err(|e| e.to_string())?;

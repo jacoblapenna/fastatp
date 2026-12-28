@@ -100,7 +100,7 @@ async def _note(handle, rkey: str) -> None:
 @pytest.mark.parametrize("limit", [{"collections": ["com.example.note"]}, {"actions": ["send"]}])
 async def test_a_capability_that_names_a_limit_nobody_applies_admits_nobody(serve_app, limit):
     srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
-    a = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
     whole = Capability(subject=ALICE).to_json_dict()
     limited = {**whole, **limit}
     async with serve_app(srv.app) as port:
@@ -122,7 +122,7 @@ async def test_a_stream_open_when_its_capability_goes_gets_no_frame_after_it(ser
         return ALICE
 
     srv = await PeerServer.create(_peer(), identity_resolver=resolver)
-    a = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
     rkey = generate_tid()
     await a.put_record(Capability.nsid, rkey, Capability(subject=ALICE))
 
@@ -141,7 +141,7 @@ async def test_a_stream_open_when_its_capability_goes_gets_no_frame_after_it(ser
 
 async def test_a_stream_ends_when_its_capability_runs_out(serve_app):
     srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
-    a = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
     # to the second, so at least two seconds from now and at most three
     soon = (datetime.now(UTC) + timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
     await a.put_record(
@@ -168,8 +168,8 @@ async def test_a_tunnel_stream_ends_when_the_capability_naming_its_address_runs_
     srv = await PeerServer.create(
         _peer(), identity_resolver=TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
     )
-    a = await srv.register(await _channel_repo())
-    b = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
+    b = await srv.register(await _channel_repo(), pq_tunnel=False)
     await _admit(a, ALICE)  # no key: a admits alice, and names no address
     # to the second, so at least two seconds from now and at most three
     soon = (datetime.now(UTC) + timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -195,9 +195,9 @@ async def test_a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out(se
     srv = await PeerServer.create(
         _peer(), identity_resolver=TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
     )
-    a = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
     # wide enough that the setup below never reaches it
-    b = await srv.register(await _channel_repo(), ttl=3.0)
+    b = await srv.register(await _channel_repo(), pq_tunnel=False, ttl=3.0)
     await _admit(a, ALICE)  # no key: a admits alice, and names no address
     binding = Capability(subject=ALICE, wg_public_key=WG_KEY)
     await b.put_record(Capability.nsid, generate_tid(), binding)
@@ -225,8 +225,8 @@ async def test_a_tunnel_stream_ends_when_its_capability_goes_though_another_repo
     srv = await PeerServer.create(
         _peer(), identity_resolver=TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
     )
-    a = await srv.register(await _channel_repo())
-    b = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
+    b = await srv.register(await _channel_repo(), pq_tunnel=False)
     rkey = generate_tid()
     cap = Capability(subject=ALICE, wg_public_key=WG_KEY)
     await a.put_record(Capability.nsid, rkey, cap)
@@ -248,8 +248,8 @@ async def test_admitted_to_a_is_refused_b(serve_app):
     """Injected identity = Alice. Alice is admitted to A only. getRepo and the
     firehose both admit A and refuse B; a B-holder (Bob) would be admitted."""
     srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
-    a = await srv.register(await _channel_repo())  # gated by default
-    b = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)  # gated by default
+    b = await srv.register(await _channel_repo(), pq_tunnel=False)
     await _admit(a, ALICE)
     await _admit(b, BOB)  # Bob holds B, Alice does not
 
@@ -276,9 +276,9 @@ async def test_a_gated_primary_is_read_only_by_whom_its_own_records_admit(serve_
     not read the primary; one its own records admit does."""
     caller = {"did": BOB}
     srv = await PeerServer.create(
-        _peer(), identity_resolver=lambda conn: caller["did"], public=False
+        _peer(), identity_resolver=lambda conn: caller["did"], public=False, pq_tunnel=False
     )
-    other = await srv.register(await _channel_repo())
+    other = await srv.register(await _channel_repo(), pq_tunnel=False)
     await _admit(other, BOB)
     await srv.put_record(Capability.nsid, generate_tid(), Capability(subject=ALICE))
 
@@ -296,7 +296,7 @@ async def test_fail_closed_when_no_tunnel_identity(serve_app):
     """A caller the resolver cannot place (None) is refused every gated repo,
     but the public primary firehose stays open."""
     srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: None)
-    a = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
     await _admit(a, ALICE)
 
     async with serve_app(srv.app) as port:
@@ -311,7 +311,7 @@ async def test_a_server_with_no_doorman_refuses_every_gated_read(serve_app, capl
     gated repo refuses everyone, a caller with a live capability included,
     and the log says why, once. A public repo needs no caller and is read."""
     srv = await PeerServer.create(_peer())  # no identity_resolver
-    a = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
     await _admit(a, ALICE, wg_key=WG_KEY)
 
     async with serve_app(srv.app) as port:
@@ -333,7 +333,7 @@ async def test_the_tunnel_doorman_is_handed_over_without_its_server(serve_app):
     doorman = TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
     srv = await PeerServer.create(_peer(), identity_resolver=doorman)
     assert srv.identity_resolver is doorman
-    a = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
     await _admit(a, ALICE, wg_key=WG_KEY)
 
     async with serve_app(srv.app) as port:
@@ -347,7 +347,7 @@ async def test_the_tunnel_doorman_is_handed_over_without_its_server(serve_app):
         other.identity_resolver = doorman
     # set on a server later, it is told the same way
     other.identity_resolver = TunnelIdentityResolver(source_address=_arriving_from(WG_KEY))
-    b = await other.register(await _channel_repo())
+    b = await other.register(await _channel_repo(), pq_tunnel=False)
     await _admit(b, ALICE, wg_key=WG_KEY)
     async with serve_app(other.app) as port:
         assert (await _get(port, b.did)).status_code == 200
@@ -359,8 +359,8 @@ async def test_tunnel_identity_resolver_maps_source_address(serve_app):
     read from a record."""
     srv = await PeerServer.create(_peer())
     srv.identity_resolver = TunnelIdentityResolver(srv, source_address=_arriving_from(WG_KEY))
-    a = await srv.register(await _channel_repo())
-    b = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
+    b = await srv.register(await _channel_repo(), pq_tunnel=False)
     await _admit(a, ALICE, wg_key=WG_KEY)  # Alice's key -> her address -> Alice, admitted to A
 
     async with serve_app(srv.app) as port:
@@ -389,7 +389,7 @@ async def test_a_did_web_grantee_admitted_through_the_reconciler_is_named_at_the
 
     srv = await PeerServer.create(_peer())
     srv.identity_resolver = TunnelIdentityResolver(srv, source_address=_arriving_from(WG_KEY))
-    channel = await srv.register(await _channel_repo())
+    channel = await srv.register(await _channel_repo(), pq_tunnel=False)
     interface = MemoryWireGuardInterface()
     await WireGuardReconciler(channel, interface, resolver).grant(bob)
     assert WG_KEY in interface.peers()  # the kernel admits bob's key...
@@ -403,7 +403,7 @@ async def test_proxy_warning_on_unidentifiable_loopback_read(serve_app, caplog):
     a loud proxy-misconfiguration diagnosis (once)."""
     # the tunnel doorman, reading the real client address: loopback
     srv = await PeerServer.create(_peer(), identity_resolver=TunnelIdentityResolver())
-    a = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
     await _admit(a, ALICE, wg_key=WG_KEY)  # Alice's derived address is on the overlay, not loopback
 
     async with serve_app(srv.app) as port:
@@ -430,7 +430,7 @@ async def test_a_refused_gated_repo_is_indistinguishable_from_an_absent_one(serv
     )
 
     srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
-    gated = await srv.register(await _channel_repo())
+    gated = await srv.register(await _channel_repo(), pq_tunnel=False)
     await _admit(gated, BOB)  # Alice is not admitted
     absent = "did:web:nobody.example"
     routes = [
@@ -466,8 +466,8 @@ async def _gated_with_alice(lookup):
     srv.identity_resolver = TunnelIdentityResolver(
         srv, source_address=_arriving_from(WG_KEY), lookup=lookup
     )
-    a = await srv.register(await _channel_repo())
-    b = await srv.register(await _channel_repo())
+    a = await srv.register(await _channel_repo(), pq_tunnel=False)
+    b = await srv.register(await _channel_repo(), pq_tunnel=False)
     await _admit(a, ALICE, wg_key=WG_KEY)
     return srv, a, b
 
@@ -562,7 +562,7 @@ async def test_the_builder_is_told_of_a_refused_read_and_the_answer_is_the_same(
 
     who: dict[str, str | None] = {"caller": ALICE}
     srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: who["caller"])
-    gated = await srv.register(await _channel_repo())
+    gated = await srv.register(await _channel_repo(), pq_tunnel=False)
     await _admit(gated, BOB)  # Alice is not admitted
     told: list[hooks.RefusedRead] = []
 
@@ -603,7 +603,7 @@ async def test_the_builder_is_told_of_a_refused_read_and_the_answer_is_the_same(
 
 async def test_a_refused_read_handler_that_raises_changes_nothing(serve_app, caplog):
     srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
-    gated = await srv.register(await _channel_repo())
+    gated = await srv.register(await _channel_repo(), pq_tunnel=False)
     called = asyncio.Event()
 
     @srv.on_refused_read
@@ -625,7 +625,7 @@ async def test_refused_read_notifications_are_bounded(serve_app, caplog):
     from fastatp.server import peer_server
 
     srv = await PeerServer.create(_peer(), identity_resolver=lambda conn: ALICE)
-    gated = await srv.register(await _channel_repo())
+    gated = await srv.register(await _channel_repo(), pq_tunnel=False)
     started = 0
     stuck = asyncio.Event()
 

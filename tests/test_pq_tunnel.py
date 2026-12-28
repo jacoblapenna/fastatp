@@ -12,10 +12,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import uvicorn
+import websockets
 
 from fastatp import Peer, PeerServer, _core, _sealed, crypto
 from fastatp.authz import Capability, MemoryWireGuardInterface, overlay_address
-from fastatp.peerapp import PeerApp, WebSocketFrameSource, _fetch_dialed
+from fastatp.peerapp import PeerApp, WebSocketFrameSource, push_proof
+from fastatp.pq_tunnel import pq_tunnel_connect, pq_tunnel_transport
 from fastatp.repo.repo import Repo
 from fastatp.repo.sync import decode_frame
 from fastatp.server.peer_server import (
@@ -32,11 +34,11 @@ READER = "did:key:zReader"
 WG_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 
 
-async def _server(pq_tunnel=True, **kwargs) -> PeerServer:
+async def _server(**kwargs) -> PeerServer:
     key = crypto.generate_keypair()
     peer = Peer(did=crypto.encode_did_key(key.public_key()), signing_key=key)
     kwargs.setdefault("identity_resolver", lambda conn: READER)
-    return await PeerServer.create(peer, public=False, pq_tunnel=pq_tunnel, **kwargs)
+    return await PeerServer.create(peer, public=False, **kwargs)
 
 
 async def _admit(server) -> None:
@@ -74,14 +76,11 @@ def _source(server, port: int, **kwargs) -> WebSocketFrameSource:
 
 async def _get(server, port: int, *, sealed: bool, path: str = GET_REPO_PATH) -> int | bytes:
     """What the host answers: the body, or the status that refused it."""
-    source = _source(server, port, pq_tunnel=sealed, connector=_sealed.dial)
-    connector = source._connector()
-    assert connector is not None
     params = {"did": server.repo.did} if path != LIST_REPOS_PATH else {}
-    try:
-        return await _fetch_dialed(connector, f"http://127.0.0.1:{port}{path}", params, 1 << 26)
-    except httpx.HTTPStatusError as e:
-        return e.response.status_code
+    transport = pq_tunnel_transport() if sealed else None
+    async with httpx.AsyncClient(transport=transport) as client:
+        answer = await client.get(f"http://127.0.0.1:{port}{path}", params=params)
+    return answer.content if answer.status_code == 200 else answer.status_code
 
 
 async def _until(frames, wanted: str) -> None:
@@ -130,7 +129,7 @@ async def test_serve_takes_both_kinds_of_connection():
     task = asyncio.create_task(server.serve(port=port, log_level="error"))
     async with asyncio.timeout(10):
         while True:
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(httpx.ConnectError):
                 assert await _get(server, port, sealed=False) == 403
                 break
             await asyncio.sleep(0.02)
@@ -176,8 +175,8 @@ async def test_a_public_repo_on_the_same_port_is_anybodys():
     server = await _server()
     key = crypto.generate_keypair()
     board = await Repo.create(crypto.encode_did_key(key.public_key()), key)
-    handle = await server.register(board, public=True, pq_tunnel=True)
-    assert handle.pq_tunnel
+    handle = await server.register(board, public=True)
+    assert not handle.pq_tunnel  # a public repo asks nothing of its readers
     async with _serving(server) as port:
         for sealed in (False, True):
             assert isinstance(await _get(handle, port, sealed=sealed), bytes)
@@ -199,7 +198,7 @@ async def test_a_host_that_does_not_speak_it_is_an_error_that_says_so():
         with pytest.raises(ConnectionError, match="does not speak the post-quantum tunnel"):
             await source.open()
         assert "does not speak" in (source.health.reason or "")
-        with pytest.raises(ConnectionError, match="does not speak the post-quantum tunnel"):
+        with pytest.raises(httpx.ConnectError, match="does not speak the post-quantum tunnel"):
             await source.checkpoint(server.repo.did)
 
 
@@ -293,13 +292,11 @@ async def test_a_connector_and_the_tunnel_work_together():
         await _no_tunnel_left()
 
 
-async def test_a_private_channel_asks_for_it_when_told_to():
+async def test_a_private_channel_asks_for_it_unless_told_not_to():
     server = await _server()
     app = PeerApp(server, wg_interface=MemoryWireGuardInterface())
-    for asked in (True, False):
-        channel = await app.open_private_channel(
-            READER, issuer_wg_public_key=WG_KEY, pq_tunnel=asked
-        )
+    for said, asked in (({}, True), ({"pq_tunnel": False}, False)):
+        channel = await app.open_private_channel(READER, issuer_wg_public_key=WG_KEY, **said)
         assert channel.handle.pq_tunnel is asked
         await channel.close()
     await app.aclose()
@@ -355,3 +352,76 @@ async def test_it_survives_the_pickling_uvicorn_does_to_start_a_process():
 def test_it_is_not_read_at_a_wss_address():
     with pytest.raises(ValueError, match="ws:// address"):
         WebSocketFrameSource("wss://host.example/xrpc/x", pq_tunnel=True)
+
+
+def test_an_address_in_the_tunnel_is_read_over_it_unasked():
+    inside = overlay_address(WG_KEY)
+    assert WebSocketFrameSource(f"ws://[{inside}]:8000/xrpc/x?did=y").pq_tunnel
+    assert not WebSocketFrameSource(f"ws://[{inside}]/xrpc/x", pq_tunnel=False).pq_tunnel
+    for outside in (
+        f"wss://[{inside}]/xrpc/x",
+        "ws://[fd5a:7a7f:9c3f::1]/xrpc/x",
+        "ws://100.64.0.5:8000/xrpc/x",
+        "ws://alice.example/xrpc/x",
+        "ws://[not an address",
+    ):
+        assert not WebSocketFrameSource(outside).pq_tunnel, outside
+
+
+async def test_a_proof_is_pushed_over_it_to_an_address_in_the_tunnel(monkeypatch):
+    server = await _server()
+    app = PeerApp(server)
+    path = app.enable_push_intake()
+    await _admit(server)
+    proof = server.repo.prove(Capability.nsid, "reader")
+    dialed: list[tuple[str, int]] = []
+    dial = _sealed.dial
+    async with _serving(server) as port:
+
+        async def to_loopback(host: str, _port: int) -> socket.socket:
+            dialed.append((host, _port))
+            return await dial("127.0.0.1", port)
+
+        monkeypatch.setattr(_sealed, "dial", to_loopback)
+        inside = f"http://[{overlay_address(WG_KEY)}]:8000{path}"
+        await push_proof(inside, proof)
+        with pytest.raises(httpx.HTTPStatusError) as refused:
+            await push_proof(inside, b"not a proof")
+        assert refused.value.response.text
+        assert dialed == [(overlay_address(WG_KEY), 8000)] * 2
+    async with _serving(server, http="auto") as port:
+        with pytest.raises(httpx.ConnectError, match="does not speak the post-quantum tunnel"):
+            await push_proof(inside, proof)
+    await app.aclose()
+
+
+async def test_httpx_and_websockets_of_ones_own_read_through_it():
+    server = await _server()
+    await _admit(server)
+    await _note(server, "long", "x" * 900_000)
+    did = server.repo.did
+    async with _serving(server) as port:
+        async with httpx.AsyncClient(transport=pq_tunnel_transport()) as client:
+            url = f"http://127.0.0.1:{port}{GET_REPO_PATH}"
+            answer = await client.get(url, params={"did": did})
+            assert answer.content == server.repo.export_car()
+            assert answer.headers["x-fastatp-seq"] == str(server.seq)
+            with pytest.raises(httpx.UnsupportedProtocol, match="http:// address"):
+                await client.get(url.replace("http", "https"))
+        sock = await pq_tunnel_connect("127.0.0.1", port)
+        url = f"ws://127.0.0.1:{port}{FIREHOSE_PATH}?did={did}&cursor=0"
+        async with websockets.connect(url, sock=sock) as ws:
+            await _until(ws, "long")
+        await _no_tunnel_left()
+
+
+async def test_a_host_that_says_nothing_runs_out_of_time():
+    async def silent(_reader, _writer):
+        await asyncio.sleep(30)
+
+    async with await asyncio.start_server(silent, "127.0.0.1", 0) as door:
+        port = door.sockets[0].getsockname()[1]
+        async with httpx.AsyncClient(transport=pq_tunnel_transport(), timeout=0.2) as client:
+            with pytest.raises(httpx.ConnectTimeout):
+                await client.get(f"http://127.0.0.1:{port}/")
+        door.close_clients()

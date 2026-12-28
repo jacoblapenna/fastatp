@@ -12,6 +12,7 @@ from fastatp.authz import MemoryWireGuardInterface, overlay_address
 from fastatp.authz.attestation import Attestation, build_attestation
 from fastatp.crypto import encode_did_key, generate_keypair
 from fastatp.server.peer_server import FIREHOSE_PATH
+from fastatp.server.pq_tunnel import pq_tunnel_http
 from fastatp.tid import generate_tid
 
 
@@ -39,7 +40,7 @@ async def serving(server: PeerServer):
     """Serve a peer on a loopback port, and give its address."""
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
-    uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error"))
+    uv = uvicorn.Server(uvicorn.Config(server.app, http=pq_tunnel_http(), log_level="error"))
     task = asyncio.create_task(uv.serve(sockets=[sock]))
     while not uv.started:
         if task.done():
@@ -69,6 +70,7 @@ def tunnel(to_overlay: str, listener: str, from_overlay: str):
             inside = f"ws://[{to_overlay}]"
             if url.startswith(inside):
                 url = f"{listener}{url[len(inside) :]}&from={from_overlay}"
+                kwargs["pq_tunnel"] = True  # as at any address in the tunnel
             super().__init__(url, *args, **kwargs)
 
     fastatp.peerapp.WebSocketFrameSource = ThroughTheTunnel

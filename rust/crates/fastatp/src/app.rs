@@ -453,13 +453,15 @@ impl Channel {
             issuer_key: None,
             endpoint: None,
             ttl: Duration::from_secs(600),
-            pq_tunnel: false,
+            pq_tunnel: true,
         }
     }
 
-    /// Serve the channel only over the post-quantum tunnel
-    /// ([`Hosting::pq_tunnel`]). The counterpart follows it with a source of
-    /// its own that asks for it
+    /// Whether the channel is served only over the post-quantum tunnel
+    /// ([`Hosting::pq_tunnel`]), as it is unless this says `false`. A
+    /// counterpart that follows it at its address in the tunnel, as
+    /// [`PeerApp::follow_attested_url`] does, reads it that way by itself;
+    /// for a channel with this off it needs a source told so
     /// ([`WebSocketSource::pq_tunnel`](crate::source::WebSocketSource::pq_tunnel),
     /// given to [`PeerApp::follow_attested`]).
     pub fn pq_tunnel(mut self, on: bool) -> Self {
@@ -619,12 +621,12 @@ impl Reply {
             ttl: Duration::from_secs(600),
             to: None,
             wait: Duration::from_secs(2),
-            pq_tunnel: false,
+            pq_tunnel: true,
         }
     }
 
-    /// Serve the reply's channel only over the post-quantum tunnel
-    /// ([`Channel::pq_tunnel`]).
+    /// Whether the reply's channel is served only over the post-quantum
+    /// tunnel, as it is unless this says `false` ([`Channel::pq_tunnel`]).
     pub fn pq_tunnel(mut self, on: bool) -> Self {
         self.pq_tunnel = on;
         self
@@ -3074,45 +3076,63 @@ impl PeerApp {
 /// The most of a refusal's body that [`push_proof`] keeps.
 const REASON_BYTES: usize = 4096;
 
+/// How long a push may take, from the first byte to the answer.
+const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Push one record proof ([`Repo::prove`](crate::repo::Repo::prove)) to
 /// the app at `url`, its [`PUSH_INTAKE_PATH`]. It is the one thing a peer
 /// that hosts nothing sends: the proof stands on its own, and whoever
 /// takes it verifies it against the signer's DID. No redirect is
 /// followed. A host that does not take it is
 /// [`AppError::PushRefused`], with the status and the reason it gave.
+///
+/// At an `http://` address a WireGuard key derives, the proof goes over the
+/// post-quantum tunnel, as a private repo is read
+/// ([`WebSocketSource::pq_tunnel`](crate::source::WebSocketSource::pq_tunnel)),
+/// and an app there that does not speak it is an error.
 pub async fn push_proof(url: &str, proof: &[u8]) -> Result<(), AppError> {
-    let failed = |error: reqwest::Error| AppError::PushFailed(error.without_url().to_string());
-    let client = crate::http_client::Client::build(|builder| {
-        builder
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-    })
-    .map_err(AppError::PushFailed)?;
-    let mut answer = client
-        .to(url)
-        .map_err(AppError::PushFailed)?
-        .post(url)
-        .header(reqwest::header::CONTENT_TYPE, "application/vnd.ipld.car")
-        .body(proof.to_vec())
-        .send()
+    let posting = post(url, proof);
+    let (status, said) = tokio::time::timeout(PUSH_TIMEOUT, posting)
         .await
-        .map_err(failed)?;
-    if !answer.status().is_success() {
-        // what was read before the body ended, broke off or ran long
-        let mut body = Vec::new();
-        while let Ok(Some(chunk)) = answer.chunk().await {
-            body.extend_from_slice(&chunk);
-            if body.len() >= REASON_BYTES {
-                body.truncate(REASON_BYTES);
-                break;
-            }
-        }
+        .map_err(|_| AppError::PushFailed(format!("no answer in {PUSH_TIMEOUT:?}")))?
+        .map_err(AppError::PushFailed)?;
+    if !(200..300).contains(&status) {
         return Err(AppError::PushRefused {
-            status: answer.status().as_u16(),
-            reason: String::from_utf8_lossy(&body).into_owned(),
+            status,
+            reason: String::from_utf8_lossy(&said).into_owned(),
         });
     }
     Ok(())
+}
+
+/// POST a proof to `url`: the status, and the start of what was answered.
+async fn post(url: &str, proof: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    const CAR: &str = "application/vnd.ipld.car";
+    let in_tunnel = crate::source::post_in_tunnel(url, CAR, proof, REASON_BYTES);
+    if let Some(answered) = in_tunnel.await {
+        return answered;
+    }
+    let client = crate::http_client::Client::build(|builder| {
+        builder.redirect(reqwest::redirect::Policy::none())
+    })?;
+    let mut answer = client
+        .to(url)?
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, CAR)
+        .body(proof.to_vec())
+        .send()
+        .await
+        .map_err(|error| error.without_url().to_string())?;
+    // what was read before the body ended, broke off or ran long
+    let mut said = Vec::new();
+    while let Ok(Some(chunk)) = answer.chunk().await {
+        said.extend_from_slice(&chunk);
+        if said.len() >= REASON_BYTES {
+            said.truncate(REASON_BYTES);
+            break;
+        }
+    }
+    Ok((answer.status().as_u16(), said))
 }
 
 /// Try to follow a device `app` delegates to until it is followed, or

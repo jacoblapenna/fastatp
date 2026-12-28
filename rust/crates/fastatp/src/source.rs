@@ -334,6 +334,8 @@ pub trait FrameSource: Send {
 #[cfg(feature = "http")]
 pub(crate) use websocket::backoff;
 #[cfg(feature = "http")]
+pub(crate) use websocket::post_in_tunnel;
+#[cfg(feature = "http")]
 pub use websocket::{Connection, WebSocketSource};
 
 #[cfg(feature = "http")]
@@ -415,6 +417,17 @@ mod websocket {
         Some((host.to_owned(), port))
     }
 
+    /// Whether an address is one inside the tunnel, spoken to with no TLS
+    /// of its own: its host is written as an address a WireGuard key
+    /// derives. A name is not looked up, so what is asked of it never
+    /// depends on what DNS answers.
+    fn at_overlay_address(uri: &hyper::Uri) -> bool {
+        matches!(uri.scheme_str(), Some("ws" | "http"))
+            && host_port(uri)
+                .and_then(|(host, _)| host.parse().ok())
+                .is_some_and(crate::authz::in_overlay)
+    }
+
     /// A firehose read over a WebSocket.
     ///
     /// `url` is the producer's `subscribeRepos` endpoint, `ws://` or
@@ -458,7 +471,9 @@ mod websocket {
         max_backoff: Duration,
         client: Option<crate::http_client::Client>,
         dial: Option<Dial>,
-        pq_tunnel: bool,
+        /// What the builder said, if anything; [`sealed`](Self::sealed)
+        /// is what is done.
+        pq_tunnel: Option<bool>,
         connect_timeout: Duration,
         keep_trying: bool,
         /// Connected at least once.
@@ -508,7 +523,7 @@ mod websocket {
                 max_backoff: Duration::from_secs(64),
                 client: None,
                 dial: None,
-                pq_tunnel: false,
+                pq_tunnel: None,
                 connect_timeout: Duration::from_secs(10),
                 keep_trying: false,
                 reached: false,
@@ -635,20 +650,37 @@ mod websocket {
             self
         }
 
-        /// Read over the post-quantum tunnel: TLS 1.3 with ML-KEM, inside
-        /// WireGuard, which a repo hosted with
-        /// [`Hosting::pq_tunnel`](crate::server::Hosting::pq_tunnel) asks
-        /// for. A host that does not speak it is an error, and is never
-        /// read some weaker way.
+        /// Read over the post-quantum tunnel, or not: TLS 1.3 with ML-KEM,
+        /// inside WireGuard, which a private repo asks for unless its host
+        /// turned it off
+        /// ([`Hosting::pq_tunnel`](crate::server::Hosting::pq_tunnel)). A
+        /// host that does not speak it is an error, and is never read some
+        /// weaker way.
+        ///
+        /// Unset, it is used at a `ws://` address that is itself one a
+        /// WireGuard key derives (under
+        /// [`OVERLAY_PREFIX`](crate::authz::OVERLAY_PREFIX)), and nowhere
+        /// else. So set `true` for a tunnel whose addresses are your own
+        /// choice, or one reached by name, and `false` for a host in the
+        /// tunnel that does not speak it.
         ///
         /// For an address inside the tunnel only. It keeps what is said
         /// from a quantum computer built later, and does not say who is at
         /// the other end: WireGuard does. The address is a `ws://` one,
         /// which [`at`](Self::at) makes of an `http://` one: at a `wss://`
-        /// address, opening the source is an error.
+        /// address, opening a source told to use it is an error.
         pub fn pq_tunnel(mut self, on: bool) -> Self {
-            self.pq_tunnel = on;
+            self.pq_tunnel = Some(on);
             self
+        }
+
+        /// Whether this source reads over the post-quantum tunnel.
+        fn sealed(&self) -> bool {
+            self.pq_tunnel.unwrap_or_else(|| {
+                self.url
+                    .parse()
+                    .is_ok_and(|uri: hyper::Uri| at_overlay_address(&uri))
+            })
         }
 
         /// The cursor a reconnect would resume from.
@@ -697,7 +729,7 @@ mod websocket {
             if !matches!(request.uri().scheme_str(), Some("ws" | "wss")) {
                 return Err(failed("the address is not a ws:// or wss:// one"));
             }
-            if self.pq_tunnel && request.uri().scheme_str() == Some("wss") {
+            if self.sealed() && request.uri().scheme_str() == Some("wss") {
                 return Err(failed(
                     "the post-quantum tunnel is TLS already, inside WireGuard: read it at a \
                      ws:// address",
@@ -724,7 +756,7 @@ mod websocket {
                 None => Box::pin(kernel(host, port)),
             };
             let mut connection = opening.await.map_err(|error| failed(error.to_string()))?;
-            if self.pq_tunnel {
+            if self.sealed() {
                 let sealed = crate::sealed::seal(connection).await;
                 connection = Box::new(sealed.map_err(|error| failed(error.to_string()))?);
             }
@@ -972,9 +1004,10 @@ mod websocket {
                     url: url.clone(),
                     reason,
                 };
-                let sealing = self.pq_tunnel.then(kernel_dial);
+                let sealed = self.sealed();
+                let sealing = sealed.then(kernel_dial);
                 if let Some(dial) = self.dial.as_ref().or(sealing.as_ref()) {
-                    let fetching = fetch_dialed(dial, self.pq_tunnel, &url, self.max_checkpoint);
+                    let fetching = fetch_dialed(dial, sealed, &url, self.max_checkpoint);
                     let (status, seq, car) =
                         tokio::time::timeout(Duration::from_secs(60), fetching)
                             .await
@@ -1076,24 +1109,11 @@ mod websocket {
         if uri.scheme_str() == Some("https") {
             connection = Box::new(tls(connection, &host).await?);
         }
-        let (mut sender, driver) =
-            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(connection))
-                .await
-                .map_err(|error| error.to_string())?;
-        // the connection is driven by its own task, which ends with this
-        // fetch however it ends: an error, the size cap, or the caller's
-        // timeout dropping it mid-body
-        let _driving = AbortOnDrop(tokio::spawn(driver));
         let target = uri.path_and_query().map_or("/", |path| path.as_str());
-        let authority = uri.authority().map_or("", |authority| authority.as_str());
         let request = hyper::Request::get(target)
-            .header(hyper::header::HOST, authority)
             .body(http_body_util::Empty::<hyper::body::Bytes>::new())
             .map_err(|error| error.to_string())?;
-        let answer = sender
-            .send_request(request)
-            .await
-            .map_err(|error| error.to_string())?;
+        let (answer, _driving) = ask(connection, &uri, request).await?;
         let status = answer.status().as_u16();
         let seq = answer
             .headers()
@@ -1114,6 +1134,83 @@ mod websocket {
             }
         }
         Ok((status, seq, car))
+    }
+
+    /// Send one request over `connection` and take the head of its answer.
+    /// The connection is driven by the task beside it, which ends with
+    /// whoever holds it however that ends: an error, a size cap, or a
+    /// timeout dropping it mid-body.
+    async fn ask<B>(
+        connection: Box<dyn Connection>,
+        uri: &hyper::Uri,
+        mut request: hyper::Request<B>,
+    ) -> Result<
+        (
+            hyper::Response<hyper::body::Incoming>,
+            AbortOnDrop<hyper::Result<()>>,
+        ),
+        String,
+    >
+    where
+        B: hyper::body::Body + Send + 'static,
+        B::Data: Send,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let authority = uri.authority().map_or("", |authority| authority.as_str());
+        let host =
+            hyper::header::HeaderValue::from_str(authority).map_err(|error| error.to_string())?;
+        request.headers_mut().insert(hyper::header::HOST, host);
+        let (mut sender, driver) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(connection))
+                .await
+                .map_err(|error| error.to_string())?;
+        let driving = AbortOnDrop(tokio::spawn(driver));
+        let answer = sender
+            .send_request(request)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok((answer, driving))
+    }
+
+    /// POST `body` to `url` over the post-quantum tunnel, when `url` is an
+    /// address inside the tunnel: the status, and up to `most` bytes of the
+    /// answer. `None` for any other address, with nothing sent.
+    pub(crate) async fn post_in_tunnel(
+        url: &str,
+        content_type: &'static str,
+        body: &[u8],
+        most: usize,
+    ) -> Option<Result<(u16, Vec<u8>), String>> {
+        let uri: hyper::Uri = url.parse().ok().filter(at_overlay_address)?;
+        let (host, port) = host_port(&uri)?;
+        let posting = async {
+            let connection = kernel(host, port).await.map_err(|e| e.to_string())?;
+            let sealed = crate::sealed::seal(connection).await;
+            let connection = Box::new(sealed.map_err(|e| e.to_string())?);
+            let target = uri.path_and_query().map_or("/", |path| path.as_str());
+            let request = hyper::Request::post(target)
+                .header(hyper::header::CONTENT_TYPE, content_type)
+                .body(http_body_util::Full::new(
+                    hyper::body::Bytes::copy_from_slice(body),
+                ))
+                .map_err(|e| e.to_string())?;
+            let (answer, _driving) = ask(connection, &uri, request).await?;
+            let status = answer.status().as_u16();
+            // what was read before the body ended, broke off or ran long
+            let mut said = Vec::new();
+            let mut body = answer.into_body();
+            while let Some(Ok(frame)) = body.frame().await {
+                if let Ok(chunk) = frame.into_data() {
+                    said.extend_from_slice(&chunk);
+                    if said.len() >= most {
+                        said.truncate(most);
+                        break;
+                    }
+                }
+            }
+            Ok((status, said))
+        };
+        Some(posting.await)
     }
 
     /// A task that is stopped when this is dropped.
@@ -1150,6 +1247,23 @@ mod websocket {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn an_address_in_the_tunnel_is_read_over_the_post_quantum_tunnel_unasked() {
+            let inside = "ws://[fd5a:7a7f:9c3e:0:ae21:6c2e:f524:7a37]:8000/xrpc/x?did=y";
+            assert!(WebSocketSource::new(inside).sealed());
+            assert!(!WebSocketSource::new(inside).pq_tunnel(false).sealed());
+            for outside in [
+                "wss://[fd5a:7a7f:9c3e:0:ae21:6c2e:f524:7a37]/xrpc/x",
+                "ws://[fd5a:7a7f:9c3f::1]/xrpc/x",
+                "ws://100.64.0.5:8000/xrpc/x",
+                "ws://alice.example/xrpc/x",
+                "not an address",
+            ] {
+                assert!(!WebSocketSource::new(outside).sealed(), "{outside}");
+                assert!(WebSocketSource::new(outside).pq_tunnel(true).sealed());
+            }
+        }
 
         #[test]
         fn a_checkpoint_is_asked_of_the_host_that_serves_the_firehose() {

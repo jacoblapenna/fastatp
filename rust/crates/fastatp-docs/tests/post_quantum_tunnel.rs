@@ -49,11 +49,11 @@ async fn bob_reads_alices_room_over_the_post_quantum_tunnel() {
     let room_did = room.did().to_owned();
 
     // docs: begin
-    // alice, the host: this room is read over the post-quantum tunnel only
-    let hosting = Hosting::gated().pq_tunnel(true);
-    let handle = alice.register(room, hosting).await.unwrap();
+    // alice, the host: a private room, so it is read over the post-quantum
+    // tunnel only
+    let handle = alice.register(room, Hosting::gated()).await.unwrap();
 
-    // bob, the reader, at alice's address inside the tunnel
+    // bob, the reader, at an address of a tunnel they set up themselves
     let source = WebSocketSource::at(&address, &room_did)
         .unwrap()
         .pq_tunnel(true)

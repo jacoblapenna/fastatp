@@ -57,7 +57,7 @@ async def test_call_private_round_trip(serve_app):
     @tool.on(WantAd)
     async def handle(ad, ctx):
         result = Result(context_id=ad.context_id, finding="all clear")
-        await tool.reply_private(ctx, result, ttl=120)
+        await tool.reply_private(ctx, result, ttl=120, pq_tunnel=False)
 
     # --- the requester: documentless did:key, no hosted infra
     req_key = crypto.generate_keypair("k256")

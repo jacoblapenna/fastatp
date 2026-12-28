@@ -18,7 +18,7 @@ use fastatp::lexicon::{Bytes, Lexicon};
 use fastatp::proof::{self, Expect};
 use fastatp::repo::Repo;
 use fastatp::resolver::KeyResolver;
-use fastatp::server::{Hosting, PeerServer, RepoHandle, Serving};
+use fastatp::server::{Hosting, OverPqTunnel, PeerServer, RepoHandle, Serving};
 use fastatp::source::WebSocketSource;
 use fastatp::tid::generate_tid;
 
@@ -201,7 +201,10 @@ impl OnePeer {
 /// the key.
 async fn inside_the_tunnel(server: &PeerServer, caller: &str) -> Fallible<Serving> {
     let from = SocketAddr::new(IpAddr::V6(overlay_address(caller)?), 0);
-    let router = server.clone().router().layer(Extension(ConnectInfo(from)));
+    let router = server.clone().router();
+    let router = router.layer(Extension(ConnectInfo(from)));
+    // and over the post-quantum tunnel, as a reader at a tunnel address does
+    let router = router.layer(Extension(OverPqTunnel(true)));
     Ok(Serving::start(router, "127.0.0.1:0").await?)
 }
 

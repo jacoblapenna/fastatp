@@ -1831,7 +1831,8 @@ mod channels {
     async fn read(host: &PeerApp, did: &str, key: &str) -> u16 {
         let request = Request::get(GET_REPO_PATH)
             .with_query("did", did)
-            .with_remote(address(key));
+            .with_remote(address(key))
+            .with_pq_tunnel(true);
         host.server().handle(request).await.status
     }
 
@@ -2004,7 +2005,7 @@ mod channels {
             async move {
                 let context_id = mail.context_id().unwrap_or_default().to_owned();
                 let reply = typed(THANKS, &context_id);
-                let how = Reply::new().pq_tunnel(true);
+                let how = Reply::new();
                 let channel = replies.reply_private(&mail, reply, how).await?;
                 assert!(channel.handle().pq_tunnel());
                 Ok(())
@@ -2069,14 +2070,14 @@ mod channels {
         );
         // a stranger's tunnel address reads nothing
         assert_eq!(read(&service, &channel[0], HOST).await, 404);
-        // the reply was asked to go over the post-quantum tunnel, and its
-        // reader is refused any other way
-        assert_eq!(read(&service, &channel[0], REQUESTER).await, 403);
-        let sealed = Request::get(GET_REPO_PATH)
+        // the reply goes over the post-quantum tunnel, and its reader is
+        // refused any other way
+        assert_eq!(read(&service, &channel[0], REQUESTER).await, 200);
+        let in_wireguard_alone = Request::get(GET_REPO_PATH)
             .with_query("did", channel[0].clone())
-            .with_remote(address(REQUESTER))
-            .with_pq_tunnel(true);
-        assert_eq!(service.server().handle(sealed).await.status, 200);
+            .with_remote(address(REQUESTER));
+        let refused = service.server().handle(in_wireguard_alone).await;
+        assert_eq!(refused.status, 403);
 
         // a request nobody attested for gets no private reply: the
         // service has no key to admit its sender by
@@ -2137,7 +2138,8 @@ async fn a_subscriber_that_has_connected_hears_the_next_commit() {
         .build();
     let gated = fresh().await;
     let did = gated.did().to_owned();
-    let handle = server.register(gated, Hosting::gated()).await.unwrap();
+    let hosting = Hosting::gated().pq_tunnel(false); // read on loopback
+    let handle = server.register(gated, hosting).await.unwrap();
     let admits = Value::map(vec![
         ("$type", Value::from(CAPABILITY_COLLECTION)),
         ("subject", Value::from(BOB)),
