@@ -162,6 +162,8 @@ async def run_demo(domain: str, state_dir: str) -> dict[str, Any]:
         uv.should_exit = True
         with contextlib.suppress(Exception):
             await serve_task
+        for each in (identity, curator.identity):
+            each.storage.close()  # before their directory goes
 
     # the audit: no secret in any byte that crossed a wire — because none exists
     from fastatp.crypto import private_key_bytes
@@ -187,7 +189,7 @@ async def run_demo(domain: str, state_dir: str) -> dict[str, Any]:
 async def main() -> None:
     import tempfile
 
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as state:
+    with tempfile.TemporaryDirectory() as state:
         summary = await run_demo("alice.demo.example", state)
     print(f"persona  : {summary['persona']}")
     print(f"curator  : {summary['curator']}  (gated, never announced)")

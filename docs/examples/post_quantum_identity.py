@@ -5,6 +5,7 @@
 # makes a server it does nothing more with.
 
 import contextlib
+import gc
 import tempfile
 
 from fastatp import Lexicon, Peer, exceptions
@@ -13,9 +14,7 @@ from fastatp import Lexicon, Peer, exceptions
 # away with this run, and put the working directory back when it does (the
 # page's script is top-level code, so the two are left by hand at the end)
 leaving = contextlib.ExitStack()
-leaving.enter_context(
-    contextlib.chdir(leaving.enter_context(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
-)
+leaving.enter_context(contextlib.chdir(leaving.enter_context(tempfile.TemporaryDirectory())))
 
 # docs: begin
 import asyncio
@@ -76,4 +75,5 @@ async def check() -> None:
 try:
     asyncio.run(check())
 finally:
+    gc.collect()  # close what the run left open: Windows deletes no open database
     leaving.close()

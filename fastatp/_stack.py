@@ -41,7 +41,7 @@ def levels(held: Any) -> int:
         if isinstance(value, list):
             inside = value
         elif isinstance(value, dict):
-            if len(value) == 1 and ("$link" in value or "$bytes" in value):
+            if len(value) == 1 and isinstance(value.get("$link", value.get("$bytes")), str):
                 continue  # one value, however JSON has to spell it
             inside = list(value.values())
         elif isinstance(value, BaseModel):

@@ -3,6 +3,7 @@ under still checks after its author's key is replaced, and without that
 document it does not."""
 
 import asyncio
+import gc
 import json
 import tempfile
 from dataclasses import dataclass
@@ -48,41 +49,42 @@ async def keep(proof: bytes, signer: str, resolver) -> Kept:
 # docs: end
 
 
-async def main() -> None:
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as state:
-        alice = await Identity.bootstrap(domain="alice.example", state_dir=state)
+async def main(state: str) -> None:
+    alice = await Identity.bootstrap(domain="alice.example", state_dir=state)
 
-        async def now(did: str) -> DIDDocument | None:
-            # what alice's domain serves at this moment
-            return alice.pretty_document() if did == alice.did else None
+    async def now(did: str) -> DIDDocument | None:
+        # what alice's domain serves at this moment
+        return alice.pretty_document() if did == alice.did else None
 
-        await alice.repo.put_record(Note.nsid, "first", Note(text="hello"))
-        kept = await keep(alice.repo.prove(Note.nsid, "first"), alice.did, now)
+    await alice.repo.put_record(Note.nsid, "first", Note(text="hello"))
+    kept = await keep(alice.repo.prove(Note.nsid, "first"), alice.did, now)
 
-        cold = alice.rotation_private_key
-        assert cold is not None
-        following = generate_key(ROTATION_ALGORITHM)
-        await alice.rotate(
-            generate_keypair(),
-            cold,
-            next_rotation_keys=[encode_did_key(following.public_key())],
-        )
+    cold = alice.rotation_private_key
+    assert cold is not None
+    following = generate_key(ROTATION_ALGORITHM)
+    await alice.rotate(
+        generate_keypair(),
+        cold,
+        next_rotation_keys=[encode_did_key(following.public_key())],
+    )
 
-        # the saved proof is refused under the document served now
-        try:
-            await keep(kept.proof, alice.did, now)
-        except SignatureInvalid:
-            pass
-        else:
-            raise AssertionError("a proof by the replaced key was taken")
+    # the saved proof is refused under the document served now
+    try:
+        await keep(kept.proof, alice.did, now)
+    except SignatureInvalid:
+        pass
+    else:
+        raise AssertionError("a proof by the replaced key was taken")
 
-        # and good under the one kept with it, which survives a trip as JSON
-        again = Kept(kept.signer, kept.proof, json.loads(json.dumps(kept.document)))
-        assert (await again.check()).text == "hello"
+    # and good under the one kept with it, which survives a trip as JSON
+    again = Kept(kept.signer, kept.proof, json.loads(json.dumps(kept.document)))
+    assert (await again.check()).text == "hello"
 
-        # the record is still in the repo, so a new proof of it checks now
-        fresh = alice.repo.prove(Note.nsid, "first")
-        assert (await Peer(resolver=now).verify(fresh, expected_signer=alice.did)).text == "hello"
+    # the record is still in the repo, so a new proof of it checks now
+    fresh = alice.repo.prove(Note.nsid, "first")
+    assert (await Peer(resolver=now).verify(fresh, expected_signer=alice.did)).text == "hello"
 
 
-asyncio.run(asyncio.wait_for(main(), 60))
+with tempfile.TemporaryDirectory() as folder:
+    asyncio.run(asyncio.wait_for(main(folder), 60))
+    gc.collect()  # close what the run left open: Windows deletes no open database

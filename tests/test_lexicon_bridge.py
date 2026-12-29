@@ -610,6 +610,19 @@ def test_the_deepest_record_needs_no_more_stack_than_a_small_thread_has(cycle):
     model.from_json_dict(nested(MAX_DEPTH))  # the deepest there is, is taken
 
 
+def test_depth_does_not_hide_in_what_only_looks_like_a_link():
+    class Holds(Lexicon):
+        nsid = "com.example.holdsAnything"
+        held: Any
+
+    for name in ("$link", "$bytes"):
+        deep: Any = "x"
+        for _ in range(MAX_DEPTH + 1):
+            deep = [deep]
+        with pytest.raises(LexiconValidationError, match="nested too deeply"):
+            Holds.from_json_dict({"held": {name: deep}})
+
+
 def test_a_datetime_field_reads_the_string_it_wrote():
     """A field typed ``datetime`` exports as a datetime string and writes
     one, so it reads one too: at the top, optional, in a list, in a nested
