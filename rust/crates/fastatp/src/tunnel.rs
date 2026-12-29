@@ -76,6 +76,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{mpsc, Notify};
 
 use crate::authz::{overlay_address, AuthzError, WireGuardInterface};
+use crate::durable::{self, Readable};
 
 /// The largest packet inside the tunnel: what any path carries, WireGuard's own
 /// bytes included.
@@ -148,29 +149,30 @@ impl TunnelKey {
 
     /// Written whole beside its place and then linked there, so that a write
     /// cut short leaves no half a key where the next start would read it,
-    /// and a key that is there already is never written over.
+    /// and a key that is there already is never written over. Its folder is
+    /// synced last, also when another start's key is the one there: a key
+    /// whose public half has been given out has to outlive a power cut.
     fn keep(&self, path: &Path) -> io::Result<()> {
-        use std::io::Write;
         let mut mark = [0; 8];
         random(&mut mark)?;
         let mut beside = path.as_os_str().to_owned();
         beside.push(format!(".{:016x}", u64::from_ne_bytes(mark)));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&beside)?;
-        let kept = writeln!(file, "{}", BASE64.encode(&self.0))
-            .and_then(|()| file.sync_all())
-            .and_then(|()| match std::fs::hard_link(&beside, path) {
+        let beside = Path::new(&beside);
+        let written = format!("{}\n", BASE64.encode(&self.0));
+        let kept = durable::write_new(beside, written.as_bytes(), Readable::Owner).and_then(|()| {
+            match std::fs::hard_link(beside, path) {
                 // where files cannot be linked (some phones, FAT)
                 Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                    std::fs::rename(&beside, path)
+                    std::fs::rename(beside, path)
                 }
                 linked => linked,
-            });
-        let _ = std::fs::remove_file(&beside);
-        kept
+            }
+        });
+        let _ = std::fs::remove_file(beside);
+        match kept {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+            kept => durable::sync_folder_of(path).and(kept),
+        }
     }
 
     /// A key that was made elsewhere.
