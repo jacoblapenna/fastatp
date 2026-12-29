@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Who may read a file that is written.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,28 +20,28 @@ pub(crate) enum Readable {
 /// Put `bytes` at `path` in place of what is there. A power cut leaves the
 /// old file or the new one, never half of either, and once this returns it
 /// leaves the new one. A `path` that is a link stays one: the file it names
-/// is replaced.
+/// is replaced, or made if it is not there.
 pub(crate) fn replace(path: &Path, bytes: &[u8], readable: Readable) -> io::Result<()> {
-    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".partial");
-    let partial = Path::new(&partial);
-    // one that a cut left behind may be open to more than this one is
-    match fs::remove_file(partial) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+    let mut path = path.to_owned();
+    // as many links as Linux follows
+    for _ in 0..40 {
+        let Ok(named) = fs::read_link(&path) else {
+            break;
+        };
+        path = path.parent().unwrap_or(Path::new("")).join(named);
     }
-    let written = write_new(partial, bytes, readable).and_then(|()| fs::rename(partial, path));
-    if written.is_err() {
-        let _ = fs::remove_file(partial);
+    let beside = write_beside(&path, bytes, readable)?;
+    if let Err(error) = fs::rename(&beside, &path) {
+        let _ = fs::remove_file(&beside);
+        return Err(error);
     }
-    written?;
-    sync_folder_of(path)
+    sync_folder_of(&path)
 }
 
-/// Write a file that is not there yet, and sync its bytes. Its name is not
-/// kept until [`sync_folder_of`].
-pub(crate) fn write_new(path: &Path, bytes: &[u8], readable: Readable) -> io::Result<()> {
+/// Write a new file beside `path`, sync its bytes and say where it is, for
+/// the caller to move into place. Its name is one that nobody else holds:
+/// not another writer, and not a write that a power cut left behind.
+pub(crate) fn write_beside(path: &Path, bytes: &[u8], readable: Readable) -> io::Result<PathBuf> {
     use std::io::Write;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -51,9 +51,21 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8], readable: Readable) -> io::Re
     }
     #[cfg(not(unix))]
     let _ = readable;
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    let mut count = 0_u32;
+    let (mut file, beside) = loop {
+        let mut beside = path.as_os_str().to_owned();
+        beside.push(format!(".partial{count}"));
+        match options.open(&beside) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => count += 1,
+            opened => break (opened?, PathBuf::from(beside)),
+        }
+    };
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&beside);
+        return Err(error);
+    }
+    Ok(beside)
 }
 
 /// Make `folder` and the folders above it that are missing, and keep their
@@ -104,31 +116,57 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_replaced_whole_and_nothing_is_left_beside_it() {
+    fn a_file_is_replaced_whole_beside_what_a_cut_left() {
         let dir = tempfile::tempdir().unwrap();
         let key = dir.path().join("signing.key");
         fs::write(&key, b"the old one, and longer").unwrap();
         fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
-        // what a cut in the middle of an earlier write left
-        fs::write(dir.path().join("signing.key.partial"), b"hal").unwrap();
+        // a cut's, or another writer's: not ours to touch
+        let other = dir.path().join("signing.key.partial0");
+        fs::write(&other, b"hal").unwrap();
 
         replace(&key, b"new", Readable::Owner).unwrap();
 
         assert_eq!(fs::read(&key).unwrap(), b"new");
         assert_eq!(mode(&key), 0o600);
+        assert_eq!(fs::read(&other).unwrap(), b"hal");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn what_is_written_beside_is_its_owners_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let beside = write_beside(&dir.path().join("k"), b"new", Readable::Owner).unwrap();
+        assert_eq!(mode(&beside), 0o600);
+    }
+
+    #[test]
+    fn a_move_that_fails_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("signing.key");
+        fs::create_dir(&folder).unwrap();
+        assert!(replace(&folder, b"new", Readable::Owner).is_err());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
-    fn a_write_that_fails_leaves_the_old_file() {
+    fn writers_at_once_never_mix_what_they_write() {
         let dir = tempfile::tempdir().unwrap();
         let key = dir.path().join("signing.key");
-        fs::write(&key, b"old").unwrap();
-        // nothing can be written beside it
-        fs::create_dir(dir.path().join("signing.key.partial")).unwrap();
-
-        assert!(replace(&key, b"new", Readable::Owner).is_err());
-        assert_eq!(fs::read(&key).unwrap(), b"old");
+        std::thread::scope(|scope| {
+            for writer in 0..8_u8 {
+                let key = &key;
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        replace(key, &[writer; 4096], Readable::Owner).unwrap();
+                        let read = fs::read(key).unwrap();
+                        assert_eq!(read.len(), 4096);
+                        assert!(read.iter().all(|byte| *byte == read[0]));
+                    }
+                });
+            }
+        });
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -143,6 +181,17 @@ mod tests {
 
         assert!(fs::symlink_metadata(&key).unwrap().is_symlink());
         assert_eq!(fs::read(&elsewhere).unwrap(), b"new");
+
+        // also one whose file is not there yet, named from its own folder
+        fs::create_dir(dir.path().join("kept")).unwrap();
+        let link = dir.path().join("rotation.key");
+        std::os::unix::fs::symlink("kept/rotation.key", &link).unwrap();
+        replace(&link, b"new", Readable::Owner).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(
+            fs::read(dir.path().join("kept/rotation.key")).unwrap(),
+            b"new"
+        );
     }
 
     #[test]

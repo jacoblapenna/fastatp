@@ -6,6 +6,7 @@ its folder is."""
 
 import os
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,7 @@ def _kept(calls):
     names = []
     for at, (what, path) in enumerate(calls):
         if what == "move":
-            assert calls[at - 1] == ("sync", path.with_name(path.name + ".partial"))
+            assert calls[at - 1] == ("sync", path.with_name(path.name + ".partial0"))
             assert calls[at + 1] == ("sync", path.parent)
             names.append(path.name)
     return names
@@ -64,7 +65,7 @@ async def test_every_file_of_an_identity_is_kept_and_so_is_its_folder(tmp_path, 
     # the names of both folders that were made
     assert ("sync", tmp_path) in calls
     assert ("sync", tmp_path / "peers") in calls
-    assert not list(sdir.glob("*.partial"))
+    assert not list(sdir.glob("*.partial*"))
 
     calls.clear()
     following = crypto.generate_key(crypto.ROTATION_ALGORITHM)
@@ -85,15 +86,42 @@ async def test_a_did_key_identity_keeps_its_folder_too(tmp_path, calls):
 
 
 @posix
-def test_a_file_is_replaced_whole_and_private_from_the_start(tmp_path):
+def test_a_file_is_replaced_whole_and_private_from_the_start(tmp_path, monkeypatch):
     key = tmp_path / "signing.key"
     key.write_bytes(b"the old one, and longer")
     key.chmod(0o644)
-    # what a cut in the middle of an earlier write left
-    (tmp_path / "signing.key.partial").write_bytes(b"hal")
+    # a cut's, or another writer's: not ours to touch
+    other = tmp_path / "signing.key.partial0"
+    other.write_bytes(b"hal")
+    modes, opened = [], os.open
+
+    def watched(path, *args, **kwargs):
+        fd = opened(path, *args, **kwargs)
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            modes.append(stat.S_IMODE(os.fstat(fd).st_mode))  # still empty here
+        return fd
+
+    monkeypatch.setattr(os, "open", watched)
     _durable.replace(key, b"new", mode=0o600)
+    assert modes == [0o600]
     assert key.read_bytes() == b"new"
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    assert other.read_bytes() == b"hal"
+    assert sorted(tmp_path.iterdir()) == [key, other]
+
+
+@posix  # Windows refuses to move onto a file that another thread has open
+def test_writers_at_once_never_mix_what_they_write(tmp_path):
+    key = tmp_path / "signing.key"
+
+    def write(writer):
+        for _ in range(20):
+            _durable.replace(key, bytes([writer]) * 4096)
+            read = key.read_bytes()
+            assert len(read) == 4096 and len(set(read)) == 1
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(write, range(8)))
     assert list(tmp_path.iterdir()) == [key]
 
 
@@ -120,3 +148,9 @@ def test_a_link_stays_a_link(tmp_path):
     _durable.replace(key, b"new")
     assert key.is_symlink()
     assert elsewhere.read_bytes() == b"new"
+    # also one whose file is not there yet
+    link = tmp_path / "rotation.key"
+    link.symlink_to("not-there-yet")
+    _durable.replace(link, b"new")
+    assert link.is_symlink()
+    assert (tmp_path / "not-there-yet").read_bytes() == b"new"

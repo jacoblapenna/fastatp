@@ -524,7 +524,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
   identity in either language. In Python the files themselves were not synced
   either. An identity's files are now each written whole and moved into place,
   so a cut in the middle of a rotation leaves the old pen or the new one,
-  never half of one.
+  never half of one. Windows, and a filesystem that cannot sync a folder,
+  still decide for themselves when a name is kept.
 - The docs say, wherever an interface is chosen, that a WireGuard interface
   belongs to one app. Two apps sharing one take each other's readers off at
   every reconcile. A reconcile now logs each peer it takes off (at `info`,

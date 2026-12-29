@@ -153,22 +153,16 @@ impl TunnelKey {
     /// synced last, also when another start's key is the one there: a key
     /// whose public half has been given out has to outlive a power cut.
     fn keep(&self, path: &Path) -> io::Result<()> {
-        let mut mark = [0; 8];
-        random(&mut mark)?;
-        let mut beside = path.as_os_str().to_owned();
-        beside.push(format!(".{:016x}", u64::from_ne_bytes(mark)));
-        let beside = Path::new(&beside);
         let written = format!("{}\n", BASE64.encode(&self.0));
-        let kept = durable::write_new(beside, written.as_bytes(), Readable::Owner).and_then(|()| {
-            match std::fs::hard_link(beside, path) {
-                // where files cannot be linked (some phones, FAT)
-                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                    std::fs::rename(beside, path)
-                }
-                linked => linked,
+        let beside = durable::write_beside(path, written.as_bytes(), Readable::Owner)?;
+        let kept = match std::fs::hard_link(&beside, path) {
+            // where files cannot be linked (some phones, FAT)
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                std::fs::rename(&beside, path)
             }
-        });
-        let _ = std::fs::remove_file(beside);
+            linked => linked,
+        };
+        let _ = std::fs::remove_file(&beside);
         match kept {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
             kept => durable::sync_folder_of(path).and(kept),
