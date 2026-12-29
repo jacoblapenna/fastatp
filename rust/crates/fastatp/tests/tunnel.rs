@@ -164,7 +164,8 @@ async fn a_private_repo_is_read_through_it_until_its_reader_is_shut_out() {
 }
 
 fn seals(peer: &Peer, whom: &Peer) -> WebSocketSource {
-    let source = peer.source(whom).pq_tunnel(true);
+    // nothing says so: it is what is done at an address in the tunnel
+    let source = peer.source(whom);
     // a host that went away without a word is asked after soon
     let source = source.recv_timeout(Some(Duration::from_secs(1)));
     source.max_backoff(Duration::from_millis(200)).keep_trying()
@@ -317,7 +318,7 @@ async fn one_who_is_let_in_and_came_without_it_is_told_what_is_missing() {
         (who, Unadmitted::PostQuantumRequired)
     );
     // the firehose says it too
-    let mut source = y.source(&x).start_cursor(0);
+    let mut source = y.source(&x).start_cursor(0).pq_tunnel(false);
     use fastatp::source::FrameSource;
     source.open().await.unwrap();
     let frame = source.next().await.unwrap().unwrap();
@@ -370,8 +371,7 @@ async fn a_host_that_does_not_speak_it_is_an_error_that_says_so() {
     let at = format!("http://[{}]:8000", old.address());
     let mut source = WebSocketSource::at(&at, "did:web:old.example")
         .unwrap()
-        .connector(y.tunnel.connector())
-        .pq_tunnel(true);
+        .connector(y.tunnel.connector());
     let error = source.open().await.unwrap_err().to_string();
     assert!(
         error.contains("does not speak the post-quantum tunnel"),
@@ -689,7 +689,6 @@ async fn it_talks_to_the_systems_wireguard_both_ways() {
         let repo = Repo::create(pen.did_key(), pen, fastatp::storage::Storage::memory());
         let server = PeerServer::builder(repo.await.unwrap())
             .gated()
-            .pq_tunnel(true)
             .tunnel_callers()
             .build();
         let grant = fastatp::authz::Capability {

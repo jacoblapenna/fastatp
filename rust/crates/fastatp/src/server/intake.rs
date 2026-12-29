@@ -155,7 +155,7 @@ impl RepoIntake {
             path: REPO_INTAKE_PATH.to_owned(),
             max_bytes: DEFAULT_MAX_PUSH_BYTES,
             public: false,
-            pq_tunnel: false,
+            pq_tunnel: true,
             locks: Arc::default(),
         }
     }
@@ -209,8 +209,9 @@ impl RepoIntake {
         self
     }
 
-    /// Ask the readers of the gated repos it takes in for the post-quantum
-    /// tunnel, as [`Hosting::pq_tunnel`] does and with the same exception: a
+    /// Whether the readers of the gated repos it takes in are asked for the
+    /// post-quantum tunnel, as they are unless this says `false`. It is
+    /// [`Hosting::pq_tunnel`], with the same exception: a
     /// browser the gate named may still read from outside the tunnel. Hosted
     /// [`public`](Self::public), the repos stay open to everyone. Pushing a
     /// repo here is not changed.

@@ -121,7 +121,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let remote = remote.parse().map_err(|_| "not an address")?;
             let read = Request::get(GET_REPO_PATH)
                 .with_query("did", did)
-                .with_remote(remote);
+                .with_remote(remote)
+                .with_pq_tunnel(true);
             let caller = server.tunnel_caller(&read).await;
             let status = server.handle(read).await.status;
             let caller = caller.map(|caller| caller.did().to_owned());

@@ -41,11 +41,13 @@ ASKS = ("b_chn", "vbchn", "wgB", "192.168.98.2", 51821, 8082)
 # what a namespace sees when it asks for a repo: run inside it, since only a
 # process there has its routes
 _STATUS = """
-import sys, urllib.error, urllib.request
-try:
-    print(urllib.request.urlopen(sys.argv[1], timeout=10).status)
-except urllib.error.HTTPError as refused:
-    print(refused.code)
+import asyncio, sys, httpx
+from fastatp.pq_tunnel import pq_tunnel_transport
+async def ask(url, how):
+    transport = pq_tunnel_transport() if how == "sealed" else None
+    async with httpx.AsyncClient(transport=transport, timeout=10, trust_env=False) as http:
+        print((await http.get(url)).status_code)
+asyncio.run(ask(*sys.argv[1:]))
 """
 
 
@@ -97,8 +99,8 @@ def peer_argv(language: str, cross: str, state: str, interface: str, port: int, 
     return [sys.executable, "-m", "tests._wg_channel_peer", interface, str(port), endpoint]
 
 
-def status(ns: str, url: str) -> int:
-    return int(run([sys.executable, "-c", _STATUS, url], ns=ns).stdout.strip())
+def status(ns: str, url: str, how: str = "plain") -> int:
+    return int(run([sys.executable, "-c", _STATUS, url, how], ns=ns).stdout.strip())
 
 
 async def scenario(serves: str, cross: str, state: str) -> dict:
@@ -168,8 +170,10 @@ async def scenario(serves: str, cross: str, state: str) -> dict:
             "admitted": admitted == [asked_key, f"{overlay_address(asked_key)}/128"],
             # the asker sends where the server's attestation said
             "sent_to": sent_to == [served_key, f"{SERVES[3]}:{SERVES[4]}"],
-            # the channel is read through the tunnel and no other way
-            "through_tunnel": status(ASKS[0], f"http://{inside}{GET_REPO}?did={channel}"),
+            # the channel is read over the post-quantum tunnel inside
+            # WireGuard, and no other way
+            "through_tunnel": status(ASKS[0], f"http://{inside}{GET_REPO}?did={channel}", "sealed"),
+            "wireguard_alone": status(ASKS[0], f"http://{inside}{GET_REPO}?did={channel}"),
             "around_tunnel": status(
                 ASKS[0], f"http://{SERVES[3]}:{SERVES[5]}{GET_REPO}?did={channel}"
             ),
@@ -198,6 +202,7 @@ async def main(serves: str, cross: str) -> int:
         and r["admitted"]
         and r["sent_to"]
         and r["through_tunnel"] == 200
+        and r["wireguard_alone"] == 403
         and r["around_tunnel"] == 404
     )
     return 0 if ok else 1

@@ -49,7 +49,9 @@ async def through_the_tunnel_of(wg_key: str, server: PeerServer):
     checks the address by the key."""
 
     async def app(scope, receive, send) -> None:
-        await server.app({**scope, "client": (overlay_address(wg_key), 0)}, receive, send)
+        # and over the post-quantum tunnel, as a reader at a tunnel address does
+        inside = {"client": (overlay_address(wg_key), 0), "state": {"fastatp.pq_tunnel": True}}
+        await server.app({**scope, **inside}, receive, send)
 
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))

@@ -64,7 +64,7 @@ async def _python_door(car: bytes, did: str, arriving_from: str) -> int:
     server.identity_resolver = TunnelIdentityResolver(
         server, source_address=lambda conn: arriving_from
     )
-    await server.register(hosted)
+    await server.register(hosted, pq_tunnel=False)
     transport = httpx.ASGITransport(app=server.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://door") as client:
         return (await client.get(GET_REPO_PATH, params={"did": did})).status_code

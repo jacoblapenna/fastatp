@@ -129,6 +129,7 @@ async def main() -> None:
         server = await PeerServer.create(
             Peer(did=did, signing_key=key),
             public=False,
+            pq_tunnel=False,  # on loopback, with no WireGuard tunnel for it to be inside
             identity_resolver=_as_resolver,
             warn_on_proxy=False,  # loopback on purpose: the ?as= stand-in names the reader
         )

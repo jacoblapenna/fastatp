@@ -159,7 +159,10 @@ async def run_board_rendezvous() -> dict:
         # ONE call: spin an ephemeral channel admitting only this requester,
         # write the reply into it, and publish the signed engagement.
         channel = await service.reply_private(
-            ctx, Inspection(context_id=ad.context_id, finding="all clear"), ttl=CHANNEL_TTL
+            ctx,
+            Inspection(context_id=ad.context_id, finding="all clear"),
+            ttl=CHANNEL_TTL,
+            pq_tunnel=False,  # on loopback, with no WireGuard tunnel for it to be inside
         )
         result["channel_did"] = channel.did
         # faithfully relay the service-signed engagement to the board

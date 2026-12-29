@@ -20,7 +20,6 @@
 //! `tests/_wg_channel_peer.py` is the same peer in Python, and
 //! `tests/_wg_channel_scenario.py` puts one of each on a real tunnel.
 
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use fastatp::app::{Call, PeerApp, PrivateCall, Reply};
@@ -29,7 +28,7 @@ use fastatp::dagcbor::Value;
 use fastatp::identity::Identity;
 use fastatp::repo::Repo;
 use fastatp::resolver::KeyResolver;
-use fastatp::server::PeerServer;
+use fastatp::server::{PeerServer, Serving};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::net::runtime;
@@ -93,12 +92,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let listener = tokio::net::TcpListener::bind(("::", port))
             .await
             .map_err(|e| e.to_string())?;
-        // the doorman names a caller by where it comes from
-        let router = app
-            .router()
-            .into_make_service_with_connect_info::<SocketAddr>();
+        let serving = Serving::on(listener, app.router()).map_err(|e| e.to_string())?;
         tokio::spawn(async move {
-            if let Err(error) = axum::serve(listener, router).await {
+            if let Err(error) = serving.wait().await {
                 eprintln!("the server stopped: {error}");
             }
         });

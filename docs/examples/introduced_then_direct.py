@@ -138,7 +138,9 @@ async def serving(server: PeerServer, caller: str | None = None):
 
     async def app(scope, receive, send) -> None:
         if caller is not None:
-            scope = {**scope, "client": (overlay_address(caller), 0)}
+            # and over the post-quantum tunnel, as a reader at a tunnel address does
+            inside = {"client": (overlay_address(caller), 0), "state": {"fastatp.pq_tunnel": True}}
+            scope = {**scope, **inside}
         await server.app(scope, receive, send)
 
     sock = socket.socket()

@@ -16,13 +16,16 @@ from ride import Channel, host
 
 from fastatp import RepoMirror
 from fastatp.authz.wireguard import parse_wireguard_service
+from fastatp.pq_tunnel import pq_tunnel_transport
 
 me = socket.gethostname()  # this machine: jitney.lan, concierge.lan, ...
 party = f"did:web:{sys.argv[1].removesuffix('.lan')}.lan"
 
 
 async def main() -> int:
-    async with httpx.AsyncClient(timeout=3) as http:
+    # inside the tunnel, a private repo is read over FastATP's second lock
+    inside = httpx.AsyncClient(timeout=3, transport=pq_tunnel_transport())
+    async with httpx.AsyncClient(timeout=3) as http, inside as through:
         # the public repo: anyone may read it, and it holds only the announcements
         public = RepoMirror(party, resolver=resolver())
         answer = await http.get(
@@ -40,7 +43,7 @@ async def main() -> int:
         read = 0
         for repo in repos:
             try:
-                answer = await http.get(
+                answer = await through.get(
                     f"http://[{tunnel}]/xrpc/com.atproto.sync.getRepo", params={"did": repo}
                 )
             except httpx.HTTPError:

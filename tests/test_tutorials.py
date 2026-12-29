@@ -644,7 +644,7 @@ what bob's follower went on to print
         listings = [x for s in score["steps"] for x in s.get("listings", [])]
         assert all(x["from"] for x in listings)
         counted[name] = len(listings)
-    assert counted == {"PEER": 10, "FOLLOWER": 5, "ROTATION": 10, "PRIVATE": 4, "ADMISSION": 6}
+    assert counted == {"PEER": 10, "FOLLOWER": 5, "ROTATION": 10, "PRIVATE": 4, "ADMISSION": 7}
 
 
 def test_the_favicon_is_the_brand_goose():

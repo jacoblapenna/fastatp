@@ -132,7 +132,8 @@ class RepoIntake:
     one shared by many would mix their blocks). ``public`` hosts what it takes in open to every
     reader, for a host whose network is the admission (a fleet's private
     network); by default each repo is gated with owner pull.
-    ``pq_tunnel`` asks a gated repo's readers for the post-quantum tunnel, as
+    A gated repo's readers are asked for the post-quantum tunnel unless
+    ``pq_tunnel=False``, as
     :meth:`PeerServer.register <fastatp.server.peer_server.PeerServer.register>` does. Install it on
     the server that serves the repos::
 
@@ -150,7 +151,7 @@ class RepoIntake:
         path: str = DEFAULT_PATH,
         max_bytes: int = DEFAULT_MAX_BYTES,
         public: bool = False,
-        pq_tunnel: bool = False,
+        pq_tunnel: bool = True,
     ) -> None:
         if max_bytes < 1:
             raise ValueError("max_bytes must be at least 1")

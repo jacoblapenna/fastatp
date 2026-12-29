@@ -466,7 +466,8 @@ fn one_key_granted_in_two_repos_names_whoever_the_repo_asked_for_says() {
         for (did, subject) in hosted {
             let read = Request::get(GET_REPO_PATH)
                 .with_query("did", &did)
-                .with_remote(address);
+                .with_remote(address)
+                .with_pq_tunnel(true);
             assert_eq!(server.tunnel_caller(&read).await.unwrap().did(), subject);
             assert_eq!(server.handle(read).await.status, 200);
         }
@@ -502,6 +503,7 @@ fn gated_repos_on_one_interface_keep_a_reader_the_others_still_admit() {
             Request::get(GET_REPO_PATH)
                 .with_query("did", did)
                 .with_remote(address)
+                .with_pq_tunnel(true)
         };
 
         // revoked in the first, with nothing pinned: the key stays, and
@@ -613,7 +615,8 @@ fn a_tunnel_stream_ends_when_its_capability_goes_though_the_tunnel_stays() {
         let address = IpAddr::V6(overlay_address(KEY_A).unwrap());
         let subscribe = Request::get(FIREHOSE_PATH)
             .with_query("did", did)
-            .with_remote(address);
+            .with_remote(address)
+            .with_pq_tunnel(true);
         let mut feed = server.subscribe(&subscribe).await;
         handle
             .put_record(
@@ -638,7 +641,8 @@ fn a_tunnel_stream_ends_when_its_capability_goes_though_the_tunnel_stays() {
         assert!(interface.peers().unwrap().contains_key(KEY_A));
         let other = Request::get(GET_REPO_PATH)
             .with_query("did", &gated[1].0)
-            .with_remote(address);
+            .with_remote(address)
+            .with_pq_tunnel(true);
         assert_eq!(server.handle(other).await.status, 200);
         handle
             .put_record(
@@ -851,6 +855,7 @@ fn an_index_says_where_the_doorman_looks_and_never_who_is_asking() {
             Request::get(GET_REPO_PATH)
                 .with_query("did", repo)
                 .with_remote(address)
+                .with_pq_tunnel(true)
         };
         let server = &server;
         let named = |request: Request| async move {
@@ -923,6 +928,7 @@ fn the_doorman_names_a_caller_by_the_tunnel_address_a_capability_derives() {
             Request::get(GET_REPO_PATH)
                 .with_query("did", &private_did)
                 .with_remote(address)
+                .with_pq_tunnel(true)
         };
         let status = |request: Request| async { server.handle(request).await.status };
 
@@ -941,7 +947,10 @@ fn the_doorman_names_a_caller_by_the_tunnel_address_a_capability_derives() {
         assert_eq!(status(from(KEY_B)).await, 404);
         let unplaced = Request::get(GET_REPO_PATH).with_query("did", &private_did);
         assert_eq!(status(unplaced.clone()).await, 404);
-        let v4 = unplaced.clone().with_remote("10.0.0.1".parse().unwrap());
+        let v4 = unplaced
+            .clone()
+            .with_remote("10.0.0.1".parse().unwrap())
+            .with_pq_tunnel(true);
         assert_eq!(status(v4).await, 404);
 
         // absence is revocation: the next read is refused
@@ -961,7 +970,8 @@ fn the_doorman_names_a_caller_by_the_tunnel_address_a_capability_derives() {
         let address = IpAddr::V6(overlay_address(KEY_A).unwrap());
         let read = Request::get(GET_REPO_PATH)
             .with_query("did", &private_did)
-            .with_remote(address);
+            .with_remote(address)
+            .with_pq_tunnel(true);
         assert_eq!(closed.handle(read).await.status, 404);
     });
 }
@@ -1212,7 +1222,9 @@ async fn the_doorman_names_a_caller_on_a_listener_of_the_apps_own() {
     let server = PeerServer::builder(repo().await).tunnel_callers().build();
     let private = repo().await;
     let path = format!("{GET_REPO_PATH}?did={}", private.did());
-    let gated = server.register(private, Hosting::gated()).await.unwrap();
+    // asked in plain HTTP below, written out by hand
+    let hosting = Hosting::gated().pq_tunnel(false);
+    let gated = server.register(private, hosting).await.unwrap();
     Reconciler::new(gated, MemoryWireGuard::new(), KeyResolver)
         .grant(&did_key(), Grant::by_key(KEY_A))
         .await

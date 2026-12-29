@@ -37,10 +37,11 @@ async def main() -> None:
     address = f"ws://127.0.0.1:{sock.getsockname()[1]}"
 
     # docs: begin
-    # alice, the host: this room is read over the post-quantum tunnel only
-    handle = await alice.register(room, public=False, pq_tunnel=True)
+    # alice, the host: a private room, so it is read over the post-quantum
+    # tunnel only
+    handle = await alice.register(room, public=False)
 
-    # bob, the reader, at alice's address inside the tunnel
+    # bob, the reader, at an address of a tunnel they set up themselves
     firehose = f"{address}{FIREHOSE_PATH}?did={room.did}"
     source = WebSocketFrameSource(firehose, pq_tunnel=True, keep_trying=True)
     await bob.follow(room.did, source=source)

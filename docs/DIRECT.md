@@ -462,27 +462,34 @@ system's own included.
 
 **Keep it from tomorrow's computers.** WireGuard's key exchange is one that a
 large quantum computer could break, and traffic can be recorded today and
-opened then. A private repo can ask its readers for a second lock inside the
-tunnel: standard TLS 1.3 with a post-quantum key exchange
-([ADR 0018](decisions/0018-post-quantum-private-repos-use-tls.md)).
+opened then. So a private repo is read over a second lock inside the tunnel,
+the post-quantum tunnel: standard TLS 1.3 with a post-quantum key exchange
+([ADR 0018](decisions/0018-post-quantum-private-repos-use-tls.md)). You turn
+nothing on. A reader uses it by itself at an address FastATP derives from a
+WireGuard key, which is how two peers above reach each other. A proof pushed
+to such an address goes over it too.
+
+At any other address the reader says so: a tunnel whose addresses you chose,
+or one reached by name.
 
 <!-- example: post_quantum_tunnel -->
 ```python
-# alice, the host: this room is read over the post-quantum tunnel only
-handle = await alice.register(room, public=False, pq_tunnel=True)
+# alice, the host: a private room, so it is read over the post-quantum
+# tunnel only
+handle = await alice.register(room, public=False)
 
-# bob, the reader, at alice's address inside the tunnel
+# bob, the reader, at an address of a tunnel they set up themselves
 firehose = f"{address}{FIREHOSE_PATH}?did={room.did}"
 source = WebSocketFrameSource(firehose, pq_tunnel=True, keep_trying=True)
 await bob.follow(room.did, source=source)
 ```
 
 ```rust
-// alice, the host: this room is read over the post-quantum tunnel only
-let hosting = Hosting::gated().pq_tunnel(true);
-let handle = alice.register(room, hosting).await.unwrap();
+// alice, the host: a private room, so it is read over the post-quantum
+// tunnel only
+let handle = alice.register(room, Hosting::gated()).await.unwrap();
 
-// bob, the reader, at alice's address inside the tunnel
+// bob, the reader, at an address of a tunnel they set up themselves
 let source = WebSocketSource::at(&address, &room_did)
     .unwrap()
     .pq_tunnel(true)
@@ -491,20 +498,28 @@ bob.follow(&room_did, source).await.unwrap();
 ```
 
 It changes nothing else about a private repo: the room still needs a grant for
-bob, and the server still needs its doorman, as above. For the server's own
-repo, add `pq_tunnel=True` beside `public=False` in Python, and
-`.pq_tunnel(true)` after `.gated()` in Rust. With a `fastatp::tunnel` of your own, the source takes
+bob, and the server still needs its doorman, as above. With a
+`fastatp::tunnel` of your own, the source takes
 `.connector(tunnel.connector())` too.
 
 One port takes such readers and all the others: `server.run()` and
 `server.serve()` in Python and `Serving` in Rust do it by themselves. If you
 run uvicorn yourself, give its `Config` `http=pq_tunnel_http()`, from
-`fastatp.server.pq_tunnel`.
+`fastatp.server.pq_tunnel`, or it refuses every reader of a private repo. If
+you read with `httpx` or `websockets` yourself, `fastatp.pq_tunnel` has
+`pq_tunnel_transport()` for the one and `pq_tunnel_connect()` for the other.
 
-Both ends need it. A reader who is let in and comes without it is refused and
-told so, and a reader who asks for it from a host without it gets an error.
-Neither falls back. A Python peer and a Rust peer can read each other this
-way. In Rust it works in `fastatp::tunnel` and over the system's WireGuard.
+Both ends need it, and neither falls back. A reader who is let in and comes
+through the tunnel without it is refused and told so (a browser reads over its
+host's own HTTPS, outside the tunnel, and is not asked for it), and a reader who uses it with a host that
+does not speak it gets an error. A Python peer and a Rust peer read each
+other this way, in `fastatp::tunnel` and over the system's WireGuard.
+
+To turn it off for one repo, host it with `public=False, pq_tunnel=False` in
+Python or `Hosting::gated().pq_tunnel(false)` in Rust. A public repo never
+asks for it. A reader at a derived address still uses it unless its source
+says `pq_tunnel=False`, or `.pq_tunnel(false)` in Rust. For a repo with it
+turned off, a FastATP host takes a reader either way.
 
 With another WireGuard library, or in Python, you supply the three yourself:
 

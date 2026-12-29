@@ -31,11 +31,13 @@ import uvicorn
 import websockets
 
 from fastatp import build_did_document
+from fastatp.pq_tunnel import pq_tunnel_connect
 from fastatp.repo.sync import RepoMirror
 from fastatp.server.peer_server import (
     FIREHOSE_PATH,
     GET_BLOB_PATH,
 )
+from fastatp.server.pq_tunnel import pq_tunnel_http
 
 from ..peer import build_server
 from .curator import Curator
@@ -95,7 +97,7 @@ async def run_demo(domain: str, state_dir: str) -> dict[str, Any]:
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
-    uv = uvicorn.Server(uvicorn.Config(server.app, log_level="error"))
+    uv = uvicorn.Server(uvicorn.Config(server.app, http=pq_tunnel_http(), log_level="error"))
     serve_task = asyncio.create_task(uv.serve(sockets=[sock]))
     try:
         while not uv.started:
@@ -107,8 +109,10 @@ async def run_demo(domain: str, state_dir: str) -> dict[str, Any]:
         # public consumer playing the relay's role on the persona firehose
         gated_url = f"{ws_base}?did={curator.did}&cursor=0&as={identity.did}"
         public_mirror = RepoMirror(identity.did, resolver=resolver)
+        # a private repo is read over the post-quantum tunnel
+        inside = await pq_tunnel_connect("127.0.0.1", port)
         async with (
-            websockets.connect(gated_url) as gated_ws,
+            websockets.connect(gated_url, sock=inside) as gated_ws,
             websockets.connect(f"{ws_base}?cursor=0") as public_ws,
         ):
             # curator publishes; poster verifies + posts, frame by frame

@@ -23,6 +23,7 @@ from ride import ALICE, BANK, CAB, COMPANIES, CONCIERGE, Channel, host
 from fastatp import RepoMirror
 from fastatp.authz.wireguard import parse_wireguard_service
 from fastatp.cid import CID
+from fastatp.pq_tunnel import pq_tunnel_transport
 
 PARTIES = [ALICE, CONCIERGE, BANK, *COMPANIES, CAB]
 
@@ -67,7 +68,9 @@ def walk(start: dict, look) -> Iterator[tuple[int, dict, str, dict | None]]:
 
 
 async def main() -> int:
-    async with httpx.AsyncClient(timeout=3) as http:
+    # inside the tunnel, a private repo is read over FastATP's second lock
+    inside = httpx.AsyncClient(timeout=3, transport=pq_tunnel_transport())
+    async with httpx.AsyncClient(timeout=3) as http, inside as through:
         # Whose is each private repo? Each party's public repo says, signed.
         owners: dict[str, str] = {}
         for party in PARTIES:
@@ -89,7 +92,7 @@ async def main() -> int:
                 continue  # alice's own: alice knows what alice wrote (below)
             tunnel = parse_wireguard_service(await resolver()(party)).tunnel_ip
             try:
-                answer = await http.get(
+                answer = await through.get(
                     f"http://[{tunnel}]/xrpc/com.atproto.sync.getRepo", params={"did": repo}
                 )
             except httpx.TransportError:
@@ -146,7 +149,7 @@ async def main() -> int:
         if photo is not None:  # the curb, fetched and checked against the hash its record names
             repo, party, blob = photo
             tunnel = parse_wireguard_service(await resolver()(party)).tunnel_ip
-            answer = await http.get(
+            answer = await through.get(
                 f"http://[{tunnel}]/xrpc/com.atproto.sync.getBlob",
                 params={"did": repo, "cid": blob["ref"]["$link"]},
             )

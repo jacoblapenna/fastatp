@@ -173,13 +173,16 @@ from ride import Channel, host
 
 from fastatp import RepoMirror
 from fastatp.authz.wireguard import parse_wireguard_service
+from fastatp.pq_tunnel import pq_tunnel_transport
 
 me = socket.gethostname()  # this machine: jitney.lan, concierge.lan, ...
 party = f"did:web:{sys.argv[1].removesuffix('.lan')}.lan"
 
 
 async def main() -> int:
-    async with httpx.AsyncClient(timeout=3) as http:
+    # inside the tunnel, a private repo is read over FastATP's second lock
+    inside = httpx.AsyncClient(timeout=3, transport=pq_tunnel_transport())
+    async with httpx.AsyncClient(timeout=3) as http, inside as through:
         # the public repo: anyone may read it, and it holds only the announcements
         public = RepoMirror(party, resolver=resolver())
         answer = await http.get(
@@ -197,7 +200,7 @@ async def main() -> int:
         read = 0
         for repo in repos:
             try:
-                answer = await http.get(
+                answer = await through.get(
                     f"http://[{tunnel}]/xrpc/com.atproto.sync.getRepo", params={"did": repo}
                 )
             except httpx.HTTPError:
@@ -346,6 +349,7 @@ from fastatp.crypto import encode_did_key, generate_keypair
 from fastatp.exceptions import FirehoseErrorFrame
 from fastatp.lex.types import AtUri, Blob, Cid, Datetime, Did, MaxGraphemes, MaxLength
 from fastatp.repo.blobs import MemoryBlobStore
+from fastatp.server.pq_tunnel import pq_tunnel_http
 from fastatp.tid import generate_tid
 
 # Who is who, agreed out of band like a phone number: each party's DID, and
@@ -960,7 +964,9 @@ async def serve(peer, decide: Decide, what: str, routes=()) -> None:
         flush=True,
     )
     print(f"[{peer.domain}] {what}", flush=True)
-    await uvicorn.Server(uvicorn.Config(app, port=80, log_level="warning")).serve(sockets=sockets)
+    # pq_tunnel_http() lets uvicorn speak the second lock private repos are read over
+    config = uvicorn.Config(app, port=80, http=pq_tunnel_http(), log_level="warning")
+    await uvicorn.Server(config).serve(sockets=sockets)
     for task in tasks:
         task.cancel()
 ```
@@ -1627,6 +1633,7 @@ from ride import ALICE, BANK, CAB, COMPANIES, CONCIERGE, Channel, host
 from fastatp import RepoMirror
 from fastatp.authz.wireguard import parse_wireguard_service
 from fastatp.cid import CID
+from fastatp.pq_tunnel import pq_tunnel_transport
 
 PARTIES = [ALICE, CONCIERGE, BANK, *COMPANIES, CAB]
 
@@ -1671,7 +1678,9 @@ def walk(start: dict, look) -> Iterator[tuple[int, dict, str, dict | None]]:
 
 
 async def main() -> int:
-    async with httpx.AsyncClient(timeout=3) as http:
+    # inside the tunnel, a private repo is read over FastATP's second lock
+    inside = httpx.AsyncClient(timeout=3, transport=pq_tunnel_transport())
+    async with httpx.AsyncClient(timeout=3) as http, inside as through:
         # Whose is each private repo? Each party's public repo says, signed.
         owners: dict[str, str] = {}
         for party in PARTIES:
@@ -1693,7 +1702,7 @@ async def main() -> int:
                 continue  # alice's own: alice knows what alice wrote (below)
             tunnel = parse_wireguard_service(await resolver()(party)).tunnel_ip
             try:
-                answer = await http.get(
+                answer = await through.get(
                     f"http://[{tunnel}]/xrpc/com.atproto.sync.getRepo", params={"did": repo}
                 )
             except httpx.TransportError:
@@ -1750,7 +1759,7 @@ async def main() -> int:
         if photo is not None:  # the curb, fetched and checked against the hash its record names
             repo, party, blob = photo
             tunnel = parse_wireguard_service(await resolver()(party)).tunnel_ip
-            answer = await http.get(
+            answer = await through.get(
                 f"http://[{tunnel}]/xrpc/com.atproto.sync.getBlob",
                 params={"did": repo, "cid": blob["ref"]["$link"]},
             )

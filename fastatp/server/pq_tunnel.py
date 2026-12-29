@@ -49,7 +49,7 @@ def pq_tunnel_http(http: Any = "auto") -> type[asyncio.Protocol]:
 
     Each connection speaks TLS or plain HTTP, as whoever connects chooses,
     so one port serves a public repo to anybody and a private one to the
-    readers it asks this of (``register(..., pq_tunnel=True)``). ``http`` is
+    readers it asks this of. ``http`` is
     the ``http`` you would have given uvicorn. The key is made here and kept
     nowhere.
     """

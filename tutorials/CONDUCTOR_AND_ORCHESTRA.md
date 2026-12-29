@@ -318,6 +318,7 @@ import uvicorn
 from music import Play, Tempo, Tone, hertz
 
 from fastatp import PeerApp
+from fastatp.server.pq_tunnel import pq_tunnel_http
 
 CONDUCTOR = os.environ.get("CONDUCTOR") or "did:web:conductor.stage"
 CONDUCTOR_HOST = os.environ.get("CONDUCTOR_HOST", "conductor.stage")
@@ -487,7 +488,10 @@ async def main() -> None:
     )
     eye = asyncio.create_task(follow_the_conductor(app))
     print(f"[{peer.domain}] following {CONDUCTOR} for Plays")
-    await uvicorn.Server(uvicorn.Config(web, port=80, log_level="warning")).serve(sockets=sockets)
+    config = uvicorn.Config(
+        web, port=80, http=pq_tunnel_http(), log_level="warning"
+    )  # as peer.py's
+    await uvicorn.Server(config).serve(sockets=sockets)
     eye.cancel()
     await app.aclose()
 

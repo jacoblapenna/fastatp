@@ -57,6 +57,7 @@ async def _open(app, issuer_did, issuer_wg, *, ttl=60):
         issuer_wg_public_key=issuer_wg,
         endpoint_host="tool.example:51820",
         ttl=ttl,
+        pq_tunnel=False,  # read on loopback
     )
 
 

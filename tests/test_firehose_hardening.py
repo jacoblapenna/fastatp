@@ -501,7 +501,9 @@ async def test_a_reader_refused_and_then_let_in_hears_the_repo():
     server = await PeerServer.create(a_peer(), identity_resolver=TunnelIdentityResolver())
     pen = crypto.generate_keypair()
     private = await server.register(
-        await Repo.create(crypto.encode_did_key(pen.public_key()), pen), public=False
+        await Repo.create(crypto.encode_did_key(pen.public_key()), pen),
+        public=False,
+        pq_tunnel=False,
     )
     await private.put_record("com.example.note", "early", {"text": "hello"})
 

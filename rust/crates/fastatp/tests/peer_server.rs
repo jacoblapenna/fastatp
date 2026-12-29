@@ -96,6 +96,11 @@ fn waiting(subscription: &mut Subscription) -> bool {
     matches!(next.as_mut().poll(&mut context), Poll::Pending)
 }
 
+/// A gated repo read by a request made here, which came over no tunnel.
+fn in_plain() -> Hosting {
+    Hosting::gated().pq_tunnel(false)
+}
+
 fn firehose() -> Request {
     Request::get(FIREHOSE_PATH)
 }
@@ -568,7 +573,7 @@ fn a_gated_repo_is_read_only_by_a_caller_its_own_records_admit() {
             .build();
         let (private, _pen, _storage) = repo().await;
         let private_did = private.did().to_owned();
-        let handle = server.register(private, Hosting::gated()).await.unwrap();
+        let handle = server.register(private, in_plain()).await.unwrap();
         handle.put_record(NOTE, "a", note("private")).await.unwrap();
 
         let bob = "did:web:bob.example";
@@ -716,15 +721,9 @@ fn a_tunnel_stream_ends_when_the_capability_naming_its_address_runs_out() {
         let server = PeerServer::builder(primary).tunnel_callers().build();
         let (stream_repo, _pen, _storage) = repo().await;
         let stream_did = stream_repo.did().to_owned();
-        let streamed = server
-            .register(stream_repo, Hosting::gated())
-            .await
-            .unwrap();
+        let streamed = server.register(stream_repo, in_plain()).await.unwrap();
         let (naming_repo, _pen, _storage) = repo().await;
-        let naming = server
-            .register(naming_repo, Hosting::gated())
-            .await
-            .unwrap();
+        let naming = server.register(naming_repo, in_plain()).await.unwrap();
         let alice = "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme";
         let key = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
         // the stream's repo admits alice with no end and names no address
@@ -781,7 +780,7 @@ fn a_capability_that_names_a_limit_nobody_applies_admits_nobody() {
             .build();
         let (gated, _pen, _storage) = repo().await;
         let did = gated.did().to_owned();
-        let gated = server.register(gated, Hosting::gated()).await.unwrap();
+        let gated = server.register(gated, in_plain()).await.unwrap();
         let alice = "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme";
         door.is(Some(ResolvedCaller::unscoped(alice)));
 
@@ -813,14 +812,11 @@ fn a_tunnel_stream_ends_when_the_repo_naming_its_address_runs_out() {
         let server = PeerServer::builder(primary).tunnel_callers().build();
         let (stream_repo, _pen, _storage) = repo().await;
         let stream_did = stream_repo.did().to_owned();
-        let streamed = server
-            .register(stream_repo, Hosting::gated())
-            .await
-            .unwrap();
+        let streamed = server.register(stream_repo, in_plain()).await.unwrap();
         // the capability naming the address never runs out; its repo does
         let (naming_repo, _pen, _storage) = repo().await;
         let naming = server
-            .register(naming_repo, Hosting::gated().ttl(Duration::from_secs(3)))
+            .register(naming_repo, in_plain().ttl(Duration::from_secs(3)))
             .await
             .unwrap();
         let alice = "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme";
@@ -875,7 +871,7 @@ fn a_stream_open_when_its_capability_goes_gets_no_frame_after_it() {
             .build();
         let (private, _pen, _storage) = repo().await;
         let private_did = private.did().to_owned();
-        let handle = server.register(private, Hosting::gated()).await.unwrap();
+        let handle = server.register(private, in_plain()).await.unwrap();
         let bob = "did:web:bob.example";
         let subscribe = || firehose().with_query("did", &private_did);
         handle
@@ -963,10 +959,11 @@ fn a_gated_primary_is_read_only_by_whom_its_own_records_admit() {
         let server = PeerServer::builder(primary)
             .caller_resolver(door.clone())
             .gated()
+            .pq_tunnel(false)
             .build();
         let (other, _pen, _storage) = repo().await;
         let other_did = other.did().to_owned();
-        let handle = server.register(other, Hosting::gated()).await.unwrap();
+        let handle = server.register(other, in_plain()).await.unwrap();
         let (bob, carol) = ("did:web:bob.example", "did:web:carol.example");
         handle
             .put_record(
@@ -1026,7 +1023,7 @@ fn owner_pull_serves_a_frozen_repo_to_its_own_pen() {
         let did = owned.did().to_owned();
         // a host that holds the pen may not serve the repo to that pen
         assert!(matches!(
-            server.register(owned, Hosting::gated().owner_pull()).await,
+            server.register(owned, in_plain().owner_pull()).await,
             Err(PeerServerError::OwnerPullNeedsFrozen(refused)) if refused == did
         ));
         let (source, source_pen, _storage) = repo().await;
@@ -1038,7 +1035,7 @@ fn owner_pull_serves_a_frozen_repo_to_its_own_pen() {
             .unwrap();
         frozen.set_signer(None);
         let handle = server
-            .register(frozen, Hosting::gated().owner_pull())
+            .register(frozen, in_plain().owner_pull())
             .await
             .unwrap();
         let read = Request::get(GET_REPO_PATH).with_query("did", &source_did);
@@ -1094,7 +1091,7 @@ fn owner_pull_serves_a_frozen_repo_to_its_own_pen() {
         server
             .register(
                 other_frozen,
-                Hosting::gated().owner_rule(move |_repo| Some(named.clone())),
+                in_plain().owner_rule(move |_repo| Some(named.clone())),
             )
             .await
             .unwrap();
@@ -1251,7 +1248,7 @@ fn a_gated_repos_status_is_told_only_to_whom_it_admits() {
             .build();
         let (private, _pen, _storage) = repo().await;
         let private_did = private.did().to_owned();
-        let handle = server.register(private, Hosting::gated()).await.unwrap();
+        let handle = server.register(private, in_plain()).await.unwrap();
         let status = Request::get(GET_REPO_STATUS_PATH).with_query("did", &private_did);
 
         // a stranger hears what it would hear of a repo not hosted here
@@ -1354,7 +1351,7 @@ fn the_builder_is_told_of_a_refused_read_and_the_answer_is_the_same() {
             .build();
         let (private, _pen, _storage) = repo().await;
         let private_did = private.did().to_owned();
-        let handle = server.register(private, Hosting::gated()).await.unwrap();
+        let handle = server.register(private, in_plain()).await.unwrap();
         let bob = "did:web:bob.example";
         let read = Request::get(GET_REPO_PATH).with_query("did", &private_did);
 

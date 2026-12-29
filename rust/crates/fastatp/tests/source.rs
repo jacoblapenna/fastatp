@@ -904,7 +904,7 @@ async fn a_reader_refused_and_then_let_in_hears_the_repo() {
     };
     let server = PeerServer::builder(fresh().await).tunnel_callers().build();
     let private = server
-        .register(fresh().await, Hosting::gated())
+        .register(fresh().await, Hosting::gated().pq_tunnel(false))
         .await
         .unwrap();
     let did = private.did().to_owned();

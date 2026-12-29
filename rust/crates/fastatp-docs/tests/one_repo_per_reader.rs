@@ -19,7 +19,7 @@ use fastatp::identity::Identity;
 use fastatp::lexicon::Lexicon;
 use fastatp::repo::Repo;
 use fastatp::resolver::KeyResolver;
-use fastatp::server::{Hosting, PeerServer, RepoHandle, Serving};
+use fastatp::server::{Hosting, OverPqTunnel, PeerServer, RepoHandle, Serving};
 use fastatp::source::{Health, WebSocketSource};
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
@@ -46,7 +46,10 @@ struct Pulse {
 /// the key.
 async fn through_the_tunnel_of(wg_key: &str, server: &PeerServer) -> Fallible<Serving> {
     let from = SocketAddr::new(IpAddr::V6(overlay_address(wg_key)?), 0);
-    let router = server.clone().router().layer(Extension(ConnectInfo(from)));
+    let router = server.clone().router();
+    let router = router.layer(Extension(ConnectInfo(from)));
+    // and over the post-quantum tunnel, as a reader at a tunnel address does
+    let router = router.layer(Extension(OverPqTunnel(true)));
     Ok(Serving::start(router, "127.0.0.1:0").await?)
 }
 

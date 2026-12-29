@@ -56,7 +56,8 @@ fn address(key: &str) -> IpAddr {
 /// Stands in for the WireGuard tunnel this test does not have: the
 /// firehose of the one channel a server hosts, read from the overlay
 /// address a key derives. That address is what the kernel would have
-/// checked by the caller's key.
+/// checked by the caller's key, and it is read over the post-quantum
+/// tunnel, as any address in the tunnel is.
 struct Through {
     server: PeerServer,
     from: IpAddr,
@@ -85,7 +86,8 @@ impl FrameSource for Through {
             let request = Request::get(FIREHOSE_PATH)
                 .with_query("did", channel_of(&self.server).unwrap_or_default())
                 .with_query("cursor", "0")
-                .with_remote(self.from);
+                .with_remote(self.from)
+                .with_pq_tunnel(true);
             self.feed = Some(self.server.subscribe(&request).await);
             Ok(())
         })
@@ -109,7 +111,8 @@ impl FrameSource for Through {
 async fn read(server: &PeerServer, did: &str, key: &str) -> u16 {
     let request = Request::get(GET_REPO_PATH)
         .with_query("did", did)
-        .with_remote(address(key));
+        .with_remote(address(key))
+        .with_pq_tunnel(true);
     server.handle(request).await.status
 }
 
