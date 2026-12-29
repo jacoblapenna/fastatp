@@ -96,6 +96,7 @@ pub use fastatp_core::{car, cid, dagcbor, tid};
 #[cfg(feature = "http")]
 pub mod app;
 pub mod authz;
+mod durable;
 pub mod handle;
 #[cfg(feature = "http")]
 mod http_client;

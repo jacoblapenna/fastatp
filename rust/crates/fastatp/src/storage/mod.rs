@@ -229,7 +229,7 @@ impl Storage {
     #[cfg(feature = "sqlite")]
     pub fn sqlite(directory: impl AsRef<std::path::Path>) -> Result<Storage, StorageError> {
         let directory = directory.as_ref();
-        std::fs::create_dir_all(directory).map_err(StorageError::new)?;
+        crate::durable::create_dir_all(directory).map_err(StorageError::new)?;
         let store = Arc::new(SqliteStore::open(directory.join(BLOCKS_FILE))?);
         Ok(Storage {
             blocks: store.clone(),

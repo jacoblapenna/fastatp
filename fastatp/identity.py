@@ -42,13 +42,13 @@ page and is spent: ``rotate`` takes the next key's did:key or hash.
 from __future__ import annotations
 
 import json
-import os
 import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from fastatp import _durable
 from fastatp.cid import CID
 from fastatp.crypto import (
     ATPROTO_SIGNING_ALGORITHMS,
@@ -153,7 +153,7 @@ def _write_pen(sdir: Path, pen: AnyPrivateKey | Signer, meta: dict[str, Any]) ->
     meta["curve"] = algorithm_of(public)
     if key is not None:
         _write_secret(sdir / _SIGNING_KEY, private_key_bytes(key))
-    (sdir / _META).write_text(json.dumps(meta))  # the marker is durable before...
+    _write_json(sdir / _META, meta)  # the marker is durable before...
     if key is None:
         (sdir / _SIGNING_KEY).unlink(missing_ok=True)  # ...the old software pen goes
 
@@ -167,15 +167,11 @@ def _meta_from_chain(chain: ContinuityChain) -> dict[str, Any]:
 
 
 def _write_secret(path: Path, raw: bytes) -> None:
-    # create the file 0600 ATOMICALLY (os.open mode, not write-then-chmod): the
-    # write-then-chmod pattern leaves a private key world-readable under the
-    # default umask for the window between creation and chmod.
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, raw)
-    finally:
-        os.close(fd)
-    os.chmod(path, 0o600)  # tighten again in case the file pre-existed looser
+    _durable.replace(path, raw, mode=0o600)
+
+
+def _write_json(path: Path, value: Any) -> None:
+    _durable.replace(path, json.dumps(value).encode())
 
 
 async def _finish_resign(did: str, chain: ContinuityChain, repo: Repo) -> None:
@@ -400,7 +396,7 @@ class Identity:
         # pen is handed in) or rolls back (the page is dropped). The repo head
         # loads by content address either way.
         if self.state_dir is not None:
-            (self.state_dir / _CHAIN).write_text(json.dumps(self.chain.to_json()))
+            _write_json(self.state_dir / _CHAIN, self.chain.to_json())
             meta = json.loads((self.state_dir / _META).read_text())
             _write_pen(self.state_dir, new_signing_key, meta)
             if (self.state_dir / _ROTATION_KEY).exists():
@@ -452,7 +448,7 @@ class Identity:
         )
         self.chain.append(page, rotation_private_key)  # raises on a wrong or spent key
         if self.state_dir is not None:
-            (self.state_dir / _CHAIN).write_text(json.dumps(self.chain.to_json()))
+            _write_json(self.state_dir / _CHAIN, self.chain.to_json())
             persisted = self.state_dir / _ROTATION_KEY
             if persisted.exists() and persisted.read_bytes() == private_key_bytes(
                 rotation_private_key
@@ -516,7 +512,7 @@ class Identity:
                 f"state_dir {sdir} already holds an identity — refusing to clobber. "
                 "Adoption is a one-time migration; use Identity.bootstrap() to load it."
             )
-        sdir.mkdir(parents=True, exist_ok=True)
+        _durable.make_folder(sdir)
         return await cls._mint_did_web(
             domain,
             sdir,
@@ -624,7 +620,7 @@ class Identity:
 
         if (sdir / _META).exists():
             return await cls._load(sdir, signer, storage)
-        sdir.mkdir(parents=True, exist_ok=True)
+        _durable.make_folder(sdir)
         return await cls._mint_did_web(
             domain,
             sdir,
@@ -802,7 +798,7 @@ class Identity:
         # after the page and before the head is re-signed is finished by
         # the next load
         _write_pen(sdir, pen, meta)
-        (sdir / _CHAIN).write_text(json.dumps(chain.to_json()))
+        _write_json(sdir / _CHAIN, chain.to_json())
         persisted = sdir / _ROTATION_KEY
         spent = private_key_bytes(rotation_private_key)
         if persisted.exists() and persisted.read_bytes() == spent:
@@ -860,7 +856,7 @@ class Identity:
                 signing_key=_software_key(pen),
                 curve=curve,
             )
-        sdir.mkdir(parents=True, exist_ok=True)
+        _durable.make_folder(sdir)
         repo = await Repo.create(did, signing, storage=kept)
         _write_pen(sdir, pen, {"kind": "did:key", "did": did, "domain": None, "curve": curve})
         return cls(
@@ -937,7 +933,7 @@ class Identity:
             )
 
         repo = await Repo.create(did, signing, storage=kept)
-        (sdir / _CHAIN).write_text(json.dumps(chain.to_json()))
+        _write_json(sdir / _CHAIN, chain.to_json())
         if persist_rotation_key and rotation_private is not None:
             warnings.warn(
                 "persist_rotation_key=True writes the rotation PRIVATE key (the recovery "
@@ -1048,7 +1044,7 @@ class Identity:
                     f"the pen is {pen_key}, and no earlier page names it either"
                 )
             chain = ContinuityChain(chain.pages[:-1])
-            (sdir / _CHAIN).write_text(json.dumps(chain.to_json()))
+            _write_json(sdir / _CHAIN, chain.to_json())
             warnings.warn(
                 f"{did}: a rotation onto {head_key} was interrupted before that pen was "
                 f"persisted; its chain page was dropped and the identity continues on "

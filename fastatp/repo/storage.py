@@ -31,6 +31,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from fastatp._durable import make_folder
 from fastatp.repo.blobs import BlobStore, MemoryBlobStore, SqliteBlobStore
 from fastatp.repo.head import HeadStore, MemoryHeadStore, SqliteHeadStore
 from fastatp.repo.store import BlockStore, MemoryBlockStore, SqliteBlockStore
@@ -75,7 +76,7 @@ class SqliteStorage:
 
     def __init__(self, directory: str | Path) -> None:
         self.directory = Path(directory)
-        self.directory.mkdir(parents=True, exist_ok=True)
+        make_folder(self.directory)
         self.blocks: BlockStore = SqliteBlockStore(self.directory / BLOCKS_FILE)
         self.heads: HeadStore = SqliteHeadStore(self.directory / BLOCKS_FILE)
         self._blobs: SqliteBlobStore | None = None

@@ -79,6 +79,7 @@ use fastatp_core::dagcbor::Value;
 use fastatp_core::tid::TidClock;
 use thiserror::Error;
 
+use crate::durable::{self, Readable};
 use crate::json;
 use crate::repo::{Import, Repo, RepoError};
 use crate::server::{PeerServer, PeerServerBuilder, PeerServerError};
@@ -311,30 +312,6 @@ fn rotation_hashes(keys: &[String]) -> Result<Vec<String>, IdentityError> {
     Ok(hashes)
 }
 
-/// Create the file readable by its owner alone from the start: writing it
-/// and tightening it afterwards would leave a private key readable under the
-/// default umask for the moment in between.
-fn write_secret(path: &Path, raw: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(raw)?;
-    file.sync_all()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // tighten again, in case the file was already there and looser
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
-}
-
 fn remove_if_there(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -403,12 +380,19 @@ fn write_signer(sdir: &Path, signer: &Signer, meta: &mut Meta) -> Result<(), Ide
     // a rotation may move to a key of another algorithm
     meta.insert("curve".into(), signer.algorithm().name().into());
     if let Some(key) = key {
-        write_secret(&sdir.join(SIGNING_KEY), key.secret_bytes().as_slice())?;
+        durable::replace(
+            &sdir.join(SIGNING_KEY),
+            key.secret_bytes().as_slice(),
+            Readable::Owner,
+        )?;
     }
     // the marker is durable before...
-    fs::write(
-        sdir.join(META),
-        serde_json::Value::Object(meta.clone()).to_string(),
+    durable::replace(
+        &sdir.join(META),
+        serde_json::Value::Object(meta.clone())
+            .to_string()
+            .as_bytes(),
+        Readable::Umask,
     )?;
     if key.is_none() {
         remove_if_there(&sdir.join(SIGNING_KEY))?; // ...the old software signer goes
@@ -417,9 +401,10 @@ fn write_signer(sdir: &Path, signer: &Signer, meta: &mut Meta) -> Result<(), Ide
 }
 
 fn write_chain(sdir: &Path, chain: &Chain) -> io::Result<()> {
-    fs::write(
-        sdir.join(CHAIN),
-        json::from_value(&chain.to_value()).to_string(),
+    durable::replace(
+        &sdir.join(CHAIN),
+        json::from_value(&chain.to_value()).to_string().as_bytes(),
+        Readable::Umask,
     )
 }
 
@@ -629,7 +614,7 @@ impl IdentityBuilder {
         if sdir.join(META).exists() {
             return load(&sdir, self.signer, self.storage).await;
         }
-        fs::create_dir_all(&sdir)?;
+        durable::create_dir_all(&sdir)?;
         self.mint_did_web(&domain, Some(&sdir), None).await
     }
 
@@ -824,7 +809,7 @@ impl IdentityBuilder {
         if sdir.join(META).exists() {
             return Err(IdentityError::AlreadyAdopted(sdir));
         }
-        fs::create_dir_all(&sdir)?;
+        durable::create_dir_all(&sdir)?;
         self.mint_did_web(&domain, Some(&sdir), Some(signer)).await
     }
 
@@ -855,7 +840,7 @@ impl IdentityBuilder {
             _ => Repo::create(&*did, signer.clone(), storage).await?,
         };
         if let Some(sdir) = &sdir {
-            let written = fs::create_dir_all(sdir)
+            let written = durable::create_dir_all(sdir)
                 .map_err(IdentityError::from)
                 .and_then(|()| {
                     write_signer(
@@ -939,7 +924,11 @@ impl IdentityBuilder {
                          rotation-authority compromise. Prefer the key handed back, or \
                          next_rotation_keys."
                     );
-                    write_secret(&sdir.join(ROTATION_KEY), key.secret_bytes().as_slice())?;
+                    durable::replace(
+                        &sdir.join(ROTATION_KEY),
+                        key.secret_bytes().as_slice(),
+                        Readable::Owner,
+                    )?;
                 }
                 // identity.json last: it is what bootstrap treats as "an
                 // identity lives here", so nothing is loadable until
