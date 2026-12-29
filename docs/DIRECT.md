@@ -502,6 +502,13 @@ bob, and the server still needs its doorman, as above. With a
 `fastatp::tunnel` of your own, the source takes
 `.connector(tunnel.connector())` too.
 
+A picture or file that a record names is fetched the same way:
+`source.blob(did, cid, max_bytes=...)` in Python and
+`source.blob(did, &cid, max_bytes)` in Rust. It uses the source's own
+connection and lock, and gives you only bytes that hash to the CID the signed
+record names. In Rust a follow keeps the source it is given, so make a second
+one the same way for its pictures.
+
 One port takes such readers and all the others: `server.run()` and
 `server.serve()` in Python and `Serving` in Rust do it by themselves. If you
 run uvicorn yourself, give its `Config` `http=pq_tunnel_http()`, from

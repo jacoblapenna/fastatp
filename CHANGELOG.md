@@ -119,6 +119,12 @@ To upgrade safely within one minor line, pin with `~=`, for example
   `PeerServerBuilder`, `RepoIntake`, `app::Channel` and `app::Reply` in Rust.
   The `axum` feature now brings rustls, and building the Python package from
   source now needs a C compiler too.
+- A picture or file in a private repo can be fetched the way its records are.
+  `WebSocketFrameSource.blob` (Rust `WebSocketSource::blob`) asks the host
+  that serves the firehose, over the source's own connector and the
+  post-quantum tunnel. It answers bytes that hash to the CID asked for, or
+  none when the host has no such blob, and takes in no more than you allow.
+  In Rust nothing public could read a blob over that tunnel.
 - Python: `fastatp.pq_tunnel`, for a program that reads over the post-quantum
   tunnel with a client of its own: `pq_tunnel_transport()` for `httpx` and
   `pq_tunnel_connect()` for `websockets`.

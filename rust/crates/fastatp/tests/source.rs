@@ -966,3 +966,53 @@ async fn a_reader_refused_and_then_let_in_hears_the_repo() {
     reader.close().await;
     serving.stop().await;
 }
+
+/// A host that answers one request with `body`.
+async fn liar(status: &str, body: &[u8]) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://{}", door.local_addr().unwrap());
+    let head = format!(
+        "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    let answer = [head.as_bytes(), body].concat();
+    tokio::spawn(async move {
+        let (mut stream, _) = door.accept().await.unwrap();
+        let mut asked = Vec::new();
+        while !asked.ends_with(b"\r\n\r\n") {
+            asked.push(stream.read_u8().await.unwrap());
+        }
+        // the reader may have heard enough before the end
+        let _ = stream.write_all(&answer).await;
+    });
+    at
+}
+
+#[tokio::test]
+async fn a_picture_that_is_not_the_one_named_is_refused() {
+    let (did, asked) = ("did:key:zAny", fastatp::cid::Cid::from_raw(b"a picture"));
+    let long = vec![b'x'; 100_000];
+    for (status, body, wanted) in [
+        ("200 OK", &b"another"[..], "is not what the CID names"),
+        ("200 OK", &long, "longer than 1000 bytes"),
+        ("500 Oops", b"\xff not json", "status 500"),
+        ("500 Oops", b"[\"a list\"]", "status 500"),
+        (
+            "400 No",
+            b"{\"error\": \"Bad\\nnews\", \"message\": 7}",
+            "status 400 Bad news",
+        ),
+        ("502 Bad", &long, "status 502"),
+    ] {
+        let source = WebSocketSource::at(&liar(status, body).await, did).unwrap();
+        let error = source.blob(did, &asked, 1000).await.unwrap_err();
+        assert!(error.to_string().ends_with(wanted), "{error}");
+    }
+    let other = WebSocketSource::new("ws://127.0.0.1/other");
+    let error = other.blob(did, &asked, 1).await.unwrap_err();
+    assert!(
+        error.to_string().contains("not a subscribeRepos"),
+        "{error}"
+    );
+}

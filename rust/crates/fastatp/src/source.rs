@@ -231,6 +231,14 @@ pub enum SourceError {
         /// What went wrong.
         reason: String,
     },
+    /// A blob was asked for and not had.
+    #[error("blob from {url}: {reason}")]
+    Blob {
+        /// The address asked.
+        url: String,
+        /// What went wrong.
+        reason: String,
+    },
     /// The producer sent a frame larger than this source takes in. The
     /// frame was not read, so the follower has a gap: fetch a checkpoint
     /// and [`advance`](FrameSource::advance) past it, or the same frame
@@ -355,7 +363,8 @@ mod websocket {
     use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::{client_async_tls_with_config, MaybeTlsStream, WebSocketStream};
 
-    use fastatp_core::serve::SEQ_HEADER;
+    use fastatp_core::cid::Cid;
+    use fastatp_core::serve::{Refusal, SEQ_HEADER};
     use tokio::time::Instant;
     use tokio_tungstenite::tungstenite::error::{CapacityError, Error as SocketError};
 
@@ -366,6 +375,11 @@ mod websocket {
     const MAX_FRAME: usize = 5 * 1024 * 1024;
     /// The most a checkpoint may weigh unless the builder says otherwise.
     const MAX_CHECKPOINT: usize = 64 * 1024 * 1024;
+    /// How long a host may take over each step of a fetch: connecting,
+    /// answering, and each piece of the body.
+    const STEP: Duration = Duration::from_secs(60);
+    /// The most read of an answer that refuses.
+    const MAX_REFUSAL: usize = 4096;
 
     /// A connection a source reads through: any byte stream that is
     /// `AsyncRead + AsyncWrite + Send + Unpin + 'static`, such as a TCP
@@ -683,6 +697,76 @@ mod websocket {
             })
         }
 
+        /// Fetch a blob of `did`'s repo from the host that serves this
+        /// firehose, over the same [`connector`](Self::connector) and the
+        /// same [post-quantum tunnel](Self::pq_tunnel): the picture or file
+        /// a private repo's record names. None when the host holds no such
+        /// blob.
+        ///
+        /// What comes back is what `cid` names: bytes that do not hash to it
+        /// are an error, and so are more than `max_bytes`, which are not
+        /// read to the end. A refusal is an error that carries the host's
+        /// own words. When to fetch, and what to keep, is yours to decide.
+        ///
+        /// The source need not be open, and nothing here touches its
+        /// subscription. A follow keeps the source it is given, so make a
+        /// second one the same way for its blobs. It waits a minute for each
+        /// piece; for a limit on the whole, wrap it in
+        /// `tokio::time::timeout`.
+        ///
+        /// ```no_run
+        /// # use fastatp::cid::Cid;
+        /// use fastatp::source::WebSocketSource;
+        ///
+        /// # async fn read(alice: &str, picture: &Cid) -> Result<(), Box<dyn std::error::Error>> {
+        /// let blobs = WebSocketSource::at("http://[fd5a::1]:8000", alice)?;
+        /// if let Some(bytes) = blobs.blob(alice, picture, 5_000_000).await? {
+        ///     std::fs::write("picture", bytes)?;
+        /// }
+        /// # Ok(())
+        /// # }
+        /// ```
+        pub fn blob(
+            &self,
+            did: &str,
+            cid: &Cid,
+            max_bytes: usize,
+        ) -> impl Future<Output = Result<Option<Vec<u8>>, SourceError>> + Send + 'static {
+            // taken out here, so that the future holds none of the source,
+            // whose socket is not Sync
+            let url = sync_url(&self.url, "getBlob", did).map(|url| format!("{url}&cid={cid}"));
+            let asked = self.url.clone();
+            let dial = self.dial.clone().unwrap_or_else(kernel_dial);
+            let sealed = self.sealed();
+            let cid = cid.clone();
+            async move {
+                let Some(url) = url else {
+                    return Err(SourceError::Blob {
+                        url: asked,
+                        reason: "the address is not a subscribeRepos one".to_owned(),
+                    });
+                };
+                let failed = |reason: String| SourceError::Blob {
+                    url: url.clone(),
+                    reason,
+                };
+                let answer = fetch_dialed(&dial, sealed, &url, max_bytes)
+                    .await
+                    .map_err(failed)?;
+                if answer.status != 200 {
+                    let refusal = Refused::read(&answer.body);
+                    if refusal.error == Refusal::BlobNotFound(String::new()).name() {
+                        return Ok(None);
+                    }
+                    return Err(failed(format!("status {}{refusal}", answer.status)));
+                }
+                if Cid::from_raw(&answer.body) != cid {
+                    return Err(failed("what came is not what the CID names".to_owned()));
+                }
+                Ok(Some(answer.body))
+            }
+        }
+
         /// The cursor a reconnect would resume from.
         pub fn cursor(&self) -> Option<i64> {
             self.cursor
@@ -870,9 +954,10 @@ mod websocket {
         }
     }
 
-    /// The `getRepo` address on the host that serves the firehose at
-    /// `url`; none when the address is not a `subscribeRepos` one.
-    fn checkpoint_url(url: &str, did: &str) -> Option<String> {
+    /// The address of `route` for `did`'s repo on the host that serves the
+    /// firehose at `url`; none when the address is not a `subscribeRepos`
+    /// one.
+    fn sync_url(url: &str, route: &str, did: &str) -> Option<String> {
         let http = match url.strip_prefix("ws://") {
             Some(rest) => format!("http://{rest}"),
             None => format!("https://{}", url.strip_prefix("wss://")?),
@@ -892,7 +977,7 @@ mod websocket {
         }
         Some(format!(
             "{}?did={query}",
-            path.replace("subscribeRepos", "getRepo")
+            path.replace("subscribeRepos", route)
         ))
     }
 
@@ -997,7 +1082,7 @@ mod websocket {
                 while self.keep_trying && !self.reached && !self.closed {
                     self.try_again().await;
                 }
-                let Some(url) = checkpoint_url(&self.url, did) else {
+                let Some(url) = sync_url(&self.url, "getRepo", did) else {
                     return Ok(None);
                 };
                 let failed = |reason: String| SourceError::Checkpoint {
@@ -1008,15 +1093,17 @@ mod websocket {
                 let sealing = sealed.then(kernel_dial);
                 if let Some(dial) = self.dial.as_ref().or(sealing.as_ref()) {
                     let fetching = fetch_dialed(dial, sealed, &url, self.max_checkpoint);
-                    let (status, seq, car) =
-                        tokio::time::timeout(Duration::from_secs(60), fetching)
-                            .await
-                            .map_err(|_| failed("no answer in 60s".to_owned()))?
-                            .map_err(failed)?;
-                    if status != 200 {
-                        return Err(failed(format!("status {status}")));
+                    let answer = tokio::time::timeout(Duration::from_secs(60), fetching)
+                        .await
+                        .map_err(|_| failed("no answer in 60s".to_owned()))?
+                        .map_err(failed)?;
+                    if answer.status != 200 {
+                        return Err(failed(format!("status {}", answer.status)));
                     }
-                    return Ok(Some(Checkpoint { car, seq }));
+                    return Ok(Some(Checkpoint {
+                        car: answer.body,
+                        seq: answer.seq,
+                    }));
                 }
                 let client = match &self.client {
                     Some(client) => client.clone(),
@@ -1080,18 +1167,65 @@ mod websocket {
     }
 
     fn too_long(max: usize) -> String {
-        format!("the repo is longer than {max} bytes")
+        format!("the answer is longer than {max} bytes")
+    }
+
+    /// What a host answered.
+    struct Answered {
+        status: u16,
+        /// The seq header, when there is one.
+        seq: Option<i64>,
+        /// All of it when the status is 200, and otherwise its beginning.
+        body: Vec<u8>,
+    }
+
+    /// The `error` and `message` of an XRPC refusal, each empty when the
+    /// host did not say.
+    struct Refused {
+        error: String,
+        message: String,
+    }
+
+    impl Refused {
+        fn read(body: &[u8]) -> Refused {
+            let body: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let said = |word: &str| body[word].as_str().unwrap_or_default().to_owned();
+            Refused {
+                error: said("error"),
+                message: said("message"),
+            }
+        }
+    }
+
+    impl std::fmt::Display for Refused {
+        /// To follow the status. The host's own words, so nothing in them
+        /// can break out of a line of a log.
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            for (before, said) in [(" ", &self.error), (": ", &self.message)] {
+                if !said.is_empty() {
+                    f.write_str(before)?;
+                    f.write_str(&said.replace(char::is_control, " "))?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// `step`, or an error when it is not done in [`STEP`].
+    async fn in_time<T>(step: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+        tokio::time::timeout(STEP, step)
+            .await
+            .unwrap_or_else(|_| Err(format!("nothing came in {}s", STEP.as_secs())))
     }
 
     /// GET `url` over a connection `dial` opens, speaking TLS over it for
-    /// `https`: the status, the seq header, and the body when the status
-    /// is 200.
+    /// `https`.
     async fn fetch_dialed(
         dial: &Dial,
         pq_tunnel: bool,
         url: &str,
         max: usize,
-    ) -> Result<(u16, Option<i64>, Vec<u8>), String> {
+    ) -> Result<Answered, String> {
         let uri: hyper::Uri = url
             .parse()
             .map_err(|error: hyper::http::uri::InvalidUri| error.to_string())?;
@@ -1099,41 +1233,54 @@ mod websocket {
             return Err("the post-quantum tunnel is read at a ws:// address".to_owned());
         }
         let (host, port) = host_port(&uri).ok_or("the address names no host or port")?;
-        let mut connection = dial(host.clone(), port)
-            .await
-            .map_err(|error| error.to_string())?;
-        if pq_tunnel {
-            let sealed = crate::sealed::seal(connection).await;
-            connection = Box::new(sealed.map_err(|error| error.to_string())?);
-        }
-        if uri.scheme_str() == Some("https") {
-            connection = Box::new(tls(connection, &host).await?);
-        }
-        let target = uri.path_and_query().map_or("/", |path| path.as_str());
-        let request = hyper::Request::get(target)
-            .body(http_body_util::Empty::<hyper::body::Bytes>::new())
-            .map_err(|error| error.to_string())?;
-        let (answer, _driving) = ask(connection, &uri, request).await?;
+        let asking = async {
+            let mut connection = dial(host.clone(), port)
+                .await
+                .map_err(|error| error.to_string())?;
+            if pq_tunnel {
+                let sealed = crate::sealed::seal(connection).await;
+                connection = Box::new(sealed.map_err(|error| error.to_string())?);
+            }
+            if uri.scheme_str() == Some("https") {
+                connection = Box::new(tls(connection, &host).await?);
+            }
+            let target = uri.path_and_query().map_or("/", |path| path.as_str());
+            let request = hyper::Request::get(target)
+                .body(http_body_util::Empty::<hyper::body::Bytes>::new())
+                .map_err(|error| error.to_string())?;
+            ask(connection, &uri, request).await
+        };
+        let (answer, _driving) = in_time(asking).await?;
         let status = answer.status().as_u16();
         let seq = answer
             .headers()
             .get(SEQ_HEADER)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse().ok());
-        let mut car = Vec::new();
-        if status == 200 {
-            let mut body = answer.into_body();
-            while let Some(frame) = body.frame().await {
-                let frame = frame.map_err(|error| error.to_string())?;
-                if let Ok(chunk) = frame.into_data() {
-                    if car.len() + chunk.len() > max {
-                        return Err(too_long(max));
+        let mut body = Vec::new();
+        let mut coming = answer.into_body();
+        while let Some(frame) = in_time(async {
+            let frame = coming.frame().await.transpose();
+            frame.map_err(|error| error.to_string())
+        })
+        .await?
+        {
+            if let Ok(chunk) = frame.into_data() {
+                if status != 200 {
+                    let room = MAX_REFUSAL - body.len();
+                    body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                    if body.len() == MAX_REFUSAL {
+                        break;
                     }
-                    car.extend_from_slice(&chunk);
+                    continue;
                 }
+                if body.len() + chunk.len() > max {
+                    return Err(too_long(max));
+                }
+                body.extend_from_slice(&chunk);
             }
         }
-        Ok((status, seq, car))
+        Ok(Answered { status, seq, body })
     }
 
     /// Send one request over `connection` and take the head of its answer.
@@ -1272,7 +1419,7 @@ mod websocket {
         fn a_checkpoint_is_asked_of_the_host_that_serves_the_firehose() {
             let firehose = "ws://127.0.0.1:8080/xrpc/com.atproto.sync.subscribeRepos";
             assert_eq!(
-                checkpoint_url(firehose, "did:web:a.example%3A8443").as_deref(),
+                sync_url(firehose, "getRepo", "did:web:a.example%3A8443").as_deref(),
                 Some(
                     "http://127.0.0.1:8080/xrpc/com.atproto.sync.getRepo\
                      ?did=did:web:a.example%253A8443"
@@ -1280,11 +1427,17 @@ mod websocket {
             );
             let secure = "wss://a.example/xrpc/com.atproto.sync.subscribeRepos?cursor=4";
             assert_eq!(
-                checkpoint_url(secure, "did:key:zQ3s").as_deref(),
+                sync_url(secure, "getRepo", "did:key:zQ3s").as_deref(),
                 Some("https://a.example/xrpc/com.atproto.sync.getRepo?did=did:key:zQ3s")
             );
-            assert_eq!(checkpoint_url("ws://a.example/feed", "did:key:zQ3s"), None);
-            assert_eq!(checkpoint_url("https://a.example/", "did:key:zQ3s"), None);
+            assert_eq!(
+                sync_url("ws://a.example/feed", "getRepo", "did:key:zQ3s"),
+                None
+            );
+            assert_eq!(
+                sync_url("https://a.example/", "getRepo", "did:key:zQ3s"),
+                None
+            );
         }
 
         #[test]

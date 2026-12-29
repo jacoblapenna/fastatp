@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
+import json
 import logging
 import random
 import socket
@@ -59,6 +60,8 @@ from fastatp.repo.repo import CommitEvent, RecordLike, Repo
 from fastatp.repo.sync import FollowStatus, RepoMirror, decode_frame
 
 if TYPE_CHECKING:
+    import httpx
+
     from fastatp.server.peer_server import RepoHandle
 
 log = logging.getLogger("fastatp.peerapp")
@@ -618,23 +621,15 @@ class WebSocketFrameSource(FrameSource):
 
         if self.keep_trying and not self._reached:
             await self._reach()
-        url = self.url
-        if url.startswith("ws://"):
-            url = "http://" + url[len("ws://") :]
-        elif url.startswith("wss://"):
-            url = "https://" + url[len("wss://") :]
-        url = url.split("?", 1)[0]
-        if "subscribeRepos" not in url:
+        url = self._sync_url("getRepo")
+        if url is None:
             return None
-        url = url.replace("subscribeRepos", "getRepo")
-        connector = self._connector()
-        if connector is None:
+        transport = self._transport()
+        if transport is None:
             making = httpx.AsyncClient()
             limit = None  # httpx's own, on each step
         else:
-            from fastatp.pq_tunnel import _Dialed
-
-            making = httpx.AsyncClient(transport=_Dialed(connector), timeout=None)
+            making = httpx.AsyncClient(transport=transport, timeout=None)
             limit = 60.0
         async with (
             asyncio.timeout(limit),
@@ -648,6 +643,98 @@ class WebSocketFrameSource(FrameSource):
                 if len(body) > self.max_checkpoint:
                     raise RepoError(f"the repo is longer than {self.max_checkpoint} bytes")
             return bytes(body)
+
+    async def blob(self, did: str, cid: CID | str, *, max_bytes: int) -> bytes | None:
+        """Fetch a blob of ``did``'s repo from the host that serves this
+        firehose, over the same ``connector`` and the same post-quantum
+        tunnel: the picture or file a private repo's record names. None when
+        the host holds no such blob. ``cid`` is a :class:`~fastatp.cid.CID` or
+        its text, as a record's blob has it.
+
+        What comes back is what ``cid`` names: bytes that do not hash to it
+        raise :class:`RepoError`, and so do more than ``max_bytes``, which
+        are not read to the end. A refusal raises ``httpx.HTTPStatusError``
+        with the host's own words, and a connection that fails raises
+        ``httpx``'s own errors. When to fetch, and what to keep, is yours to
+        decide.
+
+        The source need not be open, and nothing here touches its
+        subscription, so a source a follow is using can be asked too. It
+        waits a minute for each piece; for a limit on the whole, use
+        ``asyncio.timeout``."""
+        import httpx
+
+        named = CID.decode(cid) if isinstance(cid, str) else cid
+        url = self._sync_url("getBlob")
+        if url is None:
+            raise RepoError(f"{self.url} is not a subscribeRepos address")
+        async with (
+            httpx.AsyncClient(transport=self._transport(), timeout=60.0) as client,
+            client.stream("GET", url, params={"did": did, "cid": named.encode()}) as resp,
+        ):
+            taken = resp.status_code == 200
+            most = max_bytes if taken else _MAX_REFUSAL
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) > most:
+                    if taken:
+                        raise RepoError(f"the blob is longer than {max_bytes} bytes")
+                    break
+            if not taken:
+                error, message = _refused_with(bytes(body[:most]))
+                if error == "BlobNotFound":
+                    return None
+                said = "".join((f" {error}" if error else "", f": {message}" if message else ""))
+                raise httpx.HTTPStatusError(
+                    f"blob from {url}: status {resp.status_code}{said}",
+                    request=resp.request,
+                    response=resp,
+                )
+        if CID.for_raw(bytes(body)) != named:
+            raise RepoError(f"what {url} sent is not what {named.encode()} names")
+        return bytes(body)
+
+    def _sync_url(self, route: str) -> str | None:
+        """The address of ``route`` on the host that serves this firehose;
+        None when this is not a ``subscribeRepos`` address."""
+        url = self.url.split("?", 1)[0]
+        if url.startswith("ws://"):
+            url = "http://" + url[len("ws://") :]
+        elif url.startswith("wss://"):
+            url = "https://" + url[len("wss://") :]
+        return url.replace("subscribeRepos", route) if "subscribeRepos" in url else None
+
+    def _transport(self) -> httpx.AsyncBaseTransport | None:
+        """What an httpx client reads through; None for httpx's own."""
+        connector = self._connector()
+        if connector is None:
+            return None
+        from fastatp.pq_tunnel import _Dialed
+
+        return _Dialed(connector)
+
+
+#: the most read of an answer that refuses
+_MAX_REFUSAL = 4096
+
+
+def _refused_with(body: bytes) -> tuple[str, str]:
+    """The ``error`` and ``message`` of an XRPC refusal, each empty when the
+    host did not say. They are the host's own words, so nothing in them can
+    break out of a line of a log."""
+    try:
+        said = json.loads(body)
+    except ValueError:
+        return "", ""
+    if not isinstance(said, dict):
+        return "", ""
+    words = (said.get("error"), said.get("message"))
+    error, message = (
+        "".join(c if c.isprintable() else " " for c in word) if isinstance(word, str) else ""
+        for word in words
+    )
+    return error, message
 
 
 class _LiveEntries(Mapping[str, CID]):
