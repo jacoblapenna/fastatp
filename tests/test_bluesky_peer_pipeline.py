@@ -11,7 +11,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "examples"))
 
-from bluesky_peer.pipeline.demo import DEMO_PNG, SELECTIONS, run_demo  # noqa: E402
+from bluesky_peer.pipeline.demo import DEMO_PNG, SELECTIONS, main, run_demo  # noqa: E402
 
 
 async def test_pipeline_end_to_end(tmp_path):
@@ -31,6 +31,13 @@ async def test_pipeline_end_to_end(tmp_path):
 
     # the demo artwork really is a PNG
     assert DEMO_PNG.startswith(b"\x89PNG")
+
+
+async def test_the_demo_runs_as_a_script_and_leaves_nothing(capsys):
+    """Its state folder is deleted at the end, which on Windows fails if a
+    database in it is still open."""
+    await main()
+    assert "zero secrets" in capsys.readouterr().out
 
 
 def test_bytes_padding_idiom_all_length_classes():

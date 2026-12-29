@@ -190,7 +190,7 @@ async def main() -> None:
     import tempfile
 
     with tempfile.TemporaryDirectory() as state:
-        summary = await run_demo("alice.demo.example", state)
+        summary = await run_demo("alice.demo.test", state)
     print(f"persona  : {summary['persona']}")
     print(f"curator  : {summary['curator']}  (gated, never announced)")
     print(f"posts    : {summary['posts']}")

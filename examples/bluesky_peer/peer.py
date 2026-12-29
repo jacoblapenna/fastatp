@@ -28,7 +28,6 @@ from pathlib import Path
 from fastatp import IdentityDocuments
 from fastatp.exceptions import IdentityError
 from fastatp.identity import Identity
-from fastatp.repo.blobs import SqliteBlobStore
 
 
 async def build_server(
@@ -68,8 +67,8 @@ async def build_server(
                 f"{state} holds the identity of {identity.domain or identity.did}, not {domain}"
             )
     # the media capability is optional wiring — a persona posts
-    # images, so this peer wires a durable blob store into its repo
-    identity.repo.blobs = SqliteBlobStore(state / "blobs.sqlite")
+    # images, so this peer wires its storage's blob store into its repo
+    identity.repo.blobs = identity.storage.blobs
     # a relay asks describeServer before it crawls a host, and refuses a
     # host that does not answer; this host is the persona's, so it answers
     # with the persona's DID. Off unless given: only a peer that asks a
