@@ -729,10 +729,11 @@ impl IdentityBuilder {
         };
         // an empty repo is what a recovery interrupted after beginning one
         // left, signed by a pen that was never kept: nothing in it to endorse
-        // but its rev, which every later one must pass, so not a future one
+        // but its rev, which every later one must pass, so not a future one:
+        // none past the last there can be now, whose clock has the highest id
         let begun = self.empty_repo_ok
             && repo.record_count(None) == 0
-            && *repo.rev() <= *TidClock::random().now();
+            && *repo.rev() <= *TidClock::new(1023).now();
         if !begun {
             // the whole repo, every block, must be what the old pen signed:
             // re-signing a head endorses everything under it

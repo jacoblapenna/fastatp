@@ -32,7 +32,6 @@ from fastatp.repo.sync import (
     sync_frame_body,
     verify_commit_inversion,
 )
-from fastatp.tid import generate_tid
 
 DID = "did:web:syncbinding.example"
 KEY = crypto.generate_keypair("k256")
@@ -217,7 +216,7 @@ async def test_a_sync_with_a_malformed_tree_is_refused() -> None:
     """A node that is there and wrong was signed for by the key holder, and
     a fetch brings the same bytes back: refused, where a block left out is
     only a reason to fetch."""
-    _, mirror = await _followed()
+    server, mirror = await _followed()
     held = mirror.rev
 
     def state() -> tuple[object, ...]:
@@ -226,7 +225,7 @@ async def test_a_sync_with_a_malformed_tree_is_refused() -> None:
     before = state()
     junk = dagcbor.encode({"not": "a node"})
     junk_cid = CID.for_dag_cbor(junk)
-    commit = await Commit.create(DID, junk_cid, generate_tid(), KEY)
+    commit = await Commit.create(DID, junk_cid, server.repo.clock.now(), KEY)
     commit_cid = commit.cid()
     car = encode_car([commit_cid], {commit_cid: commit.to_dag_cbor(), junk_cid: junk})
     body = sync_frame_body(DID, 7, commit.rev, car, "2026-12-06T20:00:00Z")

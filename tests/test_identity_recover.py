@@ -618,6 +618,27 @@ async def test_the_chain_says_all_that_identity_json_did(tmp_path, shelved, repo
     assert (await Identity.load(state_dir=new)).did == identity.did
 
 
+async def test_a_lost_repo_is_begun_again_within_one_tick_of_the_clock(tmp_path, monkeypatch):
+    """Windows' clock may stand still for 16 ms, and the new repo's rev is
+    then of the same moment it is compared with. Their clocks' random ids
+    made half of those revs look like the future's."""
+    now = time.time_ns()
+    monkeypatch.setattr(time, "time_ns", lambda: now)
+    for n in range(8):
+        old, new = tmp_path / f"old{n}", tmp_path / f"new{n}"
+        identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
+        assert identity.rotation_private_key is not None
+        new.mkdir()
+        shutil.copy(old / "chain.json", new / "chain.json")
+        recovered = await Identity.recover(
+            state_dir=new,
+            rotation_private_key=identity.rotation_private_key,
+            next_rotation_keys=_next(),
+            empty_repo_ok=True,
+        )
+        assert recovered.did == identity.did
+
+
 async def test_a_chain_that_does_not_verify_names_nobody(tmp_path):
     old, new = tmp_path / "old", tmp_path / "new"
     identity = await Identity.bootstrap(domain=DOMAIN, state_dir=old)
