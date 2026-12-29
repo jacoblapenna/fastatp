@@ -46,12 +46,13 @@ def page() -> str:
         "fast": word["fast"],
         "atp": word["atp"],
     }
+    script = (HERE / "what_is_fastatp.js").read_text(encoding="utf-8")
     font = base64.b64encode((HERE / "SpaceGrotesk.woff2").read_bytes()).decode()
     return (
         "<!doctype html><meta charset='utf-8'><style>@font-face{font-family:'Space Grotesk';"
         f"font-weight:500 700;src:url(data:font/woff2;base64,{font})}}</style>"
         f"<canvas width='{SIZE}' height='{SIZE}'></canvas>"
-        f"<script>const BRAND = {json.dumps(brand)};\n{(HERE / 'what_is_fastatp.js').read_text(encoding='utf-8')}\n"
+        f"<script>const BRAND = {json.dumps(brand)};\n{script}\n"
         "const canvas = document.querySelector('canvas'), c = canvas.getContext('2d');"
         "const ready = document.fonts.load('700 70px \"Space Grotesk\"');</script>"
     )
