@@ -16,10 +16,13 @@ import websockets
 
 from fastatp import Peer, PeerServer, _core, _sealed, crypto
 from fastatp.authz import Capability, MemoryWireGuardInterface, overlay_address
+from fastatp.cid import CID
+from fastatp.exceptions import RepoError
 from fastatp.peerapp import PeerApp, WebSocketFrameSource, push_proof
 from fastatp.pq_tunnel import pq_tunnel_connect, pq_tunnel_transport
 from fastatp.repo.repo import Repo
-from fastatp.repo.sync import decode_frame
+from fastatp.repo.storage import MemoryStorage
+from fastatp.repo.sync import RepoMirror, decode_frame
 from fastatp.server.peer_server import (
     FIREHOSE_PATH,
     GET_REPO_PATH,
@@ -290,6 +293,81 @@ async def test_a_connector_and_the_tunnel_work_together():
         await source.close()
         assert dialed == [("127.0.0.1", port)] * 2
         await _no_tunnel_left()
+
+
+async def _liar(body: bytes, status: str = "200 OK"):
+    """A host that answers anything with ``body``."""
+
+    async def answer(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        head = f"HTTP/1.1 {status}\r\ncontent-length: {len(body)}\r\nconnection: close\r\n\r\n"
+        writer.write(head.encode() + body)
+        with contextlib.suppress(ConnectionError):
+            await writer.drain()
+        writer.close()
+
+    return await asyncio.start_server(answer, "127.0.0.1", 0)
+
+
+@pytest.mark.parametrize("own_connector", [False, True])
+async def test_a_private_repos_picture_is_read_as_its_records_are(own_connector):
+    server = await _server(storage=MemoryStorage(blobs=True))
+    blob = server.repo.add_blob(b"a picture" * 100_000, "image/png")
+    kwargs = {"connector": _sealed.dial} if own_connector else {}
+    async with _serving(server) as port:
+        source = _source(server, port, **kwargs)
+        with pytest.raises(httpx.HTTPStatusError, match="status 404 RepoNotFound"):
+            await source.blob(server.repo.did, blob.ref.ref, max_bytes=1_000_000)
+        await _admit(server)
+        note = {"$type": NOTE, "text": "look", "picture": blob.model_dump(by_alias=True)}
+        await server.put_record(NOTE, "shown", note)
+        await source.open()  # one that a follow has is asked as well
+        frames = aiter(source)
+        await _until(frames, "shown")
+        mirror = RepoMirror(server.repo.did)
+        await mirror.load_checkpoint(await source.checkpoint(server.repo.did))
+        picture = mirror.get_record(NOTE, "shown")["picture"]["ref"]["$link"]
+        got = await source.blob(server.repo.did, picture, max_bytes=900_000)
+        assert got == b"a picture" * 100_000
+        again = await source.blob(server.repo.did, CID.decode(picture), max_bytes=900_000)
+        assert again == got
+        with pytest.raises(RepoError, match="longer than 899999 bytes"):
+            await source.blob(server.repo.did, picture, max_bytes=899_999)
+        assert await source.blob(server.repo.did, CID.for_raw(b"none"), max_bytes=9) is None
+        await _note(server, "after")
+        await _until(frames, "after")  # and its subscription goes on
+        await source.close()
+        plain = _source(server, port, pq_tunnel=False, **kwargs)
+        with pytest.raises(httpx.HTTPStatusError, match="status 403 PostQuantumRequired: ") as no:
+            await plain.blob(server.repo.did, picture, max_bytes=900_000)
+        assert no.value.response.status_code == 403
+        await _no_tunnel_left()
+
+
+async def test_a_picture_that_is_not_the_one_named_is_refused():
+    did, asked = "did:key:zAny", CID.for_raw(b"a picture")
+    for body, status, wanted in (
+        (b"another", "200 OK", "is not what"),
+        (b"x" * 100_000, "200 OK", "longer than 1000 bytes"),
+        (b"\xff not json", "500 Oops", "status 500$"),
+        (b'["a list"]', "500 Oops", "status 500$"),
+        (
+            b'{"error": "Bad\\nnews\\u2028today", "message": 7}',
+            "400 No",
+            "status 400 Bad news today$",
+        ),
+        (b"x" * 100_000, "502 Bad", "status 502$"),
+    ):
+        async with await _liar(body, status) as host:
+            port = host.sockets[0].getsockname()[1]
+            source = WebSocketFrameSource(f"ws://127.0.0.1:{port}{FIREHOSE_PATH}")
+            error = RepoError if status == "200 OK" else httpx.HTTPStatusError
+            with pytest.raises(error, match=wanted):
+                await source.blob(did, asked, max_bytes=1000)
+    with pytest.raises(ValueError, match="must not be negative"):
+        await source.blob(did, CID.for_raw(b""), max_bytes=-1)
+    with pytest.raises(RepoError, match="not a subscribeRepos address"):
+        await WebSocketFrameSource("ws://127.0.0.1/other").blob(did, asked, max_bytes=1)
 
 
 async def test_a_private_channel_asks_for_it_unless_told_not_to():

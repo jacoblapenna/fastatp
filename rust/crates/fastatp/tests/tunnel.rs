@@ -726,3 +726,44 @@ async fn it_talks_to_the_systems_wireguard_both_ways() {
         serving.stop().await;
     }
 }
+
+#[tokio::test]
+async fn a_private_repos_picture_is_read_as_its_records_are() {
+    use fastatp::cid::Cid;
+    use fastatp::source::FrameSource;
+
+    let dir = tempfile::tempdir().unwrap();
+    let x = peer_with(&dir.path().join("x"), tunnel(), true).await;
+    let y = peer(&dir.path().join("y")).await;
+    knows(&x.tunnel, &y.tunnel);
+    knows(&y.tunnel, &x.tunnel);
+    let bytes = b"a picture".repeat(50_000);
+    let server = x.app.server().primary();
+    let picture = server.repo().await.add_blob(&bytes, "image/png").unwrap();
+    let mut source = y.source(&x).start_cursor(0);
+    let why = |answer: Result<_, fastatp::source::SourceError>| answer.unwrap_err().to_string();
+
+    // a stranger is told of no repo at all
+    let refused = why(source.blob(&x.did, &picture.cid, bytes.len()).await);
+    assert!(refused.contains("status 404 RepoNotFound"), "{refused}");
+
+    x.admit(&y).await;
+    knows(&x.tunnel, &y.tunnel);
+    let got = source.blob(&x.did, &picture.cid, bytes.len()).await;
+    assert!(got.unwrap() == Some(bytes.clone()));
+    // the subscription is left alone, and is no hindrance
+    source.open().await.unwrap();
+    let got = source.blob(&x.did, &picture.cid, bytes.len()).await;
+    assert!(got.unwrap() == Some(bytes.clone()));
+
+    let none = Cid::from_raw(b"none");
+    assert_eq!(source.blob(&x.did, &none, 100).await.unwrap(), None);
+    let long = why(source.blob(&x.did, &picture.cid, bytes.len() - 1).await);
+    assert!(long.contains("longer than 449999 bytes"), "{long}");
+    let plain = y.source(&x).pq_tunnel(false);
+    let refused = why(plain.blob(&x.did, &picture.cid, bytes.len()).await);
+    assert!(
+        refused.contains("status 403 PostQuantumRequired: the repo"),
+        "{refused}"
+    );
+}
