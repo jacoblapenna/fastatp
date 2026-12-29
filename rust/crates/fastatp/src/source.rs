@@ -1371,6 +1371,9 @@ mod websocket {
         let dial = dial.cloned().unwrap_or_else(kernel_dial);
         let posting = async {
             let uri = parsed.map_err(|e| e.to_string())?;
+            if !matches!(uri.scheme_str(), Some("http" | "https")) {
+                return Err("a proof is pushed to an http:// or https:// address".to_owned());
+            }
             let connection = open(&dial, sealed, &uri).await?;
             let target = uri.path_and_query().map_or("/", |path| path.as_str());
             let request = hyper::Request::post(target)

@@ -473,7 +473,7 @@ async def test_a_proof_is_pushed_over_it_to_an_address_in_the_tunnel(monkeypatch
     await app.aclose()
 
 
-async def test_a_proof_is_pushed_through_a_connector_of_the_apps_own():
+async def test_a_proof_is_pushed_through_a_connector_of_the_apps_own(monkeypatch):
     server = await _server()
     app = PeerApp(server)
     path = app.enable_push_intake()
@@ -486,6 +486,14 @@ async def test_a_proof_is_pushed_through_a_connector_of_the_apps_own():
             dialed.append((host, asked))
             return await _sealed.dial("127.0.0.1", port)
 
+        sealed: list[int] = []  # how many had been dialed at each handshake
+        seal = _sealed.seal
+
+        async def counted(sock: socket.socket) -> socket.socket:
+            sealed.append(len(dialed))
+            return await seal(sock)
+
+        monkeypatch.setattr(_sealed, "seal", counted)
         address = overlay_address(WG_KEY)
         # sealed because of its address, then in the open, then sealed by name
         await push_proof(f"http://[{address}]:8000{path}", proof, connector=connector)
@@ -494,6 +502,10 @@ async def test_a_proof_is_pushed_through_a_connector_of_the_apps_own():
         )
         await push_proof(f"http://board{path}", proof, connector=connector, pq_tunnel=True)
         assert dialed == [(address, 8000), (address, 8000), ("board", 80)]
+        assert sealed == [1, 3]
+        for scheme in ("ws", "wss"):  # refused, never sent in the open
+            with pytest.raises(httpx.UnsupportedProtocol, match=f"not {scheme}://"):
+                await push_proof(f"{scheme}://board{path}", proof, connector=connector)
         with pytest.raises(httpx.UnsupportedProtocol, match="http:// address"):
             await push_proof(f"https://board{path}", proof, pq_tunnel=True)
     await app.aclose()

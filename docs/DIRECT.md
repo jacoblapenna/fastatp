@@ -510,9 +510,11 @@ you only bytes that hash to the CID the signed record names. In Rust a follow
 keeps the source it is given, so make a second one the same way for its
 pictures.
 
-A proof is pushed through a tunnel of your own the same way:
-`push_proof(url, proof, connector=...)` in Python, and
-`Push::to(url).connector(tunnel.connector()).send(&proof)` in Rust.
+A proof is pushed the same way, and told the same two things:
+`await push_proof(url, proof, connector=..., pq_tunnel=True)` in Python, and
+`Push::to(url).connector(tunnel.connector()).pq_tunnel(true).send(&proof).await`
+in Rust. As with a source, leave `pq_tunnel` out at an address a WireGuard key
+derives, where it is used already.
 
 One port takes such readers and all the others: `server.run()` and
 `server.serve()` in Python and `Serving` in Rust do it by themselves. If you

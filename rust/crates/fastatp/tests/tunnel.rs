@@ -815,5 +815,14 @@ async fn a_proof_is_pushed_through_it() {
     let secure = Push::to("https://[fd5a::1]:8001/").connector(y.tunnel.connector());
     let refused = secure.pq_tunnel(true).send(&proof).await.unwrap_err();
     assert!(refused.to_string().contains("TLS already"), "{refused}");
+    // an address that is not one to POST to is refused, never sent in the open
+    for scheme in ["ws", "wss"] {
+        let to = Push::to(format!("{scheme}://[fd5a::1]:8001/")).connector(y.tunnel.connector());
+        let refused = to.send(&proof).await.unwrap_err().to_string();
+        assert!(
+            refused.contains("an http:// or https:// address"),
+            "{refused}"
+        );
+    }
     serving.stop().await;
 }
