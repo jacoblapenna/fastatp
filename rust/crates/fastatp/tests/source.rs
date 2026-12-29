@@ -1000,8 +1000,8 @@ async fn a_picture_that_is_not_the_one_named_is_refused() {
         ("500 Oops", b"[\"a list\"]", "status 500"),
         (
             "400 No",
-            b"{\"error\": \"Bad\\nnews\", \"message\": 7}",
-            "status 400 Bad news",
+            b"{\"error\": \"Bad\\nnews\\u2028today\", \"message\": 7}",
+            "status 400 Bad news today",
         ),
         ("502 Bad", &long, "status 502"),
     ] {

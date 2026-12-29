@@ -1204,11 +1204,17 @@ mod websocket {
             for (before, said) in [(" ", &self.error), (": ", &self.message)] {
                 if !said.is_empty() {
                     f.write_str(before)?;
-                    f.write_str(&said.replace(char::is_control, " "))?;
+                    f.write_str(&said.replace(breaks_a_line, " "))?;
                 }
             }
             Ok(())
         }
+    }
+
+    /// A control character, or one of the two that Unicode ends a line or
+    /// a paragraph with and does not count among them.
+    fn breaks_a_line(c: char) -> bool {
+        c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
     }
 
     /// `step`, or an error when it is not done in [`STEP`].

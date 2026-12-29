@@ -664,6 +664,8 @@ class WebSocketFrameSource(FrameSource):
         ``asyncio.timeout``."""
         import httpx
 
+        if max_bytes < 0:
+            raise ValueError("max_bytes must not be negative")
         named = CID.decode(cid) if isinstance(cid, str) else cid
         url = self._sync_url("getBlob")
         if url is None:
