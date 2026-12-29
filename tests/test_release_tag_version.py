@@ -44,7 +44,9 @@ VERSION_FILES = ["pyproject.toml", "uv.lock", set_version.MANIFEST, *set_version
 @pytest.fixture
 def tree(tmp_path: Path) -> Path:
     """A copy of the tree's version-carrying files, set to release 9.8.7."""
-    manifests = [str(p.relative_to(REPO)) for p in (REPO / "rust/crates").glob("*/Cargo.toml")]
+    manifests = [
+        p.relative_to(REPO).as_posix() for p in (REPO / "rust/crates").glob("*/Cargo.toml")
+    ]
     for name in VERSION_FILES + manifests:
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -58,23 +60,23 @@ def _versions(tree: Path) -> set[str]:
     found = set()
     manifests = (tree / "rust/crates").glob("*/Cargo.toml")
     for path in [tree / "pyproject.toml", tree / set_version.MANIFEST, *manifests]:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         found.update(re.findall(r'^version = "([^"]+)"$', text, re.M))
         found.update(re.findall(r'version = "=([^"]+)"', text))
     for lock in ("uv.lock", *set_version.LOCKS):
         found.update(
             re.findall(
                 r'\[\[package\]\]\nname = "fastatp(?:-(?!props)[^"]*)?"\nversion = "([^"]+)"',
-                (tree / lock).read_text(),
+                (tree / lock).read_text(encoding="utf-8"),
             )
         )
     return found
 
 
 def _replace(path: Path, old: str, new: str) -> None:
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert old in text, f"{old!r} is not in {path}"
-    path.write_text(text.replace(old, new, 1))
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
 # --- the version is written once ------------------------------------------------
@@ -104,7 +106,7 @@ def test_one_command_moves_every_copy(tree: Path) -> None:
 def test_only_three_files_change_with_the_version(tree: Path) -> None:
     before = {p: p.read_bytes() for p in tree.rglob("*") if p.is_file()}
     set_version.write(tree, "9.9.0")
-    changed = {str(p.relative_to(tree)) for p, was in before.items() if p.read_bytes() != was}
+    changed = {p.relative_to(tree).as_posix() for p, was in before.items() if p.read_bytes() != was}
     assert changed == {set_version.MANIFEST, *set_version.LOCKS}
 
 
@@ -116,9 +118,11 @@ def test_a_dependency_at_our_version_stays_there(tree: Path) -> None:
         '[[package]]\nname = "fastatp-core"\nversion = "9.8.7"\n'
         'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
     )
-    lock.write_text(lock.read_text() + "\n" + theirs + "\n" + other)
+    lock.write_text(
+        lock.read_text(encoding="utf-8") + "\n" + theirs + "\n" + other, encoding="utf-8"
+    )
     set_version.write(tree, "9.9.0")
-    assert theirs in lock.read_text() and other in lock.read_text()
+    assert theirs in lock.read_text(encoding="utf-8") and other in lock.read_text(encoding="utf-8")
 
 
 def test_a_tree_the_command_cannot_finish_is_left_as_it_was(tree: Path) -> None:
@@ -241,12 +245,14 @@ def test_every_lock_that_names_a_crate_is_known() -> None:
     for folder, folders, files in os.walk(REPO):
         folders[:] = [name for name in folders if name not in skipped]
         if "Cargo.lock" in files:
-            locks.append(str((Path(folder) / "Cargo.lock").relative_to(REPO)))
+            locks.append((Path(folder) / "Cargo.lock").relative_to(REPO).as_posix())
     naming = {
         lock
         for lock in locks
         if any(
-            re.search(rf'name = "{re.escape(crate)}"\nversion', (REPO / lock).read_text())
+            re.search(
+                rf'name = "{re.escape(crate)}"\nversion', (REPO / lock).read_text(encoding="utf-8")
+            )
             for crate in set_version.crates(REPO)
         )
     }
@@ -314,7 +320,10 @@ def test_a_changed_version_keeps_the_cargo_locks_in_step(tmp_path: Path) -> None
     shutil.copy(REPO / "rust-toolchain.toml", work)
     for name in ("pyproject.toml", "uv.lock"):
         shutil.copy(REPO / name, work)
-    theirs = {lock: _other_packages((work / lock).read_text()) for lock in set_version.LOCKS}
+    theirs = {
+        lock: _other_packages((work / lock).read_text(encoding="utf-8"))
+        for lock in set_version.LOCKS
+    }
 
     def cargo_says(folder: str) -> str:
         done = subprocess.run(
@@ -333,4 +342,6 @@ def test_a_changed_version_keeps_the_cargo_locks_in_step(tmp_path: Path) -> None
         assert '"version":"9.8.7-rc.1"' in said
         assert '"version":"9.8.7"' not in said
     for lock, packages in theirs.items():
-        assert _other_packages((work / lock).read_text()) == packages, f"{lock}: a dependency moved"
+        assert _other_packages((work / lock).read_text(encoding="utf-8")) == packages, (
+            f"{lock}: a dependency moved"
+        )

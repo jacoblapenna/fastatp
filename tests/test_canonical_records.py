@@ -52,7 +52,7 @@ async def test_did_key_resolution_vectors(interop_dir):
     import json
 
     for name, curve in (("w3c_didkey_K256.json", "k256"), ("w3c_didkey_P256.json", "p256")):
-        for fx in json.loads((interop_dir / "crypto" / name).read_text()):
+        for fx in json.loads((interop_dir / "crypto" / name).read_text(encoding="utf-8")):
             if "privateKeyBytesHex" in fx:
                 raw = bytes.fromhex(fx["privateKeyBytesHex"])
             else:

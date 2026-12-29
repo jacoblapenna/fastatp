@@ -58,7 +58,7 @@ def python_spelling(version: str) -> str:
 
 def read(root: Path) -> str:
     """The version, in Cargo's spelling, from the one place it is written."""
-    found = OWN_VERSION.findall((root / MANIFEST).read_text())
+    found = OWN_VERSION.findall((root / MANIFEST).read_text(encoding="utf-8"))
     if len(found) != 1:
         raise SystemExit(f"version: expected one version line in {MANIFEST}, found {found}")
     if not CARGO.fullmatch(found[0]):
@@ -70,7 +70,7 @@ def crates(root: Path) -> dict[str, Path]:
     """Every workspace crate's manifest, by crate name."""
     found = {}
     for manifest in sorted((root / "rust" / "crates").glob("*/Cargo.toml")):
-        names = CRATE_NAME.findall(manifest.read_text())
+        names = CRATE_NAME.findall(manifest.read_text(encoding="utf-8"))
         if not names:
             raise SystemExit(f"version: no crate name in {manifest}")
         found[names[0]] = manifest
@@ -95,7 +95,7 @@ def problems(root: Path) -> list[str]:
     """Everything in the tree that disagrees with the version. Empty when all is well."""
     version = read(root)
     found = []
-    manifest = (root / MANIFEST).read_text()
+    manifest = (root / MANIFEST).read_text(encoding="utf-8")
     for name in PINNED:
         pins = [pin for _, pin in _pin(name).findall(manifest)]
         if pins != [version]:
@@ -103,22 +103,24 @@ def problems(root: Path) -> list[str]:
 
     own = crates(root)
     for path in own.values():
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         where = path.relative_to(root)
         if OWN_VERSION.search(text) or "version.workspace = true" not in text:
             found.append(f"{where} writes its own version; it must say version.workspace = true")
         if 'version = "=' in text:
             found.append(f"{where} pins a version itself; the pins live in {MANIFEST}")
 
-    pyproject = (root / "pyproject.toml").read_text()
+    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
     if OWN_VERSION.search(pyproject) or 'dynamic = ["version"]' not in pyproject:
         found.append('pyproject.toml writes a version; it must say dynamic = ["version"]')
     uv_lock = root / "uv.lock"
-    if uv_lock.exists() and re.search(r'name = "fastatp"\nversion = ', uv_lock.read_text()):
+    if uv_lock.exists() and re.search(
+        r'name = "fastatp"\nversion = ', uv_lock.read_text(encoding="utf-8")
+    ):
         found.append("uv.lock records a version for fastatp; run `uv lock`")
 
     for lock in LOCKS:
-        text = (root / lock).read_text()
+        text = (root / lock).read_text(encoding="utf-8")
         seen = 0
         for name in own:
             for _, locked in _locked(name).findall(text):
@@ -140,7 +142,7 @@ def write(root: Path, version: str) -> str:
             f"version: {version!r} is not X.Y.Z, X.Y.Z.devN or X.Y.ZrcN, in either spelling"
         )
     read(root)  # the one line is there to replace
-    was = {name: (root / name).read_text() for name in (MANIFEST, *LOCKS)}
+    was = {name: (root / name).read_text(encoding="utf-8") for name in (MANIFEST, *LOCKS)}
     now = dict(was)
     now[MANIFEST] = OWN_VERSION.sub(f'version = "{new}"', now[MANIFEST])
     for name in PINNED:
@@ -154,12 +156,12 @@ def write(root: Path, version: str) -> str:
             now[lock] = _locked(name).sub(rf'\1"{new}"', now[lock])
 
     for name, text in now.items():
-        (root / name).write_text(text)
+        (root / name).write_text(text, encoding="utf-8")
     left = problems(root)
     if left:
         # all or nothing: a tree this script cannot finish is left as it was
         for name, text in was.items():
-            (root / name).write_text(text)
+            (root / name).write_text(text, encoding="utf-8")
         raise SystemExit("version: nothing changed: " + "\nversion: ".join(left))
     return new
 

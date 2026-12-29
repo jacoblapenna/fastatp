@@ -230,11 +230,11 @@ async def run_demo() -> dict[str, object]:
         for name, device in (("pump", pump), ("valve", valve)):
             await hub.emit(Delegation.nsid, name, Delegation(issuer=hub.did, subject=device.did))
 
+        await pump.report("t1", "1 bar")
+        await valve.report("v1", "open")
         async with asyncio.timeout(10):
-            while not valve_heard or hub_heard != {pump.did, valve.did}:
-                await pump.report("t1", "1 bar")
-                await valve.report("v1", "open")
-                await asyncio.sleep(0.1)
+            while "1 bar" not in valve_heard or hub_heard != {pump.did, valve.did}:
+                await asyncio.sleep(0.05)
 
         # the pump rotates: a new pen, the longer chain shelved; the valve
         # carries on, the pump's document checked again against its chain

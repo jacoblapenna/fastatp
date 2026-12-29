@@ -63,7 +63,10 @@ def test_a_guide_quotes_the_lab_files_exactly(guide):
     md_embed = _tool("md_embed")
     drifted = md_embed.sync(TUTORIALS / guide, TUTORIALS / "lab", write=False)
     assert drifted == [], f"{guide} differs from lab/ in: {drifted} (run md_embed.py --write)"
-    assert len(md_embed.embedded_blocks((TUTORIALS / guide).read_text())) >= GUIDES[guide]
+    assert (
+        len(md_embed.embedded_blocks((TUTORIALS / guide).read_text(encoding="utf-8")))
+        >= GUIDES[guide]
+    )
 
 
 @pytest.mark.parametrize("guide", GUIDES)
@@ -73,12 +76,16 @@ def test_a_guide_is_a_playable_score(guide):
     that exist and fit, code cues that point at real lines, and chapters that
     each do something on the machines the headless play holds to an outcome."""
     md_manifest = _tool("md_manifest")
-    score = md_manifest.parse((TUTORIALS / guide).read_text())
+    score = md_manifest.parse((TUTORIALS / guide).read_text(encoding="utf-8"))
     steps = score["steps"]
     kinds = [s["kind"] for s in steps]
     # a cast the lab has, each machine running a program the lab has
     lab = TUTORIALS / "lab"
-    known = re.search(r'^MACHINES="([^"]+)"', (lab / "lab.sh").read_text(), re.M).group(1).split()
+    known = (
+        re.search(r'^MACHINES="([^"]+)"', (lab / "lab.sh").read_text(encoding="utf-8"), re.M)
+        .group(1)
+        .split()
+    )
     assert score["machines"] and set(score["machines"]) <= set(known)
     assert all((lab / program).is_file() for program in score["peers"].values())
     assert steps[0]["kind"] == "chapter" and steps[0]["number"] == 1
@@ -139,7 +146,7 @@ def test_a_guide_is_a_playable_score(guide):
 def _started() -> dict[str, dict]:
     md_manifest = _tool("md_manifest")
     return {
-        name.removesuffix(".md"): md_manifest.parse((TUTORIALS / name).read_text())
+        name.removesuffix(".md"): md_manifest.parse((TUTORIALS / name).read_text(encoding="utf-8"))
         for name in STARTED
     }
 
@@ -194,7 +201,10 @@ def test_getting_started_is_five_playable_scores():
     lab = TUTORIALS / "lab"
     for name, score in parts.items():
         for file, shown in score["files"].items():
-            assert shown["text"] == (lab / file).read_text().rstrip("\n"), (name, file)
+            assert shown["text"] == (lab / file).read_text(encoding="utf-8").rstrip("\n"), (
+                name,
+                file,
+            )
     shown = {
         n: {s["code"]["file"] for s in p["steps"] if s["kind"] == "run" and "code" in s}
         for n, p in parts.items()
@@ -235,7 +245,7 @@ def test_the_opener_is_short_and_opens_a_door_to_every_series():
     """SIGNED_NOTE is what plays with no guide named: one chapter, a couple of
     minutes, no private side, and a last caption that names a command for each
     thing a reader may have come for."""
-    score = _tool("md_manifest").parse((TUTORIALS / "SIGNED_NOTE.md").read_text())
+    score = _tool("md_manifest").parse((TUTORIALS / "SIGNED_NOTE.md").read_text(encoding="utf-8"))
     assert score["machines"] == ["alice", "bob"]
     (chapter,) = score["chapters"]
     assert chapter["presses"] <= 13  # three minutes on the menu, at fifteen seconds a press
@@ -330,7 +340,9 @@ def test_a_part_names_a_file_an_earlier_part_quotes():
     )
     shown = md_manifest.parse(page)["files"]["verify.py"]
     assert shown["gloss"] == "What it is for."
-    assert shown["text"] == (TUTORIALS / "lab" / "verify.py").read_text().rstrip("\n")
+    assert shown["text"] == (TUTORIALS / "lab" / "verify.py").read_text(encoding="utf-8").rstrip(
+        "\n"
+    )
     with pytest.raises(SystemExit, match="no nothing\\.py"):
         md_manifest.parse(page.replace("verify.py", "nothing.py"))
 
@@ -416,20 +428,26 @@ def test_every_guide_is_built_and_played():
     conductor's image, CI plays it, and GUIDES here names it. One missing
     and a guide stops being checked without anything failing."""
     names = [g.removesuffix(".md") for g in GUIDES]
-    dockerfile = (TUTORIALS / "lab" / "Dockerfile").read_text()
+    dockerfile = (TUTORIALS / "lab" / "Dockerfile").read_text(encoding="utf-8")
     built = re.findall(r"^RUN python md_manifest\.py (\w+)\.md > \1\.json$", dockerfile, re.M)
     assert built == names
-    workflow = (TUTORIALS.parent / ".github" / "workflows" / "test.yml").read_text()
+    workflow = (TUTORIALS.parent / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
     played = re.search(r"^\s+guide: \[([^\]]+)\]$", workflow, re.M)
     assert played and [g.strip() for g in played.group(1).split(",")] == names
     # and the series as the README lists it, in the same order
     # (Getting Started's own row is its front page, which is not a score; the opener is before it)
-    table = re.findall(r"^\| [\d.]+ \| \[(\w+)\.md\]", (TUTORIALS / "README.md").read_text(), re.M)
+    table = re.findall(
+        r"^\| [\d.]+ \| \[(\w+)\.md\]", (TUTORIALS / "README.md").read_text(encoding="utf-8"), re.M
+    )
     assert table == [names[0], "GETTING_STARTED", *names[1:]]
     # with no guide named, the lab plays the first, whichever way it is started
-    assert f'"") echo {names[0]} ;;' in (TUTORIALS / "lab" / "lab.sh").read_text()
-    assert f"${{SCORE:-{names[0]}}}" in (TUTORIALS / "lab" / "compose.yml").read_text()
-    assert f'"SCORE", "{names[0]}"' in (TUTORIALS / "conductor" / "conductor.py").read_text()
+    assert f'"") echo {names[0]} ;;' in (TUTORIALS / "lab" / "lab.sh").read_text(encoding="utf-8")
+    assert f"${{SCORE:-{names[0]}}}" in (TUTORIALS / "lab" / "compose.yml").read_text(
+        encoding="utf-8"
+    )
+    assert f'"SCORE", "{names[0]}"' in (TUTORIALS / "conductor" / "conductor.py").read_text(
+        encoding="utf-8"
+    )
 
 
 @pytest.mark.parametrize("guide", GUIDES)
@@ -443,7 +461,7 @@ def test_a_cue_carries_its_whole_step(guide):
     finally:
         sys.path.pop(0)
     md_manifest = _tool("md_manifest")
-    score = md_manifest.parse((TUTORIALS / guide).read_text())
+    score = md_manifest.parse((TUTORIALS / guide).read_text(encoding="utf-8"))
     seen = set()
     for step in score["steps"]:
         cue = backstage.Cue.for_step(
@@ -649,9 +667,11 @@ what bob's follower went on to print
 
 def test_the_favicon_is_the_brand_goose():
     """The tab icon is a static file, so it carries its own copy of the goose: the same path."""
-    brand = (TUTORIALS / "conductor" / "src" / "brand" / "brand.js").read_text()
+    brand = (TUTORIALS / "conductor" / "src" / "brand" / "brand.js").read_text(encoding="utf-8")
     goose = brand.split("export const goose =")[1].split("'")[1]
-    assert f'd="{goose}"' in (TUTORIALS / "conductor" / "public" / "favicon.svg").read_text()
+    assert f'd="{goose}"' in (TUTORIALS / "conductor" / "public" / "favicon.svg").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_an_orchestra_member_plays_only_its_own_parts_and_only_what_it_can_hear(monkeypatch):
@@ -800,7 +820,9 @@ def test_the_conductor_and_the_orchestra_is_a_playable_score(monkeypatch):
     sequences the conductor conducts one record at a time, and bob's part is
     the one meant to go unanswered while bob is offline."""
     md_manifest = _tool("md_manifest")
-    score = md_manifest.parse((TUTORIALS / "CONDUCTOR_AND_ORCHESTRA.md").read_text())
+    score = md_manifest.parse(
+        (TUTORIALS / "CONDUCTOR_AND_ORCHESTRA.md").read_text(encoding="utf-8")
+    )
     steps = score["steps"]
     assert score["machines"] == ["alice", "bob", "eve"]
     assert score["peer"] == "orchestra.py"
@@ -858,9 +880,9 @@ def test_a_guide_names_its_cast_and_what_each_machine_runs():
 
     # the machines lab.sh will boot are the ones compose.yml defines
     lab = TUTORIALS / "lab"
-    listed = re.search(r'^MACHINES="([^"]+)"', (lab / "lab.sh").read_text(), re.M)
+    listed = re.search(r'^MACHINES="([^"]+)"', (lab / "lab.sh").read_text(encoding="utf-8"), re.M)
     # a machine is a service with a name on the LAN; the tap and the conductor are not
-    compose = (lab / "compose.yml").read_text()
+    compose = (lab / "compose.yml").read_text(encoding="utf-8")
     services = re.findall(r"^    hostname: ([a-z0-9-]+)\.lan$", compose, re.M)
     assert listed and set(listed.group(1).split()) == set(services)
 
@@ -872,7 +894,7 @@ def test_hoot_is_a_playable_score():
     the concierge's requests); and the last chapter ends on alice checking
     the whole chain."""
     md_manifest = _tool("md_manifest")
-    score = md_manifest.parse((TUTORIALS / "HOOT.md").read_text())
+    score = md_manifest.parse((TUTORIALS / "HOOT.md").read_text(encoding="utf-8"))
     steps = score["steps"]
     assert score["machines"] == ["alice", "concierge", "bank", "hoot", "jitney", "cab-17"]
     assert score["peers"] == {
@@ -984,8 +1006,10 @@ def test_the_lab_starts_from_the_rust_rust_toolchain_toml_pins():
     import tomllib
 
     root = TUTORIALS.parent
-    channel = tomllib.loads((root / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
-    dockerfile = (TUTORIALS / "lab" / "Dockerfile").read_text()
+    channel = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))[
+        "toolchain"
+    ]["channel"]
+    dockerfile = (TUTORIALS / "lab" / "Dockerfile").read_text(encoding="utf-8")
     images = re.findall(r"^FROM\s+(?:--platform=\S+\s+)?rust:([0-9.]+)-", dockerfile, re.MULTILINE)
     assert images, "tutorials/lab/Dockerfile has no FROM rust: stage"
     assert images == [channel] * len(images), (
@@ -1000,7 +1024,7 @@ def test_the_chapter_menu_opens_with_the_guide_s_title_and_what_it_shows(guide):
     guide's own title, and one sentence on what the viewer is about to watch,
     not a file name."""
     md_manifest = _tool("md_manifest")
-    text = (TUTORIALS / guide).read_text()
+    text = (TUTORIALS / guide).read_text(encoding="utf-8")
     score = md_manifest.parse(text)
     first_line = text.lstrip().splitlines()[0]
     assert first_line.startswith("# ") and score["title"] == first_line[2:].strip(), guide

@@ -78,7 +78,9 @@ async def main() -> None:
             "it; recovering is for a pen that is gone. Move it aside to recover anyway."
         )
     try:
-        chain = ContinuityChain.from_json(json.loads((state / "chain.json").read_text()))
+        chain = ContinuityChain.from_json(
+            json.loads((state / "chain.json").read_text(encoding="utf-8"))
+        )
         chain.verify()
     except FileNotFoundError:
         sys.exit(f"{state} lacks chain.json: restore.py a backup, or fetch the one you served")
@@ -89,7 +91,7 @@ async def main() -> None:
         ap.error("--out is for a did:web of its own domain; a shelved identity's shelf serves it")
 
     if args.pen_file:
-        pen_hex = Path(args.pen_file).read_text().strip()
+        pen_hex = Path(args.pen_file).read_text(encoding="utf-8").strip()
     else:
         pen_hex = getpass.getpass("rotation pen (hex, from your password manager): ").strip()
     try:

@@ -169,6 +169,9 @@ async def test_an_import_waits_for_the_commit_in_flight_and_is_rechecked_after()
     owner = await Repo.create(DID, key)
     await owner.put_record(NOTE, "theirs", {"$type": NOTE, "text": "pushed"})
     pushed = owner.export_car()  # newer than old_rev, older than the write below
+    # a rev is the time it was made, and Windows' clock may stand still for
+    # 16 ms: let it move, so the write really is the newer
+    await asyncio.sleep(0.05)
 
     write = asyncio.create_task(repo.put_record(NOTE, "mine", {"$type": NOTE, "text": "mine"}))
     await asyncio.sleep(0)  # the write holds the lock and is signing; its rev is newest

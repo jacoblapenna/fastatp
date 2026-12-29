@@ -120,7 +120,7 @@ def test_operator_runbook(tmp_path):
         "bootstrap_identity",
     )
     pen_file = tmp_path / "pen.hex"
-    pen_file.write_text(_rotation_pen(out) + "\n")
+    pen_file.write_text(_rotation_pen(out) + "\n", encoding="utf-8")
     pen_file.chmod(0o600)
 
     post = ("bluesky_peer/post.py", "--domain", DOMAIN)
@@ -147,7 +147,7 @@ def test_operator_runbook(tmp_path):
 
     recover = ("hygiene/recover.py", "--state", restored, "--pds", PDS)
     wrong = tmp_path / "wrong.hex"
-    wrong.write_text("11" * 32 + "\n")
+    wrong.write_text("11" * 32 + "\n", encoding="utf-8")
     refused = _run_example(*recover, "--out", tmp_path / "s-bad", "--pen-file", wrong, cwd=tmp_path)
     assert refused.returncode != 0, "recover accepted a pen that is not a rotationKey"
     assert "nothing changed" in (refused.stdout + refused.stderr)
@@ -161,7 +161,7 @@ def test_operator_runbook(tmp_path):
     _ok(_run_example(*post, "--state", restored, "--text", "after recovery", cwd=tmp_path), "post")
 
     # the pen recover.py printed is the next rotation pen; the one it took is spent
-    pen_file.write_text(_rotation_pen(out) + "\n")
+    pen_file.write_text(_rotation_pen(out) + "\n", encoding="utf-8")
     rotate = ("hygiene/rotate.py", "--state", restored, "--pds", PDS)
     key_before = (restored / "signing.key").read_bytes()
     out = _ok(
@@ -175,7 +175,7 @@ def test_operator_runbook(tmp_path):
     lost = tmp_path / "lost"
     lost.mkdir()
     (lost / "chain.json").write_bytes((restored / "chain.json").read_bytes())
-    pen_file.write_text(_rotation_pen(out) + "\n")
+    pen_file.write_text(_rotation_pen(out) + "\n", encoding="utf-8")
     recover = ("hygiene/recover.py", "--state", lost, "--pen-file", pen_file)
     refused = _run_example(*recover, cwd=tmp_path)
     assert refused.returncode != 0 and "empty_repo_ok" in refused.stderr

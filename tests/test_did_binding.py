@@ -33,7 +33,7 @@ VECTORS = Path(__file__).parent / "vectors" / "plc" / "audit_log" / "valid"
 
 @pytest.fixture
 def log() -> list[dict]:
-    return json.loads((VECTORS / "log_bnewbold_robocracy.json").read_text())
+    return json.loads((VECTORS / "log_bnewbold_robocracy.json").read_text(encoding="utf-8"))
 
 
 def _resign_cid(entry: dict) -> None:

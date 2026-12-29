@@ -187,7 +187,7 @@ async def run_demo(domain: str, state_dir: str) -> dict[str, Any]:
 async def main() -> None:
     import tempfile
 
-    with tempfile.TemporaryDirectory() as state:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as state:
         summary = await run_demo("alice.demo.example", state)
     print(f"persona  : {summary['persona']}")
     print(f"curator  : {summary['curator']}  (gated, never announced)")

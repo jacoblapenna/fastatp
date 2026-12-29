@@ -18,7 +18,7 @@ def _b64(s: str) -> bytes:
 
 
 def _load(interop_dir, name):
-    return json.loads((interop_dir / "crypto" / name).read_text())
+    return json.loads((interop_dir / "crypto" / name).read_text(encoding="utf-8"))
 
 
 def test_signature_fixtures(interop_dir):

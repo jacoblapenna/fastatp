@@ -35,7 +35,7 @@ INVALID = sorted((VECTORS / "invalid").glob("*.json"))
 
 
 def _load(path: Path) -> list[dict]:
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 # --- conformance vectors ------------------------------------------------------

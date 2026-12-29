@@ -145,7 +145,7 @@ def test_the_library_itself_uses_none_of_the_earlier_names():
     for path in pathlib.Path(fastatp.__file__).parent.rglob("*.py"):
         if path.name == "crypto.py":
             continue
-        source = path.read_text()
+        source = path.read_text(encoding="utf-8")
         for name in old:
             assert name not in source, f"{path.name} uses {name}"
 
@@ -157,6 +157,8 @@ def test_the_places_that_stay_ecdsa_read_keys_through_the_ecdsa_reader():
 
     import fastatp
 
-    source = (pathlib.Path(fastatp.__file__).parent / "server" / "peer_server.py").read_text()
+    source = (pathlib.Path(fastatp.__file__).parent / "server" / "peer_server.py").read_text(
+        encoding="utf-8"
+    )
     assert "decode_ecdsa_did_key(caller.did)" in source
     assert "import decode_did_key" not in source

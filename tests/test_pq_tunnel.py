@@ -261,6 +261,20 @@ async def test_a_connection_that_says_nothing_does_not_hold_up_the_end():
     half.close()
 
 
+async def test_an_event_loop_may_hand_over_a_bytearray(monkeypatch):
+    """Python 3.11's own does on Windows, and no private repo was read there."""
+    from fastatp.server.pq_tunnel import _Sealing
+
+    received = _Sealing.data_received
+    monkeypatch.setattr(
+        _Sealing, "data_received", lambda self, data: received(self, bytearray(data))
+    )
+    server = await _server()
+    await _admit(server)
+    async with _serving(server) as port:
+        assert isinstance(await _get(server, port, sealed=True), bytes)
+
+
 async def test_noise_after_the_handshake_ends_the_connection():
     server = await _server()
     loop = asyncio.get_running_loop()

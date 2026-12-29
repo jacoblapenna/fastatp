@@ -65,7 +65,7 @@ def main() -> None:
             "(storage=). Back that storage up by its own means; a snapshot without "
             "the repo restores nothing to recover."
         )
-    if json.loads((state / "identity.json").read_text()).get("kind") != "did:web":
+    if json.loads((state / "identity.json").read_text(encoding="utf-8")).get("kind") != "did:web":
         print(
             "WARNING: a did:key identity. Its name is its key, so with no pen in the "
             "backup it cannot be recovered onto a new one: a lost pen is a new identity.",

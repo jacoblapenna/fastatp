@@ -97,7 +97,7 @@ async def tab(html: str, width: int, height: int) -> AsyncIterator[Tab]:
         raise RuntimeError("needs a Chrome or Chromium on the path")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
         page = Path(profile) / "frame.html"
-        page.write_text(html)
+        page.write_text(html, encoding="utf-8")
         browser = subprocess.Popen(
             [
                 program,
@@ -116,12 +116,12 @@ async def tab(html: str, width: int, height: int) -> AsyncIterator[Tab]:
         try:
             port_file = Path(profile) / "DevToolsActivePort"
             for _ in range(600):
-                if port_file.exists() and port_file.read_text().strip():
+                if port_file.exists() and port_file.read_text(encoding="utf-8").strip():
                     break
                 await asyncio.sleep(0.1)
             else:
                 raise SystemExit("Chrome did not start within a minute; nothing rendered")
-            port = port_file.read_text().split()[0]
+            port = port_file.read_text(encoding="utf-8").split()[0]
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=10) as response:
                 target = next(t for t in json.load(response) if t["type"] == "page")
             async with websockets.connect(target["webSocketDebuggerUrl"], max_size=None) as socket:

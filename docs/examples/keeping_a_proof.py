@@ -49,7 +49,7 @@ async def keep(proof: bytes, signer: str, resolver) -> Kept:
 
 
 async def main() -> None:
-    with tempfile.TemporaryDirectory() as state:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as state:
         alice = await Identity.bootstrap(domain="alice.example", state_dir=state)
 
         async def now(did: str) -> DIDDocument | None:

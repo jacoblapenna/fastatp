@@ -142,7 +142,7 @@ async def test_a_state_dir_from_before_the_head_store_is_folded_in(tmp_path):
     head = ident.repo.commit_cid
     heads = SqliteHeadStore(sdir / "blocks.sqlite")
     await heads.delete(ident.did)  # what an old state dir looks like...
-    (sdir / "repo_head").write_text(head.encode())  # ...with the file instead
+    (sdir / "repo_head").write_text(head.encode(), encoding="utf-8")  # ...with the file instead
     heads.close()
 
     loaded = await Identity.bootstrap(domain="old.example", state_dir=sdir)
@@ -151,7 +151,7 @@ async def test_a_state_dir_from_before_the_head_store_is_folded_in(tmp_path):
     assert await SqliteHeadStore(sdir / "blocks.sqlite").load(loaded.did) == Head(head, 0)
     event = await loaded.repo.put_record(NOTE, "m", {"$type": NOTE, "text": "more"})
     assert event is not None and event.seq == 1
-    assert json.loads((sdir / "identity.json").read_text())["did"] == loaded.did
+    assert json.loads((sdir / "identity.json").read_text(encoding="utf-8"))["did"] == loaded.did
 
 
 # --- the announcement comes first, whatever else is happening -------------------

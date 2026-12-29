@@ -748,11 +748,11 @@ def build() -> str:
 def main(argv: list[str]) -> int:
     svg = build()
     if "--check" in argv:
-        if not OUT.exists() or OUT.read_text() != svg:
+        if not OUT.exists() or OUT.read_text(encoding="utf-8") != svg:
             print(f"{OUT} is out of date: run python website/video/crud_flipped.py")
             return 1
         return 0
-    OUT.write_text(svg)
+    OUT.write_text(svg, encoding="utf-8")
     print(OUT)
     return 0
 

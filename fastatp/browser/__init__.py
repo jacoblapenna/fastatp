@@ -39,7 +39,7 @@ def bundled_version(directory: Path | None = None) -> str | None:
     """The version stamped into the built bundle, or ``None`` when not built."""
     static = Path(directory) if directory is not None else STATIC_DIR
     try:
-        return (static / "VERSION").read_text().strip() or None
+        return (static / "VERSION").read_text(encoding="utf-8").strip() or None
     except OSError:
         return None
 

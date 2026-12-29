@@ -91,7 +91,7 @@ async def follower_of(cross_bin, tmp_path):  # noqa: F811
         max_frame: int | None = None,
     ) -> Follower:
         doc_path = tmp_path / "did.json"
-        doc_path.write_text(json.dumps(document))
+        doc_path.write_text(json.dumps(document), encoding="utf-8")
         args = [f"ws://127.0.0.1:{port}{FIREHOSE_PATH}", DID, str(doc_path), until]
         if cursor is not None or max_frame is not None:
             args.append("-" if cursor is None else str(cursor))

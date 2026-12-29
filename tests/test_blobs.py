@@ -77,7 +77,9 @@ def test_blob_cids_are_raw_codec():
 def test_blob_object_round_trips_both_encodings(interop_dir):
     """The interop data-model fixture containing a blob is the byte oracle;
     the palette Blob and add_blob() must produce that exact shape."""
-    fixtures = json.loads((interop_dir / "data-model" / "data-model-fixtures.json").read_text())
+    fixtures = json.loads(
+        (interop_dir / "data-model" / "data-model-fixtures.json").read_text(encoding="utf-8")
+    )
     fx = next(f for f in fixtures if '"blob"' in json.dumps(f["json"]))
     obj = datamodel.from_json(fx["json"])
     encoded = dagcbor.encode(obj)

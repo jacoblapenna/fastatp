@@ -13,7 +13,9 @@ from fastatp import Lexicon, Peer, exceptions
 # away with this run, and put the working directory back when it does (the
 # page's script is top-level code, so the two are left by hand at the end)
 leaving = contextlib.ExitStack()
-leaving.enter_context(contextlib.chdir(leaving.enter_context(tempfile.TemporaryDirectory())))
+leaving.enter_context(
+    contextlib.chdir(leaving.enter_context(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
+)
 
 # docs: begin
 import asyncio

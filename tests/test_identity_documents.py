@@ -115,7 +115,7 @@ async def test_an_export_drops_a_handle_the_document_no_longer_claims(tmp_path):
     documents.publish(alice, alice.pretty_document(handle=DOMAIN, pds_endpoint=pds))
     handle_file = tmp_path / ".well-known" / "atproto-did"
     documents.export(tmp_path)
-    assert handle_file.read_text() == alice.did
+    assert handle_file.read_text(encoding="utf-8") == alice.did
 
     # the live server stops answering the handle, and so does the export
     documents.publish(alice, alice.pretty_document(pds_endpoint=pds))

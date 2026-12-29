@@ -207,6 +207,14 @@ def _src(producer_peer, follower_peer) -> GatedInProcessSource:
     return GatedInProcessSource(producer_peer.server, producer_peer.iface, follower_peer.wg)
 
 
+async def _until(there: Callable[[], object]) -> None:
+    """Wait for what a follow brings. Looking a ``localhost`` DID up takes
+    Windows a while: it tries the IPv6 address first and gives up slowly."""
+    async with asyncio.timeout(10):
+        while not there():
+            await asyncio.sleep(0.01)
+
+
 async def _solo_app(**settings) -> PeerApp:
     """A standalone app with no reconciler, for error-branch unit tests."""
     peer = Peer(did="did:web:solo.example", signing_key=crypto.generate_keypair("k256"))
@@ -234,6 +242,7 @@ async def test_dispatch_by_type_and_unknown_ignored(two_apps):
     await agent.app.emit(
         Noise.nsid, "n1", Noise(context_id=generate_tid(), at="2026-07-02T12:00:00Z")
     )
+    await _until(lambda: seen)
     await asyncio.sleep(0.1)
 
     assert seen == [("EURUSD", agent.did, cid)]
@@ -439,7 +448,7 @@ async def test_admit_evict_toggles_delivery(two_apps):
     await agent.app.emit(
         QuoteRequest.nsid, "live", QuoteRequest(context_id=generate_tid(), pair="DURING")
     )
-    await asyncio.sleep(0.1)
+    await _until(lambda: seen)
     assert seen == ["DURING"]
 
     # evict -> gate closes -> new records never arrive
@@ -466,7 +475,7 @@ async def test_idempotent_redelivery(two_apps):
     await agent.app.emit(
         QuoteRequest.nsid, "once", QuoteRequest(context_id=generate_tid(), pair="X")
     )
-    await asyncio.sleep(0.1)
+    await _until(lambda: fired)
     assert len(fired) == 1
 
     # reconnect with a FRESH mirror (unfollow/refollow): the checkpoint re-delivers
@@ -499,7 +508,7 @@ async def test_multi_app_per_process_isolation(two_apps):
     await agent.app.emit(
         QuoteRequest.nsid, "r", QuoteRequest(context_id=generate_tid(), pair="ONLY_B")
     )
-    await asyncio.sleep(0.1)
+    await _until(lambda: b_seen)
     assert b_seen == ["ONLY_B"]
     assert a_seen == []  # agent.app never followed itself
 
@@ -527,7 +536,7 @@ async def test_slow_handler_does_not_stall_ingestion(two_apps):
     await agent.app.emit(
         QuoteRequest.nsid, "f", QuoteRequest(context_id=generate_tid(), pair="FAST")
     )
-    await asyncio.sleep(0.1)
+    await _until(lambda: "FAST" in started)
     # FAST ran even though SLOW is still blocked -> ingestion wasn't stalled
     assert "SLOW" in started and "FAST" in started
     release.set()
@@ -635,7 +644,7 @@ async def test_ordered_handler_preserves_commit_order(two_apps):
     await agent.app.emit(
         QuoteRequest.nsid, "b", QuoteRequest(context_id=generate_tid(), pair="SECOND")
     )
-    await asyncio.sleep(0.2)
+    await _until(lambda: len(order) == 2)
     assert order == ["FIRST", "SECOND"]  # ordered: slow FIRST still lands before SECOND
 
 

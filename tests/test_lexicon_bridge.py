@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel as _BM
 from pydantic import ValidationError
 
+from fastatp.datamodel import MAX_DEPTH
 from fastatp.exceptions import LexiconExportError, LexiconValidationError
 from fastatp.lex.schema import LexiconCatalog, LexiconDoc, from_lexicon_json
 from fastatp.lex.types import (
@@ -546,6 +547,67 @@ def test_a_definition_that_refers_to_itself_is_checked_all_the_way_down():
         deep = {"n": 0, "kids": [deep]}
     with pytest.raises(LexiconValidationError):
         model.from_json_dict({"root": deep})
+
+
+@pytest.mark.parametrize("cycle", [1, 16])
+def test_the_deepest_record_needs_no_more_stack_than_a_small_thread_has(cycle):
+    """A record as deep as the wire allows is one any peer may send. Read
+    with the whole stack it needs taken from the thread it arrived on, it
+    ended the process: a Windows thread has one or two megabytes."""
+    import threading
+
+    defs: dict = {
+        f"node{n}": {
+            "type": "object",
+            "properties": {"kid": {"type": "ref", "ref": f"#node{(n + 1) % cycle}"}},
+        }
+        for n in range(cycle)
+    }
+    defs["main"] = {
+        "type": "record",
+        "key": "any",
+        "record": {
+            "type": "object",
+            "properties": {"root": {"type": "ref", "ref": "#node0"}},
+        },
+    }
+    catalog = LexiconCatalog()
+    catalog.add({"lexicon": 1, "id": "com.example.deepest", "defs": defs})
+    model = catalog.model_for("com.example.deepest")
+
+    def nested(objects: int) -> dict:
+        value: dict = {}
+        for _ in range(objects - 1):
+            value = {"kid": value}
+        return {"$type": "com.example.deepest", "root": value}
+
+    found: list = []
+
+    def on_a_small_thread() -> None:
+        record = model.from_json_dict(nested(252))
+        try:
+            value, objects = record.to_json_dict()["root"], 0
+        except ValueError:
+            # pydantic writes to a depth of its own, less on Windows
+            found.append(252)
+        else:
+            while value is not None:
+                value, objects = value.get("kid"), objects + 1
+            found.append(objects)
+        try:
+            model.from_json_dict(nested(MAX_DEPTH + 1))
+        except LexiconValidationError as e:
+            found.append(str(e))
+
+    before = threading.stack_size(1024 * 1024)
+    try:
+        thread = threading.Thread(target=on_a_small_thread)
+        thread.start()
+    finally:
+        threading.stack_size(before)
+    thread.join()
+    assert found == [252, "com.example.deepest: data is nested too deeply"]
+    model.from_json_dict(nested(MAX_DEPTH))  # the deepest there is, is taken
 
 
 def test_a_datetime_field_reads_the_string_it_wrote():

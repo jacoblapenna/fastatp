@@ -175,6 +175,8 @@ def test_regex_is_not_a_dependency() -> None:
     import tomllib
     from pathlib import Path
 
-    project = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
+    project = tomllib.loads(
+        (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+    )
     names = [d.split(">")[0].split("=")[0].strip() for d in project["project"]["dependencies"]]
     assert "regex" not in names

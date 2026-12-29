@@ -100,7 +100,7 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
         out, err = await asyncio.wait_for(proc.communicate(), timeout=120)
         assert proc.returncode == 0, f"client failed:\n{err.decode()}\n{out.decode()}"
 
-    report = json.loads((tmp_path / "report.json").read_text())
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
     phases = report["phases"]
     assert phases == PHASES
     twin = report["twin_did"]
@@ -262,7 +262,7 @@ async def test_hosted_peer_end_to_end_against_the_rust_host(tmp_path):
             raise
         assert proc.returncode == 0, f"client failed:\n{err.decode()}\n{out.decode()}"
 
-        report = json.loads((tmp_path / "report.json").read_text())
+        report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
         # every step answered as the Python host answers it
         assert report["phases"] == PHASES
         twin = report["twin_did"]

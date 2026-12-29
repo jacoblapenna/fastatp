@@ -16,7 +16,7 @@ GATE = "all-tests-ran"
 
 
 def _jobs_and_needs() -> tuple[set[str], set[str]]:
-    text = WORKFLOW.read_text()
+    text = WORKFLOW.read_text(encoding="utf-8")
     jobs_text = text[text.index("\njobs:\n") :]
     jobs = set(re.findall(r"^  ([a-z0-9-]+):$", jobs_text, re.M))
     gate = jobs_text[jobs_text.index(f"\n  {GATE}:\n") :]

@@ -81,7 +81,7 @@ def formatted(python: str) -> str:
         [sys.executable, "-m", "ruff", "format", "--stdin-filename", "page.py", "-"],
         input=python,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         cwd=ROOT,
     )
     if done.returncode:

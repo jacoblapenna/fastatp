@@ -41,7 +41,7 @@ def test_the_pages_show_the_files_as_they_are():
     drifted = [
         str(page.relative_to(ROOT))
         for page in script.pages()
-        if script.synced(page.read_text()) != page.read_text()
+        if script.synced(page.read_text(encoding="utf-8")) != page.read_text(encoding="utf-8")
     ]
     assert not drifted, f"run: python scripts/docs_examples.py --write ({drifted})"
 
@@ -51,9 +51,9 @@ def test_every_python_or_rust_block_is_half_of_a_pair():
     held to a file."""
     script = _script()
     alone = {
-        str(page.relative_to(ROOT)): script.unpaired(page.read_text())
+        str(page.relative_to(ROOT)): script.unpaired(page.read_text(encoding="utf-8"))
         for page in script.pages()
-        if script.unpaired(page.read_text())
+        if script.unpaired(page.read_text(encoding="utf-8"))
     }
     assert not alone, f"Python or Rust blocks outside a named pair: {alone}"
 

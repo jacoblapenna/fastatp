@@ -179,5 +179,5 @@ def holding_nothing(app: PeerApp) -> PeerApp:
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         asyncio.run(main(Path(folder)))

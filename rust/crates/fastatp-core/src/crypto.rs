@@ -513,9 +513,9 @@ impl AnyPublicKey {
             Algorithm::MlDsa87 => {
                 let encoded = EncodedVerifyingKey::<MlDsa87>::try_from(data)
                     .map_err(|_| CryptoError::BadMlDsaPublicKeyLength(data.len()))?;
-                Ok(Self::MlDsa87(Box::new(ml_dsa::VerifyingKey::decode(
-                    &encoded,
-                ))))
+                Ok(Self::MlDsa87(with_room(|| {
+                    Box::new(ml_dsa::VerifyingKey::decode(&encoded))
+                })))
             }
         }
     }
@@ -569,6 +569,32 @@ impl AnyPublicKey {
     }
 }
 
+/// Build an ML-DSA key with stack enough for it.
+///
+/// Building one passes its matrices about by value: 1150 KB of stack in a
+/// debug build, and 431 KB in a release one, for a new key. Windows gives a
+/// program's main thread 1 MB, so there it is done on a thread of its own.
+/// Everywhere else the stacks in use hold it: 8 MB for a main thread, and
+/// 2 MB for one that Rust starts. Signing and verifying need a third of it.
+fn with_room<T: Send>(build: impl FnOnce() -> T + Send) -> T {
+    if cfg!(windows) {
+        on_a_thread(build)
+    } else {
+        build()
+    }
+}
+
+fn on_a_thread<T: Send>(build: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let built = std::thread::Builder::new()
+            .stack_size(4 * 1024 * 1024)
+            .spawn_scoped(scope, build)
+            .expect("the OS starts a thread")
+            .join();
+        built.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 /// A private key of any algorithm FastATP knows. Both kinds wipe themselves
 /// when dropped.
 #[derive(Clone)]
@@ -600,9 +626,9 @@ impl AnyPrivateKey {
             Algorithm::MlDsa87 => {
                 let seed =
                     ml_dsa::Seed::try_from(data).map_err(|_| CryptoError::BadPrivateKeyLength)?;
-                Ok(Self::MlDsa87(Box::new(
-                    ml_dsa::SigningKey::<MlDsa87>::from_seed(&seed),
-                )))
+                Ok(Self::MlDsa87(with_room(|| {
+                    Box::new(ml_dsa::SigningKey::<MlDsa87>::from_seed(&seed))
+                })))
             }
         }
     }
@@ -665,7 +691,7 @@ impl AnyPrivateKey {
         match self {
             Self::Ecdsa(key) => AnyPublicKey::Ecdsa(key.public_key()),
             Self::MlDsa87(key) => {
-                AnyPublicKey::MlDsa87(Box::new(key.expanded_key().verifying_key()))
+                AnyPublicKey::MlDsa87(with_room(|| Box::new(key.expanded_key().verifying_key())))
             }
         }
     }
@@ -733,9 +759,9 @@ pub fn decode_multikey(multikey: &str) -> Result<AnyPublicKey, CryptoError> {
             raw.len()
         ))
     })?;
-    Ok(AnyPublicKey::MlDsa87(Box::new(
-        ml_dsa::VerifyingKey::decode(&encoded),
-    )))
+    Ok(AnyPublicKey::MlDsa87(with_room(|| {
+        Box::new(ml_dsa::VerifyingKey::decode(&encoded))
+    })))
 }
 
 /// A public key as a `did:key`, whatever its algorithm.
@@ -1147,6 +1173,20 @@ mod tests {
             PrivateKey::from_secret_bytes(&[7u8; 32], Curve::K256).unwrap(),
             PrivateKey::from_secret_bytes(&[7u8; 32], Curve::P256).unwrap(),
         ]
+    }
+
+    #[test]
+    fn a_post_quantum_key_is_built_from_a_thread_too_small_for_it() {
+        // smaller than either build of the arithmetic needs
+        let small = std::thread::Builder::new().stack_size(128 * 1024);
+        let built = small.spawn(|| {
+            on_a_thread(|| {
+                let seed = ml_dsa::Seed::from([7u8; 32]);
+                Box::new(ml_dsa::SigningKey::<MlDsa87>::from_seed(&seed))
+            })
+        });
+        let built = AnyPrivateKey::MlDsa87(built.unwrap().join().unwrap());
+        assert_eq!(*built.secret_bytes(), [7u8; 32]);
     }
 
     #[test]

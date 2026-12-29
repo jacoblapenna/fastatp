@@ -16,7 +16,7 @@ from fastatp.repo.store import MemoryBlockStore
 
 
 def _load(interop_dir, sub, name):
-    return json.loads((interop_dir / sub / name).read_text())
+    return json.loads((interop_dir / sub / name).read_text(encoding="utf-8"))
 
 
 def test_common_prefix_vectors(interop_dir):
@@ -63,7 +63,9 @@ def test_commit_proof_roots(interop_dir):
 def test_example_keys_build_and_read(interop_dir):
     keys = [
         line
-        for line in (interop_dir / "mst" / "example_keys.txt").read_text().splitlines()
+        for line in (interop_dir / "mst" / "example_keys.txt")
+        .read_text(encoding="utf-8")
+        .splitlines()
         if line and not line.startswith("#")
     ]
     assert len(keys) > 20
@@ -148,7 +150,9 @@ def test_frontier_round_trip(interop_dir):
     missing blocks."""
     keys = [
         line
-        for line in (interop_dir / "mst" / "example_keys.txt").read_text().splitlines()
+        for line in (interop_dir / "mst" / "example_keys.txt")
+        .read_text(encoding="utf-8")
+        .splitlines()
         if line and not line.startswith("#")
     ]
     value = CID.for_raw(b"value")

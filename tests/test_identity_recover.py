@@ -122,7 +122,7 @@ async def test_an_identity_whose_hardware_pen_is_gone_recovers_onto_a_new_one(tm
     _extends(held, recovered.chain)
     assert recovered.repo.commit.verify(fresh.public_key)
     assert not recovered.repo.commit.verify(bricked.public_key)
-    meta = json.loads((new / "identity.json").read_text())
+    meta = json.loads((new / "identity.json").read_text(encoding="utf-8"))
     assert meta["pen"] == "external"
     assert meta["public_key"] == crypto.encode_multikey(fresh.public_key)
     assert not (new / "signing.key").exists()
@@ -256,6 +256,9 @@ async def test_a_recovery_interrupted_before_the_head_was_re_signed_is_finished_
     )
     new_pen = recovered.signer.public_key
     # the crash: the chain and the pen were written, the repo was not
+    for running in (identity, recovered):  # Windows deletes no open file
+        assert isinstance(running.storage, SqliteStorage)
+        running.storage.close()
     for name in ("blocks.sqlite", "blocks.sqlite-wal", "blocks.sqlite-shm"):
         (new / name).unlink(missing_ok=True)
         if (saved / name).exists():
@@ -608,7 +611,7 @@ async def test_the_chain_says_all_that_identity_json_did(tmp_path, shelved, repo
     )
     assert (recovered.did, recovered.domain) == (identity.did, identity.domain)
     assert recovered.repo.record_count() == (1 if repo == "brought" else 0)
-    was, now = (json.loads((d / "identity.json").read_text()) for d in (old, new))
+    was, now = (json.loads((d / "identity.json").read_text(encoding="utf-8")) for d in (old, new))
     assert was.keys() == now.keys()
     for field in was.keys() - {"public_key"}:
         assert was[field] == now[field], field
@@ -621,8 +624,8 @@ async def test_a_chain_that_does_not_verify_names_nobody(tmp_path):
     cold = identity.rotation_private_key
     assert cold is not None
     new.mkdir()
-    chain = (old / "chain.json").read_text()
-    (new / "chain.json").write_text(chain.replace(DOMAIN, "mallory.example"))
+    chain = (old / "chain.json").read_text(encoding="utf-8")
+    (new / "chain.json").write_text(chain.replace(DOMAIN, "mallory.example"), encoding="utf-8")
     before = _snapshot(new)
     with pytest.raises(DIDDocumentInvalid):
         await Identity.recover(

@@ -27,12 +27,12 @@ def main(out_dir: str, paths: list[str]) -> int:
         return 1
     out = Path(out_dir).resolve()  # a file:// address needs the whole path
     out.mkdir(parents=True, exist_ok=True)
-    tokens = TOKENS.read_text()
+    tokens = TOKENS.read_text(encoding="utf-8")
     failed = 0
     for path in paths:
         svg = Path(path)
         # as tall as the picture is at 620 wide, so none is cut off at the bottom
-        box = re.search(r'viewBox="([^"]+)"', svg.read_text())
+        box = re.search(r'viewBox="([^"]+)"', svg.read_text(encoding="utf-8"))
         try:
             _, _, w, h = (float(v) for v in box.group(1).split()) if box else (0, 0, 620, 440)
             height = math.ceil(620 * h / w) + 20
@@ -47,7 +47,8 @@ def main(out_dir: str, paths: list[str]) -> int:
             f'<!doctype html><html data-theme="dark"><head><meta charset="utf-8"><style>{tokens}'
             "body{margin:0;background:var(--color-terminal-bg);padding:10px;width:620px}"
             "svg{width:620px;height:auto;display:block}</style></head>"
-            f"<body>{svg.read_text()}</body></html>"
+            f"<body>{svg.read_text(encoding='utf-8')}</body></html>",
+            encoding="utf-8",
         )
         done = subprocess.run(
             [

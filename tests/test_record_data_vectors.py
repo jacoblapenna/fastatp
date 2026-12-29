@@ -29,7 +29,7 @@ def interop_dir_module():
 
 
 def _cases(interop_dir, name):
-    return json.loads((interop_dir / "lexicon" / name).read_text())
+    return json.loads((interop_dir / "lexicon" / name).read_text(encoding="utf-8"))
 
 
 def test_record_data_valid(catalog, interop_dir_module):
