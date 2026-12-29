@@ -473,6 +473,32 @@ async def test_a_proof_is_pushed_over_it_to_an_address_in_the_tunnel(monkeypatch
     await app.aclose()
 
 
+async def test_a_proof_is_pushed_through_a_connector_of_the_apps_own():
+    server = await _server()
+    app = PeerApp(server)
+    path = app.enable_push_intake()
+    await _admit(server)
+    proof = server.repo.prove(Capability.nsid, "reader")
+    dialed: list[tuple[str, int]] = []
+    async with _serving(server) as port:
+
+        async def connector(host: str, asked: int) -> socket.socket:
+            dialed.append((host, asked))
+            return await _sealed.dial("127.0.0.1", port)
+
+        address = overlay_address(WG_KEY)
+        # sealed because of its address, then in the open, then sealed by name
+        await push_proof(f"http://[{address}]:8000{path}", proof, connector=connector)
+        await push_proof(
+            f"http://[{address}]:8000{path}", proof, connector=connector, pq_tunnel=False
+        )
+        await push_proof(f"http://board{path}", proof, connector=connector, pq_tunnel=True)
+        assert dialed == [(address, 8000), (address, 8000), ("board", 80)]
+        with pytest.raises(httpx.UnsupportedProtocol, match="http:// address"):
+            await push_proof(f"https://board{path}", proof, pq_tunnel=True)
+    await app.aclose()
+
+
 async def test_httpx_and_websockets_of_ones_own_read_through_it():
     server = await _server()
     await _admit(server)

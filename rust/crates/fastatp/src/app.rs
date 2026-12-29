@@ -56,7 +56,8 @@
 //! writes the request in this app's repo and waits for the record of the
 //! peer's that answers it. An app that calls
 //! [`PeerApp::enable_push_intake`] also takes records nobody is followed
-//! for: a peer that hosts nothing pushes one proof ([`push_proof`]), and
+//! for: a peer that hosts nothing pushes one proof ([`push_proof`], or [`Push`]
+//! through a tunnel of its own), and
 //! [`PeerApp::handle`] (or [`PeerApp::router`]) is what receives it.
 //!
 //! The app runs on tokio: each follow is a task, and so is each handler
@@ -3090,35 +3091,125 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
 /// post-quantum tunnel, as a private repo is read
 /// ([`WebSocketSource::pq_tunnel`](crate::source::WebSocketSource::pq_tunnel)),
 /// and an app there that does not speak it is an error.
+///
+/// It goes through the operating system's network. For a tunnel that lives
+/// inside the program, use [`Push`].
 pub async fn push_proof(url: &str, proof: &[u8]) -> Result<(), AppError> {
-    let posting = post(url, proof);
-    let (status, said) = tokio::time::timeout(PUSH_TIMEOUT, posting)
-        .await
-        .map_err(|_| AppError::PushFailed(format!("no answer in {PUSH_TIMEOUT:?}")))?
-        .map_err(AppError::PushFailed)?;
-    if !(200..300).contains(&status) {
-        return Err(AppError::PushRefused {
-            status,
-            reason: String::from_utf8_lossy(&said).into_owned(),
-        });
-    }
-    Ok(())
+    Push::to(url).send(proof).await
 }
 
-/// POST a proof to `url`: the status, and the start of what was answered.
-async fn post(url: &str, proof: &[u8]) -> Result<(u16, Vec<u8>), String> {
-    const CAR: &str = "application/vnd.ipld.car";
-    let in_tunnel = crate::source::post_in_tunnel(url, CAR, proof, REASON_BYTES);
-    if let Some(answered) = in_tunnel.await {
-        return answered;
+/// [`push_proof`] with a say in how it gets there.
+///
+/// ```no_run
+/// use fastatp::app::Push;
+///
+/// # async fn push(proof: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+/// Push::to("http://[fd5a::1]:8000/xrpc/com.fastatp.repo.pushProof")
+///     .connector(|host: String, port: u16| async move {
+///         // a stream through the program's own tunnel goes here
+///         tokio::net::TcpStream::connect((host.as_str(), port)).await
+///     })
+///     .send(proof)
+///     .await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// With `fastatp::tunnel` the connector is `tunnel.connector()`.
+#[derive(Clone)]
+pub struct Push {
+    url: String,
+    dial: Option<crate::source::Dial>,
+    pq_tunnel: Option<bool>,
+}
+
+impl std::fmt::Debug for Push {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Push")
+            .field("url", &self.url)
+            .field("connector", &self.dial.is_some())
+            .field("pq_tunnel", &self.pq_tunnel)
+            .finish()
     }
+}
+
+impl Push {
+    /// To the app at `url`: its [`PUSH_INTAKE_PATH`], or a route of its own.
+    pub fn to(url: impl Into<String>) -> Push {
+        Push {
+            url: url.into(),
+            dial: None,
+            pq_tunnel: None,
+        }
+    }
+
+    /// Open the connection with `dial`, given the host (an IPv6 address
+    /// without brackets) and the port, instead of through the operating
+    /// system: what a
+    /// [`WebSocketSource`](crate::source::WebSocketSource::connector) takes.
+    /// At an `https://` address TLS is still spoken over it.
+    pub fn connector<F, Fut, S>(mut self, dial: F) -> Self
+    where
+        F: Fn(String, u16) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::io::Result<S>> + Send + 'static,
+        S: crate::source::Connection,
+    {
+        self.dial = Some(crate::source::dial_with(dial));
+        self
+    }
+
+    /// Push over the post-quantum tunnel, or not. Unset, it is used at an
+    /// `http://` address a WireGuard key derives and nowhere else, so set it
+    /// as you do for a source that reads from the same host
+    /// ([`WebSocketSource::pq_tunnel`](crate::source::WebSocketSource::pq_tunnel)).
+    /// At an `https://` address it is an error.
+    pub fn pq_tunnel(mut self, on: bool) -> Self {
+        self.pq_tunnel = Some(on);
+        self
+    }
+
+    /// Push one proof, as [`push_proof`] does: in ten seconds, following no
+    /// redirect.
+    pub async fn send(&self, proof: &[u8]) -> Result<(), AppError> {
+        let (status, said) = tokio::time::timeout(PUSH_TIMEOUT, self.post(proof))
+            .await
+            .map_err(|_| AppError::PushFailed(format!("no answer in {PUSH_TIMEOUT:?}")))?
+            .map_err(AppError::PushFailed)?;
+        if !(200..300).contains(&status) {
+            return Err(AppError::PushRefused {
+                status,
+                reason: String::from_utf8_lossy(&said).into_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// POST a proof: the status, and the start of what was answered.
+    async fn post(&self, proof: &[u8]) -> Result<(u16, Vec<u8>), String> {
+        const CAR: &str = "application/vnd.ipld.car";
+        let (dial, pq_tunnel) = (self.dial.as_ref(), self.pq_tunnel);
+        let dialed =
+            crate::source::post_dialed(&self.url, dial, pq_tunnel, CAR, proof, REASON_BYTES);
+        match dialed.await {
+            Some(answered) => answered,
+            None => post(&self.url, CAR, proof).await,
+        }
+    }
+}
+
+/// POST a proof to `url` through the operating system's network.
+async fn post(
+    url: &str,
+    content_type: &'static str,
+    proof: &[u8],
+) -> Result<(u16, Vec<u8>), String> {
     let client = crate::http_client::Client::build(|builder| {
         builder.redirect(reqwest::redirect::Policy::none())
     })?;
     let mut answer = client
         .to(url)?
         .post(url)
-        .header(reqwest::header::CONTENT_TYPE, CAR)
+        .header(reqwest::header::CONTENT_TYPE, content_type)
         .body(proof.to_vec())
         .send()
         .await

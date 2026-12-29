@@ -767,3 +767,53 @@ async fn a_private_repos_picture_is_read_as_its_records_are() {
         "{refused}"
     );
 }
+
+#[tokio::test]
+async fn a_proof_is_pushed_through_it() {
+    use fastatp::app::{AppError, Push, PUSH_INTAKE_PATH};
+
+    let dir = tempfile::tempdir().unwrap();
+    let x = peer(&dir.path().join("x")).await;
+    let y = peer(&dir.path().join("y")).await;
+    knows(&x.tunnel, &y.tunnel);
+    knows(&y.tunnel, &x.tunnel);
+    y.write("one", "pushed").await;
+    let proof = {
+        let own = y.app.server().primary();
+        let repo = own.repo().await;
+        repo.prove(NOTE, "one").unwrap()
+    };
+    // the intake, and a route of the app's own
+    let (told, mut taken) = mpsc::unbounded_channel();
+    let route = axum::routing::post(move |body: axum::body::Bytes| async move {
+        if body.starts_with(b"not") {
+            return (axum::http::StatusCode::BAD_REQUEST, "no proof");
+        }
+        told.send(body.to_vec()).unwrap();
+        (axum::http::StatusCode::OK, "")
+    });
+    let router = axum::Router::new()
+        .route(PUSH_INTAKE_PATH, route.clone())
+        .route("/of-its-own", route);
+    let serving = Serving::on(x.tunnel.listen(8001).unwrap(), router).unwrap();
+    let origin = format!("http://[{}]:8001", x.tunnel.address());
+
+    for path in [PUSH_INTAKE_PATH, "/of-its-own"] {
+        let push = Push::to(format!("{origin}{path}")).connector(y.tunnel.connector());
+        for push in [push.clone(), push.pq_tunnel(false)] {
+            push.send(&proof).await.unwrap();
+            assert_eq!(taken.recv().await.unwrap(), proof);
+        }
+    }
+    let push = Push::to(format!("{origin}/of-its-own")).connector(y.tunnel.connector());
+    match push.send(b"not a proof").await {
+        Err(AppError::PushRefused { status, reason }) => {
+            assert_eq!((status, reason.as_str()), (400, "no proof"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let secure = Push::to("https://[fd5a::1]:8001/").connector(y.tunnel.connector());
+    let refused = secure.pq_tunnel(true).send(&proof).await.unwrap_err();
+    assert!(refused.to_string().contains("TLS already"), "{refused}");
+    serving.stop().await;
+}

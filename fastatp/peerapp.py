@@ -471,14 +471,7 @@ class WebSocketFrameSource(FrameSource):
     def _connector(self) -> Callable[[str, int], Awaitable[socket.socket]] | None:
         """What opens every connection of this source, when that is not
         the websockets and httpx libraries' own business."""
-        if not self.pq_tunnel:
-            return self.connector
-        connector = self.connector or _sealed.dial
-
-        async def sealed(host: str, port: int) -> socket.socket:
-            return await _sealed.seal(await connector(host, port))
-
-        return sealed
+        return _sealing(self.connector) if self.pq_tunnel else self.connector
 
     async def _open_socket(self) -> None:
         import websockets
@@ -709,12 +702,31 @@ class WebSocketFrameSource(FrameSource):
 
     def _transport(self) -> httpx.AsyncBaseTransport | None:
         """What an httpx client reads through; None for httpx's own."""
-        connector = self._connector()
-        if connector is None:
-            return None
-        from fastatp.pq_tunnel import _Dialed
+        return _transport_over(self._connector())
 
-        return _Dialed(connector)
+
+def _sealing(
+    connector: Callable[[str, int], Awaitable[socket.socket]] | None,
+) -> Callable[[str, int], Awaitable[socket.socket]]:
+    """``connector``, or the operating system's network, with the
+    post-quantum tunnel over what it opens."""
+    dial = connector or _sealed.dial
+
+    async def sealed(host: str, port: int) -> socket.socket:
+        return await _sealed.seal(await dial(host, port))
+
+    return sealed
+
+
+def _transport_over(
+    connector: Callable[[str, int], Awaitable[socket.socket]] | None, *, secure: bool = True
+) -> httpx.AsyncBaseTransport | None:
+    """What an httpx client sends through ``connector``; None for httpx's own."""
+    if connector is None:
+        return None
+    from fastatp.pq_tunnel import _Dialed
+
+    return _Dialed(connector, secure=secure)
 
 
 #: the most read of an answer that refuses
@@ -2955,7 +2967,14 @@ class PeerApp:
             timer.cancel()
 
 
-async def push_proof(url: str, proof: bytes, *, timeout: float = 10.0) -> None:
+async def push_proof(
+    url: str,
+    proof: bytes,
+    *,
+    timeout: float = 10.0,
+    connector: Callable[[str, int], Awaitable[socket.socket]] | None = None,
+    pq_tunnel: bool | None = None,
+) -> None:
     """Client side of push intake: POST a ``Repo.prove()`` slice to a board.
 
     The zero-infrastructure requester's one outbound write — a documentless
@@ -2966,13 +2985,15 @@ async def push_proof(url: str, proof: bytes, *, timeout: float = 10.0) -> None:
     At an ``http://`` address a WireGuard key derives, the proof goes over the
     post-quantum tunnel, as a private repo is read
     (:class:`WebSocketFrameSource`), and an app there that does not speak it
-    is an ``httpx.ConnectError``.
+    is an ``httpx.ConnectError``. ``pq_tunnel`` says otherwise, either way, and
+    ``connector`` opens the connection when the tunnel lives inside the
+    program. Both are what :class:`WebSocketFrameSource` takes, so give a push
+    what you give the source that reads from the same host.
     """
     import httpx
 
-    from fastatp.pq_tunnel import pq_tunnel_transport
-
-    transport = pq_tunnel_transport() if _at_overlay_address(url) else None
+    sealed = _at_overlay_address(url) if pq_tunnel is None else pq_tunnel
+    transport = _transport_over(_sealing(connector) if sealed else connector, secure=not sealed)
     async with httpx.AsyncClient(transport=transport) as client:
         response = await client.post(
             url,
