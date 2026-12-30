@@ -39,6 +39,10 @@ pub use fastatp_core::serve::{
     LIST_REPOS_PATH, REV_HEADER, SEQ_HEADER,
 };
 pub use fastatp_core::shelf::{ShelfRefusal, SHELF_INTAKE_PATH};
+pub use fastatp_core::unsigned::{
+    DESCRIBE_REPO_PATH as UNSIGNED_DESCRIBE_REPO_PATH, GET_RECORD_PATH as UNSIGNED_GET_RECORD_PATH,
+    LIST_RECORDS_PATH as UNSIGNED_LIST_RECORDS_PATH,
+};
 pub use gate::{
     challenge_message, BrowserGate, ChallengeError, GateError, CHALLENGE_LABEL, CHALLENGE_PATH,
     MAX_NONCE_LEN,

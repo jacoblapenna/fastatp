@@ -119,6 +119,11 @@ anyone can check without asking the repo's host.
 with cursor resume; `DIDServer`, beside it, serves the peer's DID document;
 `RepoMirror` verifies every commit against the producer's DID.
 
+Ordinary atproto tools read a repo through `com.atproto.repo`, whose
+answers nobody signs. A server gives those for its public repos only when
+you ask it to (`unsigned_reads`). Anything that relies on a record reads it
+with its proof instead.
+
 A repo whose pen lives elsewhere is hosted frozen: the host serves it and
 takes the owner's signed pushes, and can never commit to it itself. Readers
 still verify; frozen is enforced in the host's code, not a property of its

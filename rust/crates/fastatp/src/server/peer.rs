@@ -15,6 +15,7 @@ use fastatp_core::dagcbor::{DagCborError, Value};
 use fastatp_core::doorman::{self, Caller, CatchUp, OwnerClaim, Standing, Verdict};
 use fastatp_core::serve::{self, Hosted, Listing, Refusal, SyncRoute};
 use fastatp_core::sync::{self, CommitFrame};
+use fastatp_core::unsigned::{self, UnsignedRoute};
 use thiserror::Error;
 
 use super::gate::BrowserGate;
@@ -573,6 +574,8 @@ struct Inner {
     grants: Arc<Grants>,
     /// The host's own DID, when its operator turned `describeServer` on.
     host_did: Option<String>,
+    /// Whether the unsigned reads are answered.
+    unsigned_reads: bool,
     /// The identity documents it serves beside its repos, when given.
     identity: Option<super::DidServer>,
     /// Takes in pushed repos, when given.
@@ -644,6 +647,7 @@ pub struct PeerServerBuilder {
     tunnel_lookup: Option<Arc<dyn AddressLookup>>,
     gate: Option<BrowserGate>,
     host_did: Option<String>,
+    unsigned_reads: bool,
     identity: Option<Arc<super::Documents>>,
     intake: Option<super::RepoIntake>,
 }
@@ -737,6 +741,26 @@ impl PeerServerBuilder {
         Ok(self)
     }
 
+    /// Answer `com.atproto.repo.describeRepo`, `getRecord` and
+    /// `listRecords` for the public repos here, so ordinary atproto tools
+    /// can read them. Off unless turned on.
+    ///
+    /// **Nothing in these answers is signed.** They are plain JSON, and
+    /// whoever reads one is taking this host's word for it. FastATP never
+    /// asks these itself. A program that relies on a record reads it with
+    /// its proof instead ([`GET_RECORD_PATH`](super::GET_RECORD_PATH),
+    /// [`GET_NEWEST_RECORDS_PATH`](super::GET_NEWEST_RECORDS_PATH)) and
+    /// checks that ([`proof`](crate::proof)).
+    ///
+    /// They only read, and take no login. A private repo is answered as
+    /// one that was never here, whoever asks, even a reader it admits.
+    /// `describeRepo` gives the DID document and handle from
+    /// [`identity_documents`](Self::identity_documents), when it is on.
+    pub fn unsigned_reads(mut self, on: bool) -> Self {
+        self.unsigned_reads = on;
+        self
+    }
+
     /// Serve the peer's own identity documents beside its repos:
     /// `/.well-known/did.json`, the twin's `/<slug>/did.json` and
     /// `/<slug>/chain.json`, and `/.well-known/atproto-did` when the DID
@@ -781,6 +805,7 @@ impl PeerServerBuilder {
                 on_refused_read: RwLock::new(None),
                 grants,
                 host_did: self.host_did,
+                unsigned_reads: self.unsigned_reads,
                 identity: self
                     .identity
                     .map(|documents| super::DidServer::new(String::new(), documents)),
@@ -852,6 +877,7 @@ impl PeerServer {
             tunnel_lookup: None,
             gate: None,
             host_did: None,
+            unsigned_reads: false,
             identity: None,
             intake: None,
         }
@@ -1354,6 +1380,16 @@ impl PeerServer {
                 return json_answer(&serve::describe_server_body(host_did));
             }
         }
+        if self.inner.unsigned_reads {
+            if let Some(route) = unsigned::unsigned_route(&request.path) {
+                return match self.unsigned(route, &request).await {
+                    Err(Answer::Refused(refused)) => {
+                        Response::error(unsigned::REFUSED, refused.name(), &refused.to_string())
+                    }
+                    answer => answered(answer),
+                };
+            }
+        }
         let answer = match serve::sync_route(&request.path) {
             Some(SyncRoute::GetRepo) => self.get_repo(&request).await,
             Some(SyncRoute::ListRepos) => self.list_repos(&request).await,
@@ -1372,16 +1408,88 @@ impl PeerServer {
             }
             None => return Response::error(404, "not_found", "nothing is served at this path"),
         };
-        match answer {
-            Ok(response) => response,
-            Err(Answer::Refused(refused)) => {
-                Response::error(refused.status(), refused.name(), &refused.to_string())
+        answered(answer)
+    }
+
+    /// Answer one of the unsigned reads of a public repo
+    /// ([`PeerServerBuilder::unsigned_reads`]).
+    async fn unsigned(&self, route: UnsignedRoute, request: &Request) -> Result<Response, Answer> {
+        let asked = request.param("repo");
+        // what the question lacks is said before whose repo it is about
+        let listed = match route {
+            UnsignedRoute::ListRecords => Some(unsigned::list_asked(
+                asked,
+                request.param("collection"),
+                request.param("limit"),
+                request.param("cursor"),
+                request.param("reverse"),
+            )?),
+            UnsignedRoute::GetRecord => {
+                serve::require(&[
+                    ("repo", asked.is_some()),
+                    ("collection", request.param("collection").is_some()),
+                    ("rkey", request.param("rkey").is_some()),
+                ])?;
+                None
             }
-            Err(Answer::Failed(error)) => {
-                log::error!(target: "fastatp::server", "the peer server's repo failed: {error}");
-                Response::error(503, "Unavailable", "the server could not use its storage")
+            UnsignedRoute::DescribeRepo => None,
+        };
+        let documents = self.inner.identity.as_ref();
+        let root = match documents {
+            Some(documents) => documents.root_document().await,
+            None => None,
+        };
+        let did = unsigned::repo_did(asked, root.as_ref())?;
+        // one answer for a repo that is not here and one that is private,
+        // and the doorman is not asked: nobody reads a private repo this way
+        let host = self
+            .resolve_host(Some(&did))
+            .await
+            .filter(|host| host.public)
+            .ok_or_else(|| Refusal::RepoNotFound(asked.map(str::to_owned)))?;
+        if route == UnsignedRoute::DescribeRepo {
+            let document = match documents {
+                Some(documents) => documents.document_of(&did).await,
+                None => None,
+            };
+            let collections = host.repo.read().await.collections();
+            let body = unsigned::describe_repo_body(&did, document, collections);
+            return Ok(json_answer(&body));
+        }
+        let repo = host.repo.read().await;
+        if let Some(listed) = listed {
+            let (page, next) = unsigned::page(repo.records_of(listed.collection), &listed);
+            let mut records = Vec::new();
+            for (rkey, cid) in page {
+                let record = repo
+                    .get_record(listed.collection, &rkey)?
+                    .ok_or_else(|| RepoError::MissingBlock(cid.clone()))?;
+                records.push(unsigned::record_body(
+                    &did,
+                    listed.collection,
+                    &rkey,
+                    &cid.to_string(),
+                    record,
+                ));
+            }
+            return Ok(json_answer(&unsigned::list_records_body(records, next)));
+        }
+        let collection = request.param("collection").unwrap_or_default();
+        let rkey = request.param("rkey").unwrap_or_default();
+        let missing = || Refusal::RecordNotFound {
+            collection: collection.to_owned(),
+            rkey: rkey.to_owned(),
+        };
+        let cid = repo.record_cid(collection, rkey).ok_or_else(missing)?;
+        if let Some(version) = request.param("cid") {
+            // only the version the repo holds now can be given
+            if Cid::parse(version).map_err(|_| Refusal::BadCid)? != *cid {
+                return Err(missing().into());
             }
         }
+        let record = repo.get_record(collection, rkey)?.ok_or_else(missing)?;
+        let body = unsigned::record_body(&did, collection, rkey, &cid.to_string(), record);
+        Ok(json_answer(&body))
     }
 
     async fn readable(&self, request: &Request) -> Result<Arc<Host>, Answer> {
@@ -1716,6 +1824,19 @@ impl From<Refusal> for Answer {
 impl From<RepoError> for Answer {
     fn from(error: RepoError) -> Self {
         Answer::Failed(error)
+    }
+}
+
+fn answered(answer: Result<Response, Answer>) -> Response {
+    match answer {
+        Ok(response) => response,
+        Err(Answer::Refused(refused)) => {
+            Response::error(refused.status(), refused.name(), &refused.to_string())
+        }
+        Err(Answer::Failed(error)) => {
+            log::error!(target: "fastatp::server", "the peer server's repo failed: {error}");
+            Response::error(503, "Unavailable", "the server could not use its storage")
+        }
     }
 }
 

@@ -353,6 +353,24 @@ impl DidServer {
         }
     }
 
+    /// The document this server holds of `did`, wherever it serves it.
+    pub(super) async fn document_of(&self, did: &str) -> Option<Value> {
+        // a did:web of a path is served under that path's last segment
+        for slug in ["", did.rsplit(':').next().unwrap_or_default()] {
+            let held = self.source.document(slug).await.ok().flatten();
+            let own = |document: &Value| document.get("id").and_then(Value::as_str) == Some(did);
+            if let Some(document) = held.filter(own) {
+                return Some(document);
+            }
+        }
+        None
+    }
+
+    /// The document at the root: this domain's own.
+    pub(super) async fn root_document(&self) -> Option<Value> {
+        self.source.document("").await.ok().flatten()
+    }
+
     async fn document(&self, slug: &str) -> Response {
         match self.source.document(slug).await {
             Ok(Some(document)) => served(&document),

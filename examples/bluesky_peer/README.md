@@ -123,6 +123,11 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://alice.example.com/xrpc/
 The first shows your DID and the second is some JSON that names it. The third is
 404 or 405: the tunnel takes no posts.
 
+Other people's atproto tools may say that they find nothing here. Most of them
+read through routes whose answers nobody signs, and FastATP leaves those off. To
+let such tools list and get your public records, give `build_server` one more
+argument, `unsigned_reads=True`. Bluesky and its relays do not need it.
+
 If the name is not found, something may be remembering that there was none. A home
 router can keep that "no" for up to half an hour.
 

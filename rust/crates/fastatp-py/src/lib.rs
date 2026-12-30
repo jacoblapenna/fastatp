@@ -26,6 +26,7 @@ mod resolve;
 mod serve;
 mod sync;
 mod syntax;
+mod unsigned;
 mod wireguard;
 
 #[pymodule]
@@ -115,6 +116,19 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(resolve::shelf_handle_answer, module)?)?;
     module.add_function(wrap_pyfunction!(resolve::shelf_rollback_refusal, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_constants, module)?)?;
+    module.add_function(wrap_pyfunction!(unsigned::unsigned_constants, module)?)?;
+    module.add_function(wrap_pyfunction!(unsigned::unsigned_repo_did, module)?)?;
+    module.add_function(wrap_pyfunction!(unsigned::unsigned_list_asked, module)?)?;
+    module.add_function(wrap_pyfunction!(unsigned::unsigned_page, module)?)?;
+    module.add_function(wrap_pyfunction!(unsigned::unsigned_record_body, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        unsigned::unsigned_list_records_body,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        unsigned::unsigned_describe_repo_body,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(serve::serve_require, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_limit, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_cursor, module)?)?;

@@ -115,6 +115,14 @@ To upgrade safely within one minor line, pin with `~=`, for example
   reads those. "What is new from this peer" no longer takes the whole repo,
   or a list that has to be believed. A follower can make the same proof from
   its copy (`RepoMirror.prove_newest`).
+- Ordinary atproto tools can read a public repo here, when you turn it on:
+  `PeerServer(unsigned_reads=True)`, or `.unsigned_reads(true)` in Rust,
+  answers `com.atproto.repo.describeRepo`, `getRecord` and `listRecords`
+  (ADR 0020). Off by default, because nothing in those answers is signed: a
+  program that relies on a record still reads it with its proof. They only
+  read, and a private repo is answered as one that was never here.
+- `Repo.collections()`, in both languages: which collections a repo holds a
+  record of.
 - The post-quantum tunnel, in both languages: a private repo is read over TLS
   1.3 with X25519MLKEM768 inside WireGuard, so that traffic recorded today
   stays closed to a quantum computer built later (ADR 0018). A Python peer and

@@ -49,5 +49,6 @@ pub mod shelf;
 pub mod sync;
 pub mod syntax;
 pub mod tid;
+pub mod unsigned;
 pub mod varint;
 pub mod wireguard;
