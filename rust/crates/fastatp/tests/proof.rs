@@ -585,3 +585,20 @@ fn a_host_that_is_not_honest_about_the_newest_is_caught() {
         }
     });
 }
+
+/// Something that is no record at all does not cost the reader the others.
+#[test]
+fn one_bad_record_does_not_spoil_the_newest() {
+    run(async {
+        let (mut repo, directory) = crowded(5).await;
+        let odd = Value::from("not an object");
+        repo.put_record(NOTE, "~~~", odd.clone()).await.unwrap();
+        let car = repo.prove_newest(NOTE, 3, None).unwrap();
+        let read = proof::verify_newest(&car, NOTE, 3, None, &directory, Expect::any())
+            .await
+            .unwrap();
+        assert_eq!(read.records.len(), 3);
+        assert_eq!(read.records[0].record, odd);
+        assert_eq!(read.records[1].record, note(&read.records[1].rkey));
+    });
+}

@@ -16,6 +16,7 @@ from fastatp import (
     parse_record,
 )
 from fastatp.crypto import encode_did_key, generate_keypair
+from fastatp.exceptions import LexiconValidationError
 from fastatp.peer import VerifiedNewest
 from fastatp.repo.car import decode_car, encode_car
 from fastatp.server.peer_server import GET_NEWEST_RECORDS_PATH
@@ -116,6 +117,16 @@ async def test_the_authorize_hook_is_asked_for_every_type_found():
     empty = repo.prove_newest("com.example.test.none", 3)
     with pytest.raises(NotAuthorized):
         await Peer(authorize=authorize).verify_newest(empty, "com.example.test.none", 3)
+
+
+async def test_one_bad_record_does_not_spoil_the_others():
+    repo = await _repo(3)
+    await repo.put_record(COLL, "~~~", {"$type": COLL, "text": 7})
+    car = repo.prove_newest(COLL, 2)
+    read = await Peer(authorize=lambda *_: True).verify_newest(car, COLL, 2)
+    with pytest.raises(LexiconValidationError):
+        parse_record(read.records[0].record)
+    assert isinstance(parse_record(read.records[1].record), Post)
 
 
 async def test_a_host_answers_with_the_proof_and_only_to_who_may_read():

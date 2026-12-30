@@ -161,6 +161,17 @@ async def test_the_newest_records_read_the_same_in_both(cross_bin, tmp_path):
         await Peer().verify_newest(path.read_bytes(), "com.example.filler", 4)
 
 
+async def test_a_rust_record_that_is_no_object_does_not_spoil_the_newest(cross_bin, tmp_path):
+    """Python will not write one, and still reads the records beside it."""
+    asked = [str(tmp_path), "k256", "com.example.filler", "z", '"not an object"']
+    assert _run(cross_bin, "make-proof", *asked).returncode == 0
+    read = await Peer(authorize=lambda *_: True).verify_newest(
+        (tmp_path / "newest.car").read_bytes(), "com.example.filler", 2
+    )
+    assert [one.rkey for one in read.records] == ["z", "fill-3"]
+    assert read.records[0].record == "not an object" and read.records[1].record["n"] == 3
+
+
 async def test_tampered_python_proof_is_refused_by_rust(cross_bin, tmp_path):
     repo, did, _multikey = await _python_repo()
     proof = bytearray(repo.prove(CrossNote.nsid, "note-1"))

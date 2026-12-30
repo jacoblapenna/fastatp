@@ -1031,9 +1031,6 @@ impl Proof {
                 block.ok_or_else(|| ProofError::RecordLeftOut(format!("{collection}/{rkey}")))?;
             let record =
                 dagcbor::decode(block).map_err(|error| ProofError::BadRecord(error.to_string()))?;
-            if !matches!(record, Value::Map(_)) {
-                return Err(ProofError::BadRecord("it is not an object".to_owned()));
-            }
             Ok(NewestRecord {
                 rkey,
                 record_cid,
