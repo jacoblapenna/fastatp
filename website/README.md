@@ -51,11 +51,12 @@ uv run python website/build.py --serve   # and serves it on :8000
   identity.
   A pull request that changes them merges only if the identity's rotation key
   signed the change: `scripts/check_identity_change.py`, run by
-  `.github/workflows/identity.yml`, is required by a ruleset nobody can bypass.
+  `.github/workflows/identity.yml`, is required by the ruleset "Identity files
+  need their owner", which nobody can bypass while it is on.
   To rotate, write all three JSON files as they are written now (sorted keys,
   no spaces, no newline) and open a pull request. For a change the chain does
-  not sign, such as a new server address, the maintainer turns off the ruleset
-  "Identity files need their owner" for one merge.
+  not sign, such as a new server address, the maintainer turns that ruleset
+  off for one merge, and on again.
 - `tests/test_website.py` builds the site in the test suite, so a broken
   link fails a pull request. `.github/workflows/site.yml` publishes the
   build to GitHub Pages on every merge to `main`.

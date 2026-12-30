@@ -119,7 +119,9 @@ def check_rotation(old: dict[str, bytes], new: dict[str, bytes]) -> int:
         raise Refused("a page of the chain has a field that is missing or that nothing signs")
     try:
         ContinuityChain.from_json(after).verify()
-        # a field fastatp does not know is one it might not have seen signed
+        # fastatp 0.5.2 checks a page's signature over the fields it knows, so
+        # it accepts one it does not know, which nobody signed. 0.6 checks the
+        # page as served: once the pin is 0.6 or later, this can go.
         if any(
             DIDDocument.from_json_dict(page["document"]).to_json_dict() != page["document"]
             for page in pages
