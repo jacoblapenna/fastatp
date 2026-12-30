@@ -334,8 +334,15 @@ jobs:
         with:
           name: dist-${{ matrix.target }}
           path: dist/
-      - name: The Rust peer the cross tests talk to, before any test asks for it
-        run: cd rust && rustup toolchain install --no-self-update && cargo build --locked -q -p fastatp-cross
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # bumped by hand (Dependabot can't update it)
+          node-version: "22.23.4"
+      - name: The Rust programs the tests talk to, before any test asks for them
+        run: |
+          cd rust && rustup toolchain install --no-self-update
+          cargo build --locked -q -p fastatp-cross
+          cargo build --locked -q -p fastatp --example hosted_peer
       - name: The whole suite, against the installed wheel and not the source
         # tests/test_website.py reads the package's source, so it stays in
         # test.yml. Each file is a process of its own, three at a time: one
@@ -377,7 +384,9 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install --no-self-update && rustc --version
-      - name: The published crates, as `cargo add fastatp` gives them
+      # from this tree: that each crate packages whole, and compiles from its
+      # package, is the dry run in `build`
+      - name: The published crates' tests, with the default features
         run: cargo test --locked --no-fail-fast -p fastatp-core -p fastatp-macros -p fastatp
       - name: And with every feature
         if: ${{ !cancelled() }}

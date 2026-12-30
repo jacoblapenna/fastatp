@@ -78,7 +78,7 @@ def rust_docs() -> Path:
     """The crate's documentation, built from this tree."""
     if not (Path(CARGO).exists() and RUST_DIR.exists()):
         pytest.skip("no Rust toolchain: the Rust names in the table go unchecked")
-    env = dict(os.environ, PATH=f"{Path(CARGO).parent}:{os.environ.get('PATH', '')}")
+    env = dict(os.environ, PATH=f"{Path(CARGO).parent}{os.pathsep}{os.environ.get('PATH', '')}")
     subprocess.run(
         [CARGO, "doc", "-q", "--locked", "--no-deps", "-p", "fastatp", "-p", "fastatp-core"],
         cwd=RUST_DIR,

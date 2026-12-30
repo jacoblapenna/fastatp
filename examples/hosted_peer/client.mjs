@@ -1,7 +1,10 @@
 // The hosted-peer client: the shipped wasm bundle driven exactly as a browser
 // app would drive it (Node 22 has crypto.subtle / fetch — same artifact).
 //
-//   node client.mjs <peer_url> <shelf_url> <out_dir> [domain]
+//   node client.mjs <peer_url> <shelf_url> <out_dir> [domain] [bundle_dir]
+//
+// bundle_dir is where the wasm bundle is, when not in this checkout: an
+// installed fastatp has it in fastatp/browser/static.
 //
 // Runs the whole HOSTED-PEERS.md lifecycle and writes a JSON report plus a
 // copy of EVERY http body it ever sent (the no-secret audit trail):
@@ -33,18 +36,18 @@
 // other.
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 
-const [peerUrl, shelfUrl, outDir, domain = "shelf.example"] = process.argv.slice(2);
+const [peerUrl, shelfUrl, outDir, domain = "shelf.example", bundleDir] = process.argv.slice(2);
 if (!peerUrl || !shelfUrl || !outDir) {
-  console.error("usage: node client.mjs <peer_url> <shelf_url> <out_dir> [domain]");
+  console.error("usage: node client.mjs <peer_url> <shelf_url> <out_dir> [domain] [bundle_dir]");
   process.exit(2);
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const staticDir = path.resolve(here, "../../fastatp/browser/static");
-const glue = await import(path.join(staticDir, "fastatp_wasm.js"));
+const staticDir = bundleDir ? path.resolve(bundleDir) : path.resolve(here, "../../fastatp/browser/static");
+const glue = await import(pathToFileURL(path.join(staticDir, "fastatp_wasm.js")));
 await glue.default({ module_or_path: await readFile(path.join(staticDir, "fastatp_wasm_bg.wasm")) });
 const { connection_zero, generate_pen, pen_did, sign_challenge, rotation_did_from_secret, rotate_pen, BrowserPeer } =
   glue;

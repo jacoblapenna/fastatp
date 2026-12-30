@@ -58,7 +58,16 @@ def test_a_release_publishes_only_after_every_other_job() -> None:
     bodies = {job.partition(":")[0]: job for job in jobs}
     publishing = {"testpypi", "pypi", "crates-io", "github-release"}
     assert publishing < set(bodies), "the publishing jobs were renamed: say so here"
-    for name in ("testpypi", "pypi"):  # the other two wait on these
-        needs = re.search(r"^    needs: \[(.*)\]$", bodies[name], re.M)
-        assert needs, f"{name} waits on nothing"
-        assert set(needs[1].split(", ")) == set(bodies) - publishing, name
+    needs = {
+        name: set(found[1].split(", "))
+        if (found := re.search(r"^    needs: \[?(.*?)\]?$", body, re.M))
+        else set()
+        for name, body in bodies.items()
+    }
+
+    def waits_on(name: str) -> set[str]:
+        return needs[name].union(*(waits_on(other) for other in needs[name]))
+
+    for name in publishing:
+        missing = set(bodies) - publishing - waits_on(name)
+        assert not missing, f"{name} publishes without waiting for {missing}"
