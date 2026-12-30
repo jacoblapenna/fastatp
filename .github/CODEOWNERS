@@ -1,1 +1,5 @@
-* @jacoblapenna
+# Only what must never change without its owner: whatever fastatp.com serves
+# from here decides who controls the account of that name. A ruleset on main
+# can require a code owner's review, so a path listed here is one that waits.
+/website/identity/ @jacoblapenna
+/.github/CODEOWNERS @jacoblapenna
