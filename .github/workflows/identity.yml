@@ -1,0 +1,57 @@
+# Does this pull request change who fastatp.com is? What website/identity/
+# holds decides who controls the account of that name, so a change to it
+# passes only when the identity's own rotation key signed it
+# (scripts/check_identity_change.py says exactly what passes).
+#
+# The ruleset "Identity files need their owner" requires the job below, by
+# name, and nobody can bypass it. To make a change no key can sign, the
+# maintainer turns that ruleset off for one merge.
+#
+# pull_request_target runs the workflow and the script as they are on main, so
+# a pull request cannot change what judges it. That event is dangerous when a
+# job runs what the pull request holds. This one never does: it checks out
+# main, fetches the pull request's commits, and reads files out of git.
+name: identity
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+env:
+  # keep in step with test.yml, site.yml and release.yml
+  UV_VERSION: "0.13.7"
+
+jobs:
+  identity:
+    name: identity files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          # a merge is worked out from the commit both sides share
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.13"
+          enable-cache: false
+      - run: uv venv --no-project "$RUNNER_TEMP/check"
+      - name: The released fastatp that verifies a chain (hash-checked)
+        # only a rotation needs it, so PyPI being down holds up nothing else
+        continue-on-error: true
+        run: >
+          uv pip install --python "$RUNNER_TEMP/check" --only-binary :all:
+          --require-hashes -r .github/identity-requirements.txt
+      - name: Only a rotation changes them
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags --quiet origin "refs/pull/$NUMBER/head"
+          "$RUNNER_TEMP/check/bin/python" -I scripts/check_identity_change.py main "$HEAD"
