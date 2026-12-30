@@ -22,7 +22,7 @@ import re
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -99,6 +99,16 @@ class IdentityDocuments:
     def answer(self, path: str) -> tuple[bytes, str] | None:
         """The bytes served at ``path`` and their content type, or ``None``."""
         return self._files.get(path)
+
+    def _document_of(self, did: str | None) -> dict[str, Any] | None:
+        """The document held of ``did``, or with None this domain's own."""
+        # a did:web of a path is served under that path's last segment
+        for slug in ("",) if did is None else ("", did.rsplit(":", 1)[-1]):
+            held = self.answer(_core.shelf_route_path("document", slug))
+            document = json.loads(held[0]) if held is not None else None
+            if document is not None and did in (None, document.get("id")):
+                return cast("dict[str, Any]", document)
+        return None
 
     def export(self, directory: str | os.PathLike[str]) -> list[Path]:
         """Write every file into ``directory``, at the paths a server answers

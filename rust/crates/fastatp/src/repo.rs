@@ -648,6 +648,34 @@ impl Repo {
         }
     }
 
+    /// The collections this repo holds a record of, in order.
+    pub fn collections(&self) -> Vec<String> {
+        let mut held: Vec<String> = Vec::new();
+        for key in self.entries.keys() {
+            let collection = key.split_once('/').map_or(key.as_str(), |(name, _)| name);
+            if held.last().map(String::as_str) != Some(collection) {
+                held.push(collection.to_owned());
+            }
+        }
+        // paths sort by the `/` after a name too, so `a.b.c.d/` is before `a.b.c/`
+        held.sort_unstable();
+        held
+    }
+
+    /// A collection's records in key order, read as they are asked for.
+    pub(crate) fn records_of(
+        &self,
+        collection: &str,
+    ) -> impl DoubleEndedIterator<Item = (String, Cid)> + '_ {
+        let start = format!("{collection}/");
+        // `0` is the character that follows `/`
+        let end = format!("{collection}0");
+        let at = start.len();
+        self.entries
+            .range(start..end)
+            .map(move |(key, cid)| (key[at..].to_owned(), cid.clone()))
+    }
+
     /// A collection's records as `(rkey, record CID)`, sorted by rkey.
     pub fn list_records(&self, collection: &str) -> Vec<(String, Cid)> {
         let prefix = format!("{collection}/");
@@ -658,6 +686,11 @@ impl Repo {
                     .map(|rkey| (rkey.to_owned(), cid.clone()))
             })
             .collect()
+    }
+
+    /// The CID of the record at `collection/rkey`, when there is one.
+    pub(crate) fn record_cid(&self, collection: &str, rkey: &str) -> Option<&Cid> {
+        self.entries.get(&format!("{collection}/{rkey}"))
     }
 
     /// The record at `collection/rkey`, or `None` when there is none.

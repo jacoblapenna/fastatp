@@ -454,6 +454,52 @@ def serve_latest_commit_body(cid: str, rev: str) -> dict[str, Any]:
 def serve_list_blobs_body(cids: Sequence[str], cursor: str | None) -> dict[str, Any]:
     """The body of a ``listBlobs`` answer."""
 
+def unsigned_constants() -> dict[str, str]:
+    """The paths of the unsigned reads, by name."""
+
+def unsigned_repo_did(
+    repo: str | None, document: dict[str, Any] | None
+) -> str | tuple[int, str, str]:
+    """The DID a caller names as ``repo``, itself or by the handle
+    ``document`` claims, or the refusal."""
+
+def unsigned_record_asked(
+    repo: str | None, collection: str | None, rkey: str | None, cid: str | None
+) -> tuple[str, str, CID | None] | tuple[int, str, str]:
+    """What a caller asks ``getRecord`` for, as ``(collection, rkey, cid)``,
+    or the refusal."""
+
+def unsigned_list_asked(
+    repo: str | None,
+    collection: str | None,
+    limit: str | None,
+    cursor: str | None,
+    reverse: str | None,
+) -> tuple[str, int, str | None, bool] | tuple[int, str, str]:
+    """What a caller asks ``listRecords`` for, as ``(collection, limit,
+    cursor, reverse)``, or the refusal."""
+
+def unsigned_page(
+    rkeys: Sequence[str], limit: int, cursor: str | None, reverse: bool
+) -> tuple[list[str], str | None]:
+    """One page of a collection's keys, given in key order, and the cursor
+    when more follow."""
+
+def unsigned_record_body(
+    did: str, collection: str, rkey: str, cid: str, record: dict[str, Any]
+) -> dict[str, Any]:
+    """One record as ``getRecord`` answers it."""
+
+def unsigned_list_records_body(
+    records: Sequence[dict[str, Any]], cursor: str | None
+) -> dict[str, Any]:
+    """The body of a ``listRecords`` answer."""
+
+def unsigned_describe_repo_body(
+    did: str, document: dict[str, Any] | None, collections: Sequence[str]
+) -> dict[str, Any]:
+    """The body of a ``describeRepo`` answer."""
+
 def frame_decode(data: bytes | bytearray | memoryview) -> tuple[dict[str, Any], dict[str, Any]]:
     """The header and body of an event frame. FirehoseErrorFrame for an
     error frame, RepoError for anything else that is not an op 1 event."""

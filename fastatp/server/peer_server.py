@@ -76,6 +76,10 @@ GET_RECORD_PATH: str = _SERVE["GET_RECORD_PATH"]
 GET_NEWEST_RECORDS_PATH: str = _SERVE["GET_NEWEST_RECORDS_PATH"]
 GET_BLOB_PATH: str = _SERVE["GET_BLOB_PATH"]
 LIST_BLOBS_PATH: str = _SERVE["LIST_BLOBS_PATH"]
+_UNSIGNED = _core.unsigned_constants()
+UNSIGNED_DESCRIBE_REPO_PATH: str = _UNSIGNED["DESCRIBE_REPO_PATH"]
+UNSIGNED_GET_RECORD_PATH: str = _UNSIGNED["GET_RECORD_PATH"]
+UNSIGNED_LIST_RECORDS_PATH: str = _UNSIGNED["LIST_RECORDS_PATH"]
 _CAR_MEDIA_TYPE: str = _SERVE["CAR_MEDIA_TYPE"]
 _BLOB_MEDIA_TYPE: str = _SERVE["BLOB_MEDIA_TYPE"]
 _SEQ_HEADER: str = _SERVE["SEQ_HEADER"]
@@ -191,6 +195,13 @@ class _ChainOwner:
 
 Refusal = tuple[int, str, str]
 """A refusal as the core words it: HTTP status, error name, message."""
+
+
+def _unsigned_refusal(kind: str, *about: str | None) -> Refusal:
+    """A refusal of the unsigned reads: 400 for all of them, as Bluesky's
+    server answers, where the signed ones say 404 for what is not there."""
+    _status, name, message = _core.serve_refusal(kind, *about)
+    return 400, name, message
 
 
 def _refused(refusal: Refusal) -> JSONResponse:
@@ -640,6 +651,7 @@ class PeerServer:
         describe_server: str | None = None,
         identity_documents: IdentityDocuments | None = None,
         pq_tunnel: bool = True,
+        unsigned_reads: bool = False,
     ) -> None:
         """Host ``repo`` as ``peer``'s firehose. For a fresh repo use
         ``await PeerServer.create(peer)``, which signs the genesis commit.
@@ -668,6 +680,19 @@ class PeerServer:
         is what it holds now: publish the identity into it again after a
         rotation, and the server answers the new documents without a
         restart.
+
+        ``unsigned_reads=True`` answers ``com.atproto.repo.describeRepo``,
+        ``getRecord`` and ``listRecords`` for the public repos here, so
+        ordinary atproto tools can read them. Nothing in these answers is
+        signed: they are plain JSON, and whoever reads one is taking this
+        host's word for it. FastATP never asks these itself. A program that
+        relies on a record reads it with its proof instead
+        (``com.atproto.sync.getRecord``,
+        ``com.fastatp.sync.getNewestRecords``) and checks that with
+        :class:`Peer`. They only read, and take no login. A private repo is
+        answered as one that was never here, whoever asks, even a reader it
+        admits. ``describeRepo`` gives the DID document and handle from
+        ``identity_documents``, when it is given.
         """
         if peer.did is None:
             raise ValueError("PeerServer requires a Peer with a did")
@@ -678,6 +703,7 @@ class PeerServer:
         self.peer = peer
         self.backfill_window = backfill_window
         self._host_did = describe_server
+        self._identity_documents = identity_documents
         self._grants = _Grants()
         primary = _HostedRepo(
             repo,
@@ -718,6 +744,15 @@ class PeerServer:
                 *(
                     [Route(DESCRIBE_SERVER_PATH, self._describe_server)]
                     if describe_server is not None
+                    else []
+                ),
+                *(
+                    [
+                        Route(UNSIGNED_DESCRIBE_REPO_PATH, self._unsigned_describe_repo),
+                        Route(UNSIGNED_GET_RECORD_PATH, self._unsigned_get_record),
+                        Route(UNSIGNED_LIST_RECORDS_PATH, self._unsigned_list_records),
+                    ]
+                    if unsigned_reads
                     else []
                 ),
                 *(
@@ -1415,6 +1450,75 @@ class PeerServer:
         """com.atproto.server.describeServer: the host's own DID."""
         assert self._host_did is not None  # the route exists only when given
         return JSONResponse(_core.serve_describe_server_body(self._host_did))
+
+    # --- unsigned reads (com.atproto.repo), when turned on ----------------------
+
+    def _unsigned_host(self, asked: str | None) -> _HostedRepo | Refusal:
+        """The public repo a caller names. One answer for a repo that is not
+        here and one that is private, and the doorman is not asked: nobody
+        reads a private repo this way."""
+        documents = self._identity_documents
+        root = documents._document_of(None) if documents is not None else None
+        did = _core.unsigned_repo_did(asked, root)
+        if isinstance(did, tuple):
+            return did
+        host = self._resolve_host(did)
+        if host is None or not host.public:
+            return _unsigned_refusal("repo-not-found", asked)
+        return host
+
+    async def _unsigned_describe_repo(self, request: Request) -> Response:
+        """com.atproto.repo.describeRepo: whose repo, and what it holds."""
+        host = self._unsigned_host(request.query_params.get("repo"))
+        if isinstance(host, tuple):
+            return _refused(host)
+        documents = self._identity_documents
+        document = documents._document_of(host.did) if documents is not None else None
+        return JSONResponse(
+            _core.unsigned_describe_repo_body(host.did, document, host.repo.collections())
+        )
+
+    async def _unsigned_get_record(self, request: Request) -> Response:
+        """com.atproto.repo.getRecord: one record, as JSON nobody signed."""
+        names = ("repo", "collection", "rkey", "cid")
+        ask = _core.unsigned_record_asked(*(request.query_params.get(name) for name in names))
+        if isinstance(ask[0], int):
+            return _refused(ask)
+        collection, rkey, version = ask
+        host = self._unsigned_host(request.query_params["repo"])
+        if isinstance(host, tuple):
+            return _refused(host)
+        cid = host.repo._entries.get(f"{collection}/{rkey}")
+        if version is not None and version != cid:
+            cid = None  # only the version the repo holds now can be given
+        record = host.repo.get_record(collection, rkey) if cid is not None else None
+        if cid is None or record is None:
+            return _refused(_unsigned_refusal("record-not-found", collection, rkey))
+        return JSONResponse(
+            _core.unsigned_record_body(host.did, collection, rkey, cid.encode(), record)
+        )
+
+    async def _unsigned_list_records(self, request: Request) -> Response:
+        """com.atproto.repo.listRecords: a page of a collection, as JSON
+        nobody signed."""
+        names = ("repo", "collection", "limit", "cursor", "reverse")
+        ask = _core.unsigned_list_asked(*(request.query_params.get(name) for name in names))
+        if len(ask) == 3:
+            return _refused(ask)
+        collection, limit, cursor, reverse = ask
+        host = self._unsigned_host(request.query_params["repo"])
+        if isinstance(host, tuple):
+            return _refused(host)
+        held = dict(host.repo.list_records(collection))
+        page, following = _core.unsigned_page(list(held), limit, cursor, reverse)
+        records = []
+        for rkey in page:
+            record = host.repo.get_record(collection, rkey)
+            assert record is not None  # listed above, and nothing has run since
+            records.append(
+                _core.unsigned_record_body(host.did, collection, rkey, held[rkey].encode(), record)
+            )
+        return JSONResponse(_core.unsigned_list_records_body(records, following))
 
     async def _get_record(self, request: Request) -> Response:
         """com.atproto.sync.getRecord: a record's existence proof — the body

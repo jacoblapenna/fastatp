@@ -16,7 +16,8 @@ use fastatp::server::{
     CallerResolver, Hosting, PeerServer, PeerServerError, Request, ResolvedCaller, Response,
     Subscription, CAPABILITY_COLLECTION, DESCRIBE_SERVER_PATH, FIREHOSE_PATH, GET_BLOB_PATH,
     GET_LATEST_COMMIT_PATH, GET_NEWEST_RECORDS_PATH, GET_RECORD_PATH, GET_REPO_PATH,
-    GET_REPO_STATUS_PATH, LIST_BLOBS_PATH, LIST_REPOS_PATH,
+    GET_REPO_STATUS_PATH, LIST_BLOBS_PATH, LIST_REPOS_PATH, UNSIGNED_DESCRIBE_REPO_PATH,
+    UNSIGNED_GET_RECORD_PATH, UNSIGNED_LIST_RECORDS_PATH,
 };
 use fastatp::storage::Storage;
 use fastatp::BoxFuture;
@@ -1474,5 +1475,141 @@ fn the_builder_is_told_of_a_refused_read_and_the_answer_is_the_same() {
             (panicked.status, &panicked.body),
             (before.status, &before.body)
         );
+    });
+}
+
+const READS: [&str; 3] = [
+    UNSIGNED_DESCRIBE_REPO_PATH,
+    UNSIGNED_GET_RECORD_PATH,
+    UNSIGNED_LIST_RECORDS_PATH,
+];
+
+#[test]
+fn the_unsigned_reads_are_answered_only_when_turned_on() {
+    run(async {
+        let (repo, _pen, _storage) = repo().await;
+        let did = repo.did().to_owned();
+        let server = PeerServer::builder(repo).unsigned_reads(true).build();
+        let primary = server.primary();
+        for rkey in ["a", "b", "c"] {
+            primary.put_record(NOTE, rkey, note(rkey)).await.unwrap();
+        }
+        let sub = format!("{NOTE}.sub");
+        primary.put_record(&sub, "one", note("one")).await.unwrap();
+        let held = primary.repo().await.list_records(NOTE);
+        let cid = |rkey: &str| {
+            let (_, cid) = held.iter().find(|(held, _)| held == rkey).unwrap();
+            cid.to_string()
+        };
+        let one = |rkey: &str| {
+            serde_json::json!({
+                "uri": format!("at://{did}/{NOTE}/{rkey}"),
+                "cid": cid(rkey),
+                "value": fastatp::json::from_value(&note(rkey)),
+            })
+        };
+        let ask = |path: &'static str, params: Vec<(&'static str, String)>| {
+            let mut request = Request::get(path).with_query("repo", &did);
+            for (name, value) in params {
+                request = request.with_query(name, value);
+            }
+            let server = &server;
+            async move {
+                let answer = server.handle(request).await;
+                (answer.status, json_body(&answer))
+            }
+        };
+        let of = |more: &[(&'static str, &str)]| {
+            let mut params = vec![("collection", NOTE.to_owned())];
+            params.extend(
+                more.iter()
+                    .map(|(name, value)| (*name, (*value).to_owned())),
+            );
+            params
+        };
+
+        let (status, body) = ask(UNSIGNED_DESCRIBE_REPO_PATH, vec![]).await;
+        assert_eq!((status, &body["did"]), (200, &serde_json::json!(did)));
+        assert_eq!(body["didDoc"]["id"], serde_json::json!(did));
+        assert_eq!(body["handle"], "handle.invalid");
+        assert_eq!(body["handleIsCorrect"], false);
+        let collections = primary.repo().await.collections();
+        // in order of their names, though this one's paths sort first
+        let sub = format!("{NOTE}.sub");
+        assert!(collections.contains(&NOTE.to_owned()) && collections.contains(&sub));
+        assert!(collections.is_sorted());
+        assert_eq!(body["collections"], serde_json::json!(collections));
+
+        let list = |more: &[(&'static str, &str)]| ask(UNSIGNED_LIST_RECORDS_PATH, of(more));
+        assert_eq!(
+            list(&[("limit", "2")]).await,
+            (
+                200,
+                serde_json::json!({"records": [one("c"), one("b")], "cursor": "b"})
+            )
+        );
+        assert_eq!(
+            list(&[("limit", "2"), ("cursor", "b")]).await,
+            (200, serde_json::json!({"records": [one("a")]}))
+        );
+        assert_eq!(
+            list(&[("reverse", "true"), ("cursor", "a")]).await,
+            (200, serde_json::json!({"records": [one("b"), one("c")]}))
+        );
+        for limit in ["0", "101"] {
+            let (status, no) = list(&[("limit", limit)]).await;
+            assert_eq!((status, &no["error"]), (400, &"InvalidRequest".into()));
+            assert_eq!(no["message"], "limit must be from 1 to 100");
+        }
+
+        let get = |more: &[(&'static str, &str)]| ask(UNSIGNED_GET_RECORD_PATH, of(more));
+        assert_eq!(get(&[("rkey", "a")]).await, (200, one("a")));
+        assert_eq!(
+            get(&[("rkey", "a"), ("cid", &cid("a"))]).await,
+            (200, one("a"))
+        );
+        for (rkey, version) in [("a b", cid("a")), ("z", "x".to_owned())] {
+            let (status, no) = get(&[("rkey", rkey), ("cid", &version)]).await;
+            assert_eq!((status, &no["error"]), (400, &"InvalidRequest".into()));
+        }
+        for (rkey, version) in [("a", cid("b")), ("z", cid("a"))] {
+            let (status, no) = get(&[("rkey", rkey), ("cid", &version)]).await;
+            assert_eq!((status, &no["error"]), (400, &"RecordNotFound".into()));
+        }
+
+        // not told to
+        let (server, did) = self::server().await;
+        for path in READS {
+            let asked = Request::get(path).with_query("repo", &did);
+            assert_eq!(server.handle(asked).await.status, 404, "{path}");
+        }
+    });
+}
+
+#[test]
+fn a_private_repo_is_not_owned_up_to_by_the_unsigned_reads() {
+    run(async {
+        let (repo, _pen, _storage) = repo().await;
+        let did = repo.did().to_owned();
+        let server = PeerServer::builder(repo)
+            .gated()
+            .unsigned_reads(true)
+            .build();
+        for path in READS {
+            let ask = |who: &str| {
+                let asked = Request::get(path)
+                    .with_query("repo", who)
+                    .with_query("collection", NOTE)
+                    .with_query("rkey", "one");
+                server.handle(asked)
+            };
+            let hidden = ask(&did).await;
+            let never = ask("did:web:nobody.example").await;
+            assert_eq!((hidden.status, never.status), (400, 400));
+            let hidden = String::from_utf8(hidden.body).unwrap();
+            let never = String::from_utf8(never.body).unwrap();
+            assert!(hidden.contains("RepoNotFound"));
+            assert_eq!(hidden.replace(&did, "did:web:nobody.example"), never);
+        }
     });
 }

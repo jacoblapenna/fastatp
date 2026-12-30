@@ -231,7 +231,7 @@ pub fn require(given: &[(&str, bool)]) -> Result<(), Refusal> {
 
 /// A whole number written in decimal, held at the ends of an i64. Space
 /// around it and one leading sign are allowed, and nothing else.
-fn integer(text: &str) -> Option<i64> {
+pub(crate) fn integer(text: &str) -> Option<i64> {
     let text = text.trim();
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -369,11 +369,11 @@ impl Hosted {
     }
 }
 
-fn text(value: impl Into<String>) -> Value {
+pub(crate) fn text(value: impl Into<String>) -> Value {
     Value::String(value.into())
 }
 
-fn with_cursor(mut body: Vec<(&'static str, Value)>, cursor: Option<String>) -> Value {
+pub(crate) fn with_cursor(mut body: Vec<(&'static str, Value)>, cursor: Option<String>) -> Value {
     if let Some(cursor) = cursor {
         body.push(("cursor", text(cursor)));
     }

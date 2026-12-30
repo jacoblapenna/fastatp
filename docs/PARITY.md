@@ -222,6 +222,7 @@ Python to Rust.
 | `Repo.commit` | `repo::Repo::commit` |  |
 | `Repo.commit_car` | `repo::Repo::commit_car` |  |
 | `Repo.commit_cid` | `repo::Repo::commit_cid` |  |
+| `Repo.collections` | `repo::Repo::collections` |  |
 | `Repo.create` | `repo::Repo::create` |  |
 | `Repo.create(store=)` | `storage::Storage::new` | Rust has one `Storage` (blocks, heads, blobs); the three stores are not passed apart. |
 | `Repo.create(clock=)` | none | See `Repo(clock=)`. |
@@ -327,6 +328,7 @@ Python to Rust.
 | `PeerServer(public=)` | `server::PeerServerBuilder::gated` | Rust's primary is public unless `gated()` is called; Python's unless `public=False`. |
 | `PeerServer(describe_server=)` | `server::PeerServerBuilder::describe_server` | A DID that is not one is refused when given: Python raises `ValueError`, Rust returns `PeerServerError::NotADid`. |
 | `PeerServer(identity_documents=)` | `server::PeerServerBuilder::identity_documents` |  |
+| `PeerServer(unsigned_reads=)` | `server::PeerServerBuilder::unsigned_reads` |  |
 | `PeerServer(pq_tunnel=)` | `server::PeerServerBuilder::pq_tunnel` |  |
 | `PeerServer.apply_writes` | `server::RepoHandle::apply_writes` | On the handle of the server's own repo, `PeerServer::primary()`. |
 | `PeerServer.create` | `server::PeerServer::new`, `server::PeerServer::builder` |  |

@@ -430,6 +430,10 @@ class Repo:
         prefix = collection + "/"
         return sum(1 for key in self._entries if key.startswith(prefix))
 
+    def collections(self) -> list[str]:
+        """The collections this repo holds a record of, in order."""
+        return sorted({key.split("/", 1)[0] for key in self._entries})
+
     def list_records(self, collection: str) -> list[tuple[str, CID]]:
         prefix = collection + "/"
         return sorted(
