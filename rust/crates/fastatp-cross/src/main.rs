@@ -8,10 +8,14 @@
 //! Subcommands:
 //!   make-proof <out_dir> <curve> <collection> <rkey> <record_json>
 //!       Mint a keypair, build a repo (with filler records so the MST is
-//!       non-trivial), write proof.car, repo.car, and manifest.json.
+//!       non-trivial), write proof.car, newest.car (the newest 2 of the
+//!       filler), repo.car, and manifest.json.
 //!   verify-proof <proof_path> <did_or_multikey> [collection/rkey]
 //!       Verify a proof slice; print the verified record as JSON. Exit 1 on
 //!       any refusal.
+//!   verify-newest <proof_path> <did:key> <collection> <limit> [before]
+//!       Verify a proof of the newest records of a collection, on the
+//!       `fastatp` crate; print them as JSON. Exit 1 on any refusal.
 //!   verify-resolved <proof_path> <document.json> <expected_signer|-> [collection/rkey|-] [accepted,algorithms]
 //!       Verify a proof as an application does, on the `fastatp` crate:
 //!       against a resolver that knows the one DID document given. The
@@ -64,6 +68,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("make-proof") => make_proof(&args[1..]),
         Some("verify-proof") => verify(&args[1..]),
+        Some("verify-newest") => verify_newest(&args[1..]),
         Some("verify-resolved") => verify_resolved(&args[1..]),
         Some("import-car") => import_car(&args[1..]),
         Some("make-genesis") => make_genesis(&args[1..]),
@@ -84,7 +89,7 @@ fn main() -> ExitCode {
         Some("channel") => channel::run(&args[1..]),
         _ => Err(
             "usage: fastatp-cross <make-proof|verify-proof|import-car|make-genesis|\
-                  verify-resolved|verify-chain|any-did-key|sign-any|verify-any|authz|lexicon|peer|\
+                  verify-newest|verify-resolved|verify-chain|any-did-key|sign-any|verify-any|authz|lexicon|peer|\
                   serve-did|document|resolve|serve-peer|follow|old-exchange|\
                   app|channel> ..."
                 .into(),
@@ -143,6 +148,12 @@ fn make_proof(args: &[String]) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     std::fs::write(
+        out.join("newest.car"),
+        repo.prove_newest("com.example.filler", 2, None)
+            .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
         out.join("repo.car"),
         repo.export_car().map_err(|e| e.to_string())?,
     )
@@ -175,6 +186,42 @@ fn verify(args: &[String]) -> Result<(), String> {
         "rkey": verified.rkey,
         "record_cid": verified.record_cid.to_string(),
         "record": value_to_json(&verified.record)?,
+    });
+    println!("{report}");
+    Ok(())
+}
+
+fn verify_newest(args: &[String]) -> Result<(), String> {
+    let (proof_path, did, collection, limit, before) = match args {
+        [proof, did, collection, limit] => (proof, did, collection, limit, None),
+        [proof, did, collection, limit, before] => {
+            (proof, did, collection, limit, Some(before.as_str()))
+        }
+        _ => {
+            return Err("verify-newest <proof_path> <did:key> <collection> <limit> [before]".into())
+        }
+    };
+    let proof = std::fs::read(proof_path).map_err(|e| e.to_string())?;
+    let limit = limit.parse().map_err(|e| format!("bad limit: {e}"))?;
+    let read = pollster::block_on(fastatp::proof::verify_newest(
+        &proof,
+        collection,
+        limit,
+        before,
+        &fastatp::resolver::KeyResolver,
+        fastatp::proof::Expect::any().signer(did),
+    ))
+    .map_err(|e| format!("refused: {e}"))?;
+    let mut records = Vec::new();
+    for one in &read.records {
+        records.push(serde_json::json!({
+            "rkey": one.rkey,
+            "cid": one.record_cid.to_string(),
+            "record": value_to_json(&one.record)?,
+        }));
+    }
+    let report = serde_json::json!({
+        "did": read.did, "rev": read.rev, "more": read.more, "records": records,
     });
     println!("{report}");
     Ok(())

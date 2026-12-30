@@ -125,6 +125,11 @@ class MstBlocks:
     def node_cids(self, root: CID) -> tuple[list[CID], set[CID] | None]: ...
     def prove_path(self, root: CID, key: str) -> tuple[list[CID], list[CID] | None]: ...
     def prove_absent(self, root: CID, key: str) -> tuple[list[CID], list[CID] | None]: ...
+    def newest(
+        self, root: CID, collection: str, limit: int, before: str | None
+    ) -> tuple[list[CID], tuple[list[tuple[str, CID]], bool, list[CID]] | None]:
+        """The newest records of a collection: ([(rkey, cid)], more, nodes)."""
+
     def covering_proof(self, root: CID, key: str) -> tuple[list[CID], set[CID] | None]: ...
     def flatten_frontier(self, root: CID) -> tuple[list[CID], list[tuple[Any, ...]] | None]:
         """The reading frontier: ("leaf", key, cid) and ("sub", cid, layer)."""
@@ -404,6 +409,12 @@ def serve_limit(param: str | None) -> int | tuple[int, str, str]:
     """How many entries a list answers with, or the refusal for a ``limit``
     that is not a whole number."""
 
+def serve_newest_asked(
+    did: str | None, collection: str | None, limit: str | None, before: str | None
+) -> tuple[str, int, str | None] | tuple[int, str, str]:
+    """What a caller asks ``getNewestRecords`` for, as ``(collection, limit,
+    before)``, or the refusal."""
+
 def serve_cursor(param: str | None) -> int | tuple[int, str, str] | None:
     """The cursor a subscriber asked to resume after, or the refusal for one
     that is not a whole number."""
@@ -563,6 +574,13 @@ class RecordProof:
         """That the proof's commit holds no record at ``path``.
         SignatureInvalid when the proof shows a record there, or does not
         bring every tree node down to where it would be."""
+
+    def newest(
+        self, collection: str, limit: int, before: str | None
+    ) -> tuple[list[tuple[str, CID, Any]], bool]:
+        """The newest records of a collection, ``([(rkey, cid, record)],
+        more)``, the last key first. SignatureInvalid when the proof leaves
+        out one, or a tree node where one could be."""
 
 def proof_open(data: bytes | bytearray | memoryview) -> RecordProof:
     """Open a record proof CAR. SignatureInvalid when it is not one."""

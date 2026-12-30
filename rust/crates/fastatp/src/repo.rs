@@ -1338,6 +1338,36 @@ impl Repo {
         self.car_of(std::iter::once(self.commit_cid.clone()).chain(path))
     }
 
+    /// A standalone proof of the newest `limit` records of `collection`: a
+    /// CAR of the commit, the records, and every tree node where another
+    /// could be. Whoever checks it
+    /// ([`proof::verify_newest`](crate::proof::verify_newest)) sees that
+    /// each is in this repo's signed state and that none was left out.
+    ///
+    /// "Newest" is by record key, the last first. Record keys that are TIDs
+    /// ([`TidClock`]) sort by when they were made;
+    /// others do not.
+    /// With `before`, a record key, the newest are those that sort before
+    /// it: give the last one of an answer to get the next.
+    ///
+    /// The proof is of this commit and no other. A `collection` or `before`
+    /// that no repo could hold is refused.
+    pub fn prove_newest(
+        &self,
+        collection: &str,
+        limit: usize,
+        before: Option<&str>,
+    ) -> Result<Vec<u8>, RepoError> {
+        let found = tree(&*self.storage.blocks, |view| {
+            mst::newest(view, self.root(), collection, limit, before)
+        })?;
+        self.car_of(
+            std::iter::once(self.commit_cid.clone())
+                .chain(found.nodes)
+                .chain(found.records.into_iter().map(|(_, cid)| cid)),
+        )
+    }
+
     /// Replace this repo's state with a CAR's contents (a checkpoint load).
     ///
     /// A checkpoint is not a commit: nothing is signed and there is no

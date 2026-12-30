@@ -131,6 +131,20 @@ class MST:
         path: list[CID] = self._ask("prove_absent", root, key)
         return path
 
+    def newest(
+        self, root: CID, collection: str, limit: int, before: str | None = None
+    ) -> tuple[list[tuple[str, CID]], bool, list[CID]]:
+        """The last ``limit`` records of ``collection`` in key order, the
+        last first, or with ``before`` the last that sort before that record
+        key: ``(records, more, nodes)``. ``records`` are ``(rkey, CID)``,
+        ``more`` is whether the collection holds one before those, and
+        ``nodes`` are the tree nodes read to say so, which prove it.
+        """
+        found: tuple[list[tuple[str, CID]], bool, list[CID]] = self._ask(
+            "newest", root, collection, limit, before
+        )
+        return found
+
     # --- covering proofs (repository spec: "Repository Diffs") --------------
 
     def covering_proof(self, root: CID, key: str) -> set[CID]:

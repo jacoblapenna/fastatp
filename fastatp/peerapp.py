@@ -842,6 +842,11 @@ class MirrorView:
         :meth:`RepoMirror.prove_absent` cuts it."""
         return self._mirror.prove_absent(collection, rkey)
 
+    def prove_newest(self, collection: str, limit: int, *, before: str | None = None) -> bytes:
+        """A standalone proof of the newest records of a collection, as
+        :meth:`RepoMirror.prove_newest` cuts it."""
+        return self._mirror.prove_newest(collection, limit, before=before)
+
     def __repr__(self) -> str:
         return f"MirrorView({self.did!r}, rev={self.rev!r}, records={len(self._mirror.entries)})"
 

@@ -34,7 +34,15 @@ from fastatp.exceptions import (
 )
 from fastatp.lexicon import Lexicon, parse_record
 
-__all__ = ["AuthorizeHook", "Peer", "VerifiedAbsence", "VerifiedRecord", "chain"]
+__all__ = [
+    "AuthorizeHook",
+    "NewestRecord",
+    "Peer",
+    "VerifiedAbsence",
+    "VerifiedNewest",
+    "VerifiedRecord",
+    "chain",
+]
 
 
 @dataclass(frozen=True)
@@ -73,6 +81,41 @@ class VerifiedAbsence:
     rev: str
     #: The ``collection/rkey`` that holds no record.
     path: str
+    #: The type of the key the commit verified under, as
+    #: :func:`fastatp.crypto.algorithm_of` names it.
+    algorithm: str | None = None
+
+
+@dataclass(frozen=True)
+class NewestRecord:
+    """One of the records of a :class:`VerifiedNewest`."""
+
+    rkey: str
+    record_cid: CID
+    #: As it was written, not yet held to a lexicon:
+    #: ``fastatp.parse_record`` makes the typed record of it.
+    record: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class VerifiedNewest:
+    """The newest records of one collection, verified to be all of them, and
+    whose word that is.
+
+    Returned by :meth:`Peer.verify_newest`. It is the state of one commit of
+    the repo ``issuer_did`` signed, the one at ``rev``. Whether that repo has
+    a newer commit this does not say; compare ``rev`` with the last one seen.
+    """
+
+    issuer_did: str
+    #: The rev of the commit the proof is rooted at.
+    rev: str
+    collection: str
+    #: The last record key first.
+    records: tuple[NewestRecord, ...]
+    #: Whether the collection holds records before these. It is read from the
+    #: signed tree: when it is False there are none.
+    more: bool
     #: The type of the key the commit verified under, as
     #: :func:`fastatp.crypto.algorithm_of` names it.
     algorithm: str | None = None
@@ -202,12 +245,7 @@ class Peer:
             # UnknownLexicon (an unregistered $type) stays its own signal
             raise SignatureInvalid(f"proof does not carry a valid record: {e}") from None
 
-        if self.authorize is not None:
-            allowed = self.authorize(issuer, type(record).nsid, context)
-            if inspect.isawaitable(allowed):
-                allowed = await allowed
-            if not allowed:
-                raise NotAuthorized(f"{issuer} is not authorized to send {type(record).nsid}")
+        await self._authorized(issuer, type(record).nsid, context)
         return VerifiedRecord(
             record=record,
             issuer_did=issuer,
@@ -251,6 +289,70 @@ class Peer:
             path=path,
             algorithm=algorithm_of(proved),
         )
+
+    async def verify_newest(
+        self,
+        proof: bytes,
+        collection: str,
+        limit: int,
+        *,
+        before: str | None = None,
+        expected_signer: str | None = None,
+        context: Any = None,
+    ) -> VerifiedNewest:
+        """Verify a proof of the newest ``limit`` records of ``collection``,
+        made by ``Repo.prove_newest()`` or answered by a host's
+        ``com.fastatp.sync.getNewestRecords``. Ask with the ``limit`` and
+        ``before`` the proof was asked for with.
+
+        The commit is checked exactly as :meth:`verify` checks it. Then the
+        signed tree is read from its last key back, and the answer holds
+        what a read of the whole repo would find: a record left out, or a
+        tree node where one could be, is an error, never a shorter answer.
+        ``more`` comes from the tree too, not from whoever sent the proof.
+
+        "Newest" is by record key, the last first, which is by time when the
+        keys are TIDs and not otherwise. And the answer is about one commit:
+        a host can still give an old one. Keep the ``rev`` of what was read
+        last and compare.
+
+        The records are plain dicts, so one that its author got wrong does
+        not cost the reader the others: hand each to ``parse_record``. The
+        ``authorize()`` hook is asked once for the collection, and once for
+        each other ``$type`` found in it.
+
+        Raises ``SignatureInvalid`` when something was left out, and
+        otherwise what :meth:`verify` raises for the commit and the hook.
+        """
+        from fastatp import datamodel
+
+        opened, commit, proved = await self._signed(proof, expected_signer)
+        found, more = opened.newest(collection, limit, before)
+        records = [
+            NewestRecord(rkey=rkey, record_cid=cid, record=datamodel.to_json(value))
+            for rkey, cid, value in found
+        ]
+        named = (record.record.get("$type") for record in records)
+        for nsid in dict.fromkeys([collection, *(t for t in named if isinstance(t, str))]):
+            await self._authorized(commit.did, nsid, context)
+        return VerifiedNewest(
+            issuer_did=commit.did,
+            rev=commit.rev,
+            collection=collection,
+            records=tuple(records),
+            more=more,
+            algorithm=algorithm_of(proved),
+        )
+
+    async def _authorized(self, issuer: str, nsid: str, context: Any) -> None:
+        """Ask the ``authorize()`` hook; NotAuthorized when it says no."""
+        if self.authorize is None:
+            return
+        allowed = self.authorize(issuer, nsid, context)
+        if inspect.isawaitable(allowed):
+            allowed = await allowed
+        if not allowed:
+            raise NotAuthorized(f"{issuer} is not authorized to send {nsid}")
 
     async def _signed(self, proof: bytes, expected_signer: str | None) -> tuple[Any, Any, Any]:
         """Open a proof and verify its commit's signature under a signing

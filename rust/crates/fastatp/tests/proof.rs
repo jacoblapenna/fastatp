@@ -425,3 +425,163 @@ fn a_proof_of_absence_speaks_for_its_commit_only() {
         assert!(read.rev > absent.rev);
     });
 }
+
+/// Records whose keys fall in the collection asked about and in ones that
+/// sort right beside it, before and after.
+async fn crowded(notes: usize) -> (Repo, Directory) {
+    let pen = Signer::generate(SIGNING_ALGORITHM);
+    let mut repo = Repo::create(ALICE, pen.clone(), Storage::memory())
+        .await
+        .unwrap();
+    let beside = [
+        "com.example.not",
+        "com.example.note-x.sub",
+        "com.example.note.sub",
+        "com.example.notes",
+    ];
+    for index in 0..notes {
+        // `-` and `~` are the first and last characters a key may start with
+        let rkey = match index {
+            0 => "-".to_owned(),
+            1 => "~~".to_owned(),
+            _ => format!("n{index:04}"),
+        };
+        repo.put_record(NOTE, &rkey, note(&rkey)).await.unwrap();
+        let other = beside[index % beside.len()];
+        repo.put_record(other, &rkey, note("beside")).await.unwrap();
+    }
+    if notes == 0 {
+        for other in beside {
+            repo.put_record(other, "~", note("beside")).await.unwrap();
+        }
+    }
+    (repo, Directory(Some(document(ALICE, &pen, &[]))))
+}
+
+/// The answer is what a read of the whole repo finds, and with any one
+/// block left out there is no answer at all.
+#[test]
+fn the_newest_records_are_what_the_repo_holds_and_never_fewer() {
+    run(async {
+        for notes in [0, 1, 2, 7, 60, 200] {
+            let (repo, directory) = crowded(notes).await;
+            let held = repo.list_records(NOTE);
+            for limit in [0, 1, 5, 20, 100] {
+                for before in [None, Some("n0040"), Some("-"), Some("zz")] {
+                    let what = format!("{limit} of {notes} before {before:?}");
+                    let car = repo.prove_newest(NOTE, limit, before).unwrap();
+                    let expect = Expect::any().signer(ALICE);
+                    let read = proof::verify_newest(&car, NOTE, limit, before, &directory, expect)
+                        .await
+                        .unwrap();
+                    let older: Vec<_> = held
+                        .iter()
+                        .rev()
+                        .filter(|(rkey, _)| before.is_none_or(|before| rkey.as_str() < before))
+                        .collect();
+                    let found: Vec<_> = read
+                        .records
+                        .iter()
+                        .map(|one| (one.rkey.clone(), one.record_cid.clone()))
+                        .collect();
+                    let wanted: Vec<_> =
+                        older.iter().take(limit).map(|one| (*one).clone()).collect();
+                    assert_eq!(found, wanted, "{what}");
+                    assert_eq!(read.more, older.len() > limit, "{what}");
+                    assert!(read.records.iter().all(|one| one.record == note(&one.rkey)));
+                    assert_eq!((read.did.as_str(), read.rev.as_str()), (ALICE, repo.rev()));
+
+                    let (roots, blocks) = fastatp::car::decode_car(&car).unwrap();
+                    for dropped in 0..blocks.len() {
+                        let mut fewer = blocks.clone();
+                        fewer.remove(dropped);
+                        let cut = fastatp::car::encode_car(&roots, &fewer);
+                        let read =
+                            proof::verify_newest(&cut, NOTE, limit, before, &directory, expect)
+                                .await;
+                        assert!(
+                            matches!(
+                                read,
+                                Err(VerifyError::Proof(
+                                    ProofError::BadRoot
+                                        | ProofError::NewestNotWitnessed(_)
+                                        | ProofError::RecordLeftOut(_)
+                                ))
+                            ),
+                            "{what}, without block {dropped}: {read:?}"
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn a_host_that_is_not_honest_about_the_newest_is_caught() {
+    run(async {
+        let (mut repo, directory) = crowded(60).await;
+        let old = repo.prove_newest(NOTE, 20, None).unwrap();
+        let then = repo.rev().to_owned();
+        repo.put_record(NOTE, "~~~", note("the last"))
+            .await
+            .unwrap();
+        let car = repo.prove_newest(NOTE, 20, None).unwrap();
+        let ask = |car: Vec<u8>, limit: usize| {
+            let directory = &directory;
+            async move { proof::verify_newest(&car, NOTE, limit, None, directory, Expect::any()).await }
+        };
+        assert_eq!(ask(car.clone(), 20).await.unwrap().records[0].rkey, "~~~");
+
+        // a word changed in a record: under its own name, and under the name
+        // of what it says now, which the tree does not have
+        let (roots, mut blocks) = fastatp::car::decode_car(&car).unwrap();
+        let mut altered = car.clone();
+        let at = altered.windows(8).position(|part| part == b"the last");
+        altered[at.unwrap()] = b'T';
+        let refused = ask(altered, 20).await.unwrap_err();
+        assert!(matches!(
+            refused,
+            VerifyError::Proof(ProofError::Malformed(_))
+        ));
+        for (cid, block) in &mut blocks {
+            if let Some(at) = block.windows(8).position(|part| part == b"the last") {
+                block[at] = b'T';
+                *cid = fastatp::cid::Cid::from_dag_cbor(block);
+            }
+        }
+        let renamed = fastatp::car::encode_car(&roots, &blocks);
+        assert!(matches!(
+            ask(renamed, 20).await,
+            Err(VerifyError::Proof(ProofError::RecordLeftOut(path))) if path == "com.example.note/~~~"
+        ));
+
+        // fewer than were asked for is not an answer
+        assert!(matches!(
+            ask(repo.prove_newest(NOTE, 3, None).unwrap(), 20).await,
+            Err(VerifyError::Proof(
+                ProofError::NewestNotWitnessed(_) | ProofError::RecordLeftOut(_)
+            ))
+        ));
+
+        // an old commit is sound, and its rev says how old
+        let read = ask(old, 20).await.unwrap();
+        assert!(read.rev == then && read.rev.as_str() < repo.rev());
+
+        // somebody else's
+        let expect = Expect::any().signer("did:web:bob.example");
+        let refused = proof::verify_newest(&car, NOTE, 20, None, &directory, expect).await;
+        assert!(matches!(refused, Err(VerifyError::SignerMismatch { .. })));
+
+        // a question no repo could answer
+        for (collection, before) in [("no/such", None), ("", None), (NOTE, Some("a/b"))] {
+            assert!(repo.prove_newest(collection, 20, before).is_err());
+            let refused =
+                proof::verify_newest(&car, collection, 20, before, &directory, Expect::any()).await;
+            assert!(matches!(
+                refused,
+                Err(VerifyError::Proof(ProofError::BadPath(_)))
+            ));
+        }
+    });
+}

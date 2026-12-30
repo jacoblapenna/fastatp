@@ -897,6 +897,29 @@ class Repo:
             blocks[cid] = data
         return encode_car([self.commit_cid], blocks)
 
+    def prove_newest(self, collection: str, limit: int, *, before: str | None = None) -> bytes:
+        """A standalone proof of the newest ``limit`` records of
+        ``collection``: CAR of commit + the records + every tree node where
+        another could be. Whoever checks it (``Peer.verify_newest()``) sees
+        that each is in this repo's signed state and that none was left out.
+
+        "Newest" is by record key, the last first. Record keys that are TIDs
+        (``fastatp.tid.TidClock``) sort by when they were made; others do
+        not. With ``before``, a record key, the newest are those that sort
+        before it: give the last one of an answer to get the next.
+
+        The proof is of this commit and no other. ValueError for a
+        ``collection`` or ``before`` that no repo could hold.
+        """
+        records, _more, nodes = self.mst.newest(self.root, collection, limit, before)
+        blocks: dict[CID, bytes] = {}
+        for cid in [self.commit_cid, *nodes, *(cid for _rkey, cid in records)]:
+            data = self.store.get(cid)
+            if data is None:
+                raise RepoError(f"block {cid} missing from store")
+            blocks[cid] = data
+        return encode_car([self.commit_cid], blocks)
+
     @staticmethod
     def read_car(
         data: bytes, verify_key: AnyPublicKey | None = None

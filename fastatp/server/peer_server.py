@@ -73,6 +73,7 @@ GET_LATEST_COMMIT_PATH: str = _SERVE["GET_LATEST_COMMIT_PATH"]
 GET_REPO_STATUS_PATH: str = _SERVE["GET_REPO_STATUS_PATH"]
 DESCRIBE_SERVER_PATH: str = _SERVE["DESCRIBE_SERVER_PATH"]
 GET_RECORD_PATH: str = _SERVE["GET_RECORD_PATH"]
+GET_NEWEST_RECORDS_PATH: str = _SERVE["GET_NEWEST_RECORDS_PATH"]
 GET_BLOB_PATH: str = _SERVE["GET_BLOB_PATH"]
 LIST_BLOBS_PATH: str = _SERVE["LIST_BLOBS_PATH"]
 _CAR_MEDIA_TYPE: str = _SERVE["CAR_MEDIA_TYPE"]
@@ -711,6 +712,7 @@ class PeerServer:
                 Route(GET_LATEST_COMMIT_PATH, self._get_latest_commit),
                 Route(GET_REPO_STATUS_PATH, self._get_repo_status),
                 Route(GET_RECORD_PATH, self._get_record),
+                Route(GET_NEWEST_RECORDS_PATH, self._get_newest_records),
                 Route(GET_BLOB_PATH, self._get_blob),
                 Route(LIST_BLOBS_PATH, self._list_blobs),
                 *(
@@ -1435,6 +1437,26 @@ class PeerServer:
             car = host.repo.prove(collection, rkey)
         except RepoError:
             return _refused(_core.serve_refusal("record-not-found", collection, rkey))
+        return Response(car, media_type=_CAR_MEDIA_TYPE)
+
+    async def _get_newest_records(self, request: Request) -> Response:
+        """com.fastatp.sync.getNewestRecords: the newest records of a
+        collection with the proof that none was left out; the body IS
+        ``Repo.prove_newest()``. atproto has no such route."""
+        did = request.query_params.get("did")
+        ask = _core.serve_newest_asked(
+            did,
+            request.query_params.get("collection"),
+            request.query_params.get("limit"),
+            request.query_params.get("before"),
+        )
+        if isinstance(ask[0], int):
+            return _refused(ask)
+        collection, limit, before = ask
+        host = await self._open_read(request, did)
+        if isinstance(host, tuple):
+            return _refused(host)
+        car = host.repo.prove_newest(collection, limit, before=before)
         return Response(car, media_type=_CAR_MEDIA_TYPE)
 
     async def _get_blob(self, request: Request) -> Response:

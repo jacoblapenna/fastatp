@@ -142,6 +142,10 @@ Python to Rust.
 | `Peer.verify(context=)` | none | It is handed to `authorize`, which Rust does not have: see `Peer(authorize=)`. |
 | `Peer.verify_absent` | `proof::verify_absent` | The path is an argument in both. Rust answers with the tree root as well (`VerifiedAbsence.data`), and with the algorithm of the key from `proof::verify_absent_detailed`; Python's answer always has the algorithm. |
 | `Peer.verify_absent(expected_signer=)` | `proof::Expect::signer` |  |
+| `Peer.verify_newest` | `proof::verify_newest` | Rust answers with the tree root as well (`VerifiedNewest.data`), and with the algorithm of the key from `proof::verify_newest_detailed`; Python's answer always has the algorithm. |
+| `Peer.verify_newest(before=)` | `proof::verify_newest` | An argument in both. |
+| `Peer.verify_newest(expected_signer=)` | `proof::Expect::signer` |  |
+| `Peer.verify_newest(context=)` | none | See `Peer.verify(context=)`. |
 | `Peer.verify_detailed` | `proof::verify_detailed` |  |
 | `Peer.verify_detailed(expected_signer=)` | `proof::Expect::signer` |  |
 | `Peer.verify_detailed(path=)` | `proof::Expect::path` |  |
@@ -246,6 +250,8 @@ Python to Rust.
 | `Repo.open(storage=)` | `repo::Repo::open` |  |
 | `Repo.prove` | `repo::Repo::prove` |  |
 | `Repo.prove_absent` | `repo::Repo::prove_absent` |  |
+| `Repo.prove_newest` | `repo::Repo::prove_newest` |  |
+| `Repo.prove_newest(before=)` | `repo::Repo::prove_newest` | Always given in Rust. |
 | `Repo.put_record` | `repo::Repo::put_record` |  |
 | `Repo.read_car` | `repo::Repo::from_car` | Rust gives the repo the CAR holds, frozen, not its parts. |
 | `Repo.read_car(verify_key=)` | `repo::Repo::from_car` | Always given in Rust: a CAR is not read unverified. |
@@ -280,6 +286,8 @@ Python to Rust.
 | `RepoMirror.load_checkpoint` | `mirror::RepoMirror::load_checkpoint` |  |
 | `RepoMirror.prove` | `mirror::RepoMirror::prove` |  |
 | `RepoMirror.prove_absent` | `mirror::RepoMirror::prove_absent` |  |
+| `RepoMirror.prove_newest` | `mirror::RepoMirror::prove_newest` |  |
+| `RepoMirror.prove_newest(before=)` | `mirror::RepoMirror::prove_newest` | Always given in Rust. |
 | `RepoMirror.rev` | `mirror::RepoMirror::rev` |  |
 | `RepoMirror.status` | `mirror::RepoMirror::status` |  |
 | `RepoMirror.signing_keys` | `resolver::signing_key` | The key a resolved document signs with; the mirror resolves it at each verification. |

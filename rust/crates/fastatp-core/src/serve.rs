@@ -14,6 +14,7 @@
 use thiserror::Error;
 
 use crate::dagcbor::Value;
+use crate::mst::{validate_newest, MstError};
 
 /// The firehose: a WebSocket of event frames.
 pub const FIREHOSE_PATH: &str = "/xrpc/com.atproto.sync.subscribeRepos";
@@ -29,6 +30,10 @@ pub const GET_REPO_STATUS_PATH: &str = "/xrpc/com.atproto.sync.getRepoStatus";
 pub const GET_RECORD_PATH: &str = "/xrpc/com.atproto.sync.getRecord";
 /// One blob, as it was stored.
 pub const GET_BLOB_PATH: &str = "/xrpc/com.atproto.sync.getBlob";
+/// The newest records of one collection, with the proof that they are in
+/// the repo and that none was left out. atproto has no such route, so this
+/// is FastATP's own.
+pub const GET_NEWEST_RECORDS_PATH: &str = "/xrpc/com.fastatp.sync.getNewestRecords";
 /// The CIDs of a repo's blobs.
 pub const LIST_BLOBS_PATH: &str = "/xrpc/com.atproto.sync.listBlobs";
 /// Who the host is. Not a sync route: a relay asks it of a host before it
@@ -58,6 +63,7 @@ pub enum SyncRoute {
     GetLatestCommit,
     GetRepoStatus,
     GetRecord,
+    GetNewestRecords,
     GetBlob,
     ListBlobs,
 }
@@ -71,6 +77,7 @@ pub fn sync_route(path: &str) -> Option<SyncRoute> {
         GET_LATEST_COMMIT_PATH => SyncRoute::GetLatestCommit,
         GET_REPO_STATUS_PATH => SyncRoute::GetRepoStatus,
         GET_RECORD_PATH => SyncRoute::GetRecord,
+        GET_NEWEST_RECORDS_PATH => SyncRoute::GetNewestRecords,
         GET_BLOB_PATH => SyncRoute::GetBlob,
         LIST_BLOBS_PATH => SyncRoute::ListBlobs,
         _ => return None,
@@ -92,6 +99,14 @@ pub enum Refusal {
     /// `limit` is not a whole number.
     #[error("limit must be an integer")]
     BadLimit,
+    /// `limit` is outside what the route answers, and the caller checks the
+    /// answer against it, so it is not quietly brought inside.
+    #[error("limit must be from 1 to {0}")]
+    LimitOutOfRange(usize),
+    /// The collection, or the record key beside it, is not one a repo could
+    /// hold.
+    #[error("{} is not a record path a repo could hold", quoted(.0))]
+    BadPath(String),
     /// The firehose `cursor` is not a whole number.
     #[error("cursor must be an integer")]
     BadCursor,
@@ -182,9 +197,12 @@ impl Refusal {
             Refusal::FutureCursor { .. } => "FutureCursor",
             Refusal::ConsumerTooSlow => "ConsumerTooSlow",
             Refusal::PostQuantumRequired(_) => "PostQuantumRequired",
-            Refusal::Missing(_) | Refusal::BadLimit | Refusal::BadCursor | Refusal::BadCid => {
-                "InvalidRequest"
-            }
+            Refusal::Missing(_)
+            | Refusal::BadLimit
+            | Refusal::LimitOutOfRange(_)
+            | Refusal::BadPath(_)
+            | Refusal::BadCursor
+            | Refusal::BadCid => "InvalidRequest",
         }
     }
 }
@@ -238,6 +256,35 @@ pub fn limit(param: Option<&str>) -> Result<usize, Refusal> {
     };
     let asked = integer(param).ok_or(Refusal::BadLimit)?;
     Ok(asked.clamp(1, MAX_LIMIT as i64) as usize)
+}
+
+/// What a caller of [`GET_NEWEST_RECORDS_PATH`] asks for: the collection,
+/// how many records, and the record key to stay before, if it gave one.
+///
+/// `limit` has to be given and in range. Whoever checks the answer checks
+/// that it holds that many, or all there are, so a server that answered
+/// with fewer would be taken for one that left some out.
+pub fn newest_asked<'a>(
+    did: Option<&str>,
+    collection: Option<&'a str>,
+    limit: Option<&str>,
+    before: Option<&'a str>,
+) -> Result<(&'a str, usize, Option<&'a str>), Refusal> {
+    require(&[
+        ("did", did.is_some()),
+        ("collection", collection.is_some()),
+        ("limit", limit.is_some()),
+    ])?;
+    let asked = integer(limit.unwrap_or_default()).ok_or(Refusal::BadLimit)?;
+    let limit = usize::try_from(asked)
+        .ok()
+        .filter(|limit| (1..=MAX_LIMIT).contains(limit))
+        .ok_or(Refusal::LimitOutOfRange(MAX_LIMIT))?;
+    let collection = collection.unwrap_or_default();
+    if let Err(MstError::InvalidKey(path)) = validate_newest(collection, before) {
+        return Err(Refusal::BadPath(path));
+    }
+    Ok((collection, limit, before))
 }
 
 /// The firehose cursor a subscriber asked to resume after, if it gave one.

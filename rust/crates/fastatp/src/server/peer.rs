@@ -1360,6 +1360,7 @@ impl PeerServer {
             Some(SyncRoute::GetLatestCommit) => self.get_latest_commit(&request).await,
             Some(SyncRoute::GetRepoStatus) => self.get_repo_status(&request).await,
             Some(SyncRoute::GetRecord) => self.get_record(&request).await,
+            Some(SyncRoute::GetNewestRecords) => self.get_newest_records(&request).await,
             Some(SyncRoute::GetBlob) => self.get_blob(&request).await,
             Some(SyncRoute::ListBlobs) => self.list_blobs(&request).await,
             Some(SyncRoute::Subscribe) => {
@@ -1485,6 +1486,22 @@ impl PeerServer {
         }
         let mut response = Response::new(200).with_header("content-type", serve::CAR_MEDIA_TYPE);
         response.body = repo.prove(collection, rkey)?;
+        Ok(response)
+    }
+
+    /// The newest records of a collection with the proof that none was left
+    /// out: the body is [`Repo::prove_newest`]'s.
+    async fn get_newest_records(&self, request: &Request) -> Result<Response, Answer> {
+        let (collection, limit, before) = serve::newest_asked(
+            request.param("did"),
+            request.param("collection"),
+            request.param("limit"),
+            request.param("before"),
+        )?;
+        let host = self.readable(request).await?;
+        let repo = host.repo.read().await;
+        let mut response = Response::new(200).with_header("content-type", serve::CAR_MEDIA_TYPE);
+        response.body = repo.prove_newest(collection, limit, before)?;
         Ok(response)
     }
 

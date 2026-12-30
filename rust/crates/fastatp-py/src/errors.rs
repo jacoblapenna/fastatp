@@ -503,6 +503,16 @@ fn proof_error(error: ProofError) -> PyErr {
         ProofError::AbsenceNotWitnessed(path) => {
             format!("proof does not reach where {} would be", repr(&path))
         }
+        ProofError::NewestNotWitnessed(collection) => format!(
+            "proof leaves out a part of the tree where a record of {} could be",
+            repr(&collection)
+        ),
+        ProofError::RecordLeftOut(path) => {
+            format!(
+                "proof names the record at {} and does not bring it",
+                repr(&path)
+            )
+        }
         ProofError::EmptyProof => "proof witnesses 0 records; pass path= to select one".to_owned(),
         ProofError::Ambiguous(count) => {
             format!("proof witnesses {count} records; pass path= to select one")

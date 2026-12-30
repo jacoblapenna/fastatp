@@ -497,7 +497,7 @@ class RepoMirror:
         if self.commit is None or record_cid is None or record is None:
             raise RepoError(f"no record at {key}")
         tree = self._tree_store()
-        return self._proof(tree, MST(tree).prove_path(self.commit.data, key), (record_cid, record))
+        return self._proof(tree, MST(tree).prove_path(self.commit.data, key), {record_cid: record})
 
     def prove_absent(self, collection: str, rkey: str) -> bytes:
         """A standalone proof that the producer's repo, at the commit this
@@ -511,11 +511,27 @@ class RepoMirror:
         if self.commit is None:
             raise RepoError(f"nothing of {self.did} is held yet")
         tree = self._tree_store()
-        return self._proof(tree, MST(tree).prove_absent(self.commit.data, key), None)
+        return self._proof(tree, MST(tree).prove_absent(self.commit.data, key), {})
 
-    def _proof(
-        self, tree: MemoryBlockStore, path: list[CID], record: tuple[CID, bytes] | None
-    ) -> bytes:
+    def prove_newest(self, collection: str, limit: int, *, before: str | None = None) -> bytes:
+        """A standalone proof of the newest ``limit`` records of
+        ``collection`` as this mirror holds them: the same CAR
+        ``Repo.prove_newest`` cuts (``Peer.verify_newest()``). RepoError when
+        no commit is held yet.
+        """
+        if self.commit is None:
+            raise RepoError(f"nothing of {self.did} is held yet")
+        tree = self._tree_store()
+        newest, _more, nodes = MST(tree).newest(self.commit.data, collection, limit, before)
+        records: dict[CID, bytes] = {}
+        for _rkey, cid in newest:
+            block = self.store.get(cid)
+            if block is None:
+                raise RepoError(f"the block of a record {self.did} holds is missing: {cid}")
+            records[cid] = block
+        return self._proof(tree, nodes, records)
+
+    def _proof(self, tree: MemoryBlockStore, path: list[CID], records: dict[CID, bytes]) -> bytes:
         assert self.commit is not None
         blocks: dict[CID, bytes] = {self.commit.cid(): self.commit.to_dag_cbor()}
         for cid in path:
@@ -523,8 +539,7 @@ class RepoMirror:
             if node is None:
                 raise RepoError(f"block {cid} missing from the tree")
             blocks[cid] = node
-        if record is not None:
-            blocks[record[0]] = record[1]
+        blocks.update(records)
         return _encode_car([self.commit.cid()], blocks)
 
     def _tree_store(self) -> MemoryBlockStore:
