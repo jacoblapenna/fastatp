@@ -736,6 +736,69 @@ handler are not asked about a route of your own. The key's type is there to
 ask about: `algorithm` on Python's answer, and Rust's
 `proof::verify_absent_detailed`.
 
+### What is new from a peer you do not follow
+
+Following a peer keeps a copy of its whole repo. To show only its latest
+records, ask its host for those, and check the answer yourself. Every peer
+server answers `com.fastatp.sync.getNewestRecords` with one signed proof: the
+newest records of a collection, and the parts of the repo's tree that show
+there are no others among them. If the host leaves a record out, the check
+fails. It never quietly shows you fewer.
+
+<!-- example: whats_new -->
+```python
+reader = Peer()
+
+
+async def whats_new(host: str, did: str, seen: str | None) -> VerifiedNewest:
+    """The newest 20 notes of `did`, asked of the host that serves it."""
+    async with httpx.AsyncClient() as client:
+        answer = await client.get(
+            f"{host}/xrpc/com.fastatp.sync.getNewestRecords",
+            params={"did": did, "collection": Note.nsid, "limit": 20},
+        )
+    answer.raise_for_status()
+    newest = await reader.verify_newest(answer.content, Note.nsid, 20, expected_signer=did)
+    if seen is not None and newest.rev < seen:
+        raise ValueError("the host answered with an older copy than was seen before")
+    return newest
+```
+
+```rust
+/// The newest 20 notes of `did`, asked of the host that serves it.
+async fn whats_new(
+    host: &str,
+    did: &str,
+    seen: Option<&str>,
+) -> Result<VerifiedNewest, Box<dyn Error>> {
+    let note = Note::NSID;
+    let route = "com.fastatp.sync.getNewestRecords";
+    let asked = did.replace('%', "%25"); // a did:web with a port has one in its name
+    let url = format!("{host}/xrpc/{route}?did={asked}&collection={note}&limit=20");
+    let answer = HttpFetch::new()?.get(&url).await?;
+    if answer.status != 200 {
+        return Err(format!("the host answered {}", answer.status).into());
+    }
+    // KeyResolver reads a did:key; use your app's resolver for other DIDs
+    let expect = Expect::any().signer(did);
+    let newest = proof::verify_newest(&answer.body, note, 20, None, &KeyResolver, expect).await?;
+    if seen.is_some_and(|seen| newest.rev.as_str() < seen) {
+        return Err("the host answered with an older copy than was seen before".into());
+    }
+    Ok(newest)
+}
+```
+
+- **Newest means the last record keys.** FastATP's own keys (`generate_tid`)
+  sort by time, and so do Bluesky's. Keys you choose by name do not.
+- **Ask for older ones with `before`.** Give the last record key you were
+  shown, to the host and to the check. `more` says whether there are any.
+- **An old answer is still a true one.** The proof is about one version of
+  the repo, and a host can hand you last week's. That is what the comparison
+  with `seen` is for: keep the `rev` of the last answer.
+- **Only FastATP hosts have this route.** atproto has none that does the
+  same: its `com.atproto.repo.listRecords` is a list nobody signed.
+
 ## The private-response pattern (ephemeral channels, no encryption)
 
 Private replies without encryption and without accounts. The firehose is a

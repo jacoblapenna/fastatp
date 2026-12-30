@@ -34,7 +34,9 @@
 use fastatp_core::repo::Proof;
 use thiserror::Error;
 
-pub use fastatp_core::repo::{ProofError, VerifiedAbsence, VerifiedRecord};
+pub use fastatp_core::repo::{
+    NewestRecord, ProofError, VerifiedAbsence, VerifiedNewest, VerifiedRecord,
+};
 
 use crate::crypto::{AcceptedAlgorithms, Algorithm};
 use crate::resolver::{signing_keys, KeysError, ResolveError, Resolver};
@@ -61,8 +63,8 @@ impl<'a> Expect<'a> {
     }
 
     /// The record to read, as `collection/rkey`. Without it the proof must
-    /// carry exactly one record. [`verify_absent`] is told its path
-    /// directly and does not read this.
+    /// carry exactly one record. [`verify_absent`] and [`verify_newest`]
+    /// are told what to look for directly and do not read this.
     pub fn path(mut self, path: &'a str) -> Self {
         self.path = Some(path);
         self
@@ -204,6 +206,73 @@ pub async fn verify_absent_detailed<R: Resolver + ?Sized>(
 ) -> Result<(VerifiedAbsence, Algorithm), VerifyError> {
     let (opened, algorithm) = signed(proof, resolver, expect).await?;
     Ok((opened.absent(path)?, algorithm))
+}
+
+/// Verify a proof of the newest `limit` records of `collection`, made by
+/// [`Repo::prove_newest`](crate::repo::Repo::prove_newest) or answered by a
+/// host at
+/// [`GET_NEWEST_RECORDS_PATH`](crate::server::GET_NEWEST_RECORDS_PATH).
+/// Ask with the `limit` and `before` the proof was asked for with.
+///
+/// The commit is checked exactly as [`verify`] checks it. Then the signed
+/// tree is read from its last key back, and the answer holds what a read of
+/// the whole repo would find: a record left out, or a tree node where one
+/// could be, is an error ([`ProofError::RecordLeftOut`],
+/// [`ProofError::NewestNotWitnessed`]), never a shorter answer. `more`
+/// comes from the tree too, not from whoever sent the proof.
+///
+/// "Newest" is by record key, the last first, which is by time when the
+/// keys are TIDs and not otherwise. And the answer is about one commit: a
+/// host can still give an old one. Keep the `rev` of what was read last and
+/// compare.
+///
+/// ```
+/// use fastatp::dagcbor::Value;
+/// use fastatp::identity::Identity;
+/// use fastatp::proof::{self, Expect};
+/// use fastatp::resolver::KeyResolver;
+///
+/// # pollster::block_on(async {
+/// let mut alice = Identity::builder().bootstrap().await?;
+/// for (rkey, text) in [("a", "one"), ("b", "two"), ("c", "three")] {
+///     let note = Value::map(vec![("text", Value::from(text))]);
+///     alice.repo_mut().put_record("com.example.note", rkey, note).await?;
+/// }
+/// let mail = alice.repo().prove_newest("com.example.note", 2, None)?;
+///
+/// let expect = Expect::any().signer(alice.did());
+/// let read =
+///     proof::verify_newest(&mail, "com.example.note", 2, None, &KeyResolver, expect).await?;
+/// assert_eq!(read.records[0].record.get("text"), Some(&Value::from("three")));
+/// assert!(read.more); // "one" is there too
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// # }).unwrap();
+/// ```
+pub async fn verify_newest<R: Resolver + ?Sized>(
+    proof: &[u8],
+    collection: &str,
+    limit: usize,
+    before: Option<&str>,
+    resolver: &R,
+    expect: Expect<'_>,
+) -> Result<VerifiedNewest, VerifyError> {
+    let read = verify_newest_detailed(proof, collection, limit, before, resolver, expect);
+    Ok(read.await?.0)
+}
+
+/// As [`verify_newest`], and also the algorithm of the key the commit's
+/// signature verified under, as [`verify_detailed`] answers it for one
+/// record.
+pub async fn verify_newest_detailed<R: Resolver + ?Sized>(
+    proof: &[u8],
+    collection: &str,
+    limit: usize,
+    before: Option<&str>,
+    resolver: &R,
+    expect: Expect<'_>,
+) -> Result<(VerifiedNewest, Algorithm), VerifyError> {
+    let (opened, algorithm) = signed(proof, resolver, expect).await?;
+    Ok((opened.newest(collection, limit, before)?, algorithm))
 }
 
 /// Open a proof and verify its commit's signature under a signing key of

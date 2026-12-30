@@ -282,6 +282,8 @@ async def test_a_follower_cuts_the_proofs_its_producer_would(server):
     mirror = RepoMirror(DID, resolver=resolver)
     with pytest.raises(RepoError):
         mirror.prove_absent(Reading.nsid, "a")
+    with pytest.raises(RepoError):
+        mirror.prove_newest(Reading.nsid, 1)
     async with websockets.connect(ws_url + "?cursor=0") as ws:
         await asyncio.sleep(0.05)
         for i, rkey in enumerate(("a", "b", "c")):
@@ -295,6 +297,9 @@ async def test_a_follower_cuts_the_proofs_its_producer_would(server):
     for rkey in ("a", "c"):
         assert mirror.prove(Reading.nsid, rkey) == srv.repo.prove(Reading.nsid, rkey)
     assert mirror.prove_absent(Reading.nsid, "b") == srv.repo.prove_absent(Reading.nsid, "b")
+    for limit in (1, 9):
+        newest = mirror.prove_newest(Reading.nsid, limit)
+        assert newest == srv.repo.prove_newest(Reading.nsid, limit)
     with pytest.raises(RepoError):
         mirror.prove(Reading.nsid, "b")
     with pytest.raises(RepoError):

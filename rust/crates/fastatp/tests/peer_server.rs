@@ -15,8 +15,8 @@ use fastatp::repo::{Import, Repo, WriteOp};
 use fastatp::server::{
     CallerResolver, Hosting, PeerServer, PeerServerError, Request, ResolvedCaller, Response,
     Subscription, CAPABILITY_COLLECTION, DESCRIBE_SERVER_PATH, FIREHOSE_PATH, GET_BLOB_PATH,
-    GET_LATEST_COMMIT_PATH, GET_RECORD_PATH, GET_REPO_PATH, GET_REPO_STATUS_PATH, LIST_BLOBS_PATH,
-    LIST_REPOS_PATH,
+    GET_LATEST_COMMIT_PATH, GET_NEWEST_RECORDS_PATH, GET_RECORD_PATH, GET_REPO_PATH,
+    GET_REPO_STATUS_PATH, LIST_BLOBS_PATH, LIST_REPOS_PATH,
 };
 use fastatp::storage::Storage;
 use fastatp::BoxFuture;
@@ -196,6 +196,23 @@ fn the_sync_routes_serve_the_primary_repo() {
             (did.as_str(), "one")
         );
         assert_eq!(proved.record, note("hello"));
+
+        // and the newest of a collection with the proof that they are
+        let newest = Request::get(GET_NEWEST_RECORDS_PATH)
+            .with_query("did", &did)
+            .with_query("collection", NOTE)
+            .with_query("limit", "5");
+        let answer = server.handle(newest.clone()).await;
+        assert_eq!(
+            answer.header("content-type"),
+            Some("application/vnd.ipld.car")
+        );
+        assert_eq!(answer.body, repo.prove_newest(NOTE, 5, None).unwrap());
+        let before = server.handle(newest.with_query("before", "one")).await;
+        assert_eq!(
+            before.body,
+            repo.prove_newest(NOTE, 5, Some("one")).unwrap()
+        );
     });
 }
 
@@ -213,6 +230,34 @@ fn a_route_refuses_in_the_words_every_peer_server_uses() {
         assert_eq!(
             ask(Request::get(GET_RECORD_PATH).with_query("did", &did)).await,
             invalid("did, collection, and rkey are required")
+        );
+        let newest = |collection: &str, limit: &str| {
+            Request::get(GET_NEWEST_RECORDS_PATH)
+                .with_query("did", &did)
+                .with_query("collection", collection)
+                .with_query("limit", limit)
+        };
+        assert_eq!(
+            ask(Request::get(GET_NEWEST_RECORDS_PATH).with_query("did", &did)).await,
+            invalid("did, collection, and limit are required")
+        );
+        assert_eq!(
+            ask(newest(NOTE, "many")).await,
+            invalid("limit must be an integer")
+        );
+        for limit in ["0", "-1", "1001"] {
+            assert_eq!(
+                ask(newest(NOTE, limit)).await,
+                invalid("limit must be from 1 to 1000")
+            );
+        }
+        assert_eq!(
+            ask(newest("a/b", "1")).await,
+            invalid("'a/b' is not a record path a repo could hold")
+        );
+        assert_eq!(
+            ask(newest(NOTE, "1").with_query("before", "a b")).await,
+            invalid("'com.example.note/a b' is not a record path a repo could hold")
         );
         assert_eq!(
             ask(Request::get(GET_BLOB_PATH).with_query("did", &did)).await,

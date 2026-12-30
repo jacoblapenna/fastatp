@@ -42,6 +42,7 @@ pub fn serve_constants(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         ("GET_REPO_STATUS_PATH", serve::GET_REPO_STATUS_PATH),
         ("DESCRIBE_SERVER_PATH", serve::DESCRIBE_SERVER_PATH),
         ("GET_RECORD_PATH", serve::GET_RECORD_PATH),
+        ("GET_NEWEST_RECORDS_PATH", serve::GET_NEWEST_RECORDS_PATH),
         ("GET_BLOB_PATH", serve::GET_BLOB_PATH),
         ("LIST_BLOBS_PATH", serve::LIST_BLOBS_PATH),
         ("CAR_MEDIA_TYPE", serve::CAR_MEDIA_TYPE),
@@ -72,6 +73,23 @@ pub fn serve_require(given: Vec<(String, bool)>) -> Option<Refusal> {
 pub fn serve_limit<'py>(py: Python<'py>, param: Option<&str>) -> PyResult<Bound<'py, PyAny>> {
     match serve::limit(param) {
         Ok(limit) => Ok(limit.into_pyobject(py)?.into_any()),
+        Err(refused) => Ok(refusal(refused).into_pyobject(py)?.into_any()),
+    }
+}
+
+/// What a caller asks `getNewestRecords` for, as `(collection, limit,
+/// before)`, or the refusal (a tuple whose first item is an int).
+#[pyfunction]
+#[pyo3(signature = (did, collection, limit, before))]
+pub fn serve_newest_asked<'py>(
+    py: Python<'py>,
+    did: Option<&str>,
+    collection: Option<&str>,
+    limit: Option<&str>,
+    before: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match serve::newest_asked(did, collection, limit, before) {
+        Ok(asked) => Ok(asked.into_pyobject(py)?.into_any()),
         Err(refused) => Ok(refusal(refused).into_pyobject(py)?.into_any()),
     }
 }

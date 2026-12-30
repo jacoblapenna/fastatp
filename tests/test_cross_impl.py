@@ -122,6 +122,56 @@ async def test_python_proof_verifies_under_rust(cross_bin, tmp_path, curve):
     assert report["record"]["text"] == "from python" and report["record"]["n"] == 11
 
 
+async def test_the_newest_records_read_the_same_in_both(cross_bin, tmp_path):
+    """One CAR, one answer, whichever language made it and whichever reads
+    it: and the CAR itself is the same bytes."""
+    manifest = _rust_artifacts(cross_bin, tmp_path)
+    from_rust = (tmp_path / "newest.car").read_bytes()
+    copy = await Repo.create(manifest["did"], crypto.generate_keypair("k256"))
+    await copy.import_car((tmp_path / "repo.car").read_bytes())
+    assert copy.prove_newest("com.example.filler", 2) == from_rust
+    read = await Peer().verify_newest(
+        from_rust, "com.example.filler", 2, expected_signer=manifest["did"]
+    )
+    assert [one.rkey for one in read.records] == ["fill-3", "fill-2"] and read.more
+
+    repo, did, _multikey = await _python_repo()
+    path = tmp_path / "py-newest.car"
+    for limit, before in [(2, None), (9, None), (2, "fill-1"), (2, "fill-0")]:
+        car = repo.prove_newest("com.example.filler", limit, before=before)
+        path.write_bytes(car)
+        asked = [str(path), did, "com.example.filler", str(limit), *([before] if before else [])]
+        result = _run(cross_bin, "verify-newest", *asked)
+        assert result.returncode == 0, result.stderr
+        here = await Peer().verify_newest(car, "com.example.filler", limit, before=before)
+        assert json.loads(result.stdout) == {
+            "did": here.issuer_did,
+            "rev": here.rev,
+            "more": here.more,
+            "records": [
+                {"rkey": one.rkey, "cid": str(one.record_cid), "record": one.record}
+                for one in here.records
+            ],
+        }
+    # and what one refuses, so does the other
+    path.write_bytes(repo.prove_newest("com.example.filler", 1))
+    refused = _run(cross_bin, "verify-newest", str(path), did, "com.example.filler", "4")
+    assert refused.returncode == 1 and "refused: proof" in refused.stderr
+    with pytest.raises(FastATPError, match=r"^proof"):
+        await Peer().verify_newest(path.read_bytes(), "com.example.filler", 4)
+
+
+async def test_a_rust_record_that_is_no_object_does_not_spoil_the_newest(cross_bin, tmp_path):
+    """Python will not write one, and still reads the records beside it."""
+    asked = [str(tmp_path), "k256", "com.example.filler", "z", '"not an object"']
+    assert _run(cross_bin, "make-proof", *asked).returncode == 0
+    read = await Peer(authorize=lambda *_: True).verify_newest(
+        (tmp_path / "newest.car").read_bytes(), "com.example.filler", 2
+    )
+    assert [one.rkey for one in read.records] == ["z", "fill-3"]
+    assert read.records[0].record == "not an object" and read.records[1].record["n"] == 3
+
+
 async def test_tampered_python_proof_is_refused_by_rust(cross_bin, tmp_path):
     repo, did, _multikey = await _python_repo()
     proof = bytearray(repo.prove(CrossNote.nsid, "note-1"))

@@ -740,6 +740,97 @@ pub fn prove_absent(store: &dyn BlockStore, root: &Cid, key: &str) -> Result<Vec
     }
 }
 
+/// The newest records of one collection, as [`newest`] reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewestKeys {
+    /// The record key and record CID of each, the last key first.
+    pub records: Vec<(String, Cid)>,
+    /// Whether the collection holds a record before the last of these.
+    pub more: bool,
+    /// Every node that was read to say so.
+    pub nodes: Vec<Cid>,
+}
+
+/// Refuse a collection, or a record key beside it, that no tree could hold.
+pub fn validate_newest(collection: &str, before: Option<&str>) -> Result<(), MstError> {
+    let path = format!("{collection}/{}", before.unwrap_or("a"));
+    match (validate_mst_key(&path), before) {
+        (Err(_), None) => Err(MstError::InvalidKey(collection.to_owned())),
+        (checked, _) => checked,
+    }
+}
+
+/// The last `limit` records of `collection` in key order, the last first,
+/// or with `before` the last that sort before that record key. And whether
+/// there are more before those.
+///
+/// Only the nodes under which such a key could be are read, and each is
+/// checked against the link that led to it. One that is not there is an
+/// error, so the answer never leaves out a record without saying so. The
+/// same walk makes the proof and checks it: over the signed commit, `nodes`
+/// and the records are a proof that whoever holds them can walk again.
+pub fn newest(
+    store: &dyn BlockStore,
+    root: &Cid,
+    collection: &str,
+    limit: usize,
+    before: Option<&str>,
+) -> Result<NewestKeys, MstError> {
+    // any key of the collection is after `start` and before `end`: `0` is
+    // the character that follows `/`
+    let start = format!("{collection}/");
+    validate_newest(collection, before)?;
+    let end = match before {
+        Some(before) => format!("{start}{before}"),
+        None => format!("{collection}0"),
+    };
+    let mut out = NewestKeys::default();
+    walk_newest(store, root, ROOT, (&start, &end), limit, &mut out)?;
+    Ok(out)
+}
+
+/// Read what is under `cid` between the two keys, from the right. Answers
+/// whether it is done: `limit` records were found and one more was seen.
+fn walk_newest(
+    store: &dyn BlockStore,
+    cid: &Cid,
+    place: Place<'_>,
+    (start, end): (&str, &str),
+    limit: usize,
+    out: &mut NewestKeys,
+) -> Result<bool, MstError> {
+    let (node, layer) = read_node(store, cid, place)?;
+    out.nodes.push(cid.clone());
+    for link in (0..=node.entries.len()).rev() {
+        let entry = link.checked_sub(1).map(|index| &node.entries[index]);
+        let tree = match entry {
+            Some(entry) => entry.tree.as_ref(),
+            None => node.left.as_ref(),
+        };
+        if let Some(tree) = tree {
+            let below = node.link_place(layer, link, place);
+            let reaches = below.lower.is_none_or(|lower| lower < end)
+                && below.upper.is_none_or(|upper| upper > start);
+            if reaches && walk_newest(store, tree, below, (start, end), limit, out)? {
+                return Ok(true);
+            }
+        }
+        let Some(entry) = entry else { continue };
+        if entry.key.as_str() < end {
+            let Some(rkey) = entry.key.strip_prefix(start) else {
+                // this key is before the collection, and so is all to its left
+                return Ok(false);
+            };
+            if out.records.len() == limit {
+                out.more = true;
+                return Ok(true);
+            }
+            out.records.push((rkey.to_owned(), entry.value.clone()));
+        }
+    }
+    Ok(false)
+}
+
 /// Like [`load`], but skips subtrees whose blocks are absent.
 ///
 /// Used to read the entries witnessed by a proof slice: only keys whose path

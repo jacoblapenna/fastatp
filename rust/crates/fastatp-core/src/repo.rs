@@ -680,6 +680,38 @@ impl<S: Signer> Repo<S> {
     }
 }
 
+impl<S: Signer> Repo<S> {
+    /// A standalone proof of the newest records of a collection
+    /// ([`mst::newest`]): CAR of commit + the nodes read to find them + the
+    /// records.
+    pub fn prove_newest(
+        &self,
+        collection: &str,
+        limit: usize,
+        before: Option<&str>,
+    ) -> Result<Vec<u8>, RepoError> {
+        let found = mst::newest(self.store.as_ref(), &self.root, collection, limit, before)?;
+        let mut needed = vec![self.commit_cid.clone()];
+        needed.extend(found.nodes);
+        needed.extend(found.records.into_iter().map(|(_, cid)| cid));
+        let mut seen = HashSet::new();
+        let mut blocks = Vec::new();
+        for cid in needed {
+            if seen.insert(cid.clone()) {
+                let data = self
+                    .store
+                    .get(&cid)
+                    .ok_or_else(|| RepoError::MissingBlock(cid.clone()))?;
+                blocks.push((cid, data));
+            }
+        }
+        Ok(car::encode_car(
+            std::slice::from_ref(&self.commit_cid),
+            &blocks,
+        ))
+    }
+}
+
 /// Light NSID shape check on the write path (full validation is the Lexicon
 /// layer's job, Python-side): dotted, ≥3 segments, ASCII.
 fn validate_nsid_shape(nsid: &str) -> Result<(), RepoError> {
@@ -787,10 +819,19 @@ pub enum ProofError {
     /// there is never read as a record that is not there.
     #[error("proof does not reach where {0:?} would be")]
     AbsenceNotWitnessed(String),
-    /// Asked whether a path is absent, and it is not a path a tree could
-    /// hold. That is the question's fault, not the proof's.
+    /// The question names a path no tree could hold. That is the question's
+    /// fault, not the proof's.
     #[error("{0:?} is not a record path a repo could hold")]
     BadPath(String),
+    /// Asked for the newest records of a collection, and the proof does not
+    /// bring every tree node where one could be. What is not there is never
+    /// read as there being no more.
+    #[error("proof leaves out a part of the tree where a record of {0:?} could be")]
+    NewestNotWitnessed(String),
+    /// Asked for the newest records of a collection, and the proof names
+    /// this one and does not bring it.
+    #[error("proof names the record at {0:?} and does not bring it")]
+    RecordLeftOut(String),
 }
 
 /// A path verified to hold no record, and whose word that is: the repo
@@ -813,6 +854,33 @@ pub struct VerifiedRecord {
     pub did: String,
     pub rev: String,
     pub collection: String,
+    pub rkey: String,
+    pub record_cid: Cid,
+    pub record: Value,
+}
+
+/// The newest records of one collection, verified to be all of them, and
+/// whose word that is: the repo `did` signed, at the commit `rev`, over the
+/// tree `data`. It is the state of that one commit. Whether the repo has a
+/// newer one, it does not say.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct VerifiedNewest {
+    pub did: String,
+    pub rev: String,
+    pub data: Cid,
+    pub collection: String,
+    /// The last record key first.
+    pub records: Vec<NewestRecord>,
+    /// Whether the collection holds records before these. It is read from
+    /// the signed tree: when it is false there are none.
+    pub more: bool,
+}
+
+/// One of the newest records of a collection ([`VerifiedNewest`]).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct NewestRecord {
     pub rkey: String,
     pub record_cid: Cid,
     pub record: Value,
@@ -928,6 +996,54 @@ impl Proof {
             data: commit.data.clone(),
             collection: collection.to_owned(),
             rkey: rkey.to_owned(),
+        })
+    }
+}
+
+impl Proof {
+    /// The last `limit` records of `collection` in key order, the last
+    /// first, or with `before` the last that sort before that record key.
+    ///
+    /// Nothing between them, or after them, can be left out unseen. A tree
+    /// node where a record of the collection could be and that the proof
+    /// did not bring is [`ProofError::NewestNotWitnessed`], and a record it
+    /// names and did not bring is [`ProofError::RecordLeftOut`].
+    pub fn newest(
+        &self,
+        collection: &str,
+        limit: usize,
+        before: Option<&str>,
+    ) -> Result<VerifiedNewest, ProofError> {
+        let commit = &self.commit;
+        let found =
+            mst::newest(&self.store, &commit.data, collection, limit, before).map_err(|error| {
+                match error {
+                    MstError::InvalidKey(path) => ProofError::BadPath(path),
+                    MstError::MissingBlock(_) => {
+                        ProofError::NewestNotWitnessed(collection.to_owned())
+                    }
+                    malformed => ProofError::MalformedTree(malformed),
+                }
+            })?;
+        let records = found.records.into_iter().map(|(rkey, record_cid)| {
+            let block = self.store.blocks().get(&record_cid);
+            let block =
+                block.ok_or_else(|| ProofError::RecordLeftOut(format!("{collection}/{rkey}")))?;
+            let record =
+                dagcbor::decode(block).map_err(|error| ProofError::BadRecord(error.to_string()))?;
+            Ok(NewestRecord {
+                rkey,
+                record_cid,
+                record,
+            })
+        });
+        Ok(VerifiedNewest {
+            did: commit.did.clone(),
+            rev: commit.rev.clone(),
+            data: commit.data.clone(),
+            collection: collection.to_owned(),
+            records: records.collect::<Result<_, ProofError>>()?,
+            more: found.more,
         })
     }
 }

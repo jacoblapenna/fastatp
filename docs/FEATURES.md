@@ -108,6 +108,10 @@ atproto-identical DAG-CBOR + CIDs (checked against the interop vectors);
 export/import. Blocks a commit no longer needs are removed with it, so a
 repo holds its present state and no history.
 
+A repo can prove one record, that a record is not there, or the newest
+records of a collection with none left out. Each proof is a small CAR that
+anyone can check without asking the repo's host.
+
 ### Hosting and firehose
 
 `PeerServer` is the personal data server: it hosts one or many repos

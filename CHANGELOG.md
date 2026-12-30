@@ -106,6 +106,15 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- The newest records of a repo, signed, with none left out unseen (ADR 0019).
+  `Repo.prove_newest(collection, limit)` makes the proof,
+  `Peer.verify_newest` (Rust `proof::verify_newest`) checks it, and every
+  peer server answers with it at `com.fastatp.sync.getNewestRecords`, to
+  whoever may read the repo. A record left out of the answer is an error, and
+  `more` says from the signed tree whether there are older ones; `before`
+  reads those. "What is new from this peer" no longer takes the whole repo,
+  or a list that has to be believed. A follower can make the same proof from
+  its copy (`RepoMirror.prove_newest`).
 - The post-quantum tunnel, in both languages: a private repo is read over TLS
   1.3 with X25519MLKEM768 inside WireGuard, so that traffic recorded today
   stays closed to a quantum computer built later (ADR 0018). A Python peer and

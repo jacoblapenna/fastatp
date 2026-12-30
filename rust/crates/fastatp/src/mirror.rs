@@ -441,7 +441,7 @@ impl RepoMirror {
             .blocks
             .get(record)
             .ok_or_else(|| RepoError::NoRecord(key.clone()))?;
-        Ok(Self::proof(commit, &tree, path, Some((record, block))))
+        Ok(Self::proof(commit, &tree, path, vec![(record, block)]))
     }
 
     /// A standalone proof that the producer's repo, at the commit this
@@ -460,16 +460,43 @@ impl RepoMirror {
             .tree()?
             .ok_or_else(|| RepoError::Invalid(format!("nothing of {} is held yet", self.did)))?;
         let path = mst::prove_absent(&*tree, &commit.data, &key)?;
-        Ok(Self::proof(commit, &tree, path, None))
+        Ok(Self::proof(commit, &tree, path, Vec::new()))
+    }
+
+    /// A standalone proof of the newest `limit` records of `collection` as
+    /// this mirror holds them: the same CAR
+    /// [`Repo::prove_newest`](crate::repo::Repo::prove_newest) cuts
+    /// ([`proof::verify_newest`](crate::proof::verify_newest)). A mirror
+    /// that holds no commit yet has nothing to prove from
+    /// ([`RepoError::Invalid`]).
+    pub fn prove_newest(
+        &self,
+        collection: &str,
+        limit: usize,
+        before: Option<&str>,
+    ) -> Result<Vec<u8>, RepoError> {
+        let (commit, tree) = self
+            .tree()?
+            .ok_or_else(|| RepoError::Invalid(format!("nothing of {} is held yet", self.did)))?;
+        let found = mst::newest(&*tree, &commit.data, collection, limit, before)?;
+        let mut records = Vec::new();
+        for (_, cid) in &found.records {
+            let block = self
+                .blocks
+                .get(cid)
+                .ok_or_else(|| RepoError::MissingBlock(cid.clone()))?;
+            records.push((cid, block));
+        }
+        Ok(Self::proof(commit, &tree, found.nodes, records))
     }
 
     /// The CAR of a proof: the commit, the tree nodes on `path`, and the
-    /// record when there is one.
+    /// records there are.
     fn proof(
         commit: &Commit,
         tree: &mst::MemoryBlockStore,
         path: Vec<Cid>,
-        record: Option<(&Cid, &Vec<u8>)>,
+        records: Vec<(&Cid, &Vec<u8>)>,
     ) -> Vec<u8> {
         let mut seen = HashSet::new();
         let mut blocks = vec![(commit.cid(), commit.to_dag_cbor())];
@@ -480,8 +507,10 @@ impl RepoMirror {
                 }
             }
         }
-        if let Some((cid, block)) = record {
-            blocks.push((cid.clone(), block.clone()));
+        for (cid, block) in records {
+            if seen.insert(cid.clone()) {
+                blocks.push((cid.clone(), block.clone()));
+            }
         }
         car::encode_car(&[commit.cid()], &blocks)
     }

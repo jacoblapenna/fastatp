@@ -12,7 +12,7 @@ use fastatp_core::doorman::{self, Caller, CatchUp, OwnerClaim, Standing, Verdict
 use fastatp_core::repo::Proof;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyInt, PyString};
+use pyo3::types::{PyBytes, PyInt, PyList, PyString};
 
 use crate::cid::PyCid;
 use crate::commit::{fields, Fields};
@@ -186,6 +186,31 @@ impl RecordProof {
     fn absent(&self, path: &Bound<'_, PyString>) -> PyResult<()> {
         self.proof.absent(&text(path)?).map_err(Error::from)?;
         Ok(())
+    }
+
+    /// The newest records of a collection, `([(rkey, cid, record)], more)`,
+    /// the last key first. SignatureInvalid when the proof leaves out one,
+    /// or a tree node where one could be.
+    fn newest<'py>(
+        &self,
+        py: Python<'py>,
+        collection: &Bound<'py, PyString>,
+        limit: usize,
+        before: Option<&Bound<'py, PyString>>,
+    ) -> PyResult<(Bound<'py, PyList>, bool)> {
+        let before = before.map(text).transpose()?;
+        let found = self
+            .proof
+            .newest(&text(collection)?, limit, before.as_deref())
+            .map_err(Error::from)?;
+        let records = PyList::empty(py);
+        for one in found.records {
+            let cid = PyCid {
+                inner: one.record_cid,
+            };
+            records.append((one.rkey, Bound::new(py, cid)?, to_python(py, one.record)?))?;
+        }
+        Ok((records, found.more))
     }
 
     /// The record the proof witnesses, as `(path, cid, record)`: the one at

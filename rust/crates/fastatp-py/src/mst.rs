@@ -262,6 +262,29 @@ impl MstBlocks {
         })
     }
 
+    /// The newest records of a collection: `([(rkey, cid)], more, nodes)`.
+    fn newest<'py>(
+        &self,
+        py: Python<'py>,
+        root: &Bound<'py, PyCid>,
+        collection: &str,
+        limit: usize,
+        before: Option<&str>,
+    ) -> PyResult<Asked<'py>> {
+        let outcome = mst::newest(&self.store, &root.get().inner, collection, limit, before);
+        self.settle(py, outcome, |found| {
+            let records = PyList::empty(py);
+            for (rkey, cid) in found.records {
+                records.append((rkey, py_cid(py, cid)?))?;
+            }
+            let nodes = PyList::empty(py);
+            for cid in found.nodes {
+                nodes.append(py_cid(py, cid)?)?;
+            }
+            Ok((records, found.more, nodes).into_pyobject(py)?.into_any())
+        })
+    }
+
     fn covering_proof<'py>(
         &self,
         py: Python<'py>,

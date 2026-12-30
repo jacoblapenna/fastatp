@@ -777,6 +777,12 @@ fn a_follower_cuts_the_proofs_its_producer_would() {
         proof::verify_absent(&gone, &format!("{NOTE}/b"), &KeyResolver, Expect::any())
             .await
             .unwrap();
+        for limit in [1, 9] {
+            assert_eq!(
+                mirror.prove_newest(NOTE, limit, None).unwrap(),
+                repo.prove_newest(NOTE, limit, None).unwrap()
+            );
+        }
         assert!(matches!(
             mirror.prove(NOTE, "b"),
             Err(RepoError::NoRecord(_))
