@@ -11,6 +11,8 @@ from types import ModuleType
 
 import pytest
 
+from fastatp.did.continuity import ContinuityChain
+
 BUILD = Path(__file__).resolve().parent.parent / "website" / "build.py"
 
 # The source archive leaves website/ out, so from an sdist there is nothing to build.
@@ -74,6 +76,33 @@ def test_what_crawlers_and_agents_read_is_there(built: tuple[Path, list]) -> Non
     for page in pages:
         assert f"<loc>{site.SITE}{page.url}</loc>" in sitemap
         assert f"{site.SITE}{site.twin_url(page.url)}" in llms
+
+
+def test_the_site_serves_its_identity_byte_for_byte(built: tuple[Path, list]) -> None:
+    out, _ = built
+    site = _site()
+    for name in site.IDENTITY_FILES:
+        assert (out / name).read_bytes() == (site.IDENTITY / name).read_bytes(), name
+    held = {
+        p.relative_to(site.IDENTITY).as_posix() for p in site.IDENTITY.rglob("*") if p.is_file()
+    }
+    assert held == set(site.IDENTITY_FILES)
+
+    # the domain and its twin name each other, and the chain ends at the twin
+    domain, twin = (
+        json.loads((out / n).read_bytes()) for n in site.IDENTITY_FILES if n.endswith("/did.json")
+    )
+    served = json.loads((out / site.IDENTITY_FILES[3]).read_bytes())
+    ContinuityChain.from_json(served).verify()
+    assert served["chain"][-1]["document"] == twin
+    assert (out / ".well-known/atproto-did").read_text(encoding="utf-8") == domain["id"]
+    assert domain["id"] in twin["alsoKnownAs"] and twin["id"] in domain["alsoKnownAs"]
+
+
+def test_the_deploy_keeps_the_identity() -> None:
+    """The Pages upload leaves out hidden folders, .well-known included, unless told."""
+    workflow = (BUILD.parent.parent / ".github/workflows/site.yml").read_text(encoding="utf-8")
+    assert "include-hidden-files: true" in workflow
 
 
 def test_every_guide_in_the_series_has_a_page(built: tuple[Path, list]) -> None:

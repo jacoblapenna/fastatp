@@ -41,6 +41,14 @@ uv run python website/build.py --serve   # and serves it on :8000
   where the page went.
 - The output also carries `sitemap.xml` (dated from git), `robots.txt`,
   `CNAME`, `.nojekyll` and a `404.html`, ready for GitHub Pages.
+- `identity/` is fastatp.com's atproto identity, `did:web:fastatp.com`: its
+  DID document, its handle, and its self-certifying twin with the twin's
+  chain. The build copies the files in `IDENTITY_FILES` byte for byte to the
+  same paths on the site. They are public and are made elsewhere: never edit
+  or reformat one by hand, and never put a key here.
+  The twin's `did.json` and `chain.json` are replaced together and never
+  removed: the chain only grows, and a peer that cannot fetch it refuses the
+  identity.
 - `tests/test_website.py` builds the site in the test suite, so a broken
   link fails a pull request. `.github/workflows/site.yml` publishes the
   build to GitHub Pages on every merge to `main`.

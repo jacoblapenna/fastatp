@@ -676,6 +676,16 @@ DOCS_PAGE = "website/docs/README.md"  # the same, for the page the Docs tab goes
 # An explainer's live parts are Svelte, built by npm (website/explainers) into
 # one script and one stylesheet. The page around them is markdown like any
 # other; a `<!-- @live name -->` line in it marks where a part goes.
+# fastatp.com's atproto identity, at its paths from the top of the site. Named
+# one by one, so a stray file beside them is never published.
+IDENTITY = HERE / "identity"
+IDENTITY_FILES = (
+    ".well-known/did.json",
+    ".well-known/atproto-did",
+    "pnpphxk2haybbweipw7ev2mpki33vh5o/did.json",
+    "pnpphxk2haybbweipw7ev2mpki33vh5o/chain.json",
+)
+
 LIVE_DIST = HERE / "explainers" / "dist"
 LIVE_PARTS = HERE / "explainers" / "src" / "islands.js"  # its `parts` names every part
 LIVE_MARKER = re.compile(r"^<!-- @live ([a-z0-9-]+) -->[ \t]*$", re.M)
@@ -1495,6 +1505,9 @@ def build(
     (out / "llms-full.txt").write_text(llms_full(pages), encoding="utf-8")
     (out / "CNAME").write_text("fastatp.com\n", encoding="utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")
+    for name in IDENTITY_FILES:
+        (out / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(IDENTITY / name, out / name)  # the bytes as they are
     search_index(out)
     return pages
 
