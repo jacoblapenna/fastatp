@@ -124,3 +124,5 @@ uv run python website/build.py --serve   # and serves it on :8000
   guides in series order; `llms-full.txt` is those core pages in one file.
   `DESCRIPTIONS` in `build.py` holds the one-line descriptions written by
   hand; every other page is described by its first paragraph.
+
+<!-- rule test, never merged -->
