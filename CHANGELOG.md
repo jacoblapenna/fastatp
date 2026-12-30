@@ -528,6 +528,9 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- `examples/hosted_peer/client.mjs` runs on Windows, where Node imports a
+  module by URL and not by path. It takes the bundle's folder as an optional
+  last argument.
 - Python: a deeply nested record no longer ends the process. A lexicon whose
   definition refers to itself, a reply that holds replies, takes several
   kilobytes of stack for each level, and a record as deep as the wire allows

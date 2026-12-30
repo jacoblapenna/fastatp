@@ -48,6 +48,7 @@ runs later:
 | --- | --- | --- | --- |
 | python | 3.11 and 3.15, the oldest and the newest | 3.11 to 3.15 | 3.11 to 3.15 |
 | wheel, ARM wheels, plain pip install | never | never | always |
+| the suite on macOS and Windows, the crates there and on ARM Linux, the minimum Rust | never | never | always |
 | rust | only when it changes something the job reads (`rust/`, the toolchain, `tests/vectors/`, `tests/lexicon_cases/`, the workflow) | always | always |
 
 Wheels are for people who install a release, so an rc tag is where they are
@@ -59,7 +60,10 @@ The `what changed` job decides, from the ref and the pull request's diff, and `a
 ran` fails if a job was skipped that it did not let off. A release tag runs
 all of `test.yml` and the property tests (`properties.yml`) from
 `release.yml`, and nothing is published, to TestPyPI, PyPI or crates.io,
-until every job in both has passed. No test job is skipped on a release. The
+until every job in both has passed. No test job is skipped on a release.
+`release.yml` adds what only a release needs: the Python suite against the
+installed wheel on Apple silicon, Intel macOS and Windows, the crates' tests
+there and on ARM Linux, and a build on the oldest Rust the crates promise. The
 property tests draw random inputs, so they never run on a pull request,
 whose gate is deterministic; a release has a maintainer's approval, which is
 where a random find belongs. A failure found only on

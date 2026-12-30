@@ -37,7 +37,7 @@ NOTE = "com.example.note"
 
 @pytest.fixture(scope="session")
 def cross_bin() -> Path:
-    env = dict(os.environ, PATH=f"{Path(CARGO).parent}:{os.environ.get('PATH', '')}")
+    env = dict(os.environ, PATH=f"{Path(CARGO).parent}{os.pathsep}{os.environ.get('PATH', '')}")
     subprocess.run(
         [CARGO, "build", "-q", "-p", "fastatp-cross"],
         cwd=RUST_DIR,

@@ -26,7 +26,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from fastatp import crypto
+from fastatp import browser, crypto
 from fastatp.authz.capability import live_capabilities
 from fastatp.authz.delegation import Delegation, live_delegations
 from fastatp.browser import bundled_version
@@ -34,7 +34,8 @@ from fastatp.did.document import DIDDocument
 from fastatp.repo.repo import Repo
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-STATIC = REPO_ROOT / "fastatp" / "browser" / "static" / "fastatp_wasm_bg.wasm"
+# the bundle of the fastatp under test: an installed wheel brings its own
+STATIC = Path(browser.__file__).parent / "static" / "fastatp_wasm_bg.wasm"
 CLIENT = REPO_ROOT / "examples" / "hosted_peer" / "client.mjs"
 NODE = shutil.which("node") or ""
 DOMAIN = "shelf.example"
@@ -94,6 +95,7 @@ async def test_hosted_peer_end_to_end(serve_app, tmp_path):
             f"http://127.0.0.1:{shelf_port}",
             str(tmp_path),
             DOMAIN,
+            str(STATIC.parent),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -211,7 +213,7 @@ async def test_hosted_peer_end_to_end_against_the_rust_host(tmp_path):
     """The same browser client, the same steps, a host written in Rust."""
     if not (Path(CARGO).exists() and RUST_DIR.exists()):
         pytest.skip("rust toolchain/workspace not present")
-    env = dict(os.environ, PATH=f"{Path(CARGO).parent}:{os.environ.get('PATH', '')}")
+    env = dict(os.environ, PATH=f"{Path(CARGO).parent}{os.pathsep}{os.environ.get('PATH', '')}")
     subprocess.run(
         [CARGO, "build", "-q", "--locked", "-p", "fastatp", "--example", "hosted_peer"],
         cwd=RUST_DIR,
@@ -251,6 +253,7 @@ async def test_hosted_peer_end_to_end_against_the_rust_host(tmp_path):
             listening["shelf"],
             str(tmp_path),
             DOMAIN,
+            str(STATIC.parent),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
