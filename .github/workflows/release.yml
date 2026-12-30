@@ -162,7 +162,8 @@ jobs:
     # test.yml builds its one wheel with. The Linux ones are cross-compiled
     # with zig; macOS (Apple silicon and Intel) and Windows build on their
     # own runners, and those wheels are installed and imported before they
-    # are kept. The ARM Linux ones are run by the next job.
+    # are kept, then meet the whole suite in `installed`. The x86_64 musl one
+    # is used in an Alpine container here, the ARM Linux ones by the next job.
     name: wheel ${{ matrix.target }}
     needs: build
     runs-on: ${{ matrix.os }}
@@ -242,6 +243,20 @@ jobs:
           assert CID.decode(str(cid)) == cid
           print("install smoke OK", metadata.version("fastatp"), cid)
           PY
+      - name: Use the musl wheel in an Alpine container, on the oldest and newest Python
+        # the suite itself runs on the glibc wheel, in the first job
+        if: ${{ matrix.target == 'x86_64-unknown-linux-musl' }}
+        run: |
+          uv export --frozen --no-dev --no-emit-project --format requirements.txt -o runtime.txt
+          for version in 3.11 3.15; do
+            docker run --rm -v "$PWD:/src:ro" "python:$version-alpine" sh -ec '
+              python -m venv /venv
+              /venv/bin/pip install --quiet --disable-pip-version-check \
+                --require-hashes --only-binary :all: -r /src/runtime.txt
+              /venv/bin/pip install --quiet --disable-pip-version-check --no-deps /src/dist/*.whl
+              cd /tmp && /venv/bin/python /src/scripts/smoke-wheel.py 64
+            '
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.target }}
@@ -283,6 +298,109 @@ jobs:
         run: scripts/ci-arm32-emulator.sh python:3.15-bookworm
       - run: scripts/test-arm-wheels.sh dist
 
+  installed:
+    # test.yml runs on Linux. This is the same Python suite where the other
+    # wheels are installed: macOS on both processors, and Windows, against
+    # the wheel about to be published and not the source.
+    name: suite on ${{ matrix.os }}, Python ${{ matrix.python }}
+    needs: wheels
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, windows-2025]
+        # one abi3 wheel serves every Python: the oldest and the newest
+        python: ["3.11", "3.15"]
+        include:
+          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ matrix.python }}
+          enable-cache: false
+      - name: Tag must match the package version (an rc tag builds as its rc)
+        run: uv run --no-project python scripts/release_tag_version.py "$GITHUB_REF_NAME"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/
+      - name: The Rust peer the cross tests talk to, before any test asks for it
+        run: cd rust && rustup toolchain install --no-self-update && cargo build --locked -q -p fastatp-cross
+      - name: The whole suite, against the installed wheel and not the source
+        # tests/test_website.py reads the package's source, so it stays in
+        # test.yml. Each file is a process of its own, three at a time: one
+        # that hangs is named, and hides nothing in the others.
+        run: |
+          uv export --frozen --extra dev --no-emit-project --format requirements.txt -o requirements.txt
+          uv venv installed
+          python="installed/bin/python"; [ -x "$python" ] || python="installed/Scripts/python.exe"
+          uv pip install --python "$python" --require-hashes -r requirements.txt
+          uv pip install --python "$python" --no-deps dist/*.whl
+          rm -rf fastatp
+          "$python" -c "import fastatp; print(fastatp.__version__, fastatp.__file__)"
+          mkdir said
+          # exit code 5 is a file with nothing to run here
+          ls tests/test_*.py | grep -v test_website | xargs -P 3 -I{} sh -c \
+            '"$0" -m pytest -p no:cacheprovider "$1" > "said/$(basename "$1").txt" 2>&1; code=$?; [ $code = 0 ] || [ $code = 5 ] || echo "$1 $code" >> bad.txt' \
+            "$python" {} || true
+          touch bad.txt
+          tail -qn 1 said/*.txt
+          while read -r file code; do echo "##### $file exit $code"; tail -n 150 "said/$(basename "$file").txt"; done < bad.txt
+          echo "##### files that failed"; cat bad.txt; [ ! -s bad.txt ]
+
+  crates:
+    # the crates' own tests where test.yml's rust job does not run them
+    name: crates on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, windows-2025, ubuntu-24.04-arm]
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update && rustc --version
+      - name: The published crates, as `cargo add fastatp` gives them
+        run: cargo test --locked --no-fail-fast -p fastatp-core -p fastatp-macros -p fastatp
+      - name: And with every feature
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast -p fastatp --all-features
+
+  minimum-rust:
+    # `rust-version` in rust/Cargo.toml is a promise to whoever adds the
+    # crates; everything else here builds with the pinned, newer toolchain
+    name: the oldest Rust the crates promise
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every crate compiles on it
+        working-directory: rust
+        run: |
+          oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$oldest" --profile minimal --no-self-update
+          cargo "+$oldest" check --locked --workspace --all-targets
+          cargo "+$oldest" check --locked -p fastatp --all-targets --all-features
+
   tests:
     # The whole of test.yml on the tagged commit: what main runs (every
     # Python, every guide played, the browser peer, the oracles, WireGuard,
@@ -300,7 +418,7 @@ jobs:
   testpypi:
     name: publish to TestPyPI
     if: contains(github.ref_name, 'rc')
-    needs: [tests, properties, build, wheels, arm-wheels]
+    needs: [tests, properties, build, wheels, arm-wheels, installed, crates, minimum-rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:
@@ -322,7 +440,7 @@ jobs:
   pypi:
     name: publish to PyPI
     if: ${{ !contains(github.ref_name, 'rc') }}
-    needs: [tests, properties, build, wheels, arm-wheels]
+    needs: [tests, properties, build, wheels, arm-wheels, installed, crates, minimum-rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:

@@ -169,8 +169,12 @@ be a release it isn't:
    `v0.2.0` for PyPI and then crates.io. Every tag builds the sdist and
    a wheel for each platform ADR 0005 lists (`scripts/build-wheel.sh`),
    and runs the three ARM Linux ones, which are cross-compiled, on an ARM
-   runner (`scripts/test-arm-wheels.sh`), and runs the whole test workflow,
-   every guide included, before it publishes anything. A tag is
+   runner (`scripts/test-arm-wheels.sh`), runs the Python suite and the crates'
+   tests on macOS and Windows, and runs the whole test workflow,
+   every guide included, before it publishes anything. GitHub sometimes
+   cancels an Apple silicon job after 15 minutes without a machine for it:
+   nothing is published, and *Re-run failed jobs* on the run picks it up
+   (within a day, while the browser bundle the wheels take is kept). A tag is
    where a wheel is first built: neither a pull request nor `main` builds
    one (`docs/TESTING.md`, "In CI: what a pull request runs"). If the rc turns up a problem, fix it in a normal PR
    that leaves the version at `0.2.0` (it isn't released yet, so no dev
