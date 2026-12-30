@@ -528,6 +528,22 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- Python: a deeply nested record no longer ends the process. A lexicon whose
+  definition refers to itself, a reply that holds replies, takes several
+  kilobytes of stack for each level, and a record as deep as the wire allows
+  (256) took more than some threads have: any thread on Windows, and any with
+  two megabytes or less elsewhere. Any peer could send one. Such a record is
+  now read and written on a thread with room for it.
+- Python on Windows, before 3.15: files are read and written as UTF-8 and not
+  in the system's own encoding. A lexicon with an accent in it, read by
+  `LexiconCatalog.add_directory`, came out garbled or was refused.
+- Recovering an identity whose repo is lost (`empty_repo_ok`) no longer fails
+  now and then with "does not verify under the pen its chain names". It
+  happened when the new repo was begun and checked within one tick of the
+  clock, which on Windows can be 16 ms. The identity's own files were left as
+  they were, with only the new empty repo beside them, and trying again worked.
+- Rust on Windows: minting or loading an identity with a post-quantum key in a
+  debug build no longer overflows the main thread's stack.
 - A key that was just saved outlives a power cut. The folder that holds a
   file's name was never synced, so after a cut the key could be gone, and the
   next start made another without a word: a new `TunnelKey` in Rust, a new

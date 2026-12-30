@@ -11,7 +11,7 @@ from fastatp.exceptions import DataModelError
 
 
 def _load(interop_dir, name):
-    return json.loads((interop_dir / "data-model" / name).read_text())
+    return json.loads((interop_dir / "data-model" / name).read_text(encoding="utf-8"))
 
 
 def test_fixtures_encode_decode_cid(interop_dir):

@@ -3,6 +3,7 @@ repo for each, and alice's repo for bob comes through a restart."""
 
 import asyncio
 import contextlib
+import gc
 import socket
 import tempfile
 from pathlib import Path
@@ -181,3 +182,4 @@ def holding_nothing(app: PeerApp) -> PeerApp:
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         asyncio.run(main(Path(folder)))
+        gc.collect()  # close what the run left open: Windows deletes no open database

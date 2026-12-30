@@ -208,7 +208,7 @@ async def _fold_legacy_head(sdir: Path, did: str, heads: HeadStore) -> None:
     never again)."""
     legacy = sdir / _HEAD
     if legacy.exists() and await heads.load(did) is None:
-        await heads.swap(did, None, Head(CID.decode(legacy.read_text().strip()), 0))
+        await heads.swap(did, None, Head(CID.decode(legacy.read_text(encoding="utf-8").strip()), 0))
 
 
 _NOT_SHELVED = (
@@ -397,7 +397,7 @@ class Identity:
         # loads by content address either way.
         if self.state_dir is not None:
             _write_json(self.state_dir / _CHAIN, self.chain.to_json())
-            meta = json.loads((self.state_dir / _META).read_text())
+            meta = json.loads((self.state_dir / _META).read_text(encoding="utf-8"))
             _write_pen(self.state_dir, new_signing_key, meta)
             if (self.state_dir / _ROTATION_KEY).exists():
                 # the persisted rotation key just signed: it is spent, and the
@@ -719,10 +719,12 @@ class Identity:
         sdir = Path(state_dir)
         chain: ContinuityChain | None = None
         try:
-            meta = json.loads((sdir / _META).read_text())
+            meta = json.loads((sdir / _META).read_text(encoding="utf-8"))
         except (FileNotFoundError, NotADirectoryError):
             try:
-                chain = ContinuityChain.from_json(json.loads((sdir / _CHAIN).read_text()))
+                chain = ContinuityChain.from_json(
+                    json.loads((sdir / _CHAIN).read_text(encoding="utf-8"))
+                )
             except (FileNotFoundError, NotADirectoryError):
                 raise IdentityError(
                     f"state_dir {sdir} holds no identity to recover: bring its chain.json and repo"
@@ -739,7 +741,9 @@ class Identity:
             raise IdentityError("recover() needs at least one next rotation key")
         if chain is None:
             try:
-                chain = ContinuityChain.from_json(json.loads((sdir / _CHAIN).read_text()))
+                chain = ContinuityChain.from_json(
+                    json.loads((sdir / _CHAIN).read_text(encoding="utf-8"))
+                )
             except FileNotFoundError:
                 raise IdentityError(
                     f"state_dir {sdir} holds no chain.json to recover: bring it with the repo"
@@ -777,8 +781,10 @@ class Identity:
             repo = await Repo.open(did, new_signer, storage=kept)
         # an empty repo is what a recovery interrupted after beginning one
         # left, signed by a pen that was never kept: nothing in it to endorse
-        # but its rev, which every later one must pass, so not a future one
-        begun = empty_repo_ok and repo.record_count() == 0 and repo.rev <= TidClock().now()
+        # but its rev, which every later one must pass, so not a future one:
+        # none past the last there can be now, whose clock has the highest id
+        latest = TidClock(1023).now()
+        begun = empty_repo_ok and repo.record_count() == 0 and repo.rev <= latest
         if not begun:
             # the whole repo, every block, must be what the old pen signed:
             # re-signing a head endorses everything under it
@@ -963,13 +969,15 @@ class Identity:
     async def _load(
         cls, sdir: Path, signer: Signer | None = None, storage: Storage | None = None
     ) -> Identity:
-        meta = json.loads((sdir / _META).read_text())
+        meta = json.loads((sdir / _META).read_text(encoding="utf-8"))
         curve = meta.get("curve", _UNRECORDED_CURVE)
         did = meta["did"]
         recorded = meta.get("public_key")
         chain = None
         if meta.get("kind") == "did:web":
-            chain = ContinuityChain.from_json(json.loads((sdir / _CHAIN).read_text()))
+            chain = ContinuityChain.from_json(
+                json.loads((sdir / _CHAIN).read_text(encoding="utf-8"))
+            )
             chain.verify()  # fail closed on a corrupt/tampered persisted chain
         head_key = (
             encode_multikey(chain.head.get_verification_method().public_key())

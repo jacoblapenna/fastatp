@@ -164,7 +164,7 @@ async def test_a_post_quantum_identity_is_minted_once_and_loaded_from_then_on(tm
     head = alice.repo.commit.cid()
     pen = crypto.encode_multikey(alice.signer.public_key)
     alice.storage.close()
-    meta = json.loads((tmp_path / "identity.json").read_text())
+    meta = json.loads((tmp_path / "identity.json").read_text(encoding="utf-8"))
     assert meta["curve"] == PQ and meta["public_key"] == pen
     assert len((tmp_path / "signing.key").read_bytes()) == 32
 

@@ -116,7 +116,8 @@ class _Sealing(asyncio.Protocol):
             self._session = _core.PqTunnelSession(self.host)
         session = self._session
         try:
-            said = session.receive(data)
+            # Python 3.11's event loop on Windows gives a bytearray
+            said = session.receive(bytes(data))
         except ConnectionError as e:
             if self.inner is None:
                 log.debug("a reader did not agree on the post-quantum tunnel: %s", e)

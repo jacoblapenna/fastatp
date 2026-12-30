@@ -243,7 +243,9 @@ async def test_a_did_key_peer_survives_a_change_of_language(rust, tmp_path):
 async def test_a_tampered_chain_is_refused_by_both(rust, tmp_path):
     rust(tmp_path, DOMAIN, "show")
     chain = tmp_path / "chain.json"
-    chain.write_text(chain.read_text().replace(DOMAIN, "mallory.example"))
+    chain.write_text(
+        chain.read_text(encoding="utf-8").replace(DOMAIN, "mallory.example"), encoding="utf-8"
+    )
     assert "slug" in rust.refused(tmp_path, DOMAIN, "show")
     with pytest.raises(Exception, match="slug"):
         await python(tmp_path)
@@ -330,7 +332,7 @@ def test_both_languages_keep_the_same_state_directory(rust, tmp_path):
     }
     assert files["rust"] == files["python"]
     metas = {
-        side: json.loads((tmp_path / side / "identity.json").read_text())
+        side: json.loads((tmp_path / side / "identity.json").read_text(encoding="utf-8"))
         for side in ("rust", "python")
     }
     assert metas["rust"].keys() == metas["python"].keys()

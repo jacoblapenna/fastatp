@@ -98,7 +98,7 @@ def check_overlay_support(ifname: str, *, proc_root: str = "/proc") -> None:
     for scope in (ifname, "all"):
         knob = pathlib.Path(proc_root) / "sys" / "net" / "ipv6" / "conf" / scope / "disable_ipv6"
         try:
-            disabled = knob.read_text().strip() == "1"
+            disabled = knob.read_text(encoding="utf-8").strip() == "1"
         except OSError:
             continue
         if disabled:

@@ -80,7 +80,7 @@ async def main() -> None:
         sys.exit(f"{identity.did} is a did:key — a did:key's name IS its key; nothing rotates")
 
     if args.pen_file:
-        pen_hex = Path(args.pen_file).read_text().strip()
+        pen_hex = Path(args.pen_file).read_text(encoding="utf-8").strip()
     else:
         pen_hex = getpass.getpass("rotation pen (hex, from your password manager): ").strip()
     try:

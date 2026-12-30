@@ -480,7 +480,7 @@ class LexiconCatalog:
     def add_directory(self, path: str | Path) -> int:
         count = 0
         for file in sorted(Path(path).rglob("*.json")):
-            self.add(json.loads(file.read_text()))
+            self.add(json.loads(file.read_text(encoding="utf-8")))
             count += 1
         return count
 

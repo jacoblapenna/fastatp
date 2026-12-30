@@ -5,6 +5,7 @@
 # makes a server it does nothing more with.
 
 import contextlib
+import gc
 import tempfile
 
 from fastatp import Lexicon, Peer, exceptions
@@ -74,4 +75,5 @@ async def check() -> None:
 try:
     asyncio.run(check())
 finally:
+    gc.collect()  # close what the run left open: Windows deletes no open database
     leaving.close()

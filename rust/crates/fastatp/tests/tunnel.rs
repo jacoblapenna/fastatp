@@ -419,7 +419,13 @@ async fn a_stranger_gets_no_answer() {
 async fn what_is_not_wireguard_does_not_end_it() {
     let (x, y) = (tunnel(), tunnel());
     let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();
-    for size in [0, 1, 4, 31, 32, 91, 92, 147, 148, 149, 1500, 4096, 60_000] {
+    // macOS sends no datagram over 9216 bytes
+    let largest = if cfg!(target_os = "macos") {
+        9_000
+    } else {
+        60_000
+    };
+    for size in [0, 1, 4, 31, 32, 91, 92, 147, 148, 149, 1500, 4096, largest] {
         for kind in 0..=5 {
             let mut packet = vec![0; size];
             if let Some(first) = packet.first_mut() {

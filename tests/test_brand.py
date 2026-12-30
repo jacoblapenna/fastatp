@@ -37,6 +37,6 @@ def test_a_sketch_keeps_its_theme_block_once() -> None:
     """Writing a sketch twice changes nothing: the block is replaced, never stacked."""
     make = _make()
     for path in sorted(make.SKETCHES.glob("*.svg")):
-        once = make.sketch(path.read_text())
+        once = make.sketch(path.read_text(encoding="utf-8"))
         assert make.sketch(once) == once
         assert once.count("theme:start") == 1

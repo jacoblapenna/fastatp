@@ -63,9 +63,9 @@ async def test_an_identity_without_a_recorded_curve_still_loads_as_k256(tmp_path
     # moving the default must not change how they load
     await Identity.bootstrap(domain="example.com", state_dir=tmp_path)
     meta_path = tmp_path / "identity.json"
-    meta = json.loads(meta_path.read_text())
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
     del meta["curve"]
-    meta_path.write_text(json.dumps(meta))
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
     monkeypatch.setattr(crypto, "SIGNING_ALGORITHM", "p256")
     reloaded = await Identity.bootstrap(domain="example.com", state_dir=tmp_path)
     assert reloaded.curve == "k256"
@@ -86,7 +86,7 @@ def test_no_other_module_names_a_curve():
         rel = path.relative_to(PACKAGE).as_posix()
         if rel in allowed and allowed[rel] is None:
             continue
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if literal.search(line) and line.strip() not in allowed.get(rel, set()):
                 offenders.append(f"{rel}:{number}: {line.strip()}")
     assert offenders == []

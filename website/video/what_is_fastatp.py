@@ -35,23 +35,24 @@ g.beginPath();g.moveTo(-34,-54);g.lineTo(58,0);g.lineTo(-34,54);g.closePath();g.
 
 
 def page() -> str:
-    mark = MARK.read_text()
+    mark = MARK.read_text(encoding="utf-8")
     goose = re.search(r"goose =\s*'([^']+)'", mark)
     skein = re.search(r"skein = (\[\[.*?\]\]);", mark)
     assert goose and skein, f"{MARK} no longer holds the goose and the skein"
-    word = json.loads((BRAND / "wordmark.json").read_text())
+    word = json.loads((BRAND / "wordmark.json").read_text(encoding="utf-8"))
     brand = {
         "goose": goose[1],
         "skein": json.loads(skein[1]),
         "fast": word["fast"],
         "atp": word["atp"],
     }
+    script = (HERE / "what_is_fastatp.js").read_text(encoding="utf-8")
     font = base64.b64encode((HERE / "SpaceGrotesk.woff2").read_bytes()).decode()
     return (
         "<!doctype html><meta charset='utf-8'><style>@font-face{font-family:'Space Grotesk';"
         f"font-weight:500 700;src:url(data:font/woff2;base64,{font})}}</style>"
         f"<canvas width='{SIZE}' height='{SIZE}'></canvas>"
-        f"<script>const BRAND = {json.dumps(brand)};\n{(HERE / 'what_is_fastatp.js').read_text()}\n"
+        f"<script>const BRAND = {json.dumps(brand)};\n{script}\n"
         "const canvas = document.querySelector('canvas'), c = canvas.getContext('2d');"
         "const ready = document.fonts.load('700 70px \"Space Grotesk\"');</script>"
     )

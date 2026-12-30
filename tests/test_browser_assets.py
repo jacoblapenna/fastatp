@@ -19,10 +19,10 @@ PACKAGE_VERSION = importlib.metadata.version("fastatp")
 def _dummy_bundle(directory: Path, version: str = PACKAGE_VERSION) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "fastatp_wasm_bg.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
-    (directory / "fastatp_wasm.js").write_text("export default {};\n")
+    (directory / "fastatp_wasm.js").write_text("export default {};\n", encoding="utf-8")
     (directory / "snippets").mkdir(exist_ok=True)
-    (directory / "snippets" / "glue.js").write_text("// glue\n")
-    (directory / "VERSION").write_text(version + "\n")
+    (directory / "snippets" / "glue.js").write_text("// glue\n", encoding="utf-8")
+    (directory / "VERSION").write_text(version + "\n", encoding="utf-8")
 
 
 def _client(app) -> httpx.AsyncClient:
@@ -62,7 +62,7 @@ async def test_manifest_lists_the_bundle(tmp_path):
 
 async def test_path_traversal_and_missing_files_are_404(tmp_path):
     _dummy_bundle(tmp_path)
-    (tmp_path.parent / "outside.txt").write_text("never served")
+    (tmp_path.parent / "outside.txt").write_text("never served", encoding="utf-8")
     app = browser_peer_assets(tmp_path)
     async with _client(app) as client:
         assert (await client.get("/..%2Foutside.txt")).status_code == 404

@@ -211,7 +211,7 @@ def _with_nulls(value: Any) -> Any:
 def test_python_and_rust_give_the_same_answer_on_every_record(cross_bin, tmp_path):
     records = [_record(change) for _, change, _ in RECORDS]
     path = tmp_path / "records.json"
-    path.write_text(json.dumps(records))
+    path.write_text(json.dumps(records), encoding="utf-8")
     rust = _rust(cross_bin, "check", str(path))
     for (name, _, valid), record, answer in zip(RECORDS, records, rust, strict=True):
         try:
@@ -227,7 +227,7 @@ def test_a_rust_record_reads_back_the_same_in_python(cross_bin, tmp_path):
     (change,) = [change for name, change, _ in RECORDS if name == "every field"]
     record = _record(change)
     path = tmp_path / "records.json"
-    path.write_text(json.dumps([record]))
+    path.write_text(json.dumps([record]), encoding="utf-8")
     (back,) = _rust(cross_bin, "check", str(path))
     assert back == record
     reading = Reading.from_json_dict(back)
@@ -309,7 +309,7 @@ async def test_rust_reads_the_lexicons_a_python_peer_published(cross_bin, tmp_pa
     car = tmp_path / "python.car"
     car.write_bytes(app.server.repo.export_car())
     records = tmp_path / "records.json"
-    records.write_text(json.dumps([_record(change) for _, change, _ in RECORDS]))
+    records.write_text(json.dumps([_record(change) for _, change, _ in RECORDS]), encoding="utf-8")
 
     answers = _rust(cross_bin, "read", str(car), did, str(records))
     for (name, _, valid), answer in zip(RECORDS, answers, strict=True):

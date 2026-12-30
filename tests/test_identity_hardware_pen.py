@@ -39,7 +39,7 @@ class _HardwareSigner:
 
 
 def _meta(sdir):
-    return json.loads((sdir / "identity.json").read_text())
+    return json.loads((sdir / "identity.json").read_text(encoding="utf-8"))
 
 
 async def test_bootstrap_on_a_hardware_pen_writes_no_secret(tmp_path):
@@ -194,7 +194,7 @@ async def test_a_rotation_interrupted_before_the_pen_is_persisted_rolls_back(tmp
         loaded = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
     assert loaded.signer.public_key == old_pub
     assert loaded.chain is not None and len(loaded.chain.pages) == 1
-    assert len(json.loads((sdir / "chain.json").read_text())["chain"]) == 1
+    assert len(json.loads((sdir / "chain.json").read_text(encoding="utf-8"))["chain"]) == 1
     # and rotating again works: the dropped page never left the box
     await loaded.rotate(crypto.generate_keypair(), rotation, next_rotation_keys=_next())
     assert len(loaded.chain.pages) == 2
@@ -215,7 +215,7 @@ async def test_a_rotation_onto_a_key_of_another_curve_loads_again(tmp_path):
     loaded = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
     assert loaded.signer.public_key == new.public_key()
     assert loaded.curve == ident.curve
-    assert json.loads((sdir / "identity.json").read_text())["curve"] == ident.curve
+    assert json.loads((sdir / "identity.json").read_text(encoding="utf-8"))["curve"] == ident.curve
 
 
 async def test_a_rotation_interrupted_before_the_new_curve_is_recorded_completes(tmp_path):
@@ -231,7 +231,7 @@ async def test_a_rotation_interrupted_before_the_new_curve_is_recorded_completes
     loaded = await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
     assert loaded.signer.public_key == new.public_key()
     assert loaded.chain is not None and len(loaded.chain.pages) == 2
-    assert json.loads((sdir / "identity.json").read_text())["curve"] == loaded.curve
+    assert json.loads((sdir / "identity.json").read_text(encoding="utf-8"))["curve"] == loaded.curve
     assert (await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)).curve == loaded.curve
 
 

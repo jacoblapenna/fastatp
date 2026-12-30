@@ -57,7 +57,7 @@ class ApiPage:
 
 def public_names(root: Path) -> list[str]:
     """`__all__`, read from the source the way griffe reads everything else."""
-    tree = ast.parse((root / "fastatp/__init__.py").read_text())
+    tree = ast.parse((root / "fastatp/__init__.py").read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets

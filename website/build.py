@@ -51,7 +51,7 @@ RAW = "https://raw.githubusercontent.com/jacoblapenna/fastatp/main/"
 BRAND_SRC = ROOT / "tutorials/conductor/src/brand"
 BRAND_FILES = ("favicon.svg", "lockup-dark.svg", "lockup-light.svg")
 
-PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
 # the version is written once, in rust/Cargo.toml, not in pyproject.toml
 VERSION = set_version.python_spelling(set_version.read(ROOT))
 
@@ -193,7 +193,7 @@ class Guide:
 def guides() -> list[Guide]:
     """The series, in order, from the table in tutorials/README.md."""
     found = []
-    for line in (ROOT / "tutorials/README.md").read_text().splitlines():
+    for line in (ROOT / "tutorials/README.md").read_text(encoding="utf-8").splitlines():
         row = GUIDE_ROW.match(line)
         if not row:
             continue
@@ -201,7 +201,7 @@ def guides() -> list[Guide]:
         link = GUIDE_LINK.search(cell)
         name = link.group(1) if link else ""
         if name:
-            first = (ROOT / f"tutorials/{name}.md").read_text().splitlines()[0]
+            first = (ROOT / f"tutorials/{name}.md").read_text(encoding="utf-8").splitlines()[0]
             title = first.removeprefix("# ")
         else:
             title = cell
@@ -707,7 +707,7 @@ def live_parts(out: Path, pages: list[Page], required: bool) -> list[str]:
     marked = [p for p in pages if p.live]
     if not marked:
         return []
-    known = live_names(LIVE_PARTS.read_text())
+    known = live_names(LIVE_PARTS.read_text(encoding="utf-8"))
     errors = [
         f"{p.src}: no live part named {name!r} (the parts are in {LIVE_PARTS.relative_to(ROOT)})"
         for p in marked
@@ -836,12 +836,12 @@ def rust_reference(out: Path) -> None:
         "</div>"
     )
     for page in to.rglob("*.html"):
-        text = page.read_text()
+        text = page.read_text(encoding="utf-8")
         body = RUST_BODY.search(text)
         if body is None or "</head>" not in text:
             continue
         text = text[: body.end()] + top + text[body.end() :]
-        page.write_text(text.replace("</head>", RUST_HEAD + "</head>", 1))
+        page.write_text(text.replace("</head>", RUST_HEAD + "</head>", 1), encoding="utf-8")
 
 
 def handler_rows(reference: list[site_api.ApiPage]) -> list[str]:
@@ -922,11 +922,11 @@ def is_essay(page: Page) -> bool:
 
 def card_html(title: str, line: str, lead: str = "") -> str:
     """A card's page: its title, a sentence under it if there is one, and a last line."""
-    lockup = (ROOT / "brand/lockup-dark.svg").read_text()
+    lockup = (ROOT / "brand/lockup-dark.svg").read_text(encoding="utf-8")
     under = f'<p class="lead">{html.escape(lead)}</p>' if lead else ""
     w, h = CARD_SIZE
     return f"""<!doctype html><html data-theme="dark"><head><meta charset="utf-8"><style>
-{(BRAND_SRC / "tokens.css").read_text()}
+{(BRAND_SRC / "tokens.css").read_text(encoding="utf-8")}
 html, body {{ margin: 0; width: {w}px; height: {h}px; overflow: hidden; }}
 body {{ background: var(--color-bg); color: var(--color-text); font-family: var(--font-sans);
   box-sizing: border-box; padding: 64px 80px; display: flex; flex-direction: column; }}
@@ -961,7 +961,7 @@ def cards(out: Path, pages: list[Page], required: bool) -> None:
         png = out / url.lstrip("/")
         png.parent.mkdir(parents=True, exist_ok=True)
         source = png.with_suffix(".html")
-        source.write_text(page)
+        source.write_text(page, encoding="utf-8")
         try:
             done = subprocess.run(
                 [
@@ -1123,7 +1123,7 @@ def layout(page: Page) -> str:
 def themed_tokens() -> str:
     """The conductor's tokens, plus the light theme for a reader whose
     system asks for it: the site follows the system with no JavaScript."""
-    css = (BRAND_SRC / "tokens.css").read_text()
+    css = (BRAND_SRC / "tokens.css").read_text(encoding="utf-8")
     light = re.search(r":root\[data-theme='light'\]\s*\{(.*?)\n\}", css, re.S)
     if not light:
         raise BuildError("tokens.css has no light theme block")
@@ -1361,7 +1361,7 @@ def write(out: Path, url_path: str, text: str) -> None:
     if url_path.endswith("/"):
         dest = dest / "index.html"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(text)
+    dest.write_text(text, encoding="utf-8")
 
 
 def moved(out: Path, old: str, new: str) -> None:
@@ -1396,7 +1396,7 @@ def decision_list() -> str:
     """The records themselves, listed under the decisions page's own words."""
     rows = []
     for p in sorted((ROOT / "docs/decisions").glob("[0-9]*.md")):
-        title = p.read_text().splitlines()[0].removeprefix("# ")
+        title = p.read_text(encoding="utf-8").splitlines()[0].removeprefix("# ")
         rows.append(f"- [{title}]({p.name})")
     return "\n## The records\n\n" + "\n".join(rows) + "\n"
 
@@ -1411,7 +1411,10 @@ def build(
         shutil.rmtree(out)
     out.mkdir(parents=True)
     where = source_pages()
-    pages = [Page(url, "", "", (ROOT / src).read_text(), src=src) for src, url in where.items()]
+    pages = [
+        Page(url, "", "", (ROOT / src).read_text(encoding="utf-8"), src=src)
+        for src, url in where.items()
+    ]
     landing = next(p for p in pages if p.url == "/")
     landing.title, landing.description = "FastATP", PROJECT["description"]
     next(p for p in pages if p.url == "/readme/").title = "README"
@@ -1462,7 +1465,7 @@ def build(
         write(out, p.url, layout(p))
         write(out, twin_url(p.url), p.twin)
     not_found = Page("/404/", "Not found", "There is no page here.", "", body=NOT_FOUND)
-    (out / "404.html").write_text(layout(not_found))
+    (out / "404.html").write_text(layout(not_found), encoding="utf-8")
     search = Page("/search/", "Search", "Search every page of fastatp.com.", "", body=SEARCH)
     write(out, search.url, layout(search))
     for p in pages:
@@ -1477,17 +1480,21 @@ def build(
     brand.mkdir(exist_ok=True)
     for name in BRAND_FILES:
         shutil.copyfile(ROOT / "brand" / name, brand / name)
-    (out / "tokens.css").write_text(themed_tokens())
+    (out / "tokens.css").write_text(themed_tokens(), encoding="utf-8")
     shutil.copyfile(HERE / "header.css", out / "header.css")
     (out / "site.css").write_text(
-        (BRAND_SRC / "base.css").read_text() + (HERE / "site.css").read_text()
+        (BRAND_SRC / "base.css").read_text(encoding="utf-8")
+        + (HERE / "site.css").read_text(encoding="utf-8"),
+        encoding="utf-8",
     )
-    (out / "sitemap.xml").write_text(sitemap(pages))
-    (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE}/sitemap.xml\n")
-    (out / "llms.txt").write_text(llms_txt(pages))
-    (out / "llms-full.txt").write_text(llms_full(pages))
-    (out / "CNAME").write_text("fastatp.com\n")
-    (out / ".nojekyll").write_text("")
+    (out / "sitemap.xml").write_text(sitemap(pages), encoding="utf-8")
+    (out / "robots.txt").write_text(
+        f"User-agent: *\nAllow: /\n\nSitemap: {SITE}/sitemap.xml\n", encoding="utf-8"
+    )
+    (out / "llms.txt").write_text(llms_txt(pages), encoding="utf-8")
+    (out / "llms-full.txt").write_text(llms_full(pages), encoding="utf-8")
+    (out / "CNAME").write_text("fastatp.com\n", encoding="utf-8")
+    (out / ".nojekyll").write_text("", encoding="utf-8")
     search_index(out)
     return pages
 

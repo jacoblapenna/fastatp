@@ -68,8 +68,8 @@ def test_what_crawlers_and_agents_read_is_there(built: tuple[Path, list]) -> Non
     out, pages = built
     for name in ("sitemap.xml", "robots.txt", "llms.txt", "404.html", "CNAME"):
         assert (out / name).is_file(), name
-    sitemap = (out / "sitemap.xml").read_text()
-    llms = (out / "llms.txt").read_text()
+    sitemap = (out / "sitemap.xml").read_text(encoding="utf-8")
+    llms = (out / "llms.txt").read_text(encoding="utf-8")
     site = _site()
     for page in pages:
         assert f"<loc>{site.SITE}{page.url}</loc>" in sitemap
@@ -80,7 +80,7 @@ def test_every_guide_in_the_series_has_a_page(built: tuple[Path, list]) -> None:
     """A guide added to tutorials/README.md's table is on the site with no site change."""
     out, _ = built
     site = _site()
-    front = (out / "tutorials/index.html").read_text()
+    front = (out / "tutorials/index.html").read_text(encoding="utf-8")
     written = [g for g in site.guides() if g.name]
     assert written
     for guide in written:
@@ -98,7 +98,7 @@ def test_no_page_needs_javascript_and_no_cue_reaches_one(built: tuple[Path, list
     for page in out.rglob("*.html"):
         if any(tool in page.parents for tool in tools):
             continue
-        text = page.read_text()
+        text = page.read_text(encoding="utf-8")
         scripts = re.findall(r"<script\b[^>]*>", text, re.IGNORECASE)
         live = 'src="/live/islands.js"'
         assert all("application/ld+json" in s or live in s for s in scripts), page
@@ -126,7 +126,7 @@ def test_every_public_name_has_a_reference_page(built: tuple[Path, list]) -> Non
     also = {dotted.rpartition(".")[2] for dotted in site.site_api.ALSO}
     reference = {p.title: p for p in pages if p.url.startswith("/api/") and p.url != "/api/"}
     assert set(reference) == set(fastatp.__all__) | also
-    index = (out / "api/index.html").read_text()
+    index = (out / "api/index.html").read_text(encoding="utf-8")
     for name, page in reference.items():
         assert f'href="{page.url}"' in index, name
         assert page.origin and (site.ROOT / page.origin.partition("#")[0]).is_file(), name
@@ -138,20 +138,20 @@ def test_the_record_types_fastatp_ships_have_a_page(built: tuple[Path, list]) ->
     site = _site()
     types = site.site_lexicons.shipped()
     # counted in the source too, so a type the page's own search misses is caught
-    source = "".join(p.read_text() for p in (site.ROOT / "fastatp").rglob("*.py"))
+    source = "".join(p.read_text(encoding="utf-8") for p in (site.ROOT / "fastatp").rglob("*.py"))
     named = re.findall(r'^    nsid = f"\{AUTH_NAMESPACE\}\.(\w+)"$', source, re.M)
     assert set(types) == {f"com.fastatp.auth.{name}" for name in named}
     assert len(re.findall(r'^    nsid = f?"', source, re.M)) == len(types)
 
-    copy = (out / "docs/lexicons.md").read_text()
+    copy = (out / "docs/lexicons.md").read_text(encoding="utf-8")
     shown = [json.loads(block) for block in re.findall(r"```json\n(.*?)```", copy, re.S)]
     assert {doc["id"]: doc for doc in shown} == {
         nsid: cls.to_lexicon_json() for nsid, cls in types.items()
     }
     for page in ("docs/index.html", "api/index.html"):
-        assert 'href="/docs/lexicons/"' in (out / page).read_text(), page
-    assert f"{site.SITE}/docs/lexicons/" in (out / "sitemap.xml").read_text()
-    assert f"{site.SITE}/docs/lexicons.md" in (out / "llms.txt").read_text()
+        assert 'href="/docs/lexicons/"' in (out / page).read_text(encoding="utf-8"), page
+    assert f"{site.SITE}/docs/lexicons/" in (out / "sitemap.xml").read_text(encoding="utf-8")
+    assert f"{site.SITE}/docs/lexicons.md" in (out / "llms.txt").read_text(encoding="utf-8")
 
 
 def test_a_type_read_from_a_schema_is_not_one_fastatp_ships(
@@ -189,10 +189,10 @@ def test_a_record_type_nobody_described_stops_the_build(
 
 def test_a_docstring_is_text_and_links_to_the_names_it_mentions(built: tuple[Path, list]) -> None:
     out, _ = built
-    peer = (out / "api/peer/index.html").read_text()
+    peer = (out / "api/peer/index.html").read_text(encoding="utf-8")
     assert '<a href="/api/peerserver/"><code>PeerServer</code></a>' in peer
     assert 'id="verify"' in peer
-    assert "`did` + `signing_key`" in (out / "api/peer.md").read_text()
+    assert "`did` + `signing_key`" in (out / "api/peer.md").read_text(encoding="utf-8")
 
 
 def test_every_page_carries_the_site_header(built: tuple[Path, list]) -> None:
@@ -200,7 +200,7 @@ def test_every_page_carries_the_site_header(built: tuple[Path, list]) -> None:
     out, _ = built
     assert (out / "header.css").is_file()
     for page in out.rglob("index.html"):
-        text = page.read_text()
+        text = page.read_text(encoding="utf-8")
         if 'http-equiv="refresh"' in text:
             continue  # an address a page used to have: it only says where the page went
         assert '<header class="top">' in text and 'href="/header.css"' in text, page
@@ -212,7 +212,7 @@ def test_the_header_keeps_the_docs_under_one_tab(built: tuple[Path, list]) -> No
     the explainers and nothing else."""
     out, _ = built
     site = _site()
-    home = (out / "index.html").read_text()
+    home = (out / "index.html").read_text(encoding="utf-8")
     nav = home[home.index("<nav>") : home.index("</nav>")]
     tabs = re.findall(r'<a href="([^"]+)"[^>]*>([^<]+)</a>', nav)
     under = nav[nav.index('<span class="under">') : nav.index("</span></span>")]
@@ -225,32 +225,34 @@ def test_the_header_keeps_the_docs_under_one_tab(built: tuple[Path, list]) -> No
 
     # a page under Docs marks the tab, and itself in the menu
     for _, to in site.DOCS:
-        text = (out / to.strip("/") / "index.html").read_text()
+        text = (out / to.strip("/") / "index.html").read_text(encoding="utf-8")
         assert '<a href="/docs/" aria-current=page>Docs</a>' in text, to
         assert f'<a href="{to}" aria-current=page>' in text, to
     for to in (*site.DOCS_MORE, "/docs/hosted-peers/"):
-        text = (out / to.strip("/") / "index.html").read_text()
+        text = (out / to.strip("/") / "index.html").read_text(encoding="utf-8")
         assert '<a href="/docs/" aria-current=page>Docs</a>' in text, to
-    deep = (out / "decisions/0005-rust-core-two-front-ends/index.html").read_text()
+    deep = (out / "decisions/0005-rust-core-two-front-ends/index.html").read_text(encoding="utf-8")
     assert '<a href="/docs/" aria-current=page>Docs</a>' in deep
     assert '<a href="/tutorials/" aria-current=page>' not in deep
 
     # the page the tab goes to lists every doc: the menu's pages, each
     # note in docs/, and the pages for contributors
-    docs = (out / "docs/index.html").read_text()
+    docs = (out / "docs/index.html").read_text(encoding="utf-8")
     listed = [to for _, to in site.DOCS] + list(site.DOCS_MORE)
     for to in listed:
         assert f'href="{to}"' in docs[docs.index("<article") :], to
     root = Path(__file__).resolve().parent.parent
-    resources = (out / "resources/index.html").read_text()
+    resources = (out / "resources/index.html").read_text(encoding="utf-8")
     for note in (root / "docs").glob("*.md"):
         name = site.slug(note.stem)
         assert f'href="/docs/{name}/"' in docs, note.name
         # a note is a doc, not a resource, and the address it had still answers
         assert f'href="/resources/{name}/"' not in resources, note.name
-        old = (out / "resources" / name / "index.html").read_text()
+        old = (out / "resources" / name / "index.html").read_text(encoding="utf-8")
         assert f'content="0; url=/docs/{name}/"' in old, note.name
-        assert f"https://fastatp.com/docs/{name}.md" in (out / f"resources/{name}.md").read_text()
+        assert f"https://fastatp.com/docs/{name}.md" in (out / f"resources/{name}.md").read_text(
+            encoding="utf-8"
+        )
     assert 'href="/resources/merkle-trees/"' in resources
 
 
@@ -260,7 +262,7 @@ def test_every_example_is_listed(built: tuple[Path, list]) -> None:
     out, _ = built
     site = _site()
     assert ("Examples", "/examples/") in site.DOCS
-    text = (out / "examples/index.html").read_text()
+    text = (out / "examples/index.html").read_text(encoding="utf-8")
     listed = text[text.index("<article") :]
     examples = Path(__file__).resolve().parent.parent / "examples"
     for script in examples.glob("*.py"):
@@ -275,21 +277,21 @@ def test_every_example_is_listed(built: tuple[Path, list]) -> None:
 def test_the_built_site_can_be_searched(built: tuple[Path, list]) -> None:
     """Pagefind indexed the pages, and the search page loads what it wrote."""
     out, pages = built
-    entry = json.loads((out / "pagefind/pagefind-entry.json").read_text())
+    entry = json.loads((out / "pagefind/pagefind-entry.json").read_text(encoding="utf-8"))
     indexed = sum(language["page_count"] for language in entry["languages"].values())
     assert indexed >= len(pages)  # every document; the 404 and the search page are left out
-    search = (out / "search/index.html").read_text()
+    search = (out / "search/index.html").read_text(encoding="utf-8")
     for needed in ("pagefind/pagefind-ui.js", "pagefind/pagefind-ui.css"):
         assert (out / needed).is_file() and f'"/{needed}"' in search
     assert "data-pagefind-body" not in search
-    assert "data-pagefind-body" not in (out / "404.html").read_text()
-    assert '<a href="/search/">Search</a>' in (out / "index.html").read_text()
+    assert "data-pagefind-body" not in (out / "404.html").read_text(encoding="utf-8")
+    assert '<a href="/search/">Search</a>' in (out / "index.html").read_text(encoding="utf-8")
 
 
 def test_the_decisions_page_lists_every_record(built: tuple[Path, list]) -> None:
     out, _ = built
     site = _site()
-    front = (out / "decisions/index.html").read_text()
+    front = (out / "decisions/index.html").read_text(encoding="utf-8")
     records = sorted((site.ROOT / "docs/decisions").glob("[0-9]*.md"))
     assert records
     for record in records:
@@ -300,21 +302,21 @@ def test_a_model_is_told_what_to_read_first(built: tuple[Path, list]) -> None:
     """llms.txt leads with where the project stands, then the guides in the order they build."""
     out, _ = built
     site = _site()
-    llms = (out / "llms.txt").read_text()
+    llms = (out / "llms.txt").read_text(encoding="utf-8")
     assert site.NOT_FASTAPI in llms
     order = ["## Start here", "/status.md", "/readme.md", "## Tutorials", "/tutorials/agents.md"]
     order += [f"/tutorials/{site.slug(g.name)}.md" for g in site.guides() if g.name]
     order += ["## API reference", "## Docs", "## Resources", "## Decision records"]
     places = [llms.index(mark) for mark in order]
     assert places == sorted(places), order
-    full = (out / "llms-full.txt").read_text()
+    full = (out / "llms-full.txt").read_text(encoding="utf-8")
     for url in ("/status/", "/readme/", "/philosophy/", "/tutorials/agents/", *site.GUIDES):
         assert f"Source: {site.SITE}{url}" in full
     # the guides the README's detail moved to are listed once, under Start here
-    llms = (out / "llms.txt").read_text()
+    llms = (out / "llms.txt").read_text(encoding="utf-8")
     for url in site.GUIDES:
         assert llms.count(f"{site.SITE}{site.twin_url(url)})") == 1, url
-    docs = (out / "docs/index.html").read_text()
+    docs = (out / "docs/index.html").read_text(encoding="utf-8")
     assert docs.index(">Guides<") < docs.index(">Design notes<")
 
 
@@ -322,7 +324,7 @@ def test_the_status_page_links_to_what_it_cites(built: tuple[Path, list]) -> Non
     """Each claim of a check names its test; the build already failed if one had moved."""
     out, _ = built
     site = _site()
-    status = (out / "status/index.html").read_text()
+    status = (out / "status/index.html").read_text(encoding="utf-8")
     cited = {
         "tests/test_goat_oracle.py": "blob",
         "tests/vectors/PROVENANCE.md": "blob",
@@ -334,21 +336,21 @@ def test_the_status_page_links_to_what_it_cites(built: tuple[Path, list]) -> Non
     for path, kind in cited.items():
         assert (site.ROOT / path).exists(), path
         assert f'href="{site.GITHUB}/{kind}/main/{path}"' in status, path
-    assert 'href="/status/"' in (out / "index.html").read_text()
+    assert 'href="/status/"' in (out / "index.html").read_text(encoding="utf-8")
 
 
 def test_a_markdown_copy_links_to_where_things_are(built: tuple[Path, list]) -> None:
     """A copy is not where its source was, so a link relative to the source would lead nowhere."""
     out, pages = built
     site = _site()
-    landing = (out / "index.md").read_text()
+    landing = (out / "index.md").read_text(encoding="utf-8")
     assert f"]({site.SITE}/readme.md)" in landing and f"]({site.SITE}/status.md)" in landing
-    assert f"]({site.SITE}/api/peerserver.md)" in (out / "api/peer.md").read_text()
-    assert (
-        f"]({site.GITHUB}/blob/main/tests/test_goat_oracle.py)" in (out / "status.md").read_text()
+    assert f"]({site.SITE}/api/peerserver.md)" in (out / "api/peer.md").read_text(encoding="utf-8")
+    assert f"]({site.GITHUB}/blob/main/tests/test_goat_oracle.py)" in (out / "status.md").read_text(
+        encoding="utf-8"
     )
     for page in pages:
-        text = (out / site.twin_url(page.url).lstrip("/")).read_text()
+        text = (out / site.twin_url(page.url).lstrip("/")).read_text(encoding="utf-8")
         assert "](../" not in text and "](./" not in text, page.url
 
 
@@ -360,7 +362,7 @@ def test_a_shared_link_shows_a_card(built: tuple[Path, list]) -> None:
     """Slack and LinkedIn show a picture only when a page names a PNG by its full address."""
     out, pages = built
     for page in pages:
-        text = (out / page.url.strip("/") / "index.html").read_text()
+        text = (out / page.url.strip("/") / "index.html").read_text(encoding="utf-8")
         image = re.search(
             r'<meta property="og:image" content="https://fastatp\.com(/cards/[^"]+\.png)"', text
         )
@@ -376,7 +378,7 @@ def test_a_shared_link_shows_a_card(built: tuple[Path, list]) -> None:
 def test_a_shared_link_says_what_the_landing_page_says(built: tuple[Path, list]) -> None:
     """The slogan is written twice, on the page and for the card, so the two are held together."""
     site = _site()
-    text = (built[0] / "index.html").read_text()
+    text = (built[0] / "index.html").read_text(encoding="utf-8")
     assert f'<h1 class="slogan">{site.SLOGAN}</h1>' in text
     assert f'<meta property="og:title" content="FastATP: {site.SLOGAN}">' in text
     assert f'<meta property="og:description" content="{site.LEAD}">' in text
@@ -389,22 +391,24 @@ def test_an_explainer_is_a_page_with_live_parts(built: tuple[Path, list]) -> Non
     explainer = next(p for p in pages if p.url == "/resources/merkle-trees/")
     assert explainer.src == "website/explainers/merkle-trees.md"
     assert explainer.live == ["hash-chain", "roll-tree", "walk-tree"]
-    text = (out / "resources/merkle-trees/index.html").read_text()
+    text = (out / "resources/merkle-trees/index.html").read_text(encoding="utf-8")
     for name in explainer.live:  # each spot reads without JavaScript until its part mounts
         assert f'data-live="{name}"><p class="said">This part is live' in text, name
     for frame in ('rel="canonical"', "<footer>", '<header class="top">', "data-pagefind-body"):
         assert frame in text, frame
     assert (out / "resources/merkle-trees.md").is_file()  # its markdown copy, for llms.txt
-    assert "https://fastatp.com/resources/merkle-trees.md" in (out / "llms.txt").read_text()
-    resources = (out / "resources/index.html").read_text()
+    assert "https://fastatp.com/resources/merkle-trees.md" in (out / "llms.txt").read_text(
+        encoding="utf-8"
+    )
+    resources = (out / "resources/index.html").read_text(encoding="utf-8")
     assert resources.index("Explainers") < resources.index('href="/resources/merkle-trees/"')
 
 
 def test_a_quoted_theorem_is_the_proof_files_own_text() -> None:
     """The proof page shows each claim as the Lean file states it, never a retyped copy."""
     root = BUILD.parent.parent
-    page = (root / "website/explainers/no-labels.md").read_text()
-    proof = (root / "docs/proofs/NoLabels.lean").read_text()
+    page = (root / "website/explainers/no-labels.md").read_text(encoding="utf-8")
+    proof = (root / "docs/proofs/NoLabels.lean").read_text(encoding="utf-8")
     quoted = re.findall(r"^```lean\n(.*?)^```$", page, re.S | re.M)
     assert len(quoted) > 10
     for block in quoted:
@@ -429,7 +433,7 @@ def test_a_live_part_is_known_however_its_key_is_written() -> None:
       walkTree: WalkTree,
     };"""
     assert site.live_names(source) == {"hash-chain", "roll-tree", "walkTree"}
-    real = site.live_names(site.LIVE_PARTS.read_text())
+    real = site.live_names(site.LIVE_PARTS.read_text(encoding="utf-8"))
     assert real == {"hash-chain", "roll-tree", "walk-tree"}
 
 
@@ -441,15 +445,15 @@ def test_every_handler_can_be_found(built: tuple[Path, list]) -> None:
     from fastatp.server.browser_gate import BrowserGate
 
     out, _ = built
-    index = (out / "api/index.html").read_text()
-    llms = (out / "llms.txt").read_text()
+    index = (out / "api/index.html").read_text(encoding="utf-8")
+    llms = (out / "llms.txt").read_text(encoding="utf-8")
     owners = (fastatp.PeerApp, fastatp.PeerServer, BrowserGate)
     handlers = [
         (owner.__name__, name) for owner in owners for name in vars(owner) if name.startswith("on_")
     ]
     assert ("PeerApp", "on_refusal") in handlers and ("PeerServer", "on_refused_read") in handlers
     for owner, name in handlers:
-        page = (out / f"api/{owner.lower()}/index.html").read_text()
+        page = (out / f"api/{owner.lower()}/index.html").read_text(encoding="utf-8")
         assert f'id="{name}"' in page, (owner, name)
         assert f'href="/api/{owner.lower()}/#{name}"' in index, (owner, name)
         assert f"/api/{owner.lower()}.md#{name}" in llms, (owner, name)
@@ -457,13 +461,13 @@ def test_every_handler_can_be_found(built: tuple[Path, list]) -> None:
 
     # what a handler is given: a page each, with every field described
     for given in (hooks.Refusal, hooks.DeprecatedKey, hooks.FollowEnded, hooks.RefusedRead):
-        page = (out / f"api/{given.__name__.lower()}.md").read_text()
+        page = (out / f"api/{given.__name__.lower()}.md").read_text(encoding="utf-8")
         assert f"from fastatp.hooks import {given.__name__}" in page
         for field in given.__dataclass_fields__:
             line = next(line for line in page.splitlines() if line.startswith(f"- `{field}:"))
             assert line.split("`: ", 1)[1].strip(), (given.__name__, field)
     # every kind of refusal and every answer is on the page that registers for them
-    peerapp = (out / "api/peerapp.md").read_text()
+    peerapp = (out / "api/peerapp.md").read_text(encoding="utf-8")
     for word in (*hooks.REFUSALS, *hooks.ANSWERS, *hooks.FOLLOW_ENDINGS):
         assert f'"{word}"' in peerapp, word
     # and a handler's docs link to what it is given, not to the module it is in
@@ -471,9 +475,9 @@ def test_every_handler_can_be_found(built: tuple[Path, list]) -> None:
         assert (
             f"[`fastatp.hooks.{given}`](https://fastatp.com/api/{given.lower()}.md)" in peerapp
         ), given
-    server = (out / "api/peerserver.md").read_text()
+    server = (out / "api/peerserver.md").read_text(encoding="utf-8")
     assert "[`fastatp.hooks.RefusedRead`](https://fastatp.com/api/refusedread.md)" in server
-    peerserver = (out / "api/peerserver.md").read_text()
+    peerserver = (out / "api/peerserver.md").read_text(encoding="utf-8")
     for word in hooks.READ_REFUSALS:
         assert f'"{word}"' in peerserver, word
 
@@ -491,18 +495,18 @@ def test_the_rust_reference_is_carried_when_cargo_has_built_it(tmp_path: Path) -
         '<body class="rustdoc mod crate"><main>the crate</main></body></html>'
     )
     moved = '<html><head><meta http-equiv="refresh" content="0;URL=index.html"></head></html>'
-    (made / "fastatp" / "index.html").write_text(page)
+    (made / "fastatp" / "index.html").write_text(page, encoding="utf-8")
     (made / "fastatp" / "app").mkdir()
     (made / "fastatp" / "app" / "struct.PeerApp.html").write_text(
-        page.replace("mod crate", "struct").replace("the crate", "a struct")
+        page.replace("mod crate", "struct").replace("the crate", "a struct"), encoding="utf-8"
     )
-    (made / "fastatp" / "old.html").write_text(moved)
+    (made / "fastatp" / "old.html").write_text(moved, encoding="utf-8")
     real = site.RUST_DOC
     try:
         site.RUST_DOC = made
         out = tmp_path / "with"
         site.build(out, require_rust_reference=True)
-        carried = (out / "api/rust/fastatp/index.html").read_text()
+        carried = (out / "api/rust/fastatp/index.html").read_text(encoding="utf-8")
         assert "<title>fastatp - Rust</title>" in carried and "<main>the crate</main>" in carried
         top = carried.index('<header class="top">')
         assert carried.index('<body class="rustdoc mod crate">') < top < carried.index("<main>")
@@ -512,19 +516,21 @@ def test_the_rust_reference_is_carried_when_cargo_has_built_it(tmp_path: Path) -
             assert f'href="{sheet}"' in carried.split("</head>")[0], sheet
             assert (out / sheet.strip("/")).is_file(), sheet
         # a page that is not an index, deeper in, gets the same
-        deeper = (out / "api/rust/fastatp/app/struct.PeerApp.html").read_text()
+        deeper = (out / "api/rust/fastatp/app/struct.PeerApp.html").read_text(encoding="utf-8")
         assert '<body class="rustdoc struct"><div class="site-top"><header class="top">' in deeper
         assert all(f'href="{sheet}"' in deeper for sheet in ("/header.css", "/rustdoc.css"))
         # a page that only redirects has no body to head
-        assert (out / "api/rust/fastatp/old.html").read_text() == moved
-        assert f'href="{site.SITE}{site.RUST_HOME}"' in (out / "api/index.html").read_text()
-        assert f"{site.SITE}{site.RUST_HOME}" in (out / "llms.txt").read_text()
+        assert (out / "api/rust/fastatp/old.html").read_text(encoding="utf-8") == moved
+        assert f'href="{site.SITE}{site.RUST_HOME}"' in (out / "api/index.html").read_text(
+            encoding="utf-8"
+        )
+        assert f"{site.SITE}{site.RUST_HOME}" in (out / "llms.txt").read_text(encoding="utf-8")
 
         site.RUST_DOC = tmp_path / "nothing"
         out = tmp_path / "without"
         site.build(out)
         assert not (out / "api/rust").exists()
-        assert site.RUST_HOME not in (out / "api/index.html").read_text()
+        assert site.RUST_HOME not in (out / "api/index.html").read_text(encoding="utf-8")
         with pytest.raises(site.BuildError, match="the Rust reference is not built"):
             site.build(tmp_path / "needed", require_rust_reference=True)
     finally:
@@ -537,7 +543,9 @@ def test_the_essay_video_is_the_picture_its_script_draws(built: tuple[Path, list
     import crud_flipped
 
     assert crud_flipped.main(["--check"]) == 0, "website/video/crud-flipped.svg is out of date"
-    essay = (out / "essays" / "local-cud-not-remote-crud" / "index.html").read_text()
+    essay = (out / "essays" / "local-cud-not-remote-crud" / "index.html").read_text(
+        encoding="utf-8"
+    )
     for name in ("crud-flipped.mp4", "crud-flipped.png"):
         assert f"/website/video/{name}" in essay
         assert (out / "website" / "video" / name).stat().st_size > 0
@@ -549,14 +557,14 @@ def test_the_essay_video_is_the_picture_its_script_draws(built: tuple[Path, list
 def test_the_readme_opens_on_the_banner_in_words_a_newcomer_has() -> None:
     """Before its first section the README says what FastATP is, with none of
     the protocol's words, and it stays a front door: the detail is in docs/."""
-    readme = (BUILD.parent.parent / "README.md").read_text()
+    readme = (BUILD.parent.parent / "README.md").read_text(encoding="utf-8")
     assert "/fastatp/main/brand/banner.png" in readme.split("<h1", 1)[0]
     assert (BUILD.parent.parent / "brand" / "banner.png").is_file()
     opening = re.sub(r"<[^>]+>|\(https?:[^)]*\)", "", readme.split("\n## ", 1)[0])
     for word in ("PDS", "DID", "MCP", "symmetric"):
         assert not re.search(rf"\b{word}\b", opening), word
     # it links the film to where it plays
-    landing = (BUILD.parent / "pages" / "index.md").read_text()
+    landing = (BUILD.parent / "pages" / "index.md").read_text(encoding="utf-8")
     assert "fastatp.com/#fastatp-in-90-seconds" in readme
     assert "\n## FastATP in 90 seconds\n" in landing
     # three pages and outside links use its anchor
@@ -571,7 +579,7 @@ def test_the_landing_page_opens_on_its_film(
     """The film plays muted, small enough to load on a phone, with a still
     for a reader who asked for less motion."""
     out, _ = built
-    home = (out / "index.html").read_text()
+    home = (out / "index.html").read_text(encoding="utf-8")
     (film,) = re.findall(r"<video.*?</video>", home, re.S)
     assert "what-is-fastatp.mp4" in film
     assert " autoplay" in film and " muted" in film
@@ -710,8 +718,8 @@ def test_the_agents_page_is_linked_from_the_front_and_the_tutorials(
 ) -> None:
     out, _ = built
     for page in ("index.html", "tutorials/index.html"):
-        assert 'href="/atproto-agents/"' in (out / page).read_text(), page
-    agents = (out / "atproto-agents/index.html").read_text()
+        assert 'href="/atproto-agents/"' in (out / page).read_text(encoding="utf-8"), page
+    agents = (out / "atproto-agents/index.html").read_text(encoding="utf-8")
     assert "<title>Build atproto agents that sign their own records" in agents
 
 

@@ -19,11 +19,13 @@ def run(tmp_path: Path, files: list[str], reports: dict[str, list[str]]) -> list
     tests = tmp_path / "repo" / "tests"
     for file in files:
         (tests / file).parent.mkdir(parents=True, exist_ok=True)
-        (tests / file).write_text("")
+        (tests / file).write_text("", encoding="utf-8")
     out = tmp_path / "junit"
     out.mkdir()
     for name, cases in reports.items():
-        (out / name).write_text(f"<testsuites><testsuite>{''.join(cases)}</testsuite></testsuites>")
+        (out / name).write_text(
+            f"<testsuites><testsuite>{''.join(cases)}</testsuite></testsuites>", encoding="utf-8"
+        )
     return checker.check(out, tests)
 
 

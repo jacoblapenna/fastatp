@@ -69,7 +69,9 @@ VAR = re.compile(r"var\(--color-([a-z-]+)(?:,(?:[^()]|\([^()]*\))*)?\)")
 
 def tokens() -> dict[str, dict[str, str]]:
     """The theme's colors, as {'dark': {name: value}, 'light': {...}}."""
-    dark_css, light_css = (THEME / "tokens.css").read_text().split(":root[data-theme='light']")
+    dark_css, light_css = (
+        (THEME / "tokens.css").read_text(encoding="utf-8").split(":root[data-theme='light']")
+    )
     pair = re.compile(r"--color-([a-z-]+):\s*([^;]+);")
     dark = dict(pair.findall(dark_css))
     return {"dark": dark, "light": {**dark, **dict(pair.findall(light_css))}}
@@ -77,7 +79,7 @@ def tokens() -> dict[str, dict[str, str]]:
 
 def shapes() -> tuple[str, list[list[float]], float]:
     """The goose's path, where the skein's birds sit, and how big they are."""
-    js = (THEME / "brand.js").read_text()
+    js = (THEME / "brand.js").read_text(encoding="utf-8")
     goose = re.search(r"export const goose =\s*'([^']+)'", js)
     skein = re.search(r"export const skein = (\[\[.*?\]\]);", js)
     scale = re.search(r"export const skeinScale = ([0-9.]+);", js)
@@ -141,7 +143,7 @@ def lockup(theme: str) -> str:
     """
     goose, skein, s = shapes()
     t = tokens()[theme]
-    word = json.loads((HERE / "wordmark.json").read_text())
+    word = json.loads((HERE / "wordmark.json").read_text(encoding="utf-8"))
     k = 40 / word["capHeight"]  # the caps stand 40 tall beside a mark 84 tall
     width = 100 + 20 + word["width"] * k
     birds = "\n".join(
@@ -229,7 +231,7 @@ def palette_table() -> str:
 
 
 def readme() -> str:
-    text = (HERE / "README.md").read_text()
+    text = (HERE / "README.md").read_text(encoding="utf-8")
     start, end = "<!-- palette:start -->\n", "<!-- palette:end -->"
     assert start in text and end in text, "brand/README.md lost its palette markers"
     head, rest = text.split(start)
@@ -248,7 +250,7 @@ def outputs() -> dict[Path, str]:
         out[HERE / f"mark-{theme}.svg"] = mark(theme)
         out[HERE / f"goose-{theme}.svg"] = one_goose(theme)
     for path in sorted((*SKETCHES.glob("*.svg"), *EXAMPLES.glob("*/*.svg"))):
-        out[path] = sketch(path.read_text())
+        out[path] = sketch(path.read_text(encoding="utf-8"))
     return out
 
 
@@ -257,7 +259,7 @@ def stale() -> list[str]:
     return [
         str(path.relative_to(ROOT))
         for path, text in outputs().items()
-        if not path.exists() or path.read_text() != text
+        if not path.exists() or path.read_text(encoding="utf-8") != text
     ]
 
 
@@ -268,9 +270,9 @@ def main(argv: list[str]) -> int:
         return 1
     if "--write" in argv:
         for path, text in outputs().items():
-            if not path.exists() or path.read_text() != text:
+            if not path.exists() or path.read_text(encoding="utf-8") != text:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text)
+                path.write_text(text, encoding="utf-8")
                 print("wrote", path.relative_to(ROOT))
         return 0
     old = stale()

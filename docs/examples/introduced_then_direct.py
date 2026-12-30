@@ -3,6 +3,7 @@ peers go on talking with nothing between them."""
 
 import asyncio
 import contextlib
+import gc
 import socket
 import tempfile
 from collections.abc import Callable
@@ -256,3 +257,4 @@ async def main(state: Path) -> None:
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         asyncio.run(main(Path(folder)))
+        gc.collect()  # close what the run left open: Windows deletes no open database

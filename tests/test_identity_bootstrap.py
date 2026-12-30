@@ -5,6 +5,8 @@ durable state_dir REQUIRED or fail loudly; rotation key external by default;
 restart preserves identity (same DID, keys, chain, repo); key loss is a visible
 rebirth, never a quiet substitution."""
 
+import os
+
 import pytest
 
 from fastatp import crypto
@@ -121,7 +123,7 @@ async def test_supplied_next_rotation_keys_keep_secret_off_box(tmp_path):
     # only the hash reaches the chain: the public key stays unseen until it signs
     assert ident.chain.head.rotation_keys == []
     assert ident.chain.head.next_rotation_key_hashes == [rotation_key_hash(cold.public_key())]
-    assert cold_did not in (tmp_path / "id" / "chain.json").read_text()
+    assert cold_did not in (tmp_path / "id" / "chain.json").read_text(encoding="utf-8")
     assert not (tmp_path / "id" / "rotation.key").exists()
 
 
@@ -308,6 +310,7 @@ async def test_repo_head_always_names_a_present_block(tmp_path):
     assert ident.store.get(await _head_cid(sdir)) is not None  # after a rotation recommit
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows files have no such modes")
 async def test_persisted_keys_are_not_world_readable(tmp_path):
     import stat
 
@@ -336,12 +339,12 @@ async def test_tampered_persisted_chain_fails_closed_on_load(tmp_path):
     sdir = tmp_path / "id"
     await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
     # a tamperer edits the persisted chain (swaps in their next key) but keeps the slug
-    data = json.loads((sdir / "chain.json").read_text())
+    data = json.loads((sdir / "chain.json").read_text(encoding="utf-8"))
     attacker = _next_cold_key()
     data["chain"][0]["document"]["nextRotationKeyHashes"] = [
         rotation_key_hash(attacker.public_key())
     ]
-    (sdir / "chain.json").write_text(json.dumps(data))
+    (sdir / "chain.json").write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(DIDDocumentInvalid, match="genesis hash"):
         await Identity.bootstrap(domain=DOMAIN, state_dir=sdir)
 

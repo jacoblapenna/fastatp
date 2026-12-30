@@ -59,7 +59,7 @@ def _run(cross_bin: Path, *args: str) -> subprocess.CompletedProcess:
 def rust_genesis(cross_bin, tmp_path) -> dict:
     result = _run(cross_bin, "make-genesis", str(tmp_path), DOMAIN)
     assert result.returncode == 0, result.stderr
-    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
     manifest["dir"] = tmp_path
     return manifest
 
@@ -68,7 +68,9 @@ def rust_genesis(cross_bin, tmp_path) -> dict:
 
 
 def test_rust_genesis_verifies_under_python(rust_genesis):
-    chain = ContinuityChain.from_json(json.loads((rust_genesis["dir"] / "chain.json").read_text()))
+    chain = ContinuityChain.from_json(
+        json.loads((rust_genesis["dir"] / "chain.json").read_text(encoding="utf-8"))
+    )
     chain.verify()  # slug re-derivation = the byte-exactness oracle
     assert chain.slug == rust_genesis["slug"]
     assert chain.twin_did == rust_genesis["twin_did"]
@@ -76,7 +78,9 @@ def test_rust_genesis_verifies_under_python(rust_genesis):
 
 
 def test_rust_rotated_chain_verifies_under_python(rust_genesis):
-    chain = ContinuityChain.from_json(json.loads((rust_genesis["dir"] / "chain2.json").read_text()))
+    chain = ContinuityChain.from_json(
+        json.loads((rust_genesis["dir"] / "chain2.json").read_text(encoding="utf-8"))
+    )
     chain.verify()
     assert len(chain.pages) == 2
     # the post-quantum rotation key Rust revealed is the one its genesis hashed
@@ -109,7 +113,7 @@ async def test_rust_chain_passes_the_shelf_intake(rust_genesis):
     )
     transport = httpx.ASGITransport(app=server.app)
     async with httpx.AsyncClient(transport=transport, base_url=f"http://{DOMAIN}") as client:
-        payload = json.loads((rust_genesis["dir"] / "chain.json").read_text())
+        payload = json.loads((rust_genesis["dir"] / "chain.json").read_text(encoding="utf-8"))
         response = await client.post(SHELF_INTAKE_PATH, json=payload)
         assert response.status_code == 201, response.text
         assert response.json()["twin"] == rust_genesis["twin_did"]
@@ -119,7 +123,7 @@ async def test_rust_chain_passes_the_shelf_intake(rust_genesis):
         assert served.json()["id"] == rust_genesis["twin_did"]
 
         # rotation arrives as a LONGER chain — also minted by Rust
-        rotated = json.loads((rust_genesis["dir"] / "chain2.json").read_text())
+        rotated = json.loads((rust_genesis["dir"] / "chain2.json").read_text(encoding="utf-8"))
         assert (await client.post(SHELF_INTAKE_PATH, json=rotated)).status_code == 201
 
 
@@ -156,7 +160,7 @@ def _python_chain(pages: int = 1) -> ContinuityChain:
 def test_python_chain_verifies_under_rust(cross_bin, tmp_path, pages):
     chain = _python_chain(pages)
     path = tmp_path / "py-chain.json"
-    path.write_text(json.dumps(chain.to_json()))
+    path.write_text(json.dumps(chain.to_json()), encoding="utf-8")
 
     result = _run(cross_bin, "verify-chain", str(path))
     assert result.returncode == 0, result.stderr
@@ -170,7 +174,7 @@ def _refused_by_both(cross_bin, tmp_path, payload: dict, match: str) -> None:
     with pytest.raises(DIDDocumentInvalid, match=match):
         ContinuityChain.from_json(payload).verify()
     path = tmp_path / "tampered.json"
-    path.write_text(json.dumps(payload))
+    path.write_text(json.dumps(payload), encoding="utf-8")
     result = _run(cross_bin, "verify-chain", str(path))
     assert result.returncode != 0
     assert "refused" in result.stderr

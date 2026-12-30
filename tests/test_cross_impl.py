@@ -58,7 +58,7 @@ def _rust_artifacts(cross_bin: Path, out_dir: Path, curve: str = "k256") -> dict
     record = json.dumps({"$type": CrossNote.nsid, "text": "from rust", "n": 7})
     result = _run(cross_bin, "make-proof", str(out_dir), curve, CrossNote.nsid, "note-1", record)
     assert result.returncode == 0, result.stderr
-    return json.loads((out_dir / "manifest.json").read_text())
+    return json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
 
 
 # --- direction 1: Rust bytes verified by Python ---------------------------------
@@ -196,7 +196,7 @@ async def _web_proof(tmp_path, *, rotation: bool = False) -> tuple[Path, Path, s
     else:
         doc = build_did_document(did, key.public_key()).to_json_dict()
     doc_path = tmp_path / "did.json"
-    doc_path.write_text(json.dumps(doc))
+    doc_path.write_text(json.dumps(doc), encoding="utf-8")
     return proof_path, doc_path, did
 
 
@@ -239,7 +239,7 @@ async def test_rust_refuses_a_tampered_proof_a_wrong_signer_and_a_rotation_key(c
 
     from fastatp.did.document import DIDDocument
 
-    doc = DIDDocument.from_json_dict(json.loads(doc_path.read_text()))
+    doc = DIDDocument.from_json_dict(json.loads(doc_path.read_text(encoding="utf-8")))
 
     async def resolver(_did: str) -> DIDDocument:
         return doc
@@ -264,7 +264,9 @@ async def test_rust_reads_a_python_post_quantum_proof_only_when_it_accepts_the_a
     proof_path = tmp_path / "pq-proof.car"
     proof_path.write_bytes(repo.prove(CrossNote.nsid, "note-1"))
     doc_path = tmp_path / "did.json"
-    doc_path.write_text(json.dumps(build_did_document(did, key.public_key()).to_json_dict()))
+    doc_path.write_text(
+        json.dumps(build_did_document(did, key.public_key()).to_json_dict()), encoding="utf-8"
+    )
     args = (cross_bin, "verify-resolved", str(proof_path), str(doc_path), did)
 
     # a default Rust peer refuses, and says why

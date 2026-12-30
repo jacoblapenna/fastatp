@@ -182,14 +182,16 @@ def test_overlay_address_survives_uri_service_and_peer_info():
 def test_check_overlay_support_names_the_sysctl(tmp_path):
     knob = tmp_path / "sys" / "net" / "ipv6" / "conf" / "wg0" / "disable_ipv6"
     knob.parent.mkdir(parents=True)
-    knob.write_text("1\n")
+    knob.write_text("1\n", encoding="utf-8")
     with pytest.raises(EnforcementError, match=r"net\.ipv6\.conf\.wg0\.disable_ipv6=0"):
         check_overlay_support("wg0", proc_root=str(tmp_path))
-    knob.write_text("0\n")
+    knob.write_text("0\n", encoding="utf-8")
     check_overlay_support("wg0", proc_root=str(tmp_path))  # enabled: silent
     check_overlay_support("wg1", proc_root=str(tmp_path))  # not visible: silent
     (tmp_path / "sys" / "net" / "ipv6" / "conf" / "all").mkdir()
-    (tmp_path / "sys" / "net" / "ipv6" / "conf" / "all" / "disable_ipv6").write_text("1")
+    (tmp_path / "sys" / "net" / "ipv6" / "conf" / "all" / "disable_ipv6").write_text(
+        "1", encoding="utf-8"
+    )
     with pytest.raises(EnforcementError, match=r"net\.ipv6\.conf\.all\.disable_ipv6=0"):
         check_overlay_support("wg1", proc_root=str(tmp_path))
 

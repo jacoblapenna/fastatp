@@ -14,6 +14,8 @@ from typing import Annotated, Any, ClassVar, TypeVar, Union, get_args, get_origi
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_serializer, model_validator
 
+from fastatp._stack import levels, with_room
+from fastatp.datamodel import MAX_DEPTH
 from fastatp.exceptions import LexiconValidationError, UnknownLexicon
 from fastatp.lex.types import WIRE, validate_datetime, validate_nsid
 
@@ -92,7 +94,10 @@ class Lexicon(BaseModel):
 
     def to_json_dict(self) -> dict[str, Any]:
         """JSON-mode dict including ``$type``; omitted optionals are dropped."""
-        return self.model_dump(mode="json", by_alias=True, exclude_none=True)
+        return with_room(
+            levels(self),
+            lambda: self.model_dump(mode="json", by_alias=True, exclude_none=True),
+        )
 
     def to_json(self) -> str:
         return json.dumps(self.to_json_dict(), separators=(",", ":"), ensure_ascii=False)
@@ -112,10 +117,17 @@ class Lexicon(BaseModel):
         validator and the Rust core do, so a Python peer takes no record the
         document it exports refuses.
         """
+        depth = levels(data)
+        if depth > MAX_DEPTH:
+            raise LexiconValidationError(f"{cls.nsid}: data is nested too deeply")
+
+        def read() -> L:
+            dated = _wire_datetimes(cls, data, "")
+            _refuse_nulls(cls, dated, "")
+            return cls.model_validate(dated, strict=True, context={WIRE: True})
+
         try:
-            data = _wire_datetimes(cls, data, "")
-            _refuse_nulls(cls, data, "")
-            return cls.model_validate(data, strict=True, context={WIRE: True})
+            return with_room(depth, read)
         except LexiconValidationError:
             raise
         except Exception as e:

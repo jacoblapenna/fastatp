@@ -95,7 +95,7 @@ def check(reports_dir: Path, tests_dir: Path) -> list[str]:
             )
     for module, path in files.items():
         if module not in seen_modules:
-            problems.append(f"test file never ran in any job: {path.relative_to(root)}")
+            problems.append(f"test file never ran in any job: {path.relative_to(root).as_posix()}")
     return problems
 
 

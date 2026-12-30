@@ -220,18 +220,18 @@ async def chrome(*flags: str):
         try:
             port_file = Path(profile) / "DevToolsActivePort"
             for _ in range(600):  # up to a minute: a first start on a cold machine is slow
-                if port_file.exists() and port_file.read_text().strip():
+                if port_file.exists() and port_file.read_text(encoding="utf-8").strip():
                     break
                 if browser.poll() is not None:
                     break
                 await asyncio.sleep(0.1)
-            if not (port_file.exists() and port_file.read_text().strip()):
+            if not (port_file.exists() and port_file.read_text(encoding="utf-8").strip()):
                 ended = browser.poll()
                 why = f"exited with {ended}" if ended is not None else "wrote no debugging port"
                 log.seek(0)
                 said = log.read().decode(errors="replace")[-2000:] or "(nothing)"
                 raise NoChrome(f"{found} did not start ({why}). It said:\n{said}")
-            port = port_file.read_text().split()[0]
+            port = port_file.read_text(encoding="utf-8").split()[0]
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=10) as response:
                 tab = next(t for t in json.load(response) if t["type"] == "page")
             async with websockets.connect(tab["webSocketDebuggerUrl"], max_size=None) as socket:
