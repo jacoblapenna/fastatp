@@ -1480,21 +1480,17 @@ class PeerServer:
 
     async def _unsigned_get_record(self, request: Request) -> Response:
         """com.atproto.repo.getRecord: one record, as JSON nobody signed."""
-        ask = request.query_params
-        if missing := _core.serve_require([(n, n in ask) for n in ("repo", "collection", "rkey")]):
-            return _refused(missing)
-        host = self._unsigned_host(ask["repo"])
+        names = ("repo", "collection", "rkey", "cid")
+        ask = _core.unsigned_record_asked(*(request.query_params.get(name) for name in names))
+        if isinstance(ask[0], int):
+            return _refused(ask)
+        collection, rkey, version = ask
+        host = self._unsigned_host(request.query_params["repo"])
         if isinstance(host, tuple):
             return _refused(host)
-        collection, rkey = ask["collection"], ask["rkey"]
         cid = host.repo._entries.get(f"{collection}/{rkey}")
-        if "cid" in ask:
-            try:
-                version = CID.decode(ask["cid"])
-            except ValueError:
-                return _refused(_core.serve_refusal("bad-cid"))
-            # only the version the repo holds now can be given
-            cid = cid if cid == version else None
+        if version is not None and version != cid:
+            cid = None  # only the version the repo holds now can be given
         record = host.repo.get_record(collection, rkey) if cid is not None else None
         if cid is None or record is None:
             return _refused(_unsigned_refusal("record-not-found", collection, rkey))

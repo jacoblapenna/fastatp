@@ -657,6 +657,8 @@ impl Repo {
                 held.push(collection.to_owned());
             }
         }
+        // paths sort by the `/` after a name too, so `a.b.c.d/` is before `a.b.c/`
+        held.sort_unstable();
         held
     }
 

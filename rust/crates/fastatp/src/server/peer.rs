@@ -1415,7 +1415,8 @@ impl PeerServer {
     /// ([`PeerServerBuilder::unsigned_reads`]).
     async fn unsigned(&self, route: UnsignedRoute, request: &Request) -> Result<Response, Answer> {
         let asked = request.param("repo");
-        // what the question lacks is said before whose repo it is about
+        // what is wrong with the question is said before whose repo it is about
+        let mut wanted = None;
         let listed = match route {
             UnsignedRoute::ListRecords => Some(unsigned::list_asked(
                 asked,
@@ -1425,18 +1426,19 @@ impl PeerServer {
                 request.param("reverse"),
             )?),
             UnsignedRoute::GetRecord => {
-                serve::require(&[
-                    ("repo", asked.is_some()),
-                    ("collection", request.param("collection").is_some()),
-                    ("rkey", request.param("rkey").is_some()),
-                ])?;
+                wanted = Some(unsigned::record_asked(
+                    asked,
+                    request.param("collection"),
+                    request.param("rkey"),
+                    request.param("cid"),
+                )?);
                 None
             }
             UnsignedRoute::DescribeRepo => None,
         };
         let documents = self.inner.identity.as_ref();
         let root = match documents {
-            Some(documents) => documents.root_document().await,
+            Some(documents) => documents.root_document().await.map_err(RepoError::from)?,
             None => None,
         };
         let did = unsigned::repo_did(asked, root.as_ref())?;
@@ -1449,7 +1451,7 @@ impl PeerServer {
             .ok_or_else(|| Refusal::RepoNotFound(asked.map(str::to_owned)))?;
         if route == UnsignedRoute::DescribeRepo {
             let document = match documents {
-                Some(documents) => documents.document_of(&did).await,
+                Some(documents) => documents.document_of(&did).await.map_err(RepoError::from)?,
                 None => None,
             };
             let collections = host.repo.read().await.collections();
@@ -1474,19 +1476,16 @@ impl PeerServer {
             }
             return Ok(json_answer(&unsigned::list_records_body(records, next)));
         }
-        let collection = request.param("collection").unwrap_or_default();
-        let rkey = request.param("rkey").unwrap_or_default();
+        let (collection, rkey, version) = wanted.unwrap_or_default();
         let missing = || Refusal::RecordNotFound {
             collection: collection.to_owned(),
             rkey: rkey.to_owned(),
         };
-        let cid = repo.record_cid(collection, rkey).ok_or_else(missing)?;
-        if let Some(version) = request.param("cid") {
-            // only the version the repo holds now can be given
-            if Cid::parse(version).map_err(|_| Refusal::BadCid)? != *cid {
-                return Err(missing().into());
-            }
-        }
+        // only the version the repo holds now can be given
+        let cid = repo
+            .record_cid(collection, rkey)
+            .filter(|held| version.as_ref().is_none_or(|version| version == *held))
+            .ok_or_else(missing)?;
         let record = repo.get_record(collection, rkey)?.ok_or_else(missing)?;
         let body = unsigned::record_body(&did, collection, rkey, &cid.to_string(), record);
         Ok(json_answer(&body))

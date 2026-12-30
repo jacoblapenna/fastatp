@@ -118,6 +118,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(serve::serve_constants, module)?)?;
     module.add_function(wrap_pyfunction!(unsigned::unsigned_constants, module)?)?;
     module.add_function(wrap_pyfunction!(unsigned::unsigned_repo_did, module)?)?;
+    module.add_function(wrap_pyfunction!(unsigned::unsigned_record_asked, module)?)?;
     module.add_function(wrap_pyfunction!(unsigned::unsigned_list_asked, module)?)?;
     module.add_function(wrap_pyfunction!(unsigned::unsigned_page, module)?)?;
     module.add_function(wrap_pyfunction!(unsigned::unsigned_record_body, module)?)?;

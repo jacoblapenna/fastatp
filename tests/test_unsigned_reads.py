@@ -50,6 +50,7 @@ async def test_a_public_peer_told_to_answers_them(tmp_path):
     server = identity.create_server(identity_documents=documents, unsigned_reads=True)
     await server.apply_writes(_notes("a", "b", "c"))
     await server.put_record("com.example.unsigned.zoo", "one", {"n": 1})
+    await server.put_record(f"{NOTE}.sub", "one", {"n": 1})  # its path sorts before NOTE's
     did = identity.did
     held = dict(server.repo.list_records(NOTE))
 
@@ -69,7 +70,7 @@ async def test_a_public_peer_told_to_answers_them(tmp_path):
                 "collections": server.repo.collections(),
                 "handleIsCorrect": True,
             }
-        assert body["collections"] == [NOTE, "com.example.unsigned.zoo"]
+        assert body["collections"] == [NOTE, f"{NOTE}.sub", "com.example.unsigned.zoo"]
 
         def one(rkey):
             value = {"$type": NOTE, "text": rkey}
@@ -110,6 +111,13 @@ async def test_a_public_peer_told_to_answers_them(tmp_path):
         )
         assert await ask(UNSIGNED_GET_RECORD_PATH, **of, rkey="a", cid="x") == bad(
             "cid is not a valid CID"
+        )
+        # said of the question, whether or not there is such a record
+        assert await ask(UNSIGNED_GET_RECORD_PATH, **of, rkey="z", cid="x") == bad(
+            "cid is not a valid CID"
+        )
+        assert await ask(UNSIGNED_GET_RECORD_PATH, **of, rkey="a b") == bad(
+            f"'{NOTE}/a b' is not a record path a repo could hold"
         )
         assert await ask(UNSIGNED_LIST_RECORDS_PATH, **of, limit="x") == bad(
             "limit must be an integer"

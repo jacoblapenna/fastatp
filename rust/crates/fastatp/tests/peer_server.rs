@@ -1494,6 +1494,8 @@ fn the_unsigned_reads_are_answered_only_when_turned_on() {
         for rkey in ["a", "b", "c"] {
             primary.put_record(NOTE, rkey, note(rkey)).await.unwrap();
         }
+        let sub = format!("{NOTE}.sub");
+        primary.put_record(&sub, "one", note("one")).await.unwrap();
         let held = primary.repo().await.list_records(NOTE);
         let cid = |rkey: &str| {
             let (_, cid) = held.iter().find(|(held, _)| held == rkey).unwrap();
@@ -1532,7 +1534,10 @@ fn the_unsigned_reads_are_answered_only_when_turned_on() {
         assert_eq!(body["handle"], "handle.invalid");
         assert_eq!(body["handleIsCorrect"], false);
         let collections = primary.repo().await.collections();
-        assert!(collections.iter().any(|held| held == NOTE));
+        // in order of their names, though this one's paths sort first
+        let sub = format!("{NOTE}.sub");
+        assert!(collections.contains(&NOTE.to_owned()) && collections.contains(&sub));
+        assert!(collections.is_sorted());
         assert_eq!(body["collections"], serde_json::json!(collections));
 
         let list = |more: &[(&'static str, &str)]| ask(UNSIGNED_LIST_RECORDS_PATH, of(more));
@@ -1563,6 +1568,10 @@ fn the_unsigned_reads_are_answered_only_when_turned_on() {
             get(&[("rkey", "a"), ("cid", &cid("a"))]).await,
             (200, one("a"))
         );
+        for (rkey, version) in [("a b", cid("a")), ("z", "x".to_owned())] {
+            let (status, no) = get(&[("rkey", rkey), ("cid", &version)]).await;
+            assert_eq!((status, &no["error"]), (400, &"InvalidRequest".into()));
+        }
         for (rkey, version) in [("a", cid("b")), ("z", cid("a"))] {
             let (status, no) = get(&[("rkey", rkey), ("cid", &version)]).await;
             assert_eq!((status, &no["error"]), (400, &"RecordNotFound".into()));

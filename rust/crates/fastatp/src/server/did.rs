@@ -354,21 +354,21 @@ impl DidServer {
     }
 
     /// The document this server holds of `did`, wherever it serves it.
-    pub(super) async fn document_of(&self, did: &str) -> Option<Value> {
+    pub(super) async fn document_of(&self, did: &str) -> Result<Option<Value>, StorageError> {
         // a did:web of a path is served under that path's last segment
         for slug in ["", did.rsplit(':').next().unwrap_or_default()] {
-            let held = self.source.document(slug).await.ok().flatten();
+            let held = self.source.document(slug).await?;
             let own = |document: &Value| document.get("id").and_then(Value::as_str) == Some(did);
             if let Some(document) = held.filter(own) {
-                return Some(document);
+                return Ok(Some(document));
             }
         }
-        None
+        Ok(None)
     }
 
     /// The document at the root: this domain's own.
-    pub(super) async fn root_document(&self) -> Option<Value> {
-        self.source.document("").await.ok().flatten()
+    pub(super) async fn root_document(&self) -> Result<Option<Value>, StorageError> {
+        self.source.document("").await
     }
 
     async fn document(&self, slug: &str) -> Response {

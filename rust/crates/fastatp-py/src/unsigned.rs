@@ -7,6 +7,7 @@ use fastatp_core::unsigned::{self, Listed};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict};
 
+use crate::cid::PyCid;
 use crate::convert::{to_python, to_value};
 
 /// A refusal as the answer it becomes: status, error name, message.
@@ -37,6 +38,28 @@ pub fn unsigned_repo_did<'py>(
     let document = document.map(|held| to_value(held, 0)).transpose()?;
     match unsigned::repo_did(repo, document.as_ref()) {
         Ok(did) => Ok(did.into_pyobject(py)?.into_any()),
+        Err(refused) => Ok(refusal(refused).into_pyobject(py)?.into_any()),
+    }
+}
+
+/// What a caller asks `getRecord` for, as `(collection, rkey, cid)`, or the
+/// refusal (a tuple whose first item is an int).
+#[pyfunction]
+#[pyo3(signature = (repo, collection, rkey, cid))]
+pub fn unsigned_record_asked<'py>(
+    py: Python<'py>,
+    repo: Option<&str>,
+    collection: Option<&str>,
+    rkey: Option<&str>,
+    cid: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match unsigned::record_asked(repo, collection, rkey, cid) {
+        Ok((collection, rkey, version)) => {
+            let version = version
+                .map(|inner| Bound::new(py, PyCid { inner }))
+                .transpose()?;
+            Ok((collection, rkey, version).into_pyobject(py)?.into_any())
+        }
         Err(refused) => Ok(refusal(refused).into_pyobject(py)?.into_any()),
     }
 }

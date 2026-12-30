@@ -25,8 +25,8 @@ A peer server can answer the three reads, and does not unless told to.
   `PeerServerBuilder::unsigned_reads(true)` in Rust. The operator who turns
   it on has read the word.
 - **Nothing in FastATP reads them.** Peers follow, and ask for proofs
-  (`com.atproto.sync.getRecord`, and `getNewestRecords`, ADR 0019). The docs
-  of the setting send whoever relies on a record there.
+  (`com.atproto.sync.getRecord`, and `com.fastatp.sync.getNewestRecords` of
+  ADR 0019). The docs of the setting send whoever relies on a record there.
 - **Reads only.** No route that writes, no session, no token.
 - **Public repos only.** A private repo is answered exactly as one that was
   never here, whoever asks. The doorman is not asked, so a reader it would

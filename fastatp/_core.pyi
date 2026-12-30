@@ -463,6 +463,12 @@ def unsigned_repo_did(
     """The DID a caller names as ``repo``, itself or by the handle
     ``document`` claims, or the refusal."""
 
+def unsigned_record_asked(
+    repo: str | None, collection: str | None, rkey: str | None, cid: str | None
+) -> tuple[str, str, CID | None] | tuple[int, str, str]:
+    """What a caller asks ``getRecord`` for, as ``(collection, rkey, cid)``,
+    or the refusal."""
+
 def unsigned_list_asked(
     repo: str | None,
     collection: str | None,

@@ -125,8 +125,10 @@ The first shows your DID and the second is some JSON that names it. The third is
 
 Other people's atproto tools may say that they find nothing here. Most of them
 read through routes whose answers nobody signs, and FastATP leaves those off. To
-let such tools list and get your public records, give `build_server` one more
-argument, `unsigned_reads=True`. Bluesky and its relays do not need it.
+let such tools list and get your public records, add `.unsigned_reads(true)` where
+`bluesky_peer.rs` builds the server, after `.identity_documents(documents)`, and
+install it again. In `peer.py` it is `unsigned_reads=True`, one more argument to
+`build_server`. Bluesky and its relays do not need it.
 
 If the name is not found, something may be remembering that there was none. A home
 router can keep that "no" for up to half an hour.

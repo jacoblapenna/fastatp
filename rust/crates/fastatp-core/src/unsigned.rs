@@ -10,8 +10,10 @@
 //! What is here is what two servers must agree on: which paths these are,
 //! what each asks for, how a list is paged, and the bodies of the answers.
 
+use crate::cid::Cid;
 use crate::dagcbor::Value;
 use crate::handle;
+use crate::mst::validate_mst_key;
 use crate::resolve::did_key_document;
 use crate::serve::{integer, require, text, with_cursor, Refusal};
 use crate::syntax;
@@ -71,6 +73,30 @@ pub fn repo_did(repo: Option<&str>, document: Option<&Value>) -> Result<String, 
         .filter(claims)
         .and_then(|document| document.get("id")?.as_str().map(str::to_owned))
         .ok_or_else(|| Refusal::RepoNotFound(Some(repo.to_owned())))
+}
+
+/// Read the parameters of [`GET_RECORD_PATH`]: the collection, the record
+/// key, and the version asked for, if one was.
+pub fn record_asked<'a>(
+    repo: Option<&str>,
+    collection: Option<&'a str>,
+    rkey: Option<&'a str>,
+    cid: Option<&str>,
+) -> Result<(&'a str, &'a str, Option<Cid>), Refusal> {
+    require(&[
+        ("repo", repo.is_some()),
+        ("collection", collection.is_some()),
+        ("rkey", rkey.is_some()),
+    ])?;
+    let (collection, rkey) = (collection.unwrap_or_default(), rkey.unwrap_or_default());
+    let path = format!("{collection}/{rkey}");
+    if validate_mst_key(&path).is_err() {
+        return Err(Refusal::BadPath(path));
+    }
+    let version = cid
+        .map(|cid| Cid::parse(cid).map_err(|_| Refusal::BadCid))
+        .transpose()?;
+    Ok((collection, rkey, version))
 }
 
 /// What a caller of [`LIST_RECORDS_PATH`] asks for.
@@ -152,7 +178,8 @@ pub fn list_records_body(records: Vec<Value>, cursor: Option<String>) -> Value {
 }
 
 /// The body of a `describeRepo` answer. `document` is the repo's DID
-/// document when this server holds it; a `did:key`'s is made from its key.
+/// document when this server holds it; a `did:key`'s is made from its key,
+/// where that is a key atproto resolves (ECDSA).
 /// Otherwise the answer has a document that says nothing but whose it is,
 /// and no handle.
 ///
