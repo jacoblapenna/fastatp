@@ -131,6 +131,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - Rust: `server::OverPqTunnel`, which a layer of your own puts in a request's
   extensions when something of yours, not `Serving`, speaks the post-quantum
   tunnel in front of the router.
+- A proof can be pushed through a tunnel that lives inside the app, as a repo
+  is read through one: `push_proof` takes `connector` and `pq_tunnel` in
+  Python, and `app::Push` does in Rust. `push_proof` alone reaches the
+  operating system's network only.
 - Rust: `fastatp::tunnel`, a WireGuard tunnel inside the program, with the new
   `tunnel` feature (off by default). A private peer needs no admin rights, no
   network interface and no route, and several peers on one machine each have

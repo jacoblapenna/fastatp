@@ -62,6 +62,11 @@ class _Dialed(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         url = request.url
+        if url.scheme not in ("http", "https"):
+            raise httpx.UnsupportedProtocol(
+                f"a request is made to an http:// or https:// address, not {url.scheme}://",
+                request=request,
+            )
         secure = url.scheme == "https"
         if secure and not self._secure:
             raise httpx.UnsupportedProtocol(

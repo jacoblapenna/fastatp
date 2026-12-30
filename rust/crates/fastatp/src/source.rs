@@ -342,7 +342,7 @@ pub trait FrameSource: Send {
 #[cfg(feature = "http")]
 pub(crate) use websocket::backoff;
 #[cfg(feature = "http")]
-pub(crate) use websocket::post_in_tunnel;
+pub(crate) use websocket::{dial_with, post_dialed, Dial};
 #[cfg(feature = "http")]
 pub use websocket::{Connection, WebSocketSource};
 
@@ -391,7 +391,7 @@ mod websocket {
     impl<T> Connection for T where T: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
 
     /// Opens a connection to a host and port.
-    type Dial = Arc<
+    pub(crate) type Dial = Arc<
         dyn Fn(String, u16) -> BoxFuture<'static, std::io::Result<Box<dyn Connection>>>
             + Send
             + Sync,
@@ -403,6 +403,19 @@ mod websocket {
     async fn kernel(host: String, port: u16) -> std::io::Result<Box<dyn Connection>> {
         let stream = TcpStream::connect((host.as_str(), port)).await?;
         Ok(Box::new(stream))
+    }
+
+    /// A builder's own way to open a connection, held as the source holds it.
+    pub(crate) fn dial_with<F, Fut, S>(dial: F) -> Dial
+    where
+        F: Fn(String, u16) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::io::Result<S>> + Send + 'static,
+        S: Connection,
+    {
+        Arc::new(move |host, port| {
+            let opening = dial(host, port);
+            Box::pin(async move { Ok(Box::new(opening.await?) as Box<dyn Connection>) })
+        })
     }
 
     fn kernel_dial() -> Dial {
@@ -657,10 +670,7 @@ mod websocket {
             Fut: Future<Output = std::io::Result<S>> + Send + 'static,
             S: Connection,
         {
-            self.dial = Some(Arc::new(move |host, port| {
-                let opening = dial(host, port);
-                Box::pin(async move { Ok(Box::new(opening.await?) as Box<dyn Connection>) })
-            }));
+            self.dial = Some(dial_with(dial));
             self
         }
 
@@ -1224,6 +1234,34 @@ mod websocket {
             .unwrap_or_else(|_| Err(format!("nothing came in {}s", STEP.as_secs())))
     }
 
+    /// A connection to where `uri` points, opened with `dial`, and ready to
+    /// speak HTTP over: inside the post-quantum tunnel, or TLS for `https`.
+    async fn open(
+        dial: &Dial,
+        pq_tunnel: bool,
+        uri: &hyper::Uri,
+    ) -> Result<Box<dyn Connection>, String> {
+        let secure = uri.scheme_str() == Some("https");
+        if pq_tunnel && secure {
+            return Err(
+                "the post-quantum tunnel is TLS already: use an http:// or ws:// address"
+                    .to_owned(),
+            );
+        }
+        let (host, port) = host_port(uri).ok_or("the address names no host or port")?;
+        let connection = dial(host.clone(), port)
+            .await
+            .map_err(|error| error.to_string())?;
+        if pq_tunnel {
+            let sealed = crate::sealed::seal(connection).await;
+            return Ok(Box::new(sealed.map_err(|error| error.to_string())?));
+        }
+        if secure {
+            return Ok(Box::new(tls(connection, &host).await?));
+        }
+        Ok(connection)
+    }
+
     /// GET `url` over a connection `dial` opens, speaking TLS over it for
     /// `https`.
     async fn fetch_dialed(
@@ -1235,21 +1273,8 @@ mod websocket {
         let uri: hyper::Uri = url
             .parse()
             .map_err(|error: hyper::http::uri::InvalidUri| error.to_string())?;
-        if pq_tunnel && uri.scheme_str() == Some("https") {
-            return Err("the post-quantum tunnel is read at a ws:// address".to_owned());
-        }
-        let (host, port) = host_port(&uri).ok_or("the address names no host or port")?;
         let asking = async {
-            let mut connection = dial(host.clone(), port)
-                .await
-                .map_err(|error| error.to_string())?;
-            if pq_tunnel {
-                let sealed = crate::sealed::seal(connection).await;
-                connection = Box::new(sealed.map_err(|error| error.to_string())?);
-            }
-            if uri.scheme_str() == Some("https") {
-                connection = Box::new(tls(connection, &host).await?);
-            }
+            let connection = open(dial, pq_tunnel, &uri).await?;
             let target = uri.path_and_query().map_or("/", |path| path.as_str());
             let request = hyper::Request::get(target)
                 .body(http_body_util::Empty::<hyper::body::Bytes>::new())
@@ -1325,21 +1350,31 @@ mod websocket {
         Ok((answer, driving))
     }
 
-    /// POST `body` to `url` over the post-quantum tunnel, when `url` is an
-    /// address inside the tunnel: the status, and up to `most` bytes of the
-    /// answer. `None` for any other address, with nothing sent.
-    pub(crate) async fn post_in_tunnel(
+    /// POST `body` to `url` over a connection `dial` opens, and over the
+    /// post-quantum tunnel when `pq_tunnel` says so or, unset, when `url` is
+    /// an address inside the tunnel: the status, and up to `most` bytes of
+    /// the answer. `None`, with nothing sent, when it needs neither and is an
+    /// ordinary HTTP client's to send.
+    pub(crate) async fn post_dialed(
         url: &str,
+        dial: Option<&Dial>,
+        pq_tunnel: Option<bool>,
         content_type: &'static str,
         body: &[u8],
         most: usize,
     ) -> Option<Result<(u16, Vec<u8>), String>> {
-        let uri: hyper::Uri = url.parse().ok().filter(at_overlay_address)?;
-        let (host, port) = host_port(&uri)?;
+        let parsed = url.parse::<hyper::Uri>();
+        let sealed = pq_tunnel.unwrap_or_else(|| parsed.as_ref().is_ok_and(at_overlay_address));
+        if dial.is_none() && !sealed {
+            return None;
+        }
+        let dial = dial.cloned().unwrap_or_else(kernel_dial);
         let posting = async {
-            let connection = kernel(host, port).await.map_err(|e| e.to_string())?;
-            let sealed = crate::sealed::seal(connection).await;
-            let connection = Box::new(sealed.map_err(|e| e.to_string())?);
+            let uri = parsed.map_err(|e| e.to_string())?;
+            if !matches!(uri.scheme_str(), Some("http" | "https")) {
+                return Err("a proof is pushed to an http:// or https:// address".to_owned());
+            }
+            let connection = open(&dial, sealed, &uri).await?;
             let target = uri.path_and_query().map_or("/", |path| path.as_str());
             let request = hyper::Request::post(target)
                 .header(hyper::header::CONTENT_TYPE, content_type)
