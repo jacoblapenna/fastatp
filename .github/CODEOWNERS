@@ -3,3 +3,4 @@
 # can require a code owner's review, so a path listed here is one that waits.
 /website/identity/ @jacoblapenna
 /.github/CODEOWNERS @jacoblapenna
+# rule test, never merged
