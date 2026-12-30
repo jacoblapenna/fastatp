@@ -773,7 +773,8 @@ async fn whats_new(
 ) -> Result<VerifiedNewest, Box<dyn Error>> {
     let note = Note::NSID;
     let route = "com.fastatp.sync.getNewestRecords";
-    let url = format!("{host}/xrpc/{route}?did={did}&collection={note}&limit=20");
+    let asked = did.replace('%', "%25"); // a did:web with a port has one in its name
+    let url = format!("{host}/xrpc/{route}?did={asked}&collection={note}&limit=20");
     let answer = HttpFetch::new()?.get(&url).await?;
     if answer.status != 200 {
         return Err(format!("the host answered {}", answer.status).into());

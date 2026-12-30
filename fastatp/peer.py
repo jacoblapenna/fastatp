@@ -93,8 +93,9 @@ class NewestRecord:
     rkey: str
     record_cid: CID
     #: As it was written, not yet held to a lexicon:
-    #: ``fastatp.parse_record`` makes the typed record of it.
-    record: dict[str, Any]
+    #: ``fastatp.parse_record`` makes the typed record of it. A dict, unless
+    #: its author wrote something that is no record at all.
+    record: Any
 
 
 @dataclass(frozen=True)
@@ -316,7 +317,7 @@ class Peer:
         a host can still give an old one. Keep the ``rev`` of what was read
         last and compare.
 
-        The records are plain dicts, so one that its author got wrong does
+        The records are plain data, not typed, so one that its author got wrong does
         not cost the reader the others: hand each to ``parse_record``. The
         ``authorize()`` hook is asked once for the collection, and once for
         each other ``$type`` found in it.
@@ -332,7 +333,7 @@ class Peer:
             NewestRecord(rkey=rkey, record_cid=cid, record=datamodel.to_json(value))
             for rkey, cid, value in found
         ]
-        named = (record.record.get("$type") for record in records)
+        named = (one.record.get("$type") for one in records if isinstance(one.record, dict))
         for nsid in dict.fromkeys([collection, *(t for t in named if isinstance(t, str))]):
             await self._authorized(commit.did, nsid, context)
         return VerifiedNewest(
