@@ -540,8 +540,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - Recovering an identity whose repo is lost (`empty_repo_ok`) no longer fails
   now and then with "does not verify under the pen its chain names". It
   happened when the new repo was begun and checked within one tick of the
-  clock, which on Windows can be 16 ms. Nothing was written, and trying again
-  worked.
+  clock, which on Windows can be 16 ms. The identity's own files were left as
+  they were, with only the new empty repo beside them, and trying again worked.
 - Rust on Windows: minting or loading an identity with a post-quantum key in a
   debug build no longer overflows the main thread's stack.
 - A key that was just saved outlives a power cut. The folder that holds a
