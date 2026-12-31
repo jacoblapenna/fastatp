@@ -36,7 +36,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 - A peer server asked for a record it does not hold
   (`com.atproto.sync.getRecord`) answers 200 with the signed proof that it
   holds none there, where it answered 404 `RecordNotFound`. atproto's own
-  server does the same. A 404 was only the host's word, so a reader that
+  server does the same. A caller who may not read the repo is refused as
+  before. A 404 was only the host's word, so a reader that
   goes by proofs could not drop a record deleted on a FastATP host. Check
   the answer with `Peer.verify_absent` (Rust `proof::verify_absent`). **Code
   that took the 200 to mean the record exists has to check the proof**:

@@ -771,8 +771,8 @@ async def fetch() -> None:
     url = f"http://{host}/xrpc/com.atproto.sync.getRecord"
     response = httpx.get(url, params={"did": did, "collection": collection, "rkey": rkey})
     if response.status_code != 200:
-        # A repo this host does not serve, say. That is the host's answer, not a
-        # failed proof, so say what it said.
+        # The host refused the request. That is the host's answer, not a failed
+        # proof, so say what it said.
         sys.exit(f"{host} answered {response.status_code}: {response.text.strip()}")
     proof = response.content
     print(f"proof slice: {len(proof)} bytes (signed commit + MST path + record)")

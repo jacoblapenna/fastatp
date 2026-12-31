@@ -111,7 +111,8 @@ repo holds its present state and no history.
 A repo can prove one record, that a record is not there, or the newest
 records of a collection with none left out. Each proof is a small CAR that
 anyone can check without asking the repo's host. A peer server hands them out:
-asked for a record it does not hold, it answers with the proof of that.
+asked for a record that a repo does not hold, it answers with the proof of that,
+to anyone who may read the repo.
 
 ### Hosting and firehose
 
