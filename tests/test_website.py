@@ -34,7 +34,8 @@ def _site() -> ModuleType:
 def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list]:
     """One build for the module: it raises on any link or anchor that leads nowhere."""
     out = tmp_path_factory.mktemp("site")
-    return out, _site().build(out)
+    site = _site()
+    return out, site.build(out, released=site.site_release.Released(crates="0.0.1", pypi="0.0.2"))
 
 
 def test_every_page_is_written_with_its_markdown_twin(built: tuple[Path, list]) -> None:
@@ -638,9 +639,14 @@ def test_the_landing_page_says_whether_the_release_is_behind(built: tuple[Path, 
     # and while only one registry has it
     assert says("0.6.0", "0.5.2", "0.6.0") == "is behind"
 
-    # a build that asked nobody says nothing
+    # it is the first thing on the landing page, and on no other
     out, _ = built
-    assert 'class="release"' not in (out / "index.html").read_text(encoding="utf-8")
+    main = (out / "index.html").read_text(encoding="utf-8").partition("<article")[2]
+    line, _, rest = main.partition("</aside>")
+    assert "is behind the repo" in line and rest.lstrip().startswith("<h1")
+    repo = site.set_version.read(site.ROOT)
+    assert re.findall(r"<b>v(.*?)</b>", line) == ["0.0.1", "0.0.2", repo]
+    assert 'class="release"' not in (out / "readme" / "index.html").read_text(encoding="utf-8")
 
 
 def test_a_registry_that_does_not_answer_leaves_the_line_out() -> None:
@@ -651,11 +657,18 @@ def test_a_registry_that_does_not_answer_leaves_the_line_out() -> None:
     }
     assert release.released(answers.__getitem__) == release.Released("0.6.0", "0.6.0")
 
+    asked = []
+
     def down(url: str) -> dict:
+        asked.append(url)
         raise TimeoutError(url)
 
     assert release.released(down, wait=0) is None
+    assert len(asked) == release.TRIES
     assert release.released(lambda url: {}, wait=0) is None
+    for nothing in (None, ""):
+        answers[release.CRATES] = {"crate": {"max_stable_version": nothing}}
+        assert release.released(answers.__getitem__, wait=0) is None
 
 
 def test_the_deploy_asks_what_is_released_and_a_release_runs_it() -> None:

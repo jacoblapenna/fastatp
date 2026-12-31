@@ -47,10 +47,10 @@ def released(get: Callable[[str], dict] = fetch, wait: float = 5) -> Released | 
         if tried:
             time.sleep(wait)
         try:
-            return Released(
-                crates=str(get(CRATES)["crate"]["max_stable_version"]),
-                pypi=str(get(PYPI)["info"]["version"]),
-            )
+            found = (get(CRATES)["crate"]["max_stable_version"], get(PYPI)["info"]["version"])
+            if not all(isinstance(version, str) and version for version in found):
+                raise ValueError(f"not two versions: {found}")
+            return Released(*found)
         except (OSError, ValueError, KeyError, TypeError) as error:
             print(f"the released versions were not read: {error!r}")
     return None
