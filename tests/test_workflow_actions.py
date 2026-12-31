@@ -57,7 +57,8 @@ def test_a_release_publishes_only_after_every_other_job() -> None:
     jobs = re.split(r"^  (?=[\w-]+:$)", text.partition("\njobs:\n")[2], flags=re.M)[1:]
     bodies = {job.partition(":")[0]: job for job in jobs}
     publishing = {"testpypi", "pypi", "crates-io", "github-release"}
-    assert publishing < set(bodies), "the publishing jobs were renamed: say so here"
+    after = {"site"}  # publishes nothing: it tells the site what is out
+    assert publishing | after < set(bodies), "the publishing jobs were renamed: say so here"
     needs = {
         name: set(found[1].split(", "))
         if (found := re.search(r"^    needs: \[?(.*?)\]?$", body, re.M))
@@ -69,5 +70,6 @@ def test_a_release_publishes_only_after_every_other_job() -> None:
         return needs[name].union(*(waits_on(other) for other in needs[name]))
 
     for name in publishing:
-        missing = set(bodies) - publishing - waits_on(name)
+        missing = set(bodies) - publishing - after - waits_on(name)
         assert not missing, f"{name} publishes without waiting for {missing}"
+    assert {"pypi", "crates-io"} <= needs["site"]

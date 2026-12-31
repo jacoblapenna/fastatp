@@ -34,7 +34,8 @@ def _site() -> ModuleType:
 def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list]:
     """One build for the module: it raises on any link or anchor that leads nowhere."""
     out = tmp_path_factory.mktemp("site")
-    return out, _site().build(out)
+    site = _site()
+    return out, site.build(out, released=site.site_release.Released(crates="0.0.1", pypi="0.0.2"))
 
 
 def test_every_page_is_written_with_its_markdown_twin(built: tuple[Path, list]) -> None:
@@ -620,6 +621,60 @@ def test_the_landing_page_opens_on_its_film(
     )
     size = (out / "website" / "video" / "what-is-fastatp.mp4").stat().st_size
     assert 0 < size < 5_000_000
+
+
+def test_the_landing_page_says_whether_the_release_is_behind(built: tuple[Path, list]) -> None:
+    site = _site()
+    release = site.site_release
+
+    def says(repo: str, crates: str, pypi: str) -> str:
+        line = release.note(repo, release.Released(crates, pypi), site.GITHUB)
+        assert re.findall(r"<b>v(.*?)</b>", line) == [crates, pypi, repo]
+        return re.search(r"release (.*?) the repo", line)[1]
+
+    assert says("0.6.0", "0.6.0", "0.6.0") == "is up to date with"
+    assert says("0.6.0-dev.0", "0.5.2", "0.5.2") == "is behind"
+    # the release commit, before its rc or its release is out
+    assert says("0.6.0", "0.5.2", "0.5.2") == "is behind"
+    # and while only one registry has it
+    assert says("0.6.0", "0.5.2", "0.6.0") == "is behind"
+
+    # it is the first thing on the landing page, and on no other
+    out, _ = built
+    main = (out / "index.html").read_text(encoding="utf-8").partition("<article")[2]
+    line, _, rest = main.partition("</aside>")
+    assert "is behind the repo" in line and rest.lstrip().startswith("<h1")
+    repo = site.set_version.read(site.ROOT)
+    assert re.findall(r"<b>v(.*?)</b>", line) == ["0.0.1", "0.0.2", repo]
+    assert 'class="release"' not in (out / "readme" / "index.html").read_text(encoding="utf-8")
+
+
+def test_a_registry_that_does_not_answer_leaves_the_line_out() -> None:
+    release = _site().site_release
+    answers = {
+        release.CRATES: {"crate": {"max_stable_version": "0.6.0"}},
+        release.PYPI: {"info": {"version": "0.6.0"}},
+    }
+    assert release.released(answers.__getitem__) == release.Released("0.6.0", "0.6.0")
+
+    asked = []
+
+    def down(url: str) -> dict:
+        asked.append(url)
+        raise TimeoutError(url)
+
+    assert release.released(down, wait=0) is None
+    assert len(asked) == release.TRIES
+    assert release.released(lambda url: {}, wait=0) is None
+    for nothing in (None, ""):
+        answers[release.CRATES] = {"crate": {"max_stable_version": nothing}}
+        assert release.released(answers.__getitem__, wait=0) is None
+
+
+def test_the_deploy_asks_what_is_released_and_a_release_runs_it() -> None:
+    workflows = BUILD.parent.parent / ".github" / "workflows"
+    assert "--released" in (workflows / "site.yml").read_text(encoding="utf-8")
+    assert "gh workflow run site.yml" in (workflows / "release.yml").read_text(encoding="utf-8")
 
 
 NOTED = """# Notes
