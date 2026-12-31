@@ -65,6 +65,13 @@ uv run python website/build.py --serve   # and serves it on :8000
   and LinkedIn ignore SVG), and every page names its card in `og:image`.
   With no Chrome installed the pages are built without cards;
   `--require-cards`, which the deploy passes, fails the build instead.
+- The landing page's first line says whether the release is behind the repo,
+  with the version on crates.io, on PyPI and on `main`. `site_release.py` writes
+  it from what the two registries answer during the build, and draws the badges
+  itself. Only `--released`, which the deploy passes, asks them, so a local
+  build has no such line unless you add it. When a registry does not answer
+  the line is left out, with a warning. `release.yml` runs the deploy again
+  after it publishes.
 - The landing page opens on `video/what-is-fastatp.mp4`, "FastATP in 90
   seconds". `video/what_is_fastatp.js` draws it, one frame for any second,
   and `video/what_is_fastatp.py` renders the video, its still

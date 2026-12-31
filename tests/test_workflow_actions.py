@@ -56,7 +56,7 @@ def test_a_release_publishes_only_after_every_other_job() -> None:
     text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
     jobs = re.split(r"^  (?=[\w-]+:$)", text.partition("\njobs:\n")[2], flags=re.M)[1:]
     bodies = {job.partition(":")[0]: job for job in jobs}
-    publishing = {"testpypi", "pypi", "crates-io", "github-release"}
+    publishing = {"testpypi", "pypi", "crates-io", "github-release", "site"}
     assert publishing < set(bodies), "the publishing jobs were renamed: say so here"
     needs = {
         name: set(found[1].split(", "))

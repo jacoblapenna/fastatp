@@ -622,6 +622,48 @@ def test_the_landing_page_opens_on_its_film(
     assert 0 < size < 5_000_000
 
 
+def test_the_landing_page_says_whether_the_release_is_behind(built: tuple[Path, list]) -> None:
+    site = _site()
+    release = site.site_release
+
+    def says(repo: str, crates: str, pypi: str) -> str:
+        line = release.note(repo, release.Released(crates, pypi), site.GITHUB)
+        assert re.findall(r"<b>v(.*?)</b>", line) == [crates, pypi, repo]
+        return re.search(r"release (.*?) the repo", line)[1]
+
+    assert says("0.6.0", "0.6.0", "0.6.0") == "is up to date with"
+    assert says("0.6.0-dev.0", "0.5.2", "0.5.2") == "is behind"
+    # the release commit, before its rc or its release is out
+    assert says("0.6.0", "0.5.2", "0.5.2") == "is behind"
+    # and while only one registry has it
+    assert says("0.6.0", "0.5.2", "0.6.0") == "is behind"
+
+    # a build that asked nobody says nothing
+    out, _ = built
+    assert 'class="release"' not in (out / "index.html").read_text(encoding="utf-8")
+
+
+def test_a_registry_that_does_not_answer_leaves_the_line_out() -> None:
+    release = _site().site_release
+    answers = {
+        release.CRATES: {"crate": {"max_stable_version": "0.6.0"}},
+        release.PYPI: {"info": {"version": "0.6.0"}},
+    }
+    assert release.released(answers.__getitem__) == release.Released("0.6.0", "0.6.0")
+
+    def down(url: str) -> dict:
+        raise TimeoutError(url)
+
+    assert release.released(down, wait=0) is None
+    assert release.released(lambda url: {}, wait=0) is None
+
+
+def test_the_deploy_asks_what_is_released_and_a_release_runs_it() -> None:
+    workflows = BUILD.parent.parent / ".github" / "workflows"
+    assert "--released" in (workflows / "site.yml").read_text(encoding="utf-8")
+    assert "gh workflow run site.yml" in (workflows / "release.yml").read_text(encoding="utf-8")
+
+
 NOTED = """# Notes
 
 A first claim.[^first] Then `code [^not-a-note]` stays code.

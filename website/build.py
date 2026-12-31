@@ -38,6 +38,7 @@ from pygments.util import ClassNotFound
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import site_api  # beside this file, not an installed package
 import site_lexicons
+import site_release
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import set_version  # the repo's own script, which knows where the version is
@@ -1416,6 +1417,7 @@ def build(
     require_explainers: bool = False,
     require_cards: bool = False,
     require_rust_reference: bool = False,
+    released: site_release.Released | None = None,
 ) -> list[Page]:
     if out.exists():
         shutil.rmtree(out)
@@ -1453,6 +1455,8 @@ def build(
         # watch it.
         if p.src in watched:
             p.body = p.body.replace("</h1>\n", "</h1>\n" + watch_note(watched[p.src]), 1)
+    if released:
+        landing.body = site_release.note(set_version.read(ROOT), released, GITHUB) + landing.body
     for p in pages:
         p.twin = twin_text(p, where, out)
     errors += live_parts(out, pages, require_explainers)
@@ -1531,10 +1535,24 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="fail when cargo has not built the crate's docs (the deploy passes this)",
     )
+    parser.add_argument(
+        "--released",
+        action="store_true",
+        help="ask PyPI and crates.io what is released, and say on the landing page whether "
+        "it is behind the repo (the deploy passes this)",
+    )
     args = parser.parse_args(argv)
+    released = site_release.released() if args.released else None
+    if args.released and released is None:
+        # a page without the line is better than no deploy, or a line that guesses
+        print("::warning::a registry did not answer: the landing page does not mention the release")
     try:
         pages = build(
-            args.out, args.require_explainers, args.require_cards, args.require_rust_reference
+            args.out,
+            args.require_explainers,
+            args.require_cards,
+            args.require_rust_reference,
+            released,
         )
     except BuildError as e:
         print(f"build failed:\n{e}", file=sys.stderr)

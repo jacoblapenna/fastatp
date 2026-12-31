@@ -535,3 +535,19 @@ jobs:
           flags=()
           case "$GITHUB_REF_NAME" in *rc*) flags+=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"
+
+  site:
+    # the landing page says whether the release is behind the repo, and it was
+    # built before this release was out
+    name: build fastatp.com again
+    needs: [pypi, crates-io]
+    if: ${{ !cancelled() && needs.pypi.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Run the site workflow on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main
