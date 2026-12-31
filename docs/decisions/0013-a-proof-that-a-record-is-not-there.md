@@ -78,8 +78,8 @@ A repo can prove that it holds no record at a path.
 
 ## Amendment, 2026-12-30
 
-Both things left out above are built, for 0.6.0. `RepoMirror.prove_absent`
-makes the proof from a followed repo. A peer server answers
+Both things left out above are now built. `RepoMirror.prove_absent` makes the
+proof from a followed repo, since 0.5.2. From 0.6.0 a peer server answers
 `com.atproto.sync.getRecord` with it when a repo the caller may read holds no
 record at the path. It answered 404 before, which nobody signed, so a reader
 that goes by proofs could not drop a record deleted on a FastATP host. The
