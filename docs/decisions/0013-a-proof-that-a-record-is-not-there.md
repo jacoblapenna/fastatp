@@ -75,3 +75,12 @@ A repo can prove that it holds no record at a path.
   this when something needs them. A route for a gated repo would have to
   answer only those the doorman admits, since a proof of absence also
   shows the keys beside the path.
+
+## Amendment, 2026-12-30
+
+Both things left out above are now built. `RepoMirror.prove_absent` makes the
+proof from a followed repo, since 0.5.2. From 0.6.0 a peer server answers
+`com.atproto.sync.getRecord` with it when a repo the caller may read holds no
+record at the path. It answered 404 before, which nobody signed, so a reader
+that goes by proofs could not drop a record deleted on a FastATP host. The
+doorman is asked first, as said above.

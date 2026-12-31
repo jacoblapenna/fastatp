@@ -225,12 +225,14 @@ async def test_the_rust_sync_routes_answer_what_a_python_peer_reads(rust_peer):
         blobs = await client.get(LIST_BLOBS_PATH, params={"did": rust_peer.did})
         assert blobs.json() == {"cids": [blob["cid"]]}
 
-        # refusals are worded as a Python peer server words them
+        # and where there is none, the proof of that
         missing = await client.get(GET_RECORD_PATH, params={**params, "rkey": "absent"})
-        assert (missing.status_code, missing.json()) == (
-            404,
-            {"error": "RecordNotFound", "message": f"no record at {NOTE}/absent"},
+        gone = await Peer().verify_absent(
+            missing.content, f"{NOTE}/absent", expected_signer=rust_peer.did
         )
+        assert (missing.status_code, gone.rev) == (200, rust_peer.rev)
+
+        # refusals are worded as a Python peer server words them
         nobody = await client.get(GET_REPO_PATH, params={"did": "did:web:nobody.example"})
         assert (nobody.status_code, nobody.json()["error"]) == (404, "RepoNotFound")
         assert (await client.get(GET_LATEST_COMMIT_PATH)).json() == {

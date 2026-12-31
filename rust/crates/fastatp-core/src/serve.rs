@@ -14,7 +14,7 @@
 use thiserror::Error;
 
 use crate::dagcbor::Value;
-use crate::mst::{validate_newest, MstError};
+use crate::mst::{validate_mst_key, validate_newest, MstError};
 
 /// The firehose: a WebSocket of event frames.
 pub const FIREHOSE_PATH: &str = "/xrpc/com.atproto.sync.subscribeRepos";
@@ -26,7 +26,8 @@ pub const LIST_REPOS_PATH: &str = "/xrpc/com.atproto.sync.listRepos";
 pub const GET_LATEST_COMMIT_PATH: &str = "/xrpc/com.atproto.sync.getLatestCommit";
 /// A repo's hosting status: whether it is active here, and its rev.
 pub const GET_REPO_STATUS_PATH: &str = "/xrpc/com.atproto.sync.getRepoStatus";
-/// One record with the proof that it is in the repo.
+/// One record with the proof that it is in the repo, or the proof that the
+/// repo holds none there.
 pub const GET_RECORD_PATH: &str = "/xrpc/com.atproto.sync.getRecord";
 /// One blob, as it was stored.
 pub const GET_BLOB_PATH: &str = "/xrpc/com.atproto.sync.getBlob";
@@ -256,6 +257,38 @@ pub fn limit(param: Option<&str>) -> Result<usize, Refusal> {
     };
     let asked = integer(param).ok_or(Refusal::BadLimit)?;
     Ok(asked.clamp(1, MAX_LIMIT as i64) as usize)
+}
+
+/// What a caller of [`GET_RECORD_PATH`] asks for: the collection and the
+/// record key.
+///
+/// A path with no record is no refusal. It is answered with the proof that
+/// the repo holds none there, as atproto's own server does: a 404 would be
+/// the host's word, and nobody signed it.
+pub fn record_asked<'a>(
+    did: Option<&str>,
+    collection: Option<&'a str>,
+    rkey: Option<&'a str>,
+) -> Result<(&'a str, &'a str), Refusal> {
+    require(&[
+        ("did", did.is_some()),
+        ("collection", collection.is_some()),
+        ("rkey", rkey.is_some()),
+    ])?;
+    record_path(collection.unwrap_or_default(), rkey.unwrap_or_default())
+}
+
+/// The two halves of a record's path, or the refusal of one no repo could
+/// hold.
+pub(crate) fn record_path<'a>(
+    collection: &'a str,
+    rkey: &'a str,
+) -> Result<(&'a str, &'a str), Refusal> {
+    let path = format!("{collection}/{rkey}");
+    if validate_mst_key(&path).is_err() {
+        return Err(Refusal::BadPath(path));
+    }
+    Ok((collection, rkey))
 }
 
 /// What a caller of [`GET_NEWEST_RECORDS_PATH`] asks for: the collection,

@@ -77,6 +77,22 @@ pub fn serve_limit<'py>(py: Python<'py>, param: Option<&str>) -> PyResult<Bound<
     }
 }
 
+/// What a caller asks `getRecord` for, as `(collection, rkey)`, or the
+/// refusal (a tuple whose first item is an int).
+#[pyfunction]
+#[pyo3(signature = (did, collection, rkey))]
+pub fn serve_record_asked<'py>(
+    py: Python<'py>,
+    did: Option<&str>,
+    collection: Option<&str>,
+    rkey: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match serve::record_asked(did, collection, rkey) {
+        Ok(asked) => Ok(asked.into_pyobject(py)?.into_any()),
+        Err(refused) => Ok(refusal(refused).into_pyobject(py)?.into_any()),
+    }
+}
+
 /// What a caller asks `getNewestRecords` for, as `(collection, limit,
 /// before)`, or the refusal (a tuple whose first item is an int).
 #[pyfunction]

@@ -124,11 +124,14 @@ async def test_the_server_answers_with_the_cores_words() -> None:
         )
         r = await client.get(
             peer_server.GET_RECORD_PATH,
-            params={"did": DID, "collection": "com.example.note", "rkey": "two"},
+            params={"did": DID, "collection": "com.example.note", "rkey": "a b"},
         )
         assert (r.status_code, r.json()) == (
-            404,
-            {"error": "RecordNotFound", "message": "no record at com.example.note/two"},
+            400,
+            {
+                "error": "InvalidRequest",
+                "message": "'com.example.note/a b' is not a record path a repo could hold",
+            },
         )
         for path in (peer_server.LIST_REPOS_PATH, peer_server.LIST_BLOBS_PATH):
             r = await client.get(path, params={"did": DID, "limit": "many"})

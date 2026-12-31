@@ -45,7 +45,7 @@ from fastatp.authz.capability import live_capabilities
 from fastatp.authz.wireguard import _in_overlay, overlay_address
 from fastatp.cid import CID
 from fastatp.crypto import decode_ecdsa_did_key
-from fastatp.exceptions import CryptoError, FastATPError, RepoError
+from fastatp.exceptions import CryptoError, FastATPError
 from fastatp.peer import Peer
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo, WriteOp
 from fastatp.repo.storage import Storage
@@ -1521,27 +1521,22 @@ class PeerServer:
         return JSONResponse(_core.unsigned_list_records_body(records, following))
 
     async def _get_record(self, request: Request) -> Response:
-        """com.atproto.sync.getRecord: a record's existence proof — the body
-        IS ``Repo.prove()``: commit + MST path + record block as a CAR."""
+        """com.atproto.sync.getRecord: one record with its proof, or the
+        proof that the repo holds none there. The body IS ``Repo.prove()``
+        or ``Repo.prove_absent()``."""
         did = request.query_params.get("did")
-        collection = request.query_params.get("collection")
-        rkey = request.query_params.get("rkey")
-        need = [
-            ("did", did is not None),
-            ("collection", collection is not None),
-            ("rkey", rkey is not None),
-        ]
-        if missing := _core.serve_require(need):
-            return _refused(missing)
-        assert collection is not None and rkey is not None
+        ask = _core.serve_record_asked(
+            did, request.query_params.get("collection"), request.query_params.get("rkey")
+        )
+        if isinstance(ask[0], int):
+            return _refused(ask)
+        collection, rkey = ask
         host = await self._open_read(request, did)
         if isinstance(host, tuple):
             return _refused(host)
-        try:
-            car = host.repo.prove(collection, rkey)
-        except RepoError:
-            return _refused(_core.serve_refusal("record-not-found", collection, rkey))
-        return Response(car, media_type=_CAR_MEDIA_TYPE)
+        held = f"{collection}/{rkey}" in host.repo._entries
+        prove = host.repo.prove if held else host.repo.prove_absent
+        return Response(prove(collection, rkey), media_type=_CAR_MEDIA_TYPE)
 
     async def _get_newest_records(self, request: Request) -> Response:
         """com.fastatp.sync.getNewestRecords: the newest records of a
