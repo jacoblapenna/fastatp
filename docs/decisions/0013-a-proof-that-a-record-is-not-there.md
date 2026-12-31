@@ -72,6 +72,8 @@ A repo can prove that it holds no record at a path.
   `MstError::KeyPresent`.
 - Not done here: a server route that hands out proofs of absence, and a
   follower making one from the repo it mirrors. Both can be built from
-  this when something needs them. A route for a gated repo would have to
+  this when something needs them. (Both are done since, in 0.6.0:
+  `RepoMirror.prove_absent`, and a peer server's
+  `com.atproto.sync.getRecord`.) A route for a gated repo would have to
   answer only those the doorman admits, since a proof of absence also
   shows the keys beside the path.

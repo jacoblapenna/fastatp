@@ -319,8 +319,10 @@ async def test_discovery_routes(serve_app):
                     f"{base}{GET_RECORD_PATH}",
                     params={"did": DID, "collection": NSID, "rkey": "missing"},
                 )
-                assert r.status_code == 404
-                assert r.json()["error"] == "RecordNotFound"
+                # "existence or non-existence", in the lexicon's words
+                assert r.status_code == 200
+                assert r.headers["content-type"].startswith("application/vnd.ipld.car")
+                assert r.content == srv.repo.prove_absent(NSID, "missing")
                 r = await client.get(f"{base}{GET_RECORD_PATH}", params={"did": DID})
                 assert r.status_code == 400
 

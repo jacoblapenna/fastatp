@@ -140,6 +140,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(serve::serve_list_repos_body, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_latest_commit_body, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_repo_status_body, module)?)?;
+    module.add_function(wrap_pyfunction!(serve::serve_record_asked, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_newest_asked, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_describe_server_body, module)?)?;
     module.add_function(wrap_pyfunction!(serve::serve_list_blobs_body, module)?)?;

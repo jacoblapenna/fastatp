@@ -11,7 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
+use fastatp::proof::{self, Expect};
 use fastatp::repo::{Import, Repo, WriteOp};
+use fastatp::resolver::KeyResolver;
 use fastatp::server::{
     CallerResolver, Hosting, PeerServer, PeerServerError, Request, ResolvedCaller, Response,
     Subscription, CAPABILITY_COLLECTION, DESCRIBE_SERVER_PATH, FIREHOSE_PATH, GET_BLOB_PATH,
@@ -292,12 +294,27 @@ fn a_route_refuses_in_the_words_every_peer_server_uses() {
             .with_query("did", &did)
             .with_query("collection", NOTE)
             .with_query("rkey", "absent");
+        // no refusal: the repo's own signed word that it holds none there
+        let answer = server.handle(absent).await;
         assert_eq!(
-            ask(absent).await,
+            (answer.status, answer.header("content-type")),
+            (200, Some("application/vnd.ipld.car"))
+        );
+        let path = format!("{NOTE}/absent");
+        let gone = proof::verify_absent(&answer.body, &path, &KeyResolver, Expect::any())
+            .await
+            .unwrap();
+        assert_eq!(gone.did, did);
+        let nowhere = Request::get(GET_RECORD_PATH)
+            .with_query("did", &did)
+            .with_query("collection", NOTE)
+            .with_query("rkey", "a b");
+        assert_eq!(
+            ask(nowhere).await,
             (
-                404,
-                "RecordNotFound".to_owned(),
-                format!("no record at {NOTE}/absent")
+                400,
+                "InvalidRequest".to_owned(),
+                format!("'{NOTE}/a b' is not a record path a repo could hold")
             )
         );
 

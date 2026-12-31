@@ -33,6 +33,15 @@ To upgrade safely within one minor line, pin with `~=`, for example
     0.6.
   - Code that reads a private repo with `httpx` or `websockets` of its own
     needs `fastatp.pq_tunnel`.
+- A peer server asked for a record it does not hold
+  (`com.atproto.sync.getRecord`) answers 200 with the signed proof that it
+  holds none there, where it answered 404 `RecordNotFound`. atproto's own
+  server does the same. A 404 was only the host's word, so a reader that
+  goes by proofs could not drop a record deleted on a FastATP host. Check
+  the answer with `Peer.verify_absent` (Rust `proof::verify_absent`). **Code
+  that took the 200 to mean the record exists has to check the proof**:
+  `Peer.verify` refuses this one. A collection or record key no repo could
+  hold is a 400.
 - Python: a source with a `connector` raises httpx's own errors from
   `checkpoint` (`httpx.ConnectError`, `httpx.ReadError`), as one without does,
   where a connection that failed raised an `OSError`.

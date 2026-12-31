@@ -13,9 +13,8 @@
 use crate::cid::Cid;
 use crate::dagcbor::Value;
 use crate::handle;
-use crate::mst::validate_mst_key;
 use crate::resolve::did_key_document;
-use crate::serve::{integer, require, text, with_cursor, Refusal};
+use crate::serve::{integer, record_path, require, text, with_cursor, Refusal};
 use crate::syntax;
 
 /// What a repo is and which collections it holds.
@@ -88,11 +87,7 @@ pub fn record_asked<'a>(
         ("collection", collection.is_some()),
         ("rkey", rkey.is_some()),
     ])?;
-    let (collection, rkey) = (collection.unwrap_or_default(), rkey.unwrap_or_default());
-    let path = format!("{collection}/{rkey}");
-    if validate_mst_key(&path).is_err() {
-        return Err(Refusal::BadPath(path));
-    }
+    let (collection, rkey) = record_path(collection.unwrap_or_default(), rkey.unwrap_or_default())?;
     let version = cid
         .map(|cid| Cid::parse(cid).map_err(|_| Refusal::BadCid))
         .transpose()?;

@@ -409,6 +409,12 @@ def serve_limit(param: str | None) -> int | tuple[int, str, str]:
     """How many entries a list answers with, or the refusal for a ``limit``
     that is not a whole number."""
 
+def serve_record_asked(
+    did: str | None, collection: str | None, rkey: str | None
+) -> tuple[str, str] | tuple[int, str, str]:
+    """What a caller asks ``getRecord`` for, as ``(collection, rkey)``, or
+    the refusal."""
+
 def serve_newest_asked(
     did: str | None, collection: str | None, limit: str | None, before: str | None
 ) -> tuple[str, int, str | None] | tuple[int, str, str]:

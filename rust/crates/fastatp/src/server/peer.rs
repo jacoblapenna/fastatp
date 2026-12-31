@@ -1574,25 +1574,22 @@ impl PeerServer {
 
     /// A record with the proof that it is in the repo: the commit, the
     /// path through the tree and the record, as a CAR.
+    /// The body is [`Repo::prove`]'s, or [`Repo::prove_absent`]'s when the
+    /// repo holds no record there.
     async fn get_record(&self, request: &Request) -> Result<Response, Answer> {
-        let (collection, rkey) = (request.param("collection"), request.param("rkey"));
-        serve::require(&[
-            ("did", request.param("did").is_some()),
-            ("collection", collection.is_some()),
-            ("rkey", rkey.is_some()),
-        ])?;
-        let (collection, rkey) = (collection.unwrap_or_default(), rkey.unwrap_or_default());
+        let (collection, rkey) = serve::record_asked(
+            request.param("did"),
+            request.param("collection"),
+            request.param("rkey"),
+        )?;
         let host = self.readable(request).await?;
         let repo = host.repo.read().await;
-        let missing = || Refusal::RecordNotFound {
-            collection: collection.to_owned(),
-            rkey: rkey.to_owned(),
-        };
-        if repo.get_record(collection, rkey)?.is_none() {
-            return Err(missing().into());
-        }
         let mut response = Response::new(200).with_header("content-type", serve::CAR_MEDIA_TYPE);
-        response.body = repo.prove(collection, rkey)?;
+        response.body = if repo.record_cid(collection, rkey).is_some() {
+            repo.prove(collection, rkey)?
+        } else {
+            repo.prove_absent(collection, rkey)?
+        };
         Ok(response)
     }
 
