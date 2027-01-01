@@ -5,6 +5,8 @@ reply_private composes the whole producer side in one call: read the requester's
 self-attestation coordinates, spin a channel admitting only that issuer, write
 the reply into it, and publish a signed engagement attestation."""
 
+from datetime import UTC, datetime, timedelta
+
 from fastatp import Peer, PeerServer, build_did_document, crypto
 from fastatp.authz import MemoryWireGuardInterface
 from fastatp.authz.attestation import Attestation, build_attestation
@@ -29,6 +31,10 @@ class Result(Lexicon):
     finding: str
 
 
+def _in_an_hour() -> str:
+    return (datetime.now(UTC) + timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+
+
 async def _tool_app():
     key = crypto.generate_keypair("k256")
     server = await PeerServer.create(Peer(did=TOOL_DID, signing_key=key))
@@ -44,7 +50,7 @@ def _requester():
         context_id=CTX,
         ephemeral_did=did,
         wg_public_key=wg,
-        expires_at="2027-01-01T00:00:00Z",
+        expires_at=_in_an_hour(),
         host="requester.local:51820",
     )
     return did, self_att
@@ -140,7 +146,7 @@ async def test_two_reply_channels_are_two_repos_behind_one_interface_key():
         context_id="ctx-2",
         ephemeral_did=r2_did,
         wg_public_key=r2_wg,
-        expires_at="2027-01-01T00:00:00Z",
+        expires_at=_in_an_hour(),
         host=None,
     )
     await app._dispatch(_envelope(att1, r1), None)
