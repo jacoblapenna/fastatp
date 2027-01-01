@@ -555,6 +555,15 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Fixed
 
+- Rust: an error from the network says why. A fetch, a checkpoint, a push or a
+  chain that reached nobody said only "error sending request"; now the reason
+  follows, a refused connection, a bad certificate or a TLS alert, as it does
+  in Python.
+- A peer that takes pushed proofs no longer tells the pusher why the signer's
+  DID document could not be fetched. The pusher chooses that address, so the answer could
+  describe the host's own network to a stranger. It says only that it
+  could not be fetched, and the reason is logged at `debug`
+  (`fastatp.peerapp`; `fastatp::app` in Rust).
 - `examples/hosted_peer/client.mjs` runs on Windows, where Node imports a
   module by URL and not by path. It takes the bundle's folder as an optional
   last argument.

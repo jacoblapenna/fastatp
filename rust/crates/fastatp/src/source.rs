@@ -369,6 +369,7 @@ mod websocket {
     use tokio_tungstenite::tungstenite::error::{CapacityError, Error as SocketError};
 
     use super::{Checkpoint, FrameSource, HealthWatch, SourceError};
+    use crate::http_client::why;
     use crate::signer::BoxFuture;
 
     /// The sync spec's ceiling on one frame.
@@ -1136,7 +1137,7 @@ mod websocket {
                     .get(&url)
                     .send()
                     .await
-                    .map_err(|error| failed(error.to_string()))?;
+                    .map_err(|error| failed(why(&error)))?;
                 if answer.status().as_u16() != 200 {
                     return Err(failed(format!("status {}", answer.status().as_u16())));
                 }
@@ -1146,11 +1147,7 @@ mod websocket {
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| value.parse().ok());
                 let mut car = Vec::new();
-                while let Some(chunk) = answer
-                    .chunk()
-                    .await
-                    .map_err(|error| failed(error.to_string()))?
-                {
+                while let Some(chunk) = answer.chunk().await.map_err(|error| failed(why(&error)))? {
                     if car.len() + chunk.len() > self.max_checkpoint {
                         return Err(failed(too_long(self.max_checkpoint)));
                     }
@@ -1292,7 +1289,7 @@ mod websocket {
         let mut coming = answer.into_body();
         while let Some(frame) = in_time(async {
             let frame = coming.frame().await.transpose();
-            frame.map_err(|error| error.to_string())
+            frame.map_err(|error| why(&error))
         })
         .await?
         {
@@ -1341,12 +1338,12 @@ mod websocket {
         let (mut sender, driver) =
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(connection))
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| why(&error))?;
         let driving = AbortOnDrop(tokio::spawn(driver));
         let answer = sender
             .send_request(request)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| why(&error))?;
         Ok((answer, driving))
     }
 
