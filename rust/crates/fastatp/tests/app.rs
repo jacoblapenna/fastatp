@@ -1252,9 +1252,12 @@ mod calling {
         assert!(why.to_lowercase().contains("refused"), "{why}");
         let answer = board.handle(Request::post(PUSH_INTAKE_PATH, proof)).await;
         assert_eq!(answer.status, 400);
-        let said = String::from_utf8(answer.body).unwrap();
-        assert!(said.contains("could not be fetched"), "{said}");
-        assert!(!said.to_lowercase().contains("refused"), "{said}");
+        let said: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+        let message = "the signer's DID document could not be fetched";
+        assert_eq!(
+            said,
+            serde_json::json!({"error": "invalid", "message": message})
+        );
     }
 
     #[tokio::test]
