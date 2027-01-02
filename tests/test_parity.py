@@ -80,7 +80,10 @@ def rust_docs() -> Path:
         pytest.skip("no Rust toolchain: the Rust names in the table go unchecked")
     env = dict(os.environ, PATH=f"{Path(CARGO).parent}{os.pathsep}{os.environ.get('PATH', '')}")
     subprocess.run(
-        [CARGO, "doc", "-q", "--locked", "--no-deps", "-p", "fastatp", "-p", "fastatp-core"],
+        [
+            *(CARGO, "doc", "-q", "--locked", "--no-deps", "-p", "fastatp", "-p", "fastatp-core"),
+            *("--features", "fastatp/tpm"),
+        ],
         cwd=RUST_DIR,
         env=env,
         check=True,

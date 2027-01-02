@@ -8,8 +8,8 @@ is not in it, when a row names a Python name that is gone, and when a Rust
 name in it does not exist in the `fastatp` crate. The Rust names are
 checked where there is a Rust toolchain, which CI has.
 
-What is a row: every name in `__all__` of `fastatp`, `fastatp.authz` and
-`fastatp.hooks`; each public method, property and field of a class among
+What is a row: every name in `__all__` of `fastatp`, `fastatp.authz`,
+`fastatp.hooks` and `fastatp.tpm`; each public method, property and field of a class among
 them; and each parameter that has a default, since an option is a
 feature. A member a class inherits is its base's row, once: `Capability`
 is a `Lexicon`, and `to_json` is a row under `Lexicon`. Rust paths are written from the crate root, so `app::PeerApp` is
@@ -659,3 +659,13 @@ Python to Rust.
 | `hooks.RefusedRead.reason` | `policy::RefusedRead::why` |  |
 | `hooks.RefusedRead.repo` | `policy::RefusedRead::repo` |  |
 | `hooks.RefusedReadHandler` | `policy::RefusedReadHandler` |  |
+
+## `fastatp.tpm`
+
+| Python | Rust | Note |
+| --- | --- | --- |
+| `tpm.TpmKey` | `tpm::TpmKey` | With the `tpm` feature in Rust; in every Python wheel. |
+| `tpm.TpmKey.kept_in` | `tpm::TpmKey::kept_in` |  |
+| `tpm.TpmKey.on` | `tpm::TpmKey::on` |  |
+| `tpm.TpmKey.public_key` | `crypto::HardwareSigner::public_key` |  |
+| `tpm.TpmKey.sign` | `crypto::HardwareSigner::sign` |  |

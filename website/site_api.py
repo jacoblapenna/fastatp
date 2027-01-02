@@ -32,6 +32,7 @@ ALSO = (
     "fastatp.hooks.DeprecatedKey",
     "fastatp.hooks.FollowEnded",
     "fastatp.hooks.RefusedRead",
+    "fastatp.tpm.TpmKey",
     "fastatp.server.browser_gate.BrowserGate",
     "fastatp.exceptions.CommitGap",
     "fastatp.exceptions.MalformedTree",
@@ -39,6 +40,9 @@ ALSO = (
     "fastatp.exceptions.DeprecatedKeyRefused",
     "fastatp.exceptions.AlgorithmNotAccepted",
     "fastatp.exceptions.FirehoseErrorFrame",
+    "fastatp.exceptions.TpmError",
+    "fastatp.exceptions.TpmNotFound",
+    "fastatp.exceptions.TpmNotAllowed",
 )
 
 

@@ -779,7 +779,9 @@ name = "fastatp-py"
 version = "0.6.0-dev.0"
 dependencies = [
  "data-encoding",
+ "fastatp",
  "fastatp-core",
+ "pollster",
  "pyo3",
 ]
 

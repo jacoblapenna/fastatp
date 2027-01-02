@@ -19,6 +19,10 @@ doctest = false
 
 [dependencies]
 fastatp-core = { path = "../fastatp-core", features = ["pq-tunnel"] }
+# the signing key in the machine's TPM, and nothing else of the crate
+fastatp = { path = "../fastatp", default-features = false, features = ["tpm"] }
+# waits for that key's signature, on a thread Python gave for it
+pollster = "1.0"
 # base64 for the `$bytes` JSON form; the core already depends on it
 data-encoding = "2"
 # abi3-py311: one wheel per platform for every Python from 3.11 on

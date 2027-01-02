@@ -114,7 +114,7 @@ jobs:
 
           sdist = tarfile.open(glob.glob("dist/*.tar.gz")[0]).getnames()
           assert any(n.endswith("browser/static/fastatp_wasm_bg.wasm") for n in sdist), "sdist: bundle missing"
-          for crate in ("fastatp-py", "fastatp-core"):
+          for crate in ("fastatp-py", "fastatp", "fastatp-core"):
               assert any(n.endswith(f"rust/crates/{crate}/Cargo.toml") for n in sdist), f"sdist: {crate} missing"
           assert any(n.endswith("rust/Cargo.lock") for n in sdist), "sdist: Cargo.lock missing"
           assert not any("signing.key" in n or "/state/" in n for n in sdist), "sdist: key material present"

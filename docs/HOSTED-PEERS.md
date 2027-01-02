@@ -423,17 +423,33 @@ elements offer only P-256, so a hardware pen is usually a p256 `did:key`.
 
 ### A pen in this machine's TPM
 
-In Rust, on Linux, it is one line more than a pen in software:
+On Linux it is one line more than a pen in software:
 
-```rust,ignore
-let pen = Signer::hardware(TpmKey::kept_in("pen.tpm")?);
-let me = Identity::builder().state_dir("state").signer(pen).bootstrap().await?;
+<!-- example: tpm_pen -->
+```python
+from fastatp.identity import Identity
+from fastatp.tpm import TpmKey
+
+pen = TpmKey.kept_in("pen.tpm")
+me = await Identity.bootstrap(state_dir="state", signer=pen)
 ```
 
-Turn on the `tpm` feature (`cargo add fastatp --features tpm`); `TpmKey` is
-`fastatp::tpm::TpmKey`. The first run makes the key in the chip, and every
-later one finds it again. The feature adds no C library. Python has the
-seam below and not this line yet.
+```rust
+use fastatp::crypto::Signer;
+use fastatp::identity::Identity;
+use fastatp::tpm::TpmKey;
+
+let pen = Signer::hardware(TpmKey::kept_in("pen.tpm")?);
+let me = Identity::builder()
+    .state_dir("state")
+    .signer(pen)
+    .bootstrap()
+    .await?;
+```
+
+The first run makes the key in the chip, and every later one finds it again.
+Python's wheel has it already, and in Rust it is the `tpm` feature
+(`cargo add fastatp --features tpm`). Neither adds a C library.
 
 - **Nobody can copy the key**, not even the machine's administrator.
   `pen.tpm` holds it encrypted by the chip that made it, and no other chip can
@@ -449,7 +465,7 @@ seam below and not this line yet.
 
 ### Any other device
 
-`TpmKey` is a `HardwareSigner` like any other, and the package ships no
+`TpmKey` is a `Signer` in Python and a `HardwareSigner` in Rust, like any other, and the package ships no
 second one: a PKCS#11 or HSM library is the app's dependency. What you write
 is two things, the device's public key and its signature. A device answers
 with a public key as plain bytes, and `PublicKey::from_sec1(Curve::P256,
