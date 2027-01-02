@@ -10,8 +10,9 @@ separately, and each ends up holding credentials that do roughly the same
 thing. Nick's answer is one MCP server, on your PDS, with
 [the same tools everywhere](https://discourse.atmosphere.community/t/repository-and-xrpc-tools-for-atproto-pds-implementations/1629).
 
-I agree about the problem, and I agree that the PDS is the right place to start. My
-question is why it has to be MCP at all.
+I agree about the problem, and I agree that the PDS is the right place to start. If people
+are going to use MCP on atproto, it should work the same everywhere, and I'm glad somebody is
+writing that down. My question is why it has to be MCP at all.
 
 Look at how we're having this conversation. Nick's post is a record in Nick's
 repository. [Sharing it on Bluesky](https://bsky.app/profile/ngerakines.me/post/3n57hf56npc2z)
