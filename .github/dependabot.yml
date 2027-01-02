@@ -30,6 +30,12 @@ updates:
     groups:
       rust:
         patterns: ["*"]
+    ignore:
+      # 1.14 counts characters by Unicode 18, and atproto's own code, on Node,
+      # still by 17: a text could be short enough here and too long there. Take
+      # it when a Node that atproto runs on has Unicode 18
+      - dependency-name: unicode-segmentation
+        versions: [">=1.14"]
   - package-ecosystem: cargo
     # the property tests (not in the wheel, not a merge gate)
     directory: /rust/props
