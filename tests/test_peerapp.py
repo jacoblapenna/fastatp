@@ -743,6 +743,36 @@ async def test_push_intake_rejects_bad_proof_and_policy(two_apps):
         assert rejected.status_code == 403
 
 
+async def test_push_intake_does_not_say_why_a_signer_was_out_of_reach(two_apps, caplog):
+    """A pusher names the address its signer's document is fetched from, so what
+    went wrong there goes to the log and not to the pusher."""
+    import httpx
+
+    from fastatp import Repo
+    from fastatp.did.resolver import WebResolver
+    from fastatp.peerapp import PUSH_INTAKE_PATH
+
+    board, _tool = two_apps
+    board.app.resolver = WebResolver()
+    board.app.enable_push_intake()
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    repo = await Repo.create(f"did:web:127.0.0.1%3A{port}", crypto.generate_keypair("p256"))
+    await repo.put_record(WantAd.nsid, "ad", WantAd(context_id=generate_tid(), seeking="x"))
+
+    transport = httpx.ASGITransport(app=board.server.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://board") as client:
+        with caplog.at_level("DEBUG", logger="fastatp.peerapp"):
+            answer = await client.post(PUSH_INTAKE_PATH, content=repo.prove(WantAd.nsid, "ad"))
+    assert answer.status_code == 400
+    assert answer.json() == {
+        "error": "invalid",
+        "message": "the signer's DID document could not be fetched",
+    }
+    assert "a pushed proof was not checked" in caplog.text
+
+
 async def test_push_intake_off_by_default(two_apps):
     """A peer that never enables push intake exposes no such route."""
     import httpx

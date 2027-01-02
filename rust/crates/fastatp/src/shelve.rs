@@ -42,7 +42,8 @@ const ANSWER_MAX: usize = 64 * 1024;
 /// a longer one, says so: the same chain again is taken, a shorter one is
 /// refused. No redirect is followed.
 pub async fn shelve_chain(shelf: &str, chain: &Chain) -> Result<(), ShelveError> {
-    let failed = |error: reqwest::Error| ShelveError::Failed(error.without_url().to_string());
+    let failed =
+        |error: reqwest::Error| ShelveError::Failed(crate::http_client::why(&error.without_url()));
     let url = format!("{}{SHELF_INTAKE_PATH}", shelf.trim_end_matches('/'));
     let client = crate::http_client::Client::build(|builder| {
         builder
