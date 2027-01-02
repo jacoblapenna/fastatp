@@ -1224,6 +1224,10 @@ DESCRIPTIONS = {
         "How to read a Lean theorem, and what the proofs behind The switch with no labels "
         "say about any number of switches and any number of wells."
     ),
+    "/essays/atproto-as-the-substrate/": (
+        "Why MCP at all? With private repos, a tool call on atproto is a follow, and code "
+        "that runs when a signed record shows up in the stream."
+    ),
     "/essays/atproto-for-agents/": (
         "Why are we signing a token when we can just sign the thing? Agents on atproto "
         "can hold their own key, sign their own records, and never log in."
