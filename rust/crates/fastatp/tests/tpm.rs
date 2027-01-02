@@ -189,8 +189,11 @@ fn another_tpms_key_is_refused_and_never_replaced() {
     drop(TpmKey::on(one.socket(), &path).unwrap());
     let kept = std::fs::read(&path).unwrap();
 
-    let refused = TpmKey::on(other.socket(), &path).unwrap_err();
-    assert!(matches!(refused, TpmError::NotThisTpm { .. }), "{refused}");
+    // more often than a TPM has room for keys: a refusal leaves none in it
+    for _ in 0..5 {
+        let refused = TpmKey::on(other.socket(), &path).unwrap_err();
+        assert!(matches!(refused, TpmError::NotThisTpm { .. }), "{refused}");
+    }
     assert_eq!(std::fs::read(&path).unwrap(), kept);
 }
 

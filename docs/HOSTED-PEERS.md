@@ -432,8 +432,8 @@ let me = Identity::builder().state_dir("state").signer(pen).bootstrap().await?;
 
 Turn on the `tpm` feature (`cargo add fastatp --features tpm`); `TpmKey` is
 `fastatp::tpm::TpmKey`. The first run makes the key in the chip, and every
-later one finds it again. No C library is needed. Python has the seam below
-and not this line yet.
+later one finds it again. The feature adds no C library. Python has the
+seam below and not this line yet.
 
 - **Nobody can copy the key**, not even the machine's administrator.
   `pen.tpm` holds it encrypted by the chip that made it, and no other chip can

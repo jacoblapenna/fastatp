@@ -50,7 +50,7 @@ pub(crate) fn keep_new(path: &Path, bytes: &[u8], readable: Readable) -> io::Res
     let beside = write_beside(path, bytes, readable)?;
     let kept = match fs::hard_link(&beside, path) {
         // where files cannot be linked (some phones, FAT)
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => fs::rename(&beside, path),
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => claim_and_move(&beside, path),
         linked => linked,
     };
     let _ = fs::remove_file(&beside);
@@ -58,6 +58,21 @@ pub(crate) fn keep_new(path: &Path, bytes: &[u8], readable: Readable) -> io::Res
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
         kept => sync_folder_of(path).and(kept),
     }
+}
+
+/// Move `beside` to `path` unless a file is there. The name is taken first,
+/// with an empty file that only one writer can make. Another start can read
+/// that empty file, or a cut between the two steps can leave it: that is no
+/// key, which is an error, and never a second key.
+#[cfg(any(feature = "tunnel", feature = "tpm"))]
+fn claim_and_move(beside: &Path, path: &Path) -> io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    fs::rename(beside, path).inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
 }
 
 /// Write a new file beside `path`, sync its bytes and say where it is, for
@@ -189,6 +204,31 @@ mod tests {
             }
         });
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(any(feature = "tunnel", feature = "tpm"))]
+    #[test]
+    fn where_files_cannot_be_linked_one_writer_still_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("pen.tpm");
+        let won: Vec<u8> = std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..8_u8)
+                .map(|writer| {
+                    let key = &key;
+                    scope.spawn(move || {
+                        let beside = write_beside(key, &[writer; 64], Readable::Owner).unwrap();
+                        claim_and_move(&beside, key).is_ok().then_some(writer)
+                    })
+                })
+                .collect();
+            writers
+                .into_iter()
+                .filter_map(|writer| writer.join().unwrap())
+                .collect()
+        });
+        assert_eq!(won.len(), 1);
+        assert_eq!(fs::read(&key).unwrap(), [won[0]; 64]);
+        assert_eq!(mode(&key), 0o600);
     }
 
     #[test]

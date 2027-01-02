@@ -167,11 +167,10 @@ impl TpmKey {
     pub fn on(device: impl AsRef<Path>, path: impl AsRef<Path>) -> Result<TpmKey, TpmError> {
         let (device, path) = (device.as_ref().to_owned(), path.as_ref());
         let mut tpm = Tpm::open(&device)?;
-        let parent = tpm.make_parent()?;
         let kept = match read_kept(path)? {
             Some(kept) => kept,
             None => {
-                let made = tpm.make_key(parent)?;
+                let made = tpm.under_parent(Tpm::make_key)?;
                 match durable::keep_new(path, &made.written()?, durable::Readable::Owner) {
                     Ok(()) => made,
                     // another start of this program was first: its key is the one
@@ -185,13 +184,14 @@ impl TpmKey {
         let public = kept.public_key().ok_or_else(|| TpmError::NotAKey {
             path: path.to_owned(),
         })?;
-        let key = tpm.load(parent, &kept).map_err(|refused| match refused {
-            Refused::Status(rc) if rc.base() == TpmRcBase::Integrity => TpmError::NotThisTpm {
-                path: path.to_owned(),
-            },
-            refused => refused.while_asked_to("load the key"),
+        let key = tpm.under_parent(|tpm, parent| {
+            tpm.load(parent, &kept).map_err(|refused| match refused {
+                Refused::Status(rc) if rc.base() == TpmRcBase::Integrity => TpmError::NotThisTpm {
+                    path: path.to_owned(),
+                },
+                refused => refused.while_asked_to("load the key"),
+            })
         })?;
-        tpm.flush(parent);
 
         let (asks, asked) = mpsc::channel::<Ask>();
         std::thread::Builder::new()
@@ -248,11 +248,10 @@ fn sign(
     }
     *open = None; // closed before it is opened again
     let mut tpm = Tpm::open(device)?;
-    let parent = tpm.make_parent()?;
-    let key = tpm
-        .load(parent, kept)
-        .map_err(|refused| refused.while_asked_to("load the key"))?;
-    tpm.flush(parent);
+    let key = tpm.under_parent(|tpm, parent| {
+        tpm.load(parent, kept)
+            .map_err(|refused| refused.while_asked_to("load the key"))
+    })?;
     let loaded = open.insert(Loaded { tpm, key });
     let signature = loaded.tpm.sign(loaded.key, digest);
     signature.map_err(|refused| refused.while_asked_to("sign"))
@@ -374,6 +373,18 @@ impl Tpm {
         Ok(Tpm { line })
     }
 
+    /// Do `work` with the parent in the TPM, and take it out again however
+    /// that ends: a software TPM keeps what a closed connection leaves in it.
+    fn under_parent<T>(
+        &mut self,
+        work: impl FnOnce(&mut Tpm, TpmHandle) -> Result<T, TpmError>,
+    ) -> Result<T, TpmError> {
+        let parent = self.make_parent()?;
+        let done = work(self, parent);
+        self.flush(parent);
+        done
+    }
+
     /// The key other keys are encrypted under. The TPM derives the same one
     /// each time, from a secret of its own, so it is kept nowhere.
     fn make_parent(&mut self) -> Result<TpmHandle, TpmError> {
@@ -454,20 +465,20 @@ impl Tpm {
         let _: Result<TpmFlushContextResponse, _> = self.ask(&command, false);
     }
 
-    /// Send `command` and read its answer. `password` adds the empty password
+    /// Send `command` and read its answer. `authorized` adds the empty password
     /// every key here has: what guards a key is who may open the TPM and who
     /// has the file.
     fn ask<C: TpmFrame, R: TpmUnmarshalBody>(
         &mut self,
         command: &C,
-        password: bool,
+        authorized: bool,
     ) -> Result<R, Refused> {
         let garbled = |error: tpm2_protocol::TpmError| Refused::Garbled(error.to_string());
         let empty = [TpmsAuthCommand {
             session_handle: TpmHandle::from(TpmRh::Pw.value()),
             ..TpmsAuthCommand::default()
         }];
-        let (tag, sessions) = match password {
+        let (tag, sessions) = match authorized {
             true => (TpmSt::Sessions, &empty[..]),
             false => (TpmSt::NoSessions, &[][..]),
         };

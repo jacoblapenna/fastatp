@@ -128,7 +128,7 @@ resolves, serves and has typed records with nothing else to choose:
 | `http` | `resolver::HttpFetch`, an HTTP client for the resolvers, on reqwest with rustls; `handle::SystemDns`, a DNS TXT lookup for handles over the system's own resolver, on hickory-resolver; `source::WebSocketSource`, a WebSocket client to follow a firehose, on tokio-tungstenite; `app::PeerApp`, which follows with it |
 | `axum` | `DidServer::router()`, `PeerServer::router()` and `BrowserAssets::router()`: a server as an `axum::Router`, the firehose a WebSocket |
 | `tunnel` (off by default) | `tunnel::Tunnel`: WireGuard inside the program, for a private peer with no admin rights, on gotatun and smoltcp |
-| `tpm` (off by default) | `tpm::TpmKey`: a signing key in the machine's TPM, which never leaves it. Linux, and no C library |
+| `tpm` (off by default) | `tpm::TpmKey`: a signing key in the machine's TPM 2.0, which never leaves it. Linux, and it adds no C library |
 
 `http`, `axum` and `tunnel` run on tokio. The application still starts the runtime
 and binds the listener. A `Tunnel` also runs a thread with a small runtime of

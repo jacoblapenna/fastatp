@@ -45,9 +45,10 @@ P-256 key in the TPM of a Linux machine, and
   have it sign, and the pen is gone with the chip. The docs say both where they
   show the line.
 - The commands are sent in the clear between the program and the chip.
-  Somebody with probes on the board can see what is signed, which is public,
-  and can stop it. A digest changed on the way is caught, because every
+  Somebody with probes on the board can see the SHA-256 digest of what is
+  signed, and can stop it. A digest changed on the way is caught, because every
   signature is checked against the message before anything is committed.
-- The key has no password, and an owner password on the TPM is not asked for.
+- The key has no password. A TPM whose administrator set an owner password is
+  refused, with an error that says so: there is no way to give it one yet.
 - The tests run against `swtpm`, a TPM in a program, in CI.
 - Python has the same seam and not this key yet.

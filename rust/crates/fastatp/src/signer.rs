@@ -23,9 +23,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// the `tpm` feature.
 ///
 /// Implement it to put a peer's pen in any other hardware, and hand it to
-/// [`Signer::hardware`]. [`PublicKey::from_sec1`] takes the public key as the
-/// plain bytes a device answers with. `sign` is awaited, so a device that takes tens of
-/// milliseconds never stalls the peer. Return the signature exactly as the
+/// [`Signer::hardware`]. [`PublicKey::from_sec1`] makes the public key from its
+/// curve and the SEC1 point, compressed or not, which is how most devices give
+/// it. `sign` is awaited, so a device that takes tens of milliseconds never
+/// stalls the peer. Return the signature exactly as the
 /// device gives it, DER or raw `r||s`, low-S or not: the [`Signer`] normalizes
 /// and verifies it before anything is committed, so a misbehaving device
 /// fails at the write and not at a follower.
