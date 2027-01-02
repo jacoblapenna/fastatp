@@ -462,6 +462,7 @@ Python's wheel has it already, and in Rust it is the `tpm` feature
   to a new pen with its rotation key, so keep that key somewhere else.
 - **The user has to be let in.** On Ubuntu and Debian the TPM belongs to the
   group `tss`. The error names the group and the command that adds you to it.
+  Restart afterwards: on a desktop, logging out can leave the old groups.
 
 ### Any other device
 

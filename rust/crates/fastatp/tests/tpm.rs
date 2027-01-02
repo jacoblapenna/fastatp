@@ -252,9 +252,9 @@ fn a_tpm_this_user_may_not_open_names_the_group_that_may() {
         panic!("{refused}");
     };
     let group = group.as_deref().unwrap();
-    assert!(refused
-        .to_string()
-        .contains(&format!("usermod -aG {group}")));
+    let told = refused.to_string();
+    assert!(told.contains(&format!("usermod -aG {group}")), "{told}");
+    assert!(told.ends_with("then restart this computer"), "{told}");
 }
 
 /// On the machine's own chip, by hand: it leaves nothing in it.
