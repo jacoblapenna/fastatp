@@ -90,8 +90,8 @@ export async function logIn(fastatp, base, saved) {
 
 // --- a second device: its own pen, let in by a record ---------------------
 
-// Approve another device: a record in the account's repo saying "this pen
-// speaks for me". Its key never came here; only its public name did.
+// Approve another device: a record in the account's repo saying "I vouch
+// for this pen". Its key never came here; only its public name did.
 export async function addDevice(me, penDid) {
   const rkey = tid();
   const record = { $type: 'com.fastatp.auth.delegation', issuer: me.did, subject: penDid };

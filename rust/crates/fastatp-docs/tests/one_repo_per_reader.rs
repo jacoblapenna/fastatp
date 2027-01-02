@@ -127,7 +127,8 @@ async fn share(
     Ok((garden, health))
 }
 
-/// A link in alice's public repo: this repo speaks for alice, and is here.
+/// A link in alice's public repo: alice vouches for this key, and its repo is
+/// here.
 async fn tell_bob(server: &PeerServer, garden: &str, served_at: &str) -> Fallible<()> {
     let alice = server.primary();
     let link = Delegation::new(alice.did(), garden).served_at(served_at);
@@ -180,7 +181,7 @@ async fn each_reader_gets_its_own_repo_and_no_other() -> Fallible<()> {
     doctor.follow(health.did(), source).await?;
     holds(&doctor, health.did(), "com.example.health.pulse/monday").await;
 
-    // the delegated repo speaks for alice, and the other says nothing of it
+    // alice vouches for the one key, and nothing is said of the other
     assert!(bob.speaks_for(garden.did(), &alice).await);
     assert!(!bob.speaks_for(health.did(), &alice).await);
     // neither reader gets the other's repo
