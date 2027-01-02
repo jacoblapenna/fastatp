@@ -247,7 +247,8 @@ pub enum FetchError {
     #[error("timed out: {0}")]
     Timeout(String),
     /// The request failed (no route, a refused connection, a bad
-    /// certificate, a body cut short).
+    /// certificate, a body cut short), and which of them it was. The words
+    /// are for a person to read: they change with the HTTP client's.
     #[error("{0}")]
     Failed(String),
 }
@@ -742,10 +743,11 @@ mod http {
     }
 
     fn failed(error: reqwest::Error) -> FetchError {
+        let why = crate::http_client::why(&error);
         if error.is_timeout() {
-            FetchError::Timeout(error.to_string())
+            FetchError::Timeout(why)
         } else {
-            FetchError::Failed(error.to_string())
+            FetchError::Failed(why)
         }
     }
 

@@ -34,7 +34,11 @@ from fastatp.lex.types import Datetime, Did
 
 
 class Delegation(AuthRecord):
-    """ "I vouch for this pen": ``issuer`` delegates to ``subject``.
+    """ "I vouch for this pen": ``issuer`` names ``subject``, and no more than that.
+
+    The record lists nothing the pen may do. A handler that asks
+    ``PeerApp.speaks_for`` decides which of its requests to act on, and a
+    ``BrowserGate`` lets it read what ``issuer`` may read.
 
     ``subject`` is the delegated pen or sub-DID — typically a ``did:key``
     (the pen's Multikey rides inside the DID). ``issuer`` must equal the DID

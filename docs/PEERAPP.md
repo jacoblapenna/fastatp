@@ -579,8 +579,9 @@ with a phone and a Pi does not hand the Pi's pen to
 the phone: the phone writes a request record in its own repo, the Pi's app
 follows the phone, and the Pi writes what was asked into its own repo when
 the phone speaks for it. "Speaks for" is a delegation record the Pi keeps
-in its own repo (`authz.Delegation`, subject the phone's DID), and deleting
-it shuts the phone out at its next request: absence is revocation.
+in its own repo (`authz.Delegation`, subject the phone's DID): the Pi
+vouches for the phone, and the Pi's own code decides what it will do for it.
+Deleting it shuts the phone out at its next request: absence is revocation.
 A delegation in a repo the app only follows counts until its copy has the
 deleting commit, so a chain through another peer's repo is as fresh as
 that follow.
