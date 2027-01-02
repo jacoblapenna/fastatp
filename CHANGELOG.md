@@ -15,6 +15,8 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ### Breaking
 
 - **A private repo is served over the post-quantum tunnel unless its host
@@ -2559,7 +2561,8 @@ First release.
 - A WebAssembly build of the wire-format core (Rust) ships pre-built inside
   the package. Installing never needs a Rust toolchain.
 
-[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/jacoblapenna/fastatp/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/jacoblapenna/fastatp/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/jacoblapenna/fastatp/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/jacoblapenna/fastatp/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/jacoblapenna/fastatp/compare/v0.4.6...v0.5.0
