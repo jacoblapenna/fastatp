@@ -357,6 +357,9 @@ pub enum PushError {
 /// Where an app that takes pushed proofs takes them: a POST of one proof.
 pub const PUSH_INTAKE_PATH: &str = "/xrpc/com.fastatp.repo.pushProof";
 
+/// What a pusher is told when its signer's document could not be fetched.
+const NOT_FETCHED: &str = "the signer's DID document could not be fetched";
+
 /// Whether a pushed proof that has verified is taken in.
 ///
 /// It is asked after the proof verified, so it decides policy and never
@@ -3014,6 +3017,14 @@ impl PeerApp {
             Ok(false) => Response::error(403, "rejected", "the proof was not taken in"),
             Err(PushError::Closed) => Response::error(503, "Unavailable", "the app is closed"),
             Err(error @ PushError::Full) => Response::error(503, "overloaded", &error.to_string()),
+            // a stranger chose the address, so why it did not answer is for
+            // this log: in the answer it would describe this network to them
+            Err(PushError::Invalid(VerifyError::Unresolved(why)))
+                if why.is_not_found() || matches!(why, ResolveError::Timeout { .. }) =>
+            {
+                log::debug!("a pushed proof was not checked: {why}");
+                Response::error(400, "invalid", NOT_FETCHED)
+            }
             Err(error) => Response::error(400, "invalid", &error.to_string()),
         }
     }
@@ -3213,7 +3224,7 @@ async fn post(
         .body(proof.to_vec())
         .send()
         .await
-        .map_err(|error| error.without_url().to_string())?;
+        .map_err(|error| crate::http_client::why(&error.without_url()))?;
     // what was read before the body ended, broke off or ran long
     let mut said = Vec::new();
     if answer.status().is_success() {

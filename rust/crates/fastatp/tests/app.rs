@@ -12,7 +12,7 @@ use fastatp::crypto::{Signer, SIGNING_ALGORITHM};
 use fastatp::dagcbor::Value;
 use fastatp::policy::{DeprecatedKey, Ended, FollowEnded, Next, Refusal, Refused, Seen};
 use fastatp::repo::Repo;
-use fastatp::resolver::KeyResolver;
+use fastatp::resolver::{HttpFetch, KeyResolver, WebResolver};
 use fastatp::server::{
     PeerServer, Request, Subscription, FIREHOSE_PATH, GET_REPO_PATH, SEQ_HEADER,
 };
@@ -1226,6 +1226,38 @@ mod calling {
         alice.close().await;
         assert!(matches!(waiting.await.unwrap(), Err(AppError::Closed)));
         bob.close().await;
+    }
+
+    /// A pusher names the address its signer's document is fetched from, so
+    /// it is not told what went wrong there.
+    #[tokio::test]
+    async fn a_pusher_is_not_told_why_its_signer_was_out_of_reach() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let did = format!("did:web:127.0.0.1%3A{}", free.local_addr().unwrap().port());
+        drop(free);
+        let pen = || Signer::generate(SIGNING_ALGORITHM);
+        let mut repo = Repo::create(&did, pen(), Storage::memory()).await.unwrap();
+        repo.put_record(NOTE, "ad", note("wanted")).await.unwrap();
+        let proof = repo.prove(NOTE, "ad").unwrap();
+
+        let key = pen();
+        let held = Repo::create(key.did_key(), key, Storage::memory())
+            .await
+            .unwrap();
+        let web = WebResolver::new(HttpFetch::new().unwrap());
+        let board = PeerApp::builder(PeerServer::builder(held).build(), web).build();
+        board.enable_push_intake();
+        // the app itself can read why
+        let why = board.take_pushed(&proof).await.unwrap_err().to_string();
+        assert!(why.to_lowercase().contains("refused"), "{why}");
+        let answer = board.handle(Request::post(PUSH_INTAKE_PATH, proof)).await;
+        assert_eq!(answer.status, 400);
+        let said: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+        let message = "the signer's DID document could not be fetched";
+        assert_eq!(
+            said,
+            serde_json::json!({"error": "invalid", "message": message})
+        );
     }
 
     #[tokio::test]

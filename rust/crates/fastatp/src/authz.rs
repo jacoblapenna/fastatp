@@ -351,9 +351,13 @@ impl Revocation {
     }
 }
 
-/// "I vouch for this pen": `issuer` lets `subject` speak for it.
+/// "I vouch for this pen": `issuer` names `subject`, and no more than that.
 ///
-/// A pen speaks for an identity only while an unbroken chain of these
+/// The record lists nothing the pen may do. A handler that asks
+/// `PeerApp::speaks_for` decides which of its requests to act on, and a
+/// browser gate lets it read what `issuer` may read.
+///
+/// A pen is vouched for only while an unbroken chain of these
 /// records is present, each in its issuer's own repo, from the identity
 /// down to the pen. Deleting one is the revocation, and cuts off
 /// everything below it. A record whose `issuer` is not the DID of the
