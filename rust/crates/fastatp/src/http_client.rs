@@ -9,6 +9,8 @@
 //! `http` addresses as before, and refuses an `https` one with an error
 //! that names what is missing and how to add it.
 
+use std::error::Error;
+
 use reqwest::ClientBuilder;
 
 /// What an `https` address is refused with when the machine has no
@@ -17,6 +19,24 @@ pub(crate) const NO_STORE: &str = "this machine has no certificate store, so an 
      certificate cannot be checked: install one (the ca-certificates package \
      on Debian or Ubuntu, or point SSL_CERT_FILE at a PEM bundle), or reach \
      the peer over plain http inside a tunnel";
+
+/// What `error` says with what caused it after it. `reqwest` and `hyper`
+/// say only what they were doing ("error sending request") and keep the
+/// reason, a refused connection or a bad certificate, in `source()`. A
+/// cause the text already holds is not said twice.
+pub(crate) fn why(error: &dyn Error) -> String {
+    let mut said = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        let reason = error.to_string();
+        if !said.contains(&reason) {
+            said.push_str(": ");
+            said.push_str(&reason);
+        }
+        cause = error.source();
+    }
+    said
+}
 
 /// A `reqwest` client that knows whether it can check certificates.
 #[derive(Debug, Clone)]
@@ -40,8 +60,9 @@ impl Client {
                     .tls_certs_only(Vec::new())
                     .build()
                     // the store was not the reason: report the first error
-                    .map_err(|_| with_store.to_string())?;
-                log::debug!("no certificate store ({with_store}); only http addresses work");
+                    .map_err(|_| why(&with_store))?;
+                let why = why(&with_store);
+                log::debug!("no certificate store ({why}); only http addresses work");
                 Ok(Client {
                     inner,
                     store: false,

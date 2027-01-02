@@ -648,3 +648,52 @@ async fn a_redirect_is_reported_and_not_followed() {
     assert_eq!(*asked.lock().unwrap(), ["/.well-known/did.json"]);
     serving.abort();
 }
+
+/// A fetch that gets no answer says why: a port nobody listens on reads
+/// apart from a host that refuses the TLS handshake.
+#[cfg(feature = "http")]
+#[tokio::test]
+async fn a_failed_fetch_says_what_went_wrong() {
+    use fastatp::resolver::HttpFetch;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn why(fetch: &HttpFetch, url: &str) -> String {
+        match fetch.get(url).await {
+            Err(FetchError::Failed(why)) => why,
+            other => panic!("the fetch did not fail: {other:?}"),
+        }
+    }
+
+    let fetch = HttpFetch::new().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let refusing = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            // the whole hello is read first: bytes left unread when the
+            // connection closes would reset it, and lose the alert
+            let mut head = [0; 5];
+            stream.read_exact(&mut head).await.unwrap();
+            let mut hello = vec![0; usize::from(u16::from_be_bytes([head[3], head[4]]))];
+            stream.read_exact(&mut hello).await.unwrap();
+            // a TLS alert: fatal (2), access_denied (49)
+            let alert = [21, 3, 3, 0, 2, 2, 49];
+            stream.write_all(&alert).await.unwrap();
+        }
+    });
+    let denied = why(&fetch, &format!("https://127.0.0.1:{port}/")).await;
+    assert!(denied.contains("AccessDenied"), "{denied}");
+    refusing.abort();
+
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let refused = why(&fetch, &format!("http://127.0.0.1:{port}/")).await;
+    assert!(refused.to_lowercase().contains("refused"), "{refused}");
+    // each cause is said once
+    assert_eq!(
+        refused.to_lowercase().matches("refused").count(),
+        1,
+        "{refused}"
+    );
+}

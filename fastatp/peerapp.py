@@ -54,7 +54,14 @@ from fastatp.authz.reconciler import WireGuardReconciler
 from fastatp.authz.wireguard import _check_interface, _in_overlay, overlay_address
 from fastatp.cid import CID
 from fastatp.crypto import accepted_algorithms, encode_did_key, generate_keypair
-from fastatp.exceptions import EnforcementError, FastATPError, RepoError, StaleEvent
+from fastatp.exceptions import (
+    DIDNotFound,
+    DIDResolutionTimeout,
+    EnforcementError,
+    FastATPError,
+    RepoError,
+    StaleEvent,
+)
 from fastatp.lexicon import Lexicon, parse_record
 from fastatp.repo.repo import CommitEvent, RecordLike, Repo
 from fastatp.repo.sync import FollowStatus, RepoMirror, decode_frame
@@ -1780,6 +1787,12 @@ class PeerApp:
             body = await request.body()
             try:
                 accepted = await self._ingest_pushed_proof(body)
+            except (DIDNotFound, DIDResolutionTimeout) as e:
+                # a stranger chose the address, so why it did not answer is for
+                # this log: in the answer it would describe this network to them
+                log.debug("a pushed proof was not checked: %s", e)
+                message = "the signer's DID document could not be fetched"
+                return JSONResponse({"error": "invalid", "message": message}, status_code=400)
             except FastATPError as e:
                 return JSONResponse({"error": "invalid", "message": str(e)}, status_code=400)
             except _PushShed:

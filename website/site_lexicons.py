@@ -22,13 +22,13 @@ from fastatp.lexicon import Lexicon
 SRC = "website/lexicons.md"  # where the page pretends to live; no such file exists
 TITLE = "FastATP's own record types"
 DESCRIPTION = (
-    "The four record types FastATP ships, for who may reach a peer and which keys speak "
-    "for it: each one's fields and its full lexicon, generated from the code."
+    "The four record types FastATP ships, for who may reach a peer and which keys it "
+    "vouches for: each one's fields and its full lexicon, generated from the code."
 )
 
 INTRO = """\
 FastATP ships record types for one thing: who may reach a peer, and which
-keys speak for it. They are the library's own plumbing, not schemas for
+keys it vouches for. They are the library's own plumbing, not schemas for
 applications: a record type for your app is one you
 [write yourself](../docs/FEATURES.md#lexicon-layer), under a domain you hold.
 
@@ -69,9 +69,11 @@ WORDS: dict[str, tuple[str, dict[str, str]]] = {
         },
     ),
     "com.fastatp.auth.delegation": (
-        "One identity vouching for another key, such as a phone's: `issuer` says that "
-        "`subject` speaks for it. It counts while the record is in the issuer's repo. "
-        "Deleting it takes the key's authority away, and that of every key it vouched for.",
+        "One identity vouching for another key, such as a phone's. The record lists nothing "
+        "that the key may do. Whoever reads it decides that: an app's own code says which of "
+        "the key's requests it acts on, and a host that lets browsers in lets the key read "
+        "what `issuer` may read. It counts while the record is in the issuer's repo and has "
+        "not expired. Deleting it ends it, for this key and for every key this one vouched for.",
         {
             "subject": "The DID vouched for, most often a device's `did:key`.",
             "issuer": "The DID vouching. It must be the one whose repo holds the record.",
