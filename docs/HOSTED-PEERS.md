@@ -465,9 +465,9 @@ Python's wheel has it already, and in Rust it is the `tpm` feature
 
 ### Any other device
 
-`TpmKey` is a `Signer` in Python and a `HardwareSigner` in Rust, like any other, and the package ships no
-second one: a PKCS#11 or HSM library is the app's dependency. What you write
-is two things, the device's public key and its signature. A device answers
+`TpmKey` is a `Signer` in Python and a `HardwareSigner` in Rust, like any
+other, and the package ships no second one: a PKCS#11 or HSM library is the
+app's dependency. What you write is two things, the device's public key and its signature. A device answers
 with a public key as plain bytes, and `PublicKey::from_sec1(Curve::P256,
 &bytes)` takes them, compressed or not, with no crypto crate of your own. With
 a driver that makes and finds the key, the rest is this. It is drawn here

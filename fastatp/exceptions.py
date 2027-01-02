@@ -124,14 +124,16 @@ class CryptoError(FastATPError):
 
 
 class TpmError(CryptoError):
-    """There is no key from the TPM (:class:`fastatp.tpm.TpmKey`), and the
-    message says why: the file was made by another TPM, or is no key's, or the
-    chip refused. No new key is made in its place: that would be another
-    identity."""
+    """A key in the TPM (:class:`fastatp.tpm.TpmKey`) could not be made or
+    opened, and the message says why: another TPM made the file, the file does
+    not hold a key, the chip refused, or the file or the chip could not be read
+    or written. A file that is there is never replaced: a new key would be
+    another identity."""
 
 
 class TpmNotFound(TpmError):
-    """This machine has no TPM, or it is off in the firmware's settings."""
+    """There is no TPM where it was looked for. For the machine's own, this
+    machine has none or it is off in the firmware's settings."""
 
 
 class TpmNotAllowed(TpmError):

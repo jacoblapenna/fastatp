@@ -70,7 +70,8 @@ OS's piwheels does). If you want a wheel for your platform,
 The pen is a handle: `Signer` lets a key that never leaves a TPM, HSM, or
 secure element sign commits, and the package normalizes and verifies every
 signature before it is committed. On Linux, a key in the machine's TPM
-is one line, `TpmKey.kept_in("pen.tpm")`
+is one line, `TpmKey.kept_in("pen.tpm")`, and the same in Rust with the `tpm`
+feature
 ([`HOSTED-PEERS.md`](HOSTED-PEERS.md#a-pen-in-this-machines-tpm)).
 
 Self-certifying `did:web` continuity (`Identity.bootstrap`,
