@@ -95,6 +95,10 @@ tunnel = [
     "tokio/sync",
     "tokio/time",
 ]
+# `tpm` is a signing key in the machine's TPM (`tpm::TpmKey`), on Linux,
+# behind the same `HardwareSigner` seam any other device plugs into. It is
+# off by default (ADR 0021), needs no C library and no async runtime.
+tpm = ["dep:tpm2-protocol"]
 
 [dependencies]
 # Pinned exactly to this crate's own version, in the workspace manifest
@@ -141,6 +145,9 @@ hickory-resolver = { version = "0.26", default-features = false, features = ["sy
 gotatun = { version = "0.11", default-features = false, features = ["device", "aws-lc-rs"], optional = true }
 smoltcp = { version = "0.14", default-features = false, features = ["std", "async", "medium-ip", "proto-ipv6", "socket-tcp", "socket-tcp-cubic"], optional = true }
 bytes = { version = "1", optional = true }
+# the TPM's messages, written and read, and nothing else: the chip does the
+# cryptography. No type of its is in this crate's API
+tpm2-protocol = { version = "1.10", optional = true }
 ipnetwork = { version = "0.21", optional = true }
 getrandom = { version = "0.4", optional = true }
 

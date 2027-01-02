@@ -116,6 +116,10 @@ To upgrade safely within one minor line, pin with `~=`, for example
 
 ### Added
 
+- Rust: a signing key in the machine's TPM is one line (ADR 0021):
+  `Signer::hardware(TpmKey::kept_in("pen.tpm")?)`, with the `tpm` feature, on
+  Linux. The chip makes the key and never gives it out, and the file is of no
+  use to another machine. It is off by default and needs no C library.
 - The newest records of a repo, signed, with none left out unseen (ADR 0019).
   `Repo.prove_newest(collection, limit)` makes the proof,
   `Peer.verify_newest` (Rust `proof::verify_newest`) checks it, and every

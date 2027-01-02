@@ -294,14 +294,19 @@ jobs:
       - run: cargo test --locked --workspace
       - name: The crate's example runs end to end, two peers on real sockets
         run: timeout 120 cargo run --locked -p fastatp --example two_peers
+      # a whole TPM 2.0 in a program, for the `tpm` feature's tests below
+      - name: Install swtpm
+        run: ../scripts/ci-apt-install.sh swtpm
       # the workspace build has every default feature of `fastatp` on, which is
       # also what `cargo add fastatp` gives, so its other shapes are built
       # here: no feature at all, and each one alone
       - name: The fastatp crate with no feature, and with each alone
+        env:
+          FASTATP_NEEDS_SWTPM: 1   # the TPM's tests fail without swtpm, and do not skip
         run: |
           cargo clippy --locked -p fastatp --all-targets --no-default-features -- -D warnings
           cargo test --locked -p fastatp --no-default-features
-          for feature in sqlite http axum derive tunnel; do
+          for feature in sqlite http axum derive tunnel tpm; do
             cargo clippy --locked -p fastatp --all-targets --no-default-features --features "$feature" -- -D warnings
             cargo test --locked -p fastatp --no-default-features --features "$feature"
           done

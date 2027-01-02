@@ -2,8 +2,9 @@
 //! `fastatp_core::crypto`, and no other module picks a curve.
 //!
 //! Allowed outside it: the browser's WebCrypto key (P-256 is all atproto and
-//! WebCrypto share), named once as `WEBCRYPTO_CURVE`, and the `fastatp-cross`
-//! harness, which exercises both curves on purpose.
+//! WebCrypto share), named once as `WEBCRYPTO_CURVE`; a TPM's key (P-256 is
+//! all atproto and TPMs share), named once as `TPM_CURVE`; and the
+//! `fastatp-cross` harness, which exercises both curves on purpose.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,8 +42,16 @@ fn no_other_module_picks_a_curve() {
                 || line.contains("Curve::P256")
                 || line.contains("Curve::parse(")
                 || line.contains("Algorithm::parse(");
-            let allowed = rel == "fastatp-wasm/src/webcrypto.rs"
-                && line.trim() == "const WEBCRYPTO_CURVE: Curve = Curve::P256;";
+            let allowed = matches!(
+                (rel.as_str(), line.trim()),
+                (
+                    "fastatp-wasm/src/webcrypto.rs",
+                    "const WEBCRYPTO_CURVE: Curve = Curve::P256;"
+                ) | (
+                    "fastatp/src/tpm.rs",
+                    "const TPM_CURVE: Curve = Curve::P256;"
+                )
+            );
             if picks && !allowed {
                 offenders.push(format!("{rel}:{}: {}", number + 1, line.trim()));
             }
