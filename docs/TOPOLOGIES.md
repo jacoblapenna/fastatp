@@ -312,11 +312,15 @@ wrote.
 
 ## Who may ask for what
 
-A delegation record says one thing: this other identity speaks for this
-one. It does not list what the delegate may do.
+A delegation record says one thing: this identity vouches for that one. It
+does not list what the delegate may do.
 
-What a delegate may do is decided by the handlers of the peer that hears
+What a delegate may ask for is decided by the handlers of the peer that hears
 it. A peer acts on a request only where it has an `on` for that record
 type, and only after that handler asks `speaks_for` and gets a yes. A
 request of any other type reaches no handler. The record is the thing the
 handler checks. The handler is the rule.
+
+Reading is the one thing FastATP answers itself. A host with the
+[browser gate](HOSTED-PEERS.md) on lets a delegate's pen read a private repo
+there as the identity that vouched for it.

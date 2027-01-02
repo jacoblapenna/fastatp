@@ -44,7 +44,7 @@ await health.put_record(Pulse.nsid, "monday", Pulse(beats=61))
 
 
 async def tell_bob(served_at: str) -> None:
-    # a link in alice's public repo: this repo speaks for alice, and is here
+    # a link in alice's public repo: alice vouches for this repo, and it is here
     link = Delegation(issuer=server.repo.did, subject=garden.did, served_at=served_at)
     await server.put_record(Delegation.nsid, "garden", link)
 
@@ -104,7 +104,7 @@ async fn share(
     Ok((garden, health))
 }
 
-/// A link in alice's public repo: this repo speaks for alice, and is here.
+/// A link in alice's public repo: alice vouches for this repo, and it is here.
 async fn tell_bob(server: &PeerServer, garden: &str, served_at: &str) -> Fallible<()> {
     let alice = server.primary();
     let link = Delegation::new(alice.did(), garden).served_at(served_at);
@@ -167,17 +167,19 @@ things:
 
 | | A delegation in alice's repo | Handed over directly |
 | --- | --- | --- |
-| What it says | "This repo speaks for me" | Nothing about who speaks for whom |
+| What it says | "I vouch for this repo's key" | Nothing about who vouches for whom |
 | Who can see that the repo exists | Everyone who can read alice's repo | Whoever you told |
 | `speaks_for(repo, alice)` | True | False |
 | In the story | The garden repo | The health repo |
 
-**A delegation is more than a link.** It says the repo's key speaks for
-alice, so an app that acts on alice's word will act on that key's word too.
-Use one when that is what you mean. When you only want to say "there is a
-repo here", use a record type of your own, or send the DID and the address by
-whatever way you already reach the reader: a QR code, a message, a record in
-a repo you already share.
+**A delegation is more than a link.** It says that alice vouches for the
+repo's key. It gives the key no list of powers: an app acts on that key's
+requests only where its own code asks `speaks_for` and takes the yes. But any
+app may ask, and a host that lets browsers in lets the key read what alice
+may read there. Use one when you mean to vouch for the key. When you only
+want to say "there is a repo here", use a record type of your own, or send
+the DID and the address by whatever way you already reach the reader: a QR
+code, a message, a record in a repo you already share.
 
 A link in a public repo also tells everyone that the repo exists. They still
 cannot read it, but "alice shares a repo with a doctor" can be a secret on
@@ -216,7 +218,7 @@ say have their own place:
 | You want to say | Write |
 | --- | --- |
 | Bob may read this private repo | A grant, in that repo |
-| This device speaks for me | A delegation |
+| I vouch for this device | A delegation, and a check in the handler that hears it |
 | Bob may ask me to open the gate | A record type of your own, and a check in your handler |
 
 Bob cannot write into alice's repo, whatever a grant says, because only the

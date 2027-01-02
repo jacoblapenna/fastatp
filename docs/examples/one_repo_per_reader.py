@@ -116,7 +116,7 @@ async def main(state: Path) -> None:
     await health.put_record(Pulse.nsid, "monday", Pulse(beats=61))
 
     async def tell_bob(served_at: str) -> None:
-        # a link in alice's public repo: this repo speaks for alice, and is here
+        # a link in alice's public repo: alice vouches for this repo, and it is here
         link = Delegation(issuer=server.repo.did, subject=garden.did, served_at=served_at)
         await server.put_record(Delegation.nsid, "garden", link)
 
@@ -139,7 +139,7 @@ async def main(state: Path) -> None:
         await doctor.follow(health.did, served_at=for_doctor)
         await holds(doctor, health.did, f"{Pulse.nsid}/monday")
 
-        # the delegated repo speaks for alice, and the other says nothing of it
+        # alice vouches for the one repo, and nothing is said of the other
         assert await bob.speaks_for(garden.did, server.repo.did)
         assert not await bob.speaks_for(health.did, server.repo.did)
         # neither reader gets the other's repo

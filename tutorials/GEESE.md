@@ -81,7 +81,8 @@ dotted word shows its line when you hover it.
 - **Shelf**: where Geese keeps each identity's chain, so anyone can resolve
   its DID.
 - **Challenge**: a one-time number Geese hands out, for a pen to sign.
-- **Delegation**: a record in your repo saying "this pen speaks for me".
+- **Delegation**: a record in your repo saying "I vouch for this pen". The app
+  that reads it decides what that pen may do.
 - **Doorman**: the part of a host that decides who may read a repo, by
   the records in it.
 - **WebCrypto**: the browser's own cryptography. A key it makes
@@ -436,9 +437,10 @@ press **Let this device in**.
 ![your repo holds a record naming the second device's pen; with it the device reads as you, without it as nobody](sketches/device-record.svg)
 
 > 🔑 **Key concept: a device is let in by a record.** Your browser signed one
-> record into your repo, a delegation saying "this pen speaks for me", and
-> pushed the whole repo to Geese, which checked it against your pen. No key
-> moved between devices: the second one keeps its own, and only its public
+> record into your repo, a delegation saying "I vouch for this pen", and
+> pushed the whole repo to Geese, which checked it against your pen. The record
+> lists no powers: Geese lets a pen you vouch for read as you, and no more. No
+> key moved between devices: the second one keeps its own, and only its public
 > name crossed.
 
 <!-- @demo point geese -->
@@ -447,8 +449,8 @@ On the second device, press **Log in** again.
 <!-- @demo you phone GET /xrpc/com.atproto.sync.getRepo 200 -->
 <!-- @demo do phone click #login2 -->
 
-Its own pen's name, your DID as the one it speaks for, a fresh challenge and
-its signature. Geese found the record, so this pen reads as you.
+Its own pen's name, your DID as the one that vouches for it, a fresh challenge
+and its signature. Geese found the record, so this pen reads as you.
 
 <!-- @demo point phone.wire -->
 
@@ -463,7 +465,7 @@ On the second device, press **Log in** once more.
 <!-- @demo do phone click #login2 -->
 
 > 🔑 **Key concept: remove the record, and the device is out.** Nothing names
-> its pen any more, so it speaks for nobody. There is no token to expire, no
+> its pen any more, so nobody vouches for it. There is no token to expire, no
 > list of revoked keys to send around, and no log-out route. The next request
 > the second device signs is checked against your repo as it is now. Absence
 > is revocation.
