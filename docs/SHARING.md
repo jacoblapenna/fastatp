@@ -44,7 +44,7 @@ await health.put_record(Pulse.nsid, "monday", Pulse(beats=61))
 
 
 async def tell_bob(served_at: str) -> None:
-    # a link in alice's public repo: alice vouches for this repo, and it is here
+    # a link in alice's public repo: alice vouches for this key, and its repo is here
     link = Delegation(issuer=server.repo.did, subject=garden.did, served_at=served_at)
     await server.put_record(Delegation.nsid, "garden", link)
 
@@ -104,7 +104,8 @@ async fn share(
     Ok((garden, health))
 }
 
-/// A link in alice's public repo: alice vouches for this repo, and it is here.
+/// A link in alice's public repo: alice vouches for this key, and its repo is
+/// here.
 async fn tell_bob(server: &PeerServer, garden: &str, served_at: &str) -> Fallible<()> {
     let alice = server.primary();
     let link = Delegation::new(alice.did(), garden).served_at(served_at);

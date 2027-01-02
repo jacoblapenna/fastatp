@@ -72,8 +72,8 @@ WORDS: dict[str, tuple[str, dict[str, str]]] = {
         "One identity vouching for another key, such as a phone's. The record lists nothing "
         "that the key may do. Whoever reads it decides that: an app's own code says which of "
         "the key's requests it acts on, and a host that lets browsers in lets the key read "
-        "what `issuer` may read. It counts while the record is in the issuer's repo. Deleting "
-        "it ends it, for this key and for every key this one vouched for.",
+        "what `issuer` may read. It counts while the record is in the issuer's repo and has "
+        "not expired. Deleting it ends it, for this key and for every key this one vouched for.",
         {
             "subject": "The DID vouched for, most often a device's `did:key`.",
             "issuer": "The DID vouching. It must be the one whose repo holds the record.",
