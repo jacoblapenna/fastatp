@@ -116,6 +116,8 @@ mod shelve;
 mod signer;
 pub mod source;
 pub mod storage;
+#[cfg(feature = "tpm")]
+pub mod tpm;
 #[cfg(feature = "tunnel")]
 pub mod tunnel;
 

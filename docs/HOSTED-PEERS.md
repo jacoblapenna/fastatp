@@ -421,10 +421,41 @@ What the package does for every signer, so adapters cannot get it wrong:
 Curves are k256 and p256. TPM 2.0 parts, YubiKey PIV and most secure
 elements offer only P-256, so a hardware pen is usually a p256 `did:key`.
 
-The package ships no adapter: a TPM, PKCS#11 or HSM library is the app's
-dependency, never fastatp's (`AGENTS.md`: one source of primitives where one will do).
-An adapter is a few lines. For a TPM 2.0 through `tpm2-pytss`, the shape
-is:
+### A pen in this machine's TPM
+
+In Rust, on Linux, it is one line more than a pen in software:
+
+```rust,ignore
+let pen = Signer::hardware(TpmKey::kept_in("pen.tpm")?);
+let me = Identity::builder().state_dir("state").signer(pen).bootstrap().await?;
+```
+
+Turn on the `tpm` feature (`cargo add fastatp --features tpm`); `TpmKey` is
+`fastatp::tpm::TpmKey`. The first run makes the key in the chip, and every
+later one finds it again. No C library is needed. Python has the seam below
+and not this line yet.
+
+- **Nobody can copy the key**, not even the machine's administrator.
+  `pen.tpm` holds it encrypted by the chip that made it, and no other chip can
+  use it. A file that this chip cannot use is an error. It is never replaced by
+  a new key, which would be another identity.
+- **Whoever can run a program as this user can have it sign.** The chip keeps
+  the key and does not ask who is calling.
+- **The key is gone with the chip**, with the file, or when somebody clears the
+  TPM in the firmware's settings. A `did:key` is gone with it. A `did:web` moves
+  to a new pen with its rotation key, so keep that key somewhere else.
+- **The user has to be let in.** On Ubuntu and Debian the TPM belongs to the
+  group `tss`. The error names the group and the command that adds you to it.
+
+### Any other device
+
+`TpmKey` is a `HardwareSigner` like any other, and the package ships no
+second one: a PKCS#11 or HSM library is the app's dependency. What you write
+is two things, the device's public key and its signature. A device answers
+with a public key as plain bytes, and `PublicKey::from_sec1(Curve::P256,
+&bytes)` takes them, compressed or not, with no crypto crate of your own. With
+a driver that makes and finds the key, the rest is this. It is drawn here
+over a TPM's driver (`tpm2-pytss` in Python):
 
 <!-- example: hardware_signer -->
 ```python

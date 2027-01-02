@@ -19,8 +19,12 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// A signing key this process cannot hold: a TPM, an HSM, a secure element,
 /// a remote signing service.
 ///
-/// Implement it to put a peer's pen in hardware, and hand it to
-/// [`Signer::hardware`]. `sign` is awaited, so a device that takes tens of
+/// For the TPM of a Linux machine there is one already, `tpm::TpmKey`, with
+/// the `tpm` feature.
+///
+/// Implement it to put a peer's pen in any other hardware, and hand it to
+/// [`Signer::hardware`]. [`PublicKey::from_sec1`] takes the public key as the
+/// plain bytes a device answers with. `sign` is awaited, so a device that takes tens of
 /// milliseconds never stalls the peer. Return the signature exactly as the
 /// device gives it, DER or raw `r||s`, low-S or not: the [`Signer`] normalizes
 /// and verifies it before anything is committed, so a misbehaving device

@@ -38,6 +38,28 @@ pub(crate) fn replace(path: &Path, bytes: &[u8], readable: Readable) -> io::Resu
     sync_folder_of(&path)
 }
 
+/// Put `bytes` at `path` unless a file is there already, which is then
+/// `AlreadyExists` and left as it is.
+///
+/// Written whole beside its place and then linked there, so that a write
+/// cut short leaves no half a key where the next start would read it. Its
+/// folder is synced last, also when another's file is the one there: a key
+/// whose public half has been given out has to outlive a power cut.
+#[cfg(any(feature = "tunnel", feature = "tpm"))]
+pub(crate) fn keep_new(path: &Path, bytes: &[u8], readable: Readable) -> io::Result<()> {
+    let beside = write_beside(path, bytes, readable)?;
+    let kept = match fs::hard_link(&beside, path) {
+        // where files cannot be linked (some phones, FAT)
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => fs::rename(&beside, path),
+        linked => linked,
+    };
+    let _ = fs::remove_file(&beside);
+    match kept {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        kept => sync_folder_of(path).and(kept),
+    }
+}
+
 /// Write a new file beside `path`, sync its bytes and say where it is, for
 /// the caller to move into place. Its name is one that nobody else holds:
 /// not another writer, and not a write that a power cut left behind.
