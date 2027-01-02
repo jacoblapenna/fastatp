@@ -9,7 +9,7 @@
 # Docker and nothing else. The tools are published for x86_64, and the bundle
 # is the same bytes on any machine, so this one stage is built as amd64 (on an
 # arm64 computer, Docker emulates it).
-FROM --platform=linux/amd64 rust:1.100.1-slim-bookworm AS wasm
+FROM --platform=linux/amd64 rust:1.101.0-slim-bookworm AS wasm
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates python3 \
  && rm -rf /var/lib/apt/lists/*
@@ -31,7 +31,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # bundle from the stage above. A pip install of a release downloads a wheel
 # like this one; the lab builds it, so the machines run this commit. maturin
 # is the version uv.lock pins, hash-checked.
-FROM rust:1.100.1-slim-bookworm AS wheel
+FROM rust:1.101.0-slim-bookworm AS wheel
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python
 RUN uv python install 3.15
