@@ -118,12 +118,14 @@ pub enum TpmError {
     },
 }
 
-/// What to do about a TPM this user may not open.
+/// What to do about a TPM this user may not open. A restart, and not a new
+/// login: a desktop's `systemd --user` can outlive a logout, and what it
+/// starts has the groups it was started with.
 fn let_in(group: Option<&str>) -> String {
     match group {
         Some(group) => format!(
             ": members of the group `{group}` may. Run `sudo usermod -aG {group} \"$USER\"`, \
-             then log out and in again"
+             then restart this computer"
         ),
         None => ": its administrator decides who may".to_owned(),
     }
