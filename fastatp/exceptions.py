@@ -123,6 +123,24 @@ class CryptoError(FastATPError):
     """Key parsing, encoding, or signing failure."""
 
 
+class TpmError(CryptoError):
+    """A key in the TPM (:class:`fastatp.tpm.TpmKey`) could not be made or
+    opened, and the message says why: another TPM made the file, the file does
+    not hold a key, the chip refused, or the file or the chip could not be read
+    or written. A file that is there is never replaced: a new key would be
+    another identity."""
+
+
+class TpmNotFound(TpmError):
+    """There is no TPM where it was looked for. For the machine's own, this
+    machine has none or it is off in the firmware's settings."""
+
+
+class TpmNotAllowed(TpmError):
+    """There is a TPM and this user may not open it. The message names the
+    group whose members may, when there is one."""
+
+
 # --- Repo / sync (v0.3) -----------------------------------------------------
 
 

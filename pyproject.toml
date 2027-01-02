@@ -121,7 +121,7 @@ interop = ["atproto-sensorthings"]
 [tool.maturin]
 manifest-path = "rust/crates/fastatp-py/Cargo.toml"
 module-name = "fastatp._core"
-# No `locked = true` here: the sdist carries only the two crates the wheel
+# No `locked = true` here: the sdist carries only the crates the wheel
 # is built from, so cargo must be free to drop the other workspace crates'
 # entries from rust/Cargo.lock when someone builds from it (every version
 # that stays is still the pinned one). Builds from this tree, in CI and for

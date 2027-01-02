@@ -5,6 +5,7 @@ rest), which serve these names under the ones they have always had.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
+from os import PathLike
 from typing import Any, NoReturn, final
 
 __version__: str
@@ -106,6 +107,14 @@ def crypto_decode_multikey(multikey: str, ecdsa_only: bool) -> tuple[str, bytes]
     """A Multikey as its algorithm name and public key bytes."""
 
 @final
+class TpmKey:
+    """A signing key in a TPM: the one at ``device``, or the machine's own."""
+
+    def __init__(self, device: str | PathLike[str] | None, path: str | PathLike[str]) -> None: ...
+    def did_key(self) -> str: ...
+    def sign(self, message: bytes) -> bytes:
+        """The signature as the TPM gives it. Waits for the chip."""
+
 class MstBlocks:
     """The blocks of one tree question, handed over as Python finds them.
 

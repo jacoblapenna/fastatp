@@ -1,7 +1,7 @@
 """The public Python names the parity table must account for.
 
-Every name in ``__all__`` of ``fastatp``, ``fastatp.authz`` and
-``fastatp.hooks``; for a class, its public methods, properties and fields;
+Every name in ``__all__`` of ``fastatp``, ``fastatp.authz``,
+``fastatp.hooks`` and ``fastatp.tpm``; for a class, its public methods, properties and fields;
 and for a callable, each parameter that has a default, since an option is a
 feature. A required parameter is not a row: it is part of its function's.
 """
@@ -12,7 +12,7 @@ import dataclasses
 import importlib
 import inspect
 
-MODULES = ("fastatp", "fastatp.authz", "fastatp.hooks")
+MODULES = ("fastatp", "fastatp.authz", "fastatp.hooks", "fastatp.tpm")
 
 
 def _members(cls: type) -> list[str]:

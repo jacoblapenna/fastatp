@@ -51,4 +51,6 @@ P-256 key in the TPM of a Linux machine, and
 - The key has no password. A TPM whose administrator set an owner password is
   refused, with an error that says so: there is no way to give it one yet.
 - The tests run against `swtpm`, a TPM in a program, in CI.
-- Python has the same seam and not this key yet.
+- Python serves the same key, `fastatp.tpm.TpmKey`, from this implementation
+  (ADR 0005), so a `pen.tpm` made by one language opens in the other. It is in
+  every wheel, which has no features to choose, and is used only when asked for.

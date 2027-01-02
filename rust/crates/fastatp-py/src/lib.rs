@@ -26,12 +26,14 @@ mod resolve;
 mod serve;
 mod sync;
 mod syntax;
+mod tpm;
 mod unsigned;
 mod wireguard;
 
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<cid::PyCid>()?;
+    module.add_class::<tpm::TpmKey>()?;
     module.add_function(wrap_pyfunction!(cid::base32_encode, module)?)?;
     module.add_function(wrap_pyfunction!(dagcbor::dagcbor_encode, module)?)?;
     module.add_function(wrap_pyfunction!(dagcbor::dagcbor_decode, module)?)?;
